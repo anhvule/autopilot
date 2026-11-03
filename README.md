@@ -2,7 +2,7 @@
 
 A Claude Code plugin that turns one ticket into one worktree and one proven draft PR. The run is goal-first, and every rule is a script that exits non-zero when broken. It's distilled from the three blueprint documents in this folder. Vocabulary is in [CONTEXT.md](CONTEXT.md), and decisions are in [docs/adr/](docs/adr/).
 
-## What's here (v0.6, build-order steps 1–6)
+## What's here (v0.7, build-order steps 1–7)
 
 | Piece | Path |
 |---|---|
@@ -12,12 +12,13 @@ A Claude Code plugin that turns one ticket into one worktree and one proven draf
 | Run-state and checkers (`init`, `lane`, `clarify`, `prove`, `verify-index`, `review`, `pr`, `done`, …) | `skills/build/scripts/harness.py` |
 | `/hub`: optional planning repo for multi-repo projects (registry, answer, investigate, clarify) | `skills/hub/SKILL.md`, `skills/hub/scripts/hub.py` |
 | `/hub` spec pipeline: feature → cold-read ticket contracts, gated by `spec-check` | [references/spec.md](skills/hub/references/spec.md), `skills/hub/scripts/spec.py` |
+| `/retro`: scorecards → escapes → fix ladder (code → replay-gated review check → prose), no net prose growth; core changes only proposed | `skills/retro/SKILL.md`, `skills/build/scripts/learn.py` |
 | Agents: plan, code and design reviewers and repo-reader (Opus); fresh-eyes reviewer, ui-probe, lookup, cold-reader, sweeper and figma-cataloger (Sonnet) | `agents/` |
 | Guard hook: secrets, shell hygiene, draft-only, main-tree edits, iOS tap guard | `hooks/` |
 | Generic adapter: detects typecheck/lint/test commands and test counts (node, python, go, rust, swift, make) | `skills/build/scripts/adapters/generic.py` |
 | iOS adapter: Xcode detection, one simulator per run, mock backend, tx arming, design-review and PR-media gates | `skills/build/scripts/adapters/ios.py`, [references/ios.md](skills/build/references/ios.md) |
 
-Planned next: retro and scorecard.
+Deferred by design: Linear autopilot and auto-merge chains, break-it critics and lenses, second brain, Codex adapters, simulator slot pool, and a hub-level retro. The core already writes the interfaces they need: `--unattended`, `waiting:` state, clarify files, and scorecards.
 
 ## Try it in a repo
 

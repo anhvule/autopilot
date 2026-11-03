@@ -1,0 +1,354 @@
+"""Learning loop for harness.py: owner events, per-run scorecards, the scoreboard, and retro records.
+
+Registered by `register(sub, h)`. Scorecards are written by `done` and refreshed by owner events and cleanup.
+Missing data is "unknown", never zero. Runs are compared only within one harness version.
+"""
+from __future__ import annotations
+
+import datetime as dt
+import json
+import os
+import re
+from pathlib import Path
+
+GRADES = "ABCD"
+RETRO_EVERY = 5
+MAX_CHECKS = 30
+RETIRE_AFTER_RUNS = 90
+LAYERS = ("plan", "review", "verify", "spec", "tooling", "unknown")
+EVENT_KINDS = ("fix", "correction", "change-request", "plan-defect")
+
+
+# ---------------------------------------------------------------- run lookup (active or archived)
+
+def run_dir(h, key: str) -> tuple[object, Path]:
+    r = h.Run(key)
+    if r.exists():
+        return r, r.dir
+    archived = sorted((r.main / "task" / "_archive").glob(f"{key}*"))
+    if archived and (archived[-1] / "state.yaml").exists():
+        return r, archived[-1]
+    raise h.Usage(f"no run folder for {key} (active or archived)")
+
+
+def all_run_dirs(main: Path) -> list[Path]:
+    dirs = [p.parent for p in (main / "task").glob("*/state.yaml") if p.parent.name != "_archive"]
+    dirs += [p.parent for p in (main / "task" / "_archive").glob("*/state.yaml")]
+    return sorted(dirs)
+
+
+# ---------------------------------------------------------------- owner events
+
+def events(d: Path) -> list[dict]:
+    p = d / "owner-events.jsonl"
+    return [json.loads(l) for l in p.read_text().splitlines() if l.strip()] if p.exists() else []
+
+
+def cmd_owner(a, h) -> int:
+    """Record what the owner did after delivery. `fix` and `correction` are escapes: a layer missed them."""
+    r, d = run_dir(h, a.key)
+    if a.kind in ("fix", "correction") and not a.layer:
+        raise h.Usage(f"a {a.kind} is an escape: --layer names what should have caught it ({', '.join(LAYERS)})")
+    ev = {"kind": a.kind, "text": " ".join(a.text), "layer": a.layer or "", "at": h.now()}
+    with (d / "owner-events.jsonl").open("a") as f:
+        f.write(json.dumps(ev) + "\n")
+    with (d / "journal.md").open("a") as f:
+        f.write(f"- {ev['at']} **found** owner {a.kind}: {ev['text']} (missed by {ev['layer'] or '-'})\n")
+    card = write_scorecard(h, r, d)
+    print(f"RECORDED owner {a.kind} · grade now {card['grade']}")
+    return 0
+
+
+# ---------------------------------------------------------------- scorecard
+
+def grade(ev: list[dict]) -> str:
+    n = {k: sum(e["kind"] == k for e in ev) for k in EVENT_KINDS}
+    if n["fix"] >= 2 or n["correction"] >= 2:
+        return "D"
+    if n["fix"] == 1 or n["change-request"] or n["plan-defect"]:
+        return "C"
+    if n["correction"] == 1:
+        return "B"
+    return "A"
+
+
+def hours(a: str, b: str) -> float | str:
+    try:
+        return round((dt.datetime.fromisoformat(b) - dt.datetime.fromisoformat(a)).total_seconds() / 3600, 2)
+    except (TypeError, ValueError):
+        return "unknown"
+
+
+def needs_you(d: Path) -> dict:
+    p = d / "handoff.md"
+    if not p.exists():
+        return {}
+    text = p.read_text()
+    return {tag.strip("[]"): len(re.findall(rf"(?m)^\s*[-*\d.]*\s*\{tag[:-1]}\]", text))
+            for tag in ("[device]", "[product]", "[approval]", "[risk]")}
+
+
+def write_scorecard(h, r, d: Path) -> dict:
+    s = h.read_flat(d / "state.yaml")
+    reviews = json.loads((d / "reports" / "reviews.json").read_text()) if (d / "reports" / "reviews.json").exists() else []
+    findings = [f for rv in reviews for f in rv["findings"]]
+    proofs_path = d / "verify" / "proofs.jsonl"
+    rows = [json.loads(l) for l in proofs_path.read_text().splitlines() if l.strip()] if proofs_path.exists() else []
+    latest = {}
+    for p in rows:
+        latest[p["item"]] = p
+    checks_path = d / "verify" / "checks.json"
+    checks = json.loads(checks_path.read_text()) if checks_path.exists() else {}
+    clarify = h.parse_clarify(h.clarify_path(r)) if s.get("hub_slug") or (d / "clarify.md").exists() else []
+    ev = events(d)
+    card = {
+        "ticket": s.get("ticket"), "version": s.get("harness_version", "unknown"),
+        "adapter": h.load_config(r.main)["adapter"].get("name", "generic"), "lane": s.get("lane") or "unknown",
+        "escalated": s.get("lane_reason", "").startswith("escalated"),
+        "started": s.get("started"), "delivered": s.get("delivered") or "", "pr": s.get("pr", ""),
+        "hours_to_pr": hours(s.get("started"), s.get("delivered")) if s.get("delivered") else "unknown",
+        "review_rounds": sum(rv["kind"] in ("code", "fresh") for rv in reviews),
+        "findings": {sev: sum(f["severity"] == sev for f in findings) for sev in ("P1", "P2", "P3")},
+        "lesson_floor_raises": sum(bool(f.get("raised")) for f in findings),
+        "checks_fired": sorted({f["check"] for f in findings if f.get("check")}),
+        "items": len(latest), "proven": sum(p["result"] == "pass" for p in latest.values()),
+        "not_verified": sum(p["result"] == "not-verified" for p in latest.values()),
+        "known_red": [c["name"] for c in checks.get("results", []) if c.get("known_red")],
+        "needs_you": needs_you(d),
+        "questions": {"asked": len(clarify), "blocking": sum(q.get("blocking") == "true" for q in clarify)},
+        "owner": {k: sum(e["kind"] == k for e in ev) for k in EVENT_KINDS},
+        "escapes": [e for e in ev if e["kind"] in ("fix", "correction")],
+        "grade": grade(ev),
+        "tokens": transcript_tokens(r, s),
+    }
+    (d / "scorecard.json").write_text(json.dumps(card, indent=2))
+    return card
+
+
+# ---------------------------------------------------------------- tokens (best effort)
+
+def transcript_dirs(main: Path) -> list[Path]:
+    base = Path(os.environ.get("HARNESS_TRANSCRIPTS", Path.home() / ".claude" / "projects"))
+    escaped = re.sub(r"[^A-Za-z0-9]", "-", str(main))
+    return [p for p in base.glob(f"{escaped}*") if p.is_dir()] if base.exists() else []
+
+
+def transcript_tokens(r, s: dict) -> dict | str:
+    """Tokens of the sessions that ran this ticket (a user message names `/build <T>`), deduped by message id."""
+    key = s.get("ticket", "")
+    if not key:
+        return "unknown"
+    pattern = re.compile(rf"/build\s+{re.escape(key)}\b|harness\.py\"?\s+\w[\w-]*\s+{re.escape(key)}\b")
+    totals, seen, sessions = {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, set(), 0
+    for folder in transcript_dirs(r.main):
+        for f in sorted(folder.glob("*.jsonl")):
+            text = f.read_text(errors="ignore")
+            if not pattern.search(text):
+                continue
+            sessions += 1
+            files = [f, *sorted((folder / f.stem).rglob("*.jsonl"))]  # the session's subagent transcripts
+            for tf in files:
+                for line in (text if tf == f else tf.read_text(errors="ignore")).splitlines():
+                    try:
+                        msg = json.loads(line).get("message") or {}
+                    except json.JSONDecodeError:
+                        continue
+                    usage, mid = msg.get("usage"), msg.get("id")
+                    if not usage or not mid or mid in seen:
+                        continue
+                    seen.add(mid)
+                    totals["input"] += usage.get("input_tokens", 0)
+                    totals["output"] += usage.get("output_tokens", 0)
+                    totals["cache_read"] += usage.get("cache_read_input_tokens", 0)
+                    totals["cache_write"] += usage.get("cache_creation_input_tokens", 0)
+    return {**totals, "sessions": sessions} if sessions else "unknown"
+
+
+# ---------------------------------------------------------------- scoreboard and retro due
+
+def retro_log(main: Path) -> list[dict]:
+    p = main / ".harness" / "retro.json"
+    return json.loads(p.read_text()) if p.exists() else []
+
+
+def cards(main: Path) -> list[dict]:
+    out = []
+    for d in all_run_dirs(main):
+        p = d / "scorecard.json"
+        if p.exists():
+            out.append(json.loads(p.read_text()))
+    return out
+
+
+def since_last_retro(main: Path) -> list[dict]:
+    log = retro_log(main)
+    covered = {t for entry in log for t in entry.get("runs", [])}
+    return [c for c in cards(main) if c.get("delivered") and c["ticket"] not in covered]
+
+
+def retro_due_line(main: Path) -> str:
+    pending = since_last_retro(main)
+    return f"RETRO DUE: {len(pending)} delivered runs since the last retro — run /retro" if len(pending) >= RETRO_EVERY else ""
+
+
+def check_fires(main: Path) -> dict:
+    counts = {}
+    for c in cards(main):
+        for chk in c.get("checks_fired", []):
+            counts[chk] = counts.get(chk, 0) + 1
+    return counts
+
+
+def cmd_scorecard(a, h) -> int:
+    r, d = run_dir(h, a.key)
+    print(json.dumps(write_scorecard(h, r, d), indent=2))
+    return 0
+
+
+def cmd_scoreboard(a, h) -> int:
+    main = h.main_root()
+    cs = since_last_retro(main) if a.since_retro else [c for c in cards(main) if c.get("delivered")]
+    if a.json:
+        print(json.dumps(cs, indent=2))
+        return 0
+    by_version: dict[str, list[dict]] = {}
+    for c in cs:
+        by_version.setdefault(c["version"], []).append(c)
+    for version, group in sorted(by_version.items()):
+        grades = "".join(sorted(c["grade"] for c in group))
+        hrs = [c["hours_to_pr"] for c in group if isinstance(c["hours_to_pr"], (int, float))]
+        touches = sum(sum(c["owner"].values()) + sum(c.get("needs_you", {}).values()) for c in group)
+        tokens = [c["tokens"] for c in group if isinstance(c["tokens"], dict)]
+        print(f"## version {version} · {len(group)} runs · grades {grades}")
+        print(f"   escapes {sum(len(c['escapes']) for c in group)} · owner touches {touches} · "
+              f"not verified {sum(c['not_verified'] for c in group)} · known-red {sum(len(c['known_red']) for c in group)}")
+        print(f"   median hours to PR {sorted(hrs)[len(hrs) // 2] if hrs else 'unknown'} · "
+              f"output tokens {sum(t['output'] for t in tokens) if tokens else 'unknown'}"
+              f"{f' ({len(group) - len(tokens)} runs unknown)' if tokens and len(tokens) < len(group) else ''}")
+        for c in group:
+            for e in c["escapes"]:
+                print(f"   ESCAPE {c['ticket']} {e['kind']} missed by {e['layer']}: {e['text']}")
+    fires = check_fires(main)
+    known = sorted(h.known_checks(main), key=lambda x: int(x.split("-")[1]))
+    runs = len([c for c in cards(main) if c.get("delivered")])
+    print("\n## review checks")
+    for chk in known:
+        stale = " · RETIRE candidate" if runs >= RETIRE_AFTER_RUNS and not fires.get(chk) else ""
+        print(f"   {chk} fired in {fires.get(chk, 0)} of {runs} runs{stale}")
+    line = retro_due_line(main)
+    if line:
+        print("\n" + line)
+    return 0
+
+
+# ---------------------------------------------------------------- retro
+
+def prose_bytes(main: Path) -> int:
+    """Instruction bytes the retro must not grow: repo-local prose, excluding the review-check rows."""
+    total = 0
+    for p in sorted((main / ".harness").rglob("*.md")):
+        if "notes" in p.relative_to(main / ".harness").parts or "retro" in p.relative_to(main / ".harness").parts:
+            continue
+        text = p.read_text()
+        if p.name == "review-checks.md":
+            text = re.sub(r"(?ms)^### RC-\d+.*?(?=^### RC-|\Z)", "", text)
+        total += len(text.encode())
+    for p in sorted(main.glob("docs/navigation-*.md")):
+        total += len(p.read_text().encode())
+    return total
+
+
+def cmd_retro(a, h) -> int:
+    main = h.main_root()
+    if a.action == "size":
+        n_checks = len(h.known_checks(main))
+        print(f"PROSE {prose_bytes(main)} bytes · CHECKS {n_checks}/{MAX_CHECKS}")
+        return 0
+    if a.action == "status":
+        pending = since_last_retro(main)
+        print(f"{len(pending)} delivered run(s) since the last retro: {', '.join(c['ticket'] for c in pending) or '-'}")
+        for entry in retro_log(main)[-1:]:
+            watching = [c for c in entry.get("candidates", []) if c.get("decision") == "WATCH"]
+            for c in watching:
+                print(f"WATCH {c['id']} ({c.get('signal')}) — expires after {c.get('expires_after_batches', 2)} batches")
+        print(retro_due_line(main) or "retro not due")
+        return 0
+    # record
+    data = json.loads(Path(a.file).read_text())
+    problems = []
+    runs = data.get("runs") or [c["ticket"] for c in since_last_retro(main)]
+    before = data.get("bytes_before")
+    after = prose_bytes(main)
+    if not isinstance(before, int):
+        problems.append("bytes_before is required: run `retro size` before changing anything")
+    elif after > before:
+        problems.append(f"prose grew {before} → {after} bytes: no net growth (move removed text to .harness/notes/)")
+    if len(h.known_checks(main)) > MAX_CHECKS:
+        problems.append(f"more than {MAX_CHECKS} review checks: retire the unfired ones first")
+    for c in data.get("candidates", []):
+        cid, kind, dec = c.get("id", "?"), c.get("kind"), c.get("decision")
+        if kind not in ("code", "check", "prose", "core"):
+            problems.append(f"{cid}: kind is code | check | prose | core")
+        if dec not in ("APPLY", "WATCH", "DISCARD", "PROPOSE", "RETIRE"):
+            problems.append(f"{cid}: decision is APPLY | WATCH | DISCARD | PROPOSE | RETIRE")
+        if kind == "core" and dec == "APPLY":
+            problems.append(f"{cid}: core changes are proposed to the owner (PROPOSE), never applied by a retro")
+        if kind == "check" and dec == "APPLY" and not (c.get("fired_on_escape") and c.get("misfires", 1) == 0):
+            problems.append(f"{cid}: a review check applies only when the replay fired on its escape with 0 misfires")
+        if kind == "prose" and dec == "APPLY" and len(c.get("signal_runs", [])) < 2:
+            problems.append(f"{cid}: prose applies only after two runs show a named signal (signal_runs)")
+        if dec == "RETIRE" and kind == "check":
+            fires = check_fires(main).get(c.get("check", ""), 0)
+            if fires:
+                problems.append(f"{cid}: {c.get('check')} fired {fires} time(s); only unfired checks retire")
+    retired = [c for c in data.get("candidates", []) if c.get("decision") == "RETIRE"]
+    week_ago = (dt.datetime.now() - dt.timedelta(days=7)).isoformat()
+    recent = sum(1 for e in retro_log(main) if e.get("at", "") >= week_ago for c in e.get("candidates", [])
+                 if c.get("decision") == "RETIRE")
+    if len(retired) + recent > 3:
+        problems.append("at most 3 checks retire per week")
+    if problems:
+        print("RETRO REFUSED:\n" + "\n".join(f"  - {p}" for p in problems))
+        return 1
+    log = retro_log(main)
+    log.append({"at": h.now(), "runs": runs, "bytes_before": before, "bytes_after": after,
+                "candidates": data.get("candidates", []), "escalations": data.get("escalations", [])})
+    (main / ".harness" / "retro.json").write_text(json.dumps(log, indent=2))
+    proposals = [c for c in data.get("candidates", []) if c.get("decision") == "PROPOSE"]
+    if proposals:
+        out = main / ".harness" / "retro" / f"proposals-{dt.date.today()}.md"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text("# Proposed core changes (owner decides)\n\n" + "\n".join(
+            f"## {c['id']}\n- escape: {c.get('escape', '')}\n- change: {c.get('change', '')}\n- why code-first: "
+            f"{c.get('why', '')}\n" for c in proposals))
+        print(f"PROPOSALS → {out}")
+    print(f"RETRO RECORDED · {len(runs)} runs · prose {before} → {after} bytes")
+    return 0
+
+
+# ---------------------------------------------------------------- CLI
+
+def register(sub, h) -> None:
+    def bind(fn):
+        return lambda a: fn(a, h)
+
+    s = sub.add_parser("owner", help="record an owner event on a run (active or archived): fix, correction, …")
+    s.add_argument("key")
+    s.add_argument("kind", choices=EVENT_KINDS)
+    s.add_argument("text", nargs="+")
+    s.add_argument("--layer", choices=LAYERS, help="for fix/correction: the layer that should have caught it")
+    s.set_defaults(fn=bind(cmd_owner))
+
+    s = sub.add_parser("scorecard", help="(re)write and print a run's scorecard")
+    s.add_argument("key")
+    s.set_defaults(fn=bind(cmd_scorecard))
+
+    s = sub.add_parser("scoreboard", help="aggregate scorecards per harness version; review-check fires")
+    s.add_argument("--since-retro", action="store_true")
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(fn=bind(cmd_scoreboard))
+
+    s = sub.add_parser("retro", help="retro: size (prose bytes), status, or record a retro (validated)")
+    s.add_argument("action", choices=["size", "status", "record"])
+    s.add_argument("--file", help="retro JSON (record)")
+    s.set_defaults(fn=bind(cmd_retro))

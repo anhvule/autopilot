@@ -49,7 +49,8 @@ class Repo:
         self.origin, self.main = base / "origin.git", base / "main"
         self.gh_state = base / "gh.json"
         self.env = {**os.environ, **GIT_ENV, "FAKE_GH_STATE": str(self.gh_state),
-                    "HARNESS_GH": f"{shlex.quote(sys.executable)} {shlex.quote(str(FAKE_GH))}"}
+                    "HARNESS_GH": f"{shlex.quote(sys.executable)} {shlex.quote(str(FAKE_GH))}",
+                    "HARNESS_TRANSCRIPTS": str(base / "transcripts")}
         self.sh("git", "init", "-q", "--bare", "-b", "main", str(self.origin), cwd=base)
         self.sh("git", "clone", "-q", str(self.origin), str(self.main), cwd=base)
         (self.main / "README.md").write_text("demo\n")

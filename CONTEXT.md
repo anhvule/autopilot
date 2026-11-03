@@ -124,5 +124,11 @@ Per-run metrics record used to grade runs and compare them within one harness ve
 **Escape**:
 A defect the owner caught that the harness should have caught.
 
+**Grade**:
+A run's outcome from the owner's side: A clean · B one code correction · C one fix round, change request or plan defect · D two or more fix rounds or corrections.
+
+**Fix ladder**:
+The order a retro fixes a cause in: code first, then a replay-gated review check, then prose, while core-plugin changes are only proposed.
+
 **Retro**:
 The periodic pass that turns repeat escapes into checkers first, review checks second, prose last.

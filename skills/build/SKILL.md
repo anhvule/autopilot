@@ -59,12 +59,14 @@ Pick your own depth inside this route. The done checker is the bar.
 9. **Deliver.**
    - Write `task/<T>/pr-body.md`, then run `harness pr <T> --title "<T>: <title>" --body-file task/<T>/pr-body.md`.
    - Write `task/<T>/handoff.md`.
-   - Run `harness done <T>` until it exits 0, then report the PR link and the Needs-you items.
+   - Run `harness done <T>` until it exits 0, then report the PR link and the Needs-you items. When `done` prints `RETRO DUE`, add a line suggesting `/retro`.
 
 **Waiting on the owner** (an approval, a device step, a decision): run `harness wait <T> owner "<reason>"`. That ends the turn. On resume, run `harness wait <T> clear`.
 
+**Owner feedback is data.** When the owner corrects code, asks for a change, or reports a plan defect, record it with `harness owner <T> correction|change-request|plan-defect "<what>" [--layer <which layer missed it>]`. This works after cleanup too. The scorecard grades from these events.
+
 **`--fix`** (the owner reported a problem after the PR):
-1. Append the report to `inputs.md`.
+1. Record it with `harness owner <T> fix "<the report>" --layer <plan|review|verify|spec|tooling|unknown>`, and append it to `inputs.md`.
 2. Reproduce it as a failing proof where you can.
 3. Fix it, then review the delta.
 4. Re-prove, re-run `harness pr` (which updates the body), then run `done`.

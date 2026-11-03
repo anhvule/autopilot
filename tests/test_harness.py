@@ -36,7 +36,9 @@ Nothing needs you. Good to ship.
 """
 
 
-class Lifecycle(unittest.TestCase):
+class LifecycleBase(unittest.TestCase):
+    """Helpers only: a started run and a full delivery."""
+
     def setUp(self):
         self.r = Repo()
         self.addCleanup(self.r.close)
@@ -62,6 +64,9 @@ class Lifecycle(unittest.TestCase):
         self.assertEqual(code, 0, out)
         (r.run_dir / "handoff.md").write_text(HANDOFF)
 
+
+
+class Lifecycle(LifecycleBase):
     def test_full_quick_run_reaches_done_and_cleans_up(self):
         r = self.r
         head = self.start()

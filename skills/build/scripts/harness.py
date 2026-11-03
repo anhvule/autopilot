@@ -782,7 +782,8 @@ def cmd_review(a) -> int:
             if cited in checks and sev == "P3":
                 raised.append(f"R{n}-F{k}")
                 sev = "P2"
-            findings.append({**f, "id": f"R{n}-F{k}", "severity": sev, "status": "open"})
+            findings.append({**f, "id": f"R{n}-F{k}", "severity": sev, "status": "open",
+                             "raised": f"R{n}-F{k}" in raised})
         reviews.append({"n": n, "kind": kind, "head": data.get("head", head), "at": now(),
                         "file": str(Path(a.file).resolve()), "findings": findings})
         reviews_path(r).write_text(json.dumps(reviews, indent=2))
@@ -1013,7 +1014,12 @@ def cmd_done(a) -> int:
     if r.state().get("status") != "delivered":
         r.set(status="delivered", delivered=now(), waiting="", waiting_reason="", waiting_since="")
         r.journal("shipped", "done checker passed")
-    print(f"DONE {r.key} {r.state().get('pr')}")
+    import learn
+    card = learn.write_scorecard(sys.modules[__name__], r, r.dir)
+    print(f"DONE {r.key} {r.state().get('pr')} · scorecard grade {card['grade']}")
+    due = learn.retro_due_line(r.main)
+    if due:
+        print(due)
     return 0
 
 
@@ -1039,6 +1045,8 @@ def cmd_cleanup(a) -> int:
     git(r.main, "worktree", "prune")
     r.set(status="cleaned")
     r.journal("cleaned", f"PR {pr_state}; worktree and branch removed")
+    import learn
+    learn.write_scorecard(sys.modules[__name__], r, r.dir)
     archive = r.main / "task" / "_archive" / r.key
     archive.parent.mkdir(parents=True, exist_ok=True)
     if archive.exists():
@@ -1134,8 +1142,10 @@ def parser() -> argparse.ArgumentParser:
 
     import bootstrap
     from adapters import ios
+    import learn
     bootstrap.register(sub, sys.modules[__name__])
     ios.register(sub, sys.modules[__name__])
+    learn.register(sub, sys.modules[__name__])
 
     s = keyed("cleanup", cmd_cleanup, "after merge: remove worktree and branch, archive the run folder")
     s.add_argument("--closed", action="store_true", help="also clean up when the PR was closed unmerged")
