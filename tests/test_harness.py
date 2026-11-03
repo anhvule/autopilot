@@ -23,6 +23,8 @@ Adds greet().
 None.
 """
 
+PASSING_TEST = "python3 -c \"print('Ran 1 tests')\""
+
 HANDOFF = """\
 # ABC-1 handoff
 
@@ -52,8 +54,9 @@ class Lifecycle(unittest.TestCase):
         r = self.r
         self.assertEqual(r.h("review", "ABC-1", "record", "--file", r.review("fresh", head))[0], 0)
         self.assertEqual(r.h("checks", "ABC-1")[0], 0)
-        self.assertEqual(r.h("prove", "ABC-1", "A1", "--method", "unit", "--result", "pass")[0], 0)
-        self.assertEqual(r.h("prove", "ABC-1", "A2", "--method", "static", "--result", "pass")[0], 0)
+        self.assertEqual(r.h("prove", "ABC-1", "A1", "--method", "unit", "--cmd", PASSING_TEST)[0], 0)
+        self.assertEqual(r.h("prove", "ABC-1", "A2", "--method", "static", "--result", "pass",
+                             "--note", "README.md:2")[0], 0)
         (r.run_dir / "pr-body.md").write_text(PR_BODY)
         code, out = r.h("pr", "ABC-1", "--title", "ABC-1: greeting", "--body-file", str(r.run_dir / "pr-body.md"))
         self.assertEqual(code, 0, out)
@@ -136,7 +139,7 @@ class Lifecycle(unittest.TestCase):
         r = self.r
         self.start()
         r.h("prove", "ABC-1", "A1", "--method", "unit", "--result", "not-verified", "--note", "no runner")
-        r.h("prove", "ABC-1", "A2", "--method", "static", "--result", "pass")
+        r.h("prove", "ABC-1", "A2", "--method", "static", "--result", "pass", "--note", "README.md:2")
         self.assertEqual(r.h("verify-index", "ABC-1")[0], 0)
         (r.run_dir / "handoff.md").write_text(HANDOFF)
         code, out = r.h("handoff-check", "ABC-1")

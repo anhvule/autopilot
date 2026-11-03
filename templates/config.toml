@@ -11,6 +11,7 @@ name = "generic"              # generic | ios
 
 [commands]
 # Each runs from the worktree root. Leave one empty to skip it.
+# `harness.py detect` prints a suggested block for this repo; `{files}` is replaced on focused runs.
 typecheck = ""
 lint = ""
 test = ""

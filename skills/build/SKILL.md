@@ -47,8 +47,12 @@ Pick your own depth inside this route. The done checker is the bar.
    - Record each review with `harness review <T> record --file <json>`. Fix P1/P2 findings, then `review resolve <id> --how fixed|rejected --note`, then send the reviewers the delta at the new HEAD.
    - A third round only happens for an unresolved P1/P2. A P3 never opens a round.
 8. **Verify once on the final candidate.**
-   - Run `harness checks <T>` on the clean tree.
-   - Prove each item: `harness prove <T> A<n> --method <m> --result pass|fail|not-verified --evidence <file>`.
+   - Run `harness checks <T>` on the clean tree. If a failure looks like it already happens on base, run `harness checks <T> --baseline`: an identical failure on base counts as known-red and must be named in the handoff. Any other failure is yours to fix.
+   - Prove each item by its method:
+     - `unit`, `e2e` and `api` items: `harness prove <T> A<n> --method <m> --cmd "<the test or call>"`. The command's exit decides the result, and its log becomes the evidence.
+     - `sim`, `mock` and `tx` items: `--result pass --evidence <file>`.
+     - `static` items: `--result pass --note <file:line read>`.
+     - Anything you can't prove: `--result not-verified --note <why>`.
    - Run `harness verify-index <T>`.
    - Proofs belong to a build, so any later commit means proving again.
 9. **Deliver.**

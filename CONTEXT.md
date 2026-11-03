@@ -76,6 +76,10 @@ A numbered, independently checkable claim in a ticket contract, proven by exactl
 Evidence that one acceptance item holds on the final build, tagged with a single method; an item without one is "not verified", never relabeled.
 _Avoid_: test result, evidence trail
 
+**Known-red**:
+A check failure the run proved also happens, with the same signature, on the base commit. It passes the done checker only when disclosed in the handoff.
+_Avoid_: flaky, pre-existing failure
+
 **Checker**:
 A script that enforces a rule by exiting non-zero; the preferred form of any rule that matters.
 _Avoid_: validator, linter (unless it is one)

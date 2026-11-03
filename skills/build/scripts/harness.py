@@ -12,6 +12,7 @@ import argparse
 import datetime as dt
 import fnmatch
 import hashlib
+import importlib
 import json
 import os
 import re
@@ -23,9 +24,12 @@ import tomllib
 from pathlib import Path
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # adapters/ package
 TICKET_RE = re.compile(r"^[A-Za-z][A-Za-z0-9]*-[0-9]+$")
 SLUG_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+){0,3}$")
 METHODS = {"static", "unit", "e2e", "api", "sim", "mock", "tx", "device"}
+CMD_METHODS = {"unit", "e2e", "api"}          # a pass is recorded only by running the command
+EVIDENCE_METHODS = {"sim", "mock", "tx"}      # a pass needs an evidence file
 SEVERITIES = ("P1", "P2", "P3")
 NEEDS_TAGS = ("[device]", "[product]", "[approval]", "[risk]")
 NOTHING_LINE = "Nothing needs you. Good to ship."
@@ -498,40 +502,106 @@ def cmd_tripwire(a) -> int:
 
 # ---------------------------------------------------------------- checks (adapter commands)
 
+def adapter(r: Run):
+    name = r.config["adapter"].get("name", "generic")
+    try:
+        return importlib.import_module(f"adapters.{name}")
+    except ModuleNotFoundError:
+        return importlib.import_module("adapters.generic")
+
+
+def run_command(cmd: str, cwd: Path, log: Path, regex: str = "", count_tests=None) -> dict:
+    """Run one shell command; a test command whose regex counts 0 tests is a failure."""
+    p = subprocess.run(cmd, shell=True, cwd=cwd, capture_output=True, text=True)
+    out = p.stdout + p.stderr
+    log.write_text(out)
+    res = {"cmd": cmd, "exit": p.returncode, "log": str(log)}
+    if regex and count_tests:
+        res["tests_ran"] = count_tests(regex, out)
+        if res["tests_ran"] == 0:
+            res["exit"] = res["exit"] or 1
+            res["why"] = "0 tests ran"
+    return res
+
+
+def failure_signature(text: str, root: Path) -> str:
+    """Normalized failing lines, so the same failure on base and branch compares equal."""
+    text = text.replace(str(root), "ROOT")
+    lines = [l for l in text.splitlines() if re.search(r"(?i)\b(fail|failed|error|assert)", l)]
+    lines = lines or text.splitlines()[-30:]
+    norm = sorted({re.sub(r"\b[0-9a-f]{7,40}\b|\d+(\.\d+)?\s*m?s\b|\d+", "#", l).strip() for l in lines})
+    return hashlib.sha256("\n".join(norm).encode()).hexdigest()[:16]
+
+
 def cmd_checks(a) -> int:
     r = Run(a.key).require()
-    cmds, root = r.config["commands"], r.root
-    results, ok = [], True
+    cmds, root, ad = r.config["commands"], r.root, adapter(r)
+    results = []
     for name in ("typecheck", "lint", "test"):
         cmd = (cmds.get(name) or "").strip()
         if not cmd:
             continue
-        if a.files and "{files}" in cmd:
-            cmd = cmd.replace("{files}", " ".join(shlex.quote(f) for f in a.files))
-        else:
-            cmd = cmd.replace("{files}", "")
-        log = r.dir / "logs" / f"check-{name}.log"
-        p = subprocess.run(cmd, shell=True, cwd=root, capture_output=True, text=True)
-        log.write_text(p.stdout + p.stderr)
-        res = {"name": name, "cmd": cmd, "exit": p.returncode, "log": str(log)}
-        if name == "test" and cmds.get("tests_ran_regex"):
-            found = re.findall(cmds["tests_ran_regex"], p.stdout + p.stderr)
-            ran = sum(int(x) for x in found) if found else 0
-            res["tests_ran"] = ran
-            if ran == 0:
-                res["exit"] = res["exit"] or 1
-                res["why"] = "0 tests ran"
-        ok &= res["exit"] == 0
-        results.append(res)
-        tail = "" if res["exit"] == 0 else f"  → tail -50 {log}"
-        print(f"{'PASS' if res['exit'] == 0 else 'FAIL'} {name}{' (' + res['why'] + ')' if 'why' in res else ''}{tail}")
+        files = " ".join(shlex.quote(f) for f in a.files) if a.files else ""
+        cmd = cmd.replace("{files}", files)
+        res = run_command(cmd, root, r.dir / "logs" / f"check-{name}.log",
+                          cmds.get("tests_ran_regex", "") if name == "test" else "", ad.count_tests)
+        results.append({"name": name, **res})
     if not results:
-        print("FAIL no check commands configured in .harness/config.toml [commands]")
-        ok = False
+        print("FAIL no check commands configured in .harness/config.toml [commands] (try `harness.py detect`)")
+        return 1
+
+    if a.baseline and not a.files:
+        baseline_known_red(r, results)
+
+    ok = all(res["exit"] == 0 or res.get("known_red") for res in results)
+    for res in results:
+        state = "PASS" if res["exit"] == 0 else "KNOWN-RED" if res.get("known_red") else "FAIL"
+        why = f" ({res['why']})" if "why" in res else ""
+        tail = f"  → tail -50 {res['log']}" if state == "FAIL" else ""
+        print(f"{state} {res['name']}{why}{tail}")
+    if not ok and not a.baseline and any(res["exit"] and "why" not in res for res in results):
+        print("If these failures also happen on base, re-run with --baseline to prove them known-red.")
     if not a.files:
         (r.dir / "verify" / "checks.json").write_text(json.dumps(
             {"build": r.build_id(), "at": now(), "ok": ok, "results": results}, indent=2))
     return 0 if ok else 1
+
+
+def baseline_known_red(r: Run, results: list[dict]) -> None:
+    """Re-run each failing command on base in a throwaway worktree. Same failure → known-red."""
+    failing = [res for res in results if res["exit"] != 0 and "why" not in res]
+    if not failing:
+        return
+    base_root = r.main / ".worktrees" / f"_base-{r.key}"
+    if base_root.exists():
+        git(r.main, "worktree", "remove", "--force", str(base_root))
+    git(r.main, "worktree", "add", "--quiet", "--detach", str(base_root), r.state()["base_sha"])
+    try:
+        for res in failing:
+            log = Path(res["log"]).with_name(Path(res["log"]).stem + "-base.log")
+            base = run_command(res["cmd"], base_root, log)
+            mine = failure_signature(Path(res["log"]).read_text(), r.root)
+            theirs = failure_signature(log.read_text(), base_root)
+            res["baseline"] = {"exit": base["exit"], "log": str(log), "same_signature": mine == theirs}
+            res["known_red"] = base["exit"] != 0 and mine == theirs
+    finally:
+        git(r.main, "worktree", "remove", "--force", str(base_root), check=False)
+        git(r.main, "worktree", "prune", check=False)
+
+
+def cmd_detect(a) -> int:
+    main = main_root()
+    name = a.adapter or load_config(main)["adapter"].get("name", "generic")
+    try:
+        ad = importlib.import_module(f"adapters.{name}")
+    except ModuleNotFoundError:
+        raise Usage(f"no adapter named {name}")
+    found = ad.detect(main)
+    print(f"# detected: stack={found.get('stack')} runner={found.get('runner') or '?'} (adapter {name})")
+    print("[commands]")
+    for k in ("typecheck", "lint", "test", "tests_ran_regex"):
+        print(f"{k} = {json.dumps(found.get(k, ''))}")
+    return 0
 
 
 # ---------------------------------------------------------------- proof and verify index
@@ -554,12 +624,34 @@ def cmd_prove(a) -> int:
         raise Usage("not-verified needs --note with the reason")
     if a.evidence and not Path(a.evidence).exists():
         raise Usage(f"evidence {a.evidence} does not exist")
-    row = {"item": a.item, "method": a.method, "result": a.result, "build": r.build_id(),
-           "evidence": a.evidence or "", "note": a.note or "", "at": now()}
+    base_method = a.method.split(":")[0]
+    build = r.build_id()
+    result, evidence = a.result, a.evidence or ""
+    if a.cmd:
+        if result == "not-verified":
+            raise Usage("--cmd decides the result itself; drop --result not-verified")
+        regex = r.config["commands"].get("tests_ran_regex", "") if base_method in ("unit", "e2e") else ""
+        log = r.dir / "verify" / f"{a.item}-{build[:12]}.log"
+        res = run_command(a.cmd, r.root, log, regex, adapter(r).count_tests)
+        result, evidence = ("pass" if res["exit"] == 0 else "fail"), str(log)
+        if "why" in res:
+            a.note = res["why"]
+    elif result is None:
+        raise Usage("give --cmd (the run decides pass/fail) or --result")
+    elif result == "pass":
+        if base_method in CMD_METHODS:
+            raise Fail(f"a [{base_method}] pass is recorded by running it: use --cmd \"<the test or call>\"")
+        if base_method in EVIDENCE_METHODS and not evidence:
+            raise Fail(f"a [{base_method}] pass needs --evidence (screenshot, UI dump, or log)")
+        if base_method == "static" and not a.note:
+            raise Fail("a [static] pass needs --note naming what you read (file:line)")
+    row = {"item": a.item, "method": a.method, "result": result, "build": build,
+           "evidence": evidence, "note": a.note or "", "cmd": a.cmd or "", "at": now()}
     with (r.dir / "verify" / "proofs.jsonl").open("a") as f:
         f.write(json.dumps(row) + "\n")
-    print(f"PROOF {a.item} {a.result} [{a.method}] on {row['build'][:12]}")
-    return 0
+    print(f"PROOF {a.item} {result} [{a.method}] on {build[:12]}{' · ' + row['note'] if row['note'] else ''}"
+          f"{' → ' + evidence if evidence else ''}")
+    return 0 if result != "fail" else 1
 
 
 def verify_problems(r: Run) -> tuple[list[str], list[str], list[dict]]:
@@ -730,6 +822,11 @@ def handoff_problems(r: Run) -> list[str]:
         if l.strip().endswith("?"):
             problems.append(f"Decided-for-you holds statements, not questions: {l.strip()[:60]}")
     text = path.read_text()
+    checks = r.dir / "verify" / "checks.json"
+    if checks.exists():
+        red = [c["name"] for c in json.loads(checks.read_text())["results"] if c.get("known_red")]
+        if red and "known-red" not in text.lower():
+            problems.append(f"checks passed as known-red ({', '.join(red)}): say so in the handoff")
     try:
         _, _, rows = verify_problems(r)
         for row in rows:
@@ -953,11 +1050,18 @@ def parser() -> argparse.ArgumentParser:
 
     s = keyed("checks", cmd_checks, "run the adapter's typecheck/lint/test in the worktree")
     s.add_argument("--files", nargs="*", help="focused run on these files (not recorded as final)")
+    s.add_argument("--baseline", action="store_true",
+                   help="re-run failing commands on base; identical failures count as known-red")
+
+    s = sub.add_parser("detect", help="suggest [commands] for this repo from its manifests")
+    s.add_argument("--adapter", help="adapter to detect with (default: config, else generic)")
+    s.set_defaults(fn=cmd_detect)
 
     s = keyed("prove", cmd_prove, "record one proof for one acceptance item on the current build")
     s.add_argument("item")
     s.add_argument("--method", required=True)
-    s.add_argument("--result", required=True, choices=["pass", "fail", "not-verified"])
+    s.add_argument("--cmd", help="run this in ROOT; its exit code decides pass/fail (required for unit/e2e/api passes)")
+    s.add_argument("--result", choices=["pass", "fail", "not-verified"])
     s.add_argument("--evidence")
     s.add_argument("--note")
 

@@ -23,7 +23,7 @@ base = "main"
 branch_prefix = "harness/"
 
 [commands]
-test = "python3 -c \\"print('Ran {n} tests')\\""
+test = {test}
 tests_ran_regex = "Ran (\\\\d+) tests"
 """
 
@@ -43,7 +43,7 @@ none
 
 
 class Repo:
-    def __init__(self, tests_ran: int = 3, contract: str = CONTRACT):
+    def __init__(self, tests_ran: int = 3, contract: str = CONTRACT, test_cmd: str = "", files: dict | None = None):
         self.tmp = tempfile.TemporaryDirectory()
         base = Path(self.tmp.name).resolve()
         self.origin, self.main = base / "origin.git", base / "main"
@@ -54,11 +54,14 @@ class Repo:
         self.sh("git", "clone", "-q", str(self.origin), str(self.main), cwd=base)
         (self.main / "README.md").write_text("demo\n")
         (self.main / ".harness").mkdir()
-        (self.main / ".harness" / "config.toml").write_text(CONFIG.replace("{n}", str(tests_ran)))
+        test_cmd = test_cmd or f"python3 -c \"print('Ran {tests_ran} tests')\""
+        (self.main / ".harness" / "config.toml").write_text(CONFIG.replace("{test}", json.dumps(test_cmd)))
+        for rel, text in (files or {}).items():
+            (self.main / rel).write_text(text)
         (self.main / ".harness" / "review-checks.md").write_text("### RC-1 Errors carry a code\n")
         (self.main / "tickets").mkdir()
         (self.main / "tickets" / "ABC-1.md").write_text(contract)
-        self.sh("git", "add", "README.md", ".harness", "tickets")
+        self.sh("git", "add", "README.md", ".harness", "tickets", *(files or {}))
         self.sh("git", "commit", "-q", "-m", "init")
         self.sh("git", "push", "-q", "origin", "main")
 

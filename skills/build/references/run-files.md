@@ -33,6 +33,7 @@ Everything a run writes lives in `task/<T>/` in the main checkout. That folder i
   | `tx` | a value-moving action, only on an explicitly armed test account |
   | `device` | needs the owner's real device: record `not-verified` and list it as `[device]` in the handoff |
 
+- How a pass gets recorded: `unit`, `e2e` and `api` only through `prove --cmd` (exit code and log decide); `sim`, `mock` and `tx` only with an `--evidence` file; `static` only with a `--note` citing what was read.
 - **`risk`** marks money, auth, data loss or anything else an owner would page about. A risk item can't be proven `static`.
 
 ## Reviewer output: `reports/review-<n>-<kind>.json`
