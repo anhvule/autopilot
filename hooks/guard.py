@@ -15,9 +15,6 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills" / "build" / "scripts"))
 import harness  # noqa: E402
 
-SECRET_GLOBS = [".env", ".env.*", ".dev.vars", ".dev.vars.*", "*.pem", "*.key", "*.p12", "*.pfx",
-                "*.keystore", "*.jks", "id_rsa*", "id_ed25519*", "*.secrets", "secrets.*"]
-SECRET_OK = {".env.example", ".env.sample", ".env.template", ".dev.vars.example"}
 READERS = r"(cat|less|more|head|tail|bat|grep|rg|ag|sed|awk|strings|xxd|od|base64|jq|yq|diff|open|code|vi|vim|nano)"
 
 SHELL_RULES = [
@@ -47,10 +44,7 @@ def block(msg: str) -> None:
 
 
 def is_secret(path: str, extra: list[str]) -> bool:
-    name = Path(path).name
-    if name in SECRET_OK:
-        return False
-    return any(fnmatch.fnmatch(name, g) for g in SECRET_GLOBS + extra)
+    return harness.is_secret(path, extra)
 
 
 def harness_main(cwd: str) -> Path | None:

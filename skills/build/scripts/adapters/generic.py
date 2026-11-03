@@ -69,6 +69,13 @@ def _rust(root: Path) -> dict | None:
             "test": "cargo test", "runner": "cargo"}
 
 
+def _swift(root: Path) -> dict | None:
+    if not (root / "Package.swift").exists():
+        return None
+    return {"stack": "swift", "typecheck": "swift build --build-tests", "lint": "", "test": "swift test",
+            "runner": "swift"}
+
+
 def _make(root: Path) -> dict | None:
     mk = root / "Makefile"
     if not mk.exists():
@@ -84,7 +91,7 @@ def _make(root: Path) -> dict | None:
 
 def detect(root: Path) -> dict:
     """Best guess at [commands] for this repo. `stack` and `runner` explain the guess."""
-    for probe in (_node, _python, _go, _rust, _make):
+    for probe in (_node, _python, _go, _rust, _swift, _make):
         found = probe(root)
         if found and found.get("test"):
             break

@@ -65,6 +65,13 @@ _Avoid_: definition of done (as prose)
 A run that never opens a dialog: it parks questions in the clarify file and records its waiting state on disk.
 _Avoid_: headless, background
 
+**Team repo**:
+A repo others also commit to: its harness files stay git-excluded on the owner's machine and are backed up instead.
+_Avoid_: shared repo, org repo
+
+**Solo repo**:
+A repo only the owner commits to: its harness files are committed, and git history is their backup.
+
 **Bootstrap**:
 The one-time skill that inspects a repo and generates its harness config and stack-specific files.
 _Avoid_: installer, init

@@ -15,7 +15,9 @@ def opt(name):
     return args[args.index(name) + 1] if name in args else None
 
 
-if args[:2] == ["pr", "create"]:
+if args[:2] == ["auth", "status"]:
+    sys.exit(0)
+elif args[:2] == ["pr", "create"]:
     url = "https://github.com/acme/repo/pull/1"
     state = {"url": url, "isDraft": "--draft" in args, "state": "OPEN",
              "body": Path(opt("--body-file")).read_text(), "title": opt("--title")}

@@ -35,11 +35,20 @@ NEEDS_TAGS = ("[device]", "[product]", "[approval]", "[risk]")
 NOTHING_LINE = "Nothing needs you. Good to ship."
 ACTIVE_STATUSES = {"intake", "work"}
 EXCLUDES = ("task/", ".worktrees/")
+SECRET_GLOBS = [".env", ".env.*", ".dev.vars", ".dev.vars.*", "*.pem", "*.key", "*.p12", "*.pfx",
+                "*.keystore", "*.jks", "id_rsa*", "id_ed25519*", "*.secrets", "secrets.*"]
+SECRET_OK = {".env.example", ".env.sample", ".env.template", ".dev.vars.example"}
+
+
+def is_secret(path: str, extra: list[str] = ()) -> bool:
+    name = Path(path).name
+    return name not in SECRET_OK and any(fnmatch.fnmatch(name, g) for g in [*SECRET_GLOBS, *extra])
 
 DEFAULT_CONFIG = {
     "repo": {"base": "main", "branch_prefix": "harness/", "remote": "origin"},
     "adapter": {"name": "generic"},
-    "commands": {"typecheck": "", "lint": "", "test": "", "tests_ran_regex": ""},
+    "commands": {"setup": "", "typecheck": "", "lint": "", "test": "", "tests_ran_regex": ""},
+    "worktree": {"copy": []},
     "lane": {"full_if": ["public-schema", "migration", "auth", "keys", "value-transfer", "user-data"]},
     "done": {"extra": []},
     "hub": {"tasks_dir": ""},
@@ -276,6 +285,26 @@ def find_contract(r: Run, ticket: str, hub_slug: str, explicit: str) -> str:
     return next((str(c) for c in candidates if c.exists()), "")
 
 
+def prepare_worktree(main: Path, cfg: dict, root: Path, log: Path) -> list[str]:
+    """Copy listed untracked files (secrets included, never printed) and run the setup command."""
+    notes = []
+    for rel in cfg["worktree"].get("copy", []):
+        src, dst = main / rel, root / rel
+        if not src.exists():
+            notes.append(f"WARN copy: {rel} is missing in the main checkout")
+        elif not dst.exists():
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dst)
+            notes.append(f"COPIED {rel}")
+        elif hashlib.sha256(src.read_bytes()).digest() != hashlib.sha256(dst.read_bytes()).digest():
+            notes.append(f"WARN drift: {rel} differs between main and the worktree (left as is)")
+    setup = (cfg["commands"].get("setup") or "").strip()
+    if setup:
+        res = run_command(setup, root, log)
+        notes.append(f"{'SETUP ok' if res['exit'] == 0 else 'WARN setup failed → tail -50 ' + str(log)}")
+    return notes
+
+
 def cmd_init(a) -> int:
     if a.adhoc:
         if not SLUG_RE.match(a.adhoc):
@@ -313,12 +342,13 @@ def cmd_init(a) -> int:
     else:
         start = base
     base_sha = git(r.main, "rev-parse", start)
-    if not root.exists():
-        git(r.main, "worktree", "add", "--quiet", "-b", branch, str(root), start)
-
     r.dir.mkdir(parents=True, exist_ok=True)
     for sub in ("verify", "reports", "logs"):
         (r.dir / sub).mkdir(exist_ok=True)
+    if not root.exists():
+        git(r.main, "worktree", "add", "--quiet", "-b", branch, str(root), start)
+        for line in prepare_worktree(r.main, r.config, root, r.dir / "logs" / "setup.log"):
+            print(line)
     inputs = r.dir / "inputs.md"
     if not inputs.exists():
         inputs.write_text(f"# {key} inputs (verbatim, append-only)\n\n")
@@ -577,6 +607,7 @@ def baseline_known_red(r: Run, results: list[dict]) -> None:
         git(r.main, "worktree", "remove", "--force", str(base_root))
     git(r.main, "worktree", "add", "--quiet", "--detach", str(base_root), r.state()["base_sha"])
     try:
+        prepare_worktree(r.main, r.config, base_root, r.dir / "logs" / "setup-base.log")
         for res in failing:
             log = Path(res["log"]).with_name(Path(res["log"]).stem + "-base.log")
             base = run_command(res["cmd"], base_root, log)
@@ -1081,6 +1112,9 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--body-file", required=True)
 
     keyed("done", cmd_done, "the done checker: exit 0 only when the run is finished")
+
+    import bootstrap
+    bootstrap.register(sub, sys.modules[__name__])
 
     s = keyed("cleanup", cmd_cleanup, "after merge: remove worktree and branch, archive the run folder")
     s.add_argument("--closed", action="store_true", help="also clean up when the PR was closed unmerged")

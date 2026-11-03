@@ -1,0 +1,50 @@
+---
+name: harness-init
+description: Bootstrap a repo for /build runs — detect its commands, write .harness/config.toml, secret deny rules, excludes, review checks, then prove it with doctor. Usage — /harness-init (from the repo's main checkout)
+disable-model-invocation: true
+---
+
+# Harness init
+
+**Goal:** this repo passes `harness doctor --full`, and the owner was asked only the three things no file can tell you.
+
+`harness` means `python3 "<base directory of the build skill>/scripts/harness.py"`. The build skill sits next to this one, at `../build`. Run every command from the repo's **main checkout**.
+
+1. **Gather facts.** Run `harness inspect`, then read the guides it lists and every CI workflow file. CI is the truth about which commands the team actually runs. The detected commands are only a first guess.
+2. **Settle everything a file can settle.** Your goal is the most specific correct value for each of these, decided without asking:
+   - **adapter:** `ios` when `ios_markers` lists an Xcode project or workspace and `adapters/ios.py` exists; otherwise `generic`. If the repo is an iOS app but the iOS adapter isn't installed yet, say so in the report.
+   - **base:** from `inspect`.
+   - **commands:**
+     - `setup` installs dependencies in a fresh worktree, from the lockfile (`pnpm install --frozen-lockfile`, `uv sync`, `bundle install`…).
+     - `typecheck`, `lint` and `test` are the commands CI runs. `test` must print a count that `tests_ran_regex` captures.
+     - `{files}` marks where a focused run's file list goes, when the runner accepts files.
+   - **copy:** the untracked files a worktree needs to build, such as `untracked_secret_files` and any git-ignored config the guides mention. They're copied by script, never read.
+3. **Ask the owner once**, as one message. Each question is self-contained and puts your recommendation first:
+   - **Team or solo repo?** Recommend team when `authors > 1` or the remote belongs to an organization.
+     - Team: harness files stay git-excluded and backed up.
+     - Solo: they're committed.
+   - **Does this app move money or other irreversible value?** Ask only when `money_count > 0` or the adapter is `ios`, and cite two or three of the `money_files`. "Yes" turns on the iOS tap guard.
+   - **3–5 real bugs this repo shipped before** (optional). These seed the review checks.
+4. **Write.**
+   ```
+   harness bootstrap --policy <team|solo> --adapter <a> --money <yes|no> --base <b> --copy <files…> --set commands.setup="…" commands.typecheck="…" commands.lint="…" commands.test="…" commands.tests_ran_regex="…"
+   ```
+   Then turn each bug the owner gave into one check, appended to `.harness/review-checks.md`:
+   ```
+   ### RC-<n> <short name>
+   Trigger: <the diff shape that brings it into play, e.g. "a new endpoint that writes to the DB">
+   Check: <one or two sentences: what must be true>
+   ```
+5. **Prove it.** Run `harness doctor --full`. For each FAIL you can fix by changing config (a wrong command, a missing copy file, a regex that captures nothing), re-run `bootstrap` with the corrected `--set` and run doctor again. A FAIL that needs the owner, such as a missing tool, `gh auth login` or a red test suite on base, goes in the report.
+6. **Secure it.**
+   - Team repo: run `harness backup` and report the snapshot path.
+   - Solo repo: list the files the owner should commit (`.harness/`, `.claude/settings.json`). Committing them is the owner's call.
+7. **Report** with this box:
+   ```
+   **Read this**
+   What: adapter, policy, commands (one line each)
+   Doctor: OK | n FAIL
+   Needs you: numbered owner steps from doctor, or "Nothing needs you. /build is ready."
+   ```
+
+Re-running `/harness-init` is safe. Bootstrap merges into the existing config and deny rules, and keeps the review checks.

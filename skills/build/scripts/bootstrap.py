@@ -1,0 +1,392 @@
+"""Per-repo setup commands for harness.py: inspect, bootstrap, doctor, backup, restore.
+
+Registered into harness.py's CLI by `register(sub, h)`, where `h` is the running harness module.
+"""
+from __future__ import annotations
+
+import datetime as dt
+import fnmatch
+import hashlib
+import importlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+MONEY_WORDS = r"(?i)\b(payment|wallet|transfer|withdraw|deposit|checkout|purchase|StoreKit|SKPayment|Stripe|balance|sign(ing)?Transaction)\b"
+IOS_MARKERS = ("*.xcodeproj", "*.xcworkspace", "Package.swift")
+GUIDES = ("CLAUDE.md", "AGENTS.md", "README.md", "CONTRIBUTING.md")
+DENY = ["Read(**/.env)", "Read(**/.env.*)", "Read(**/.dev.vars)", "Read(**/.dev.vars.*)",
+        "Read(**/*.pem)", "Read(**/*.key)", "Read(**/*.p12)", "Read(**/*.pfx)"]
+SECRET_VALUES = [
+    (r"-----BEGIN [A-Z ]*PRIVATE KEY-----", "a PEM private key"),
+    (r"\bAKIA[0-9A-Z]{16}\b", "an AWS access key"),
+    (r"\b(sk|rk)_live_[0-9A-Za-z]{16,}", "a live API secret"),
+    (r"\bxox[abprs]-[0-9A-Za-z-]{10,}", "a Slack token"),
+    (r"hooks\.slack\.com/services/\S+", "a Slack webhook URL"),
+    (r"\bgh[pousr]_[0-9A-Za-z]{30,}", "a GitHub token"),
+    (r"(?i)\b\w*(secret|token|password|passwd|api_?key)\w*\s*[:=]\s*['\"]?[A-Za-z0-9/+_\-]{20,}", "a secret-named value"),
+]
+REVIEW_CHECKS_HEADER = """# Review checks
+
+Learned, repo-local checks. Each is triggered by a diff shape and is at most two sentences.
+A finding that cites one (`"check": "RC-n"`) is raised to at least P2. The retro adds and retires them.
+
+"""
+
+
+# ---------------------------------------------------------------- helpers
+
+def toml_value(v) -> str:
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if isinstance(v, (int, float)):
+        return str(v)
+    if isinstance(v, list):
+        return "[" + ", ".join(toml_value(x) for x in v) + "]"
+    return json.dumps(str(v))
+
+
+def write_toml(path: Path, cfg: dict) -> None:
+    out = ["# .harness/config.toml — written by /harness-init; safe to edit by hand.", ""]
+    for section, values in cfg.items():
+        out.append(f"[{section}]")
+        out += [f"{k} = {toml_value(v)}" for k, v in values.items()]
+        out.append("")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join(out))
+
+
+def tracked_files(main: Path) -> list[str]:
+    p = subprocess.run(["git", "-C", str(main), "ls-files"], capture_output=True, text=True)
+    return p.stdout.splitlines()
+
+
+def snapshot_sources(main: Path) -> list[Path]:
+    """The repo's harness files that live outside git when the repo is a team repo."""
+    files = [f for f in sorted((main / ".harness").rglob("*")) if f.is_file()]
+    for extra in (main / ".claude" / "settings.local.json",):
+        if extra.exists():
+            files.append(extra)
+    return files
+
+
+def sha(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+# ---------------------------------------------------------------- inspect
+
+def cmd_inspect(a, h) -> int:
+    main = h.main_root()
+    files = tracked_files(main)
+    generic = importlib.import_module("adapters.generic")
+    found = generic.detect(main)
+    ios = sorted({"/".join(f.split("/")[:i + 1]) for f in files for i, part in enumerate(f.split("/"))
+                  if any(fnmatch.fnmatch(part, m) for m in IOS_MARKERS)})
+    authors = subprocess.run(["git", "-C", str(main), "shortlog", "-sne", "HEAD"], capture_output=True, text=True)
+    remote = subprocess.run(["git", "-C", str(main), "remote", "get-url", "origin"], capture_output=True, text=True)
+    head_ref = subprocess.run(["git", "-C", str(main), "symbolic-ref", "--short", "refs/remotes/origin/HEAD"],
+                              capture_output=True, text=True)
+    base = head_ref.stdout.strip().split("/", 1)[-1] if head_ref.returncode == 0 else \
+        subprocess.run(["git", "-C", str(main), "branch", "--show-current"], capture_output=True, text=True).stdout.strip()
+    money = []
+    for f in files:
+        if Path(f).suffix in {".swift", ".ts", ".tsx", ".js", ".py", ".go", ".rs", ".kt", ".java"}:
+            try:
+                if re.search(MONEY_WORDS, (main / f).read_text(errors="ignore")):
+                    money.append(f)
+            except OSError:
+                pass
+    secrets = [f for f in os.listdir(main) if h.is_secret(f)]
+    facts = {
+        "main": str(main), "base": base or "main", "remote": remote.stdout.strip(),
+        "authors": len([l for l in authors.stdout.splitlines() if l.strip()]),
+        "detected": found, "ios_markers": ios, "money_files": money[:15], "money_count": len(money),
+        "guides": [g for g in GUIDES if (main / g).exists()],
+        "ci": [f for f in files if f.startswith(".github/workflows/")],
+        "untracked_secret_files": secrets,
+        "has_config": (main / ".harness" / "config.toml").exists(),
+    }
+    print(json.dumps(facts, indent=2))
+    return 0
+
+
+# ---------------------------------------------------------------- bootstrap
+
+def cmd_bootstrap(a, h) -> int:
+    main = h.main_root()
+    cfg = h.load_config(main)
+    cfg["repo"]["policy"] = a.policy
+    if a.base:
+        cfg["repo"]["base"] = a.base
+    cfg["adapter"]["name"] = a.adapter
+    cfg.setdefault("app", {})["moves_value"] = a.money == "yes"  # turns on the iOS tap guard
+    cfg.setdefault("worktree", {})["copy"] = a.copy or cfg.get("worktree", {}).get("copy", [])
+    for kv in a.set or []:
+        if "=" not in kv or "." not in kv.split("=", 1)[0]:
+            raise h.Usage(f"--set expects section.key=value, got {kv}")
+        key, value = kv.split("=", 1)
+        section, name = key.split(".", 1)
+        cfg.setdefault(section, {})[name] = value
+    write_toml(main / ".harness" / "config.toml", cfg)
+    print(f"WROTE .harness/config.toml (policy {a.policy}, adapter {a.adapter})")
+
+    checks = main / ".harness" / "review-checks.md"
+    if not checks.exists():
+        checks.write_text(REVIEW_CHECKS_HEADER)
+        print("WROTE .harness/review-checks.md")
+
+    h.ensure_excludes(main)
+    if a.policy == "team":
+        add_exclude(h, main, ".harness/")
+        print("EXCLUDED .harness/ via .git/info/exclude (team repo: harness files stay local; back them up)")
+
+    settings = main / ".claude" / ("settings.local.json" if a.policy == "team" else "settings.json")
+    data = json.loads(settings.read_text()) if settings.exists() else {}
+    deny = data.setdefault("permissions", {}).setdefault("deny", [])
+    added = [d for d in DENY if d not in deny]
+    deny += added
+    settings.parent.mkdir(parents=True, exist_ok=True)
+    settings.write_text(json.dumps(data, indent=2) + "\n")
+    print(f"MERGED {len(added)} secret deny rule(s) into {settings.relative_to(main)}")
+    return 0
+
+
+def add_exclude(h, main: Path, entry: str) -> None:
+    exclude = Path(h.git(main, "rev-parse", "--path-format=absolute", "--git-path", "info/exclude"))
+    lines = exclude.read_text().splitlines() if exclude.exists() else []
+    if entry not in lines:
+        with exclude.open("a") as f:
+            f.write(f"{entry}\n")
+
+
+# ---------------------------------------------------------------- doctor
+
+def cmd_doctor(a, h) -> int:
+    results: list[tuple[str, str]] = []
+
+    def check(name, fn):
+        try:
+            problem = fn()
+        except Exception as e:  # doctor reports, never crashes
+            problem = str(e)
+        results.append((name, problem or ""))
+
+    main = h.main_root()
+    cfg = h.load_config(main)
+
+    def single_root():
+        top = h.git(Path.cwd(), "rev-parse", "--show-toplevel")
+        return "" if Path(top).resolve() == main.resolve() else f"run from the main checkout, not {top}"
+
+    def python():
+        return "" if sys.version_info >= (3, 11) else f"python {sys.version.split()[0]} < 3.11"
+
+    def config():
+        if not (main / ".harness" / "config.toml").exists():
+            return "no .harness/config.toml (run /harness-init)"
+        if cfg["adapter"]["name"] != "generic":
+            try:
+                importlib.import_module(f"adapters.{cfg['adapter']['name']}")
+            except ModuleNotFoundError:
+                return f"adapter {cfg['adapter']['name']} is not installed (falls back to generic)"
+        return "" if (cfg["commands"].get("test") or "").strip() else "no [commands] test configured"
+
+    def base():
+        remote, b = cfg["repo"]["remote"], cfg["repo"]["base"]
+        if subprocess.run(["git", "-C", str(main), "remote", "get-url", remote], capture_output=True).returncode:
+            return f"no remote {remote}"
+        p = subprocess.run(["git", "-C", str(main), "ls-remote", "--exit-code", "--heads", remote, b],
+                           capture_output=True, text=True)
+        return "" if p.returncode == 0 else f"base branch {b} not found on {remote}"
+
+    def gh_auth():
+        p = h.gh("auth", "status", cwd=main)
+        return "" if p.returncode == 0 else "gh is not authenticated (`gh auth login`)"
+
+    def tools():
+        missing = []
+        for name in ("setup", "typecheck", "lint", "test"):
+            cmd = (cfg["commands"].get(name) or "").strip()
+            words = [w for w in cmd.split() if "=" not in w]
+            if words and not shutil.which(words[0]):
+                missing.append(f"{name}: `{words[0]}` not on PATH")
+        return "; ".join(missing)
+
+    def excludes():
+        exclude = Path(h.git(main, "rev-parse", "--path-format=absolute", "--git-path", "info/exclude"))
+        lines = exclude.read_text().splitlines() if exclude.exists() else []
+        want = list(h.EXCLUDES) + ([".harness/"] if cfg["repo"].get("policy") == "team" else [])
+        miss = [w for w in want if w not in lines]
+        return f"missing from .git/info/exclude: {', '.join(miss)}" if miss else ""
+
+    def deny():
+        rules = []
+        for name in ("settings.json", "settings.local.json"):
+            p = main / ".claude" / name
+            if p.exists():
+                rules += json.loads(p.read_text()).get("permissions", {}).get("deny", [])
+        miss = [d for d in DENY if d not in rules]
+        return f"{len(miss)} secret deny rule(s) missing (re-run bootstrap)" if miss else ""
+
+    def leaked():
+        tracked = [f for f in tracked_files(main) if h.is_secret(f, cfg["secrets"].get("patterns", []))]
+        return f"secret-looking files are tracked by git: {', '.join(tracked[:5])}" if tracked else ""
+
+    def round_trip():
+        if not a.full:
+            return ""
+        root = main / ".worktrees" / "_doctor"
+        log = main / ".worktrees" / "_doctor.log"
+        if root.exists():
+            h.git(main, "worktree", "remove", "--force", str(root))
+        start = f"{cfg['repo']['remote']}/{cfg['repo']['base']}"
+        if subprocess.run(["git", "-C", str(main), "rev-parse", "--verify", "--quiet", start], capture_output=True).returncode:
+            start = cfg["repo"]["base"]
+        h.git(main, "worktree", "add", "--quiet", "--detach", str(root), start)
+        try:
+            notes = h.prepare_worktree(main, cfg, root, log)
+            bad = [n for n in notes if n.startswith("WARN")]
+            ad = importlib.import_module(f"adapters.{cfg['adapter']['name']}") \
+                if cfg["adapter"]["name"] == "generic" else importlib.import_module("adapters.generic")
+            res = h.run_command(cfg["commands"].get("test", ""), root, log,
+                                cfg["commands"].get("tests_ran_regex", ""), ad.count_tests)
+            if res["exit"]:
+                bad.append(f"test command failed on base ({res.get('why', 'exit ' + str(res['exit']))}) → {log}")
+            elif res.get("tests_ran", 1) < 0:
+                bad.append("tests_ran_regex is empty: 0-tests-ran cannot be detected")
+            return "; ".join(bad)
+        finally:
+            h.git(main, "worktree", "remove", "--force", str(root), check=False)
+            h.git(main, "worktree", "prune", check=False)
+
+    check("main checkout (single root)", single_root)
+    check("python ≥ 3.11", python)
+    check("config and adapter", config)
+    check("base branch on remote", base)
+    check("gh authenticated", gh_auth)
+    check("command tools on PATH", tools)
+    check("git excludes", excludes)
+    check("secret deny rules", deny)
+    check("no tracked secret files", leaked)
+    check("worktree round trip: setup + tests on base" + ("" if a.full else " (skipped; --full)"), round_trip)
+
+    failed = False
+    for name, problem in results:
+        print(f"{'PASS' if not problem else 'FAIL'} {name}{'' if not problem else ' — ' + problem}")
+        failed |= bool(problem)
+    print("DOCTOR FAIL" if failed else "DOCTOR OK")
+    return 1 if failed else 0
+
+
+# ---------------------------------------------------------------- backup and restore
+
+def backup_dest(main: Path, dest: str | None) -> Path:
+    return Path(dest).expanduser() if dest else Path.home() / ".harness" / "backups" / main.name
+
+
+def cmd_backup(a, h) -> int:
+    main = h.main_root()
+    files = snapshot_sources(main)
+    exclude = Path(h.git(main, "rev-parse", "--path-format=absolute", "--git-path", "info/exclude"))
+    pairs = [(f, f.relative_to(main)) for f in files]
+    if exclude.exists():
+        pairs.append((exclude, Path("git-info-exclude")))
+    extra = h.load_config(main)["secrets"].get("patterns", [])
+    for src, rel in pairs:
+        if h.is_secret(str(rel), extra) or rel.suffix == ".log":
+            raise h.Fail(f"refused: {rel} looks like a secret or log file")
+        text = src.read_text(errors="ignore")
+        for pattern, what in SECRET_VALUES:
+            if re.search(pattern, text):
+                raise h.Fail(f"refused: {rel} contains what looks like {what}; remove it and retry")
+    manifest = "".join(f"{sha(src)}  {rel}\n" for src, rel in pairs)
+    dest = backup_dest(main, a.dest)
+    snaps = sorted(p for p in dest.glob("*") if (p / "MANIFEST.sha256").exists()) if dest.exists() else []
+    if snaps and (snaps[-1] / "MANIFEST.sha256").read_text() == manifest:
+        print(f"SKIP unchanged since {snaps[-1].name}")
+        return 0
+    snap = dest / dt.datetime.now().strftime("%Y-%m-%d-%H%M%S")
+    for src, rel in pairs:
+        (snap / rel).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, snap / rel)
+    (snap / "MANIFEST.sha256").write_text(manifest)
+    print(f"BACKED UP {len(pairs)} file(s) → {snap}")
+    return 0
+
+
+def cmd_restore(a, h) -> int:
+    main = h.main_root()
+    dest = backup_dest(main, a.dest)
+    snaps = sorted(p for p in dest.glob("*") if (p / "MANIFEST.sha256").exists()) if dest.exists() else []
+    if not snaps:
+        raise h.Usage(f"no snapshots in {dest}")
+    snap = dest / a.snapshot if a.snapshot else snaps[-1]
+    plan = []
+    for line in (snap / "MANIFEST.sha256").read_text().splitlines():
+        digest, rel = line.split("  ", 1)
+        src = snap / rel
+        if sha(src) != digest:
+            raise h.Fail(f"snapshot {snap.name} is corrupt: {rel} does not match its manifest")
+        target = Path(h.git(main, "rev-parse", "--path-format=absolute", "--git-path", "info/exclude")) \
+            if rel == "git-info-exclude" else main / rel
+        state = "new" if not target.exists() else "same" if sha(target) == digest else "overwrite"
+        plan.append((src, target, state))
+    for _, target, state in plan:
+        print(f"{state:9} {target}")
+    if not a.apply:
+        print(f"DRY RUN from {snap.name}: nothing written. Re-run with --apply in your own terminal.")
+        return 0
+    try:
+        with open("/dev/tty") as tty:
+            sys.stdout.write(f"Type the repo name ({main.name}) to restore: ")
+            sys.stdout.flush()
+            typed = tty.readline().strip()
+    except OSError:
+        raise h.Fail("restore --apply needs the owner's own terminal (no tty here)")
+    if typed != main.name:
+        raise h.Fail("confirmation did not match; nothing written")
+    for src, target, state in plan:
+        if state != "same":
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, target)
+    print(f"RESTORED {sum(s != 'same' for *_, s in plan)} file(s) from {snap.name}")
+    return 0
+
+
+# ---------------------------------------------------------------- CLI
+
+def register(sub, h) -> None:
+    def bind(fn):
+        return lambda a: fn(a, h)
+
+    s = sub.add_parser("inspect", help="print repo facts for /harness-init (JSON)")
+    s.set_defaults(fn=bind(cmd_inspect))
+
+    s = sub.add_parser("bootstrap", help="write .harness/ config, excludes and secret deny rules")
+    s.add_argument("--policy", required=True, choices=["team", "solo"],
+                   help="team: harness files git-excluded and backed up; solo: committed")
+    s.add_argument("--adapter", default="generic", choices=["generic", "ios"])
+    s.add_argument("--money", choices=["yes", "no"], default="no", help="does the app move money or value")
+    s.add_argument("--base")
+    s.add_argument("--copy", nargs="*", help="untracked files copied into each worktree (e.g. .env)")
+    s.add_argument("--set", nargs="*", metavar="SECTION.KEY=VALUE")
+    s.set_defaults(fn=bind(cmd_bootstrap))
+
+    s = sub.add_parser("doctor", help="check this repo is ready for runs")
+    s.add_argument("--full", action="store_true", help="also do a worktree round trip with setup + tests on base")
+    s.set_defaults(fn=bind(cmd_doctor))
+
+    s = sub.add_parser("backup", help="snapshot the repo's local harness files (secret tripwire, hash-skip)")
+    s.add_argument("--dest")
+    s.set_defaults(fn=bind(cmd_backup))
+
+    s = sub.add_parser("restore", help="restore a snapshot (dry run unless --apply, typed confirm)")
+    s.add_argument("--dest")
+    s.add_argument("--snapshot")
+    s.add_argument("--apply", action="store_true")
+    s.set_defaults(fn=bind(cmd_restore))
