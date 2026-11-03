@@ -91,6 +91,13 @@ _Avoid_: flaky, pre-existing failure
 A script that enforces a rule by exiting non-zero; the preferred form of any rule that matters.
 _Avoid_: validator, linter (unless it is one)
 
+**Scenario pack**:
+A named set of canned backend responses that a `mock:<scenario>` proof runs the app against.
+_Avoid_: fixture, stub set
+
+**Tap guard**:
+The rule that refuses a UI tap on a value-moving control unless a tx proof is armed on a test account.
+
 **Review check**:
 A learned, repo-local rule triggered by a diff shape. Any finding that cites one is raised to at least P2.
 _Avoid_: lesson, lint rule

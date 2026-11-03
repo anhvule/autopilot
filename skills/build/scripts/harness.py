@@ -540,6 +540,18 @@ def adapter(r: Run):
         return importlib.import_module("adapters.generic")
 
 
+def expand(cmd: str, r: Run) -> str:
+    """Fill run placeholders: {root}, {sim} (claimed simulator), {mock_port}."""
+    s = r.state()
+    for key, field, how in (("{sim}", "sim_udid", "harness.py ios sim <T> claim"),
+                            ("{mock_port}", "mock_port", "harness.py ios mock <T> start <scenario>")):
+        if key in cmd:
+            if not s.get(field):
+                raise Usage(f"{key} needs a value first: run `{how}`")
+            cmd = cmd.replace(key, s[field])
+    return cmd.replace("{root}", shlex.quote(s.get("worktree", "")))
+
+
 def run_command(cmd: str, cwd: Path, log: Path, regex: str = "", count_tests=None) -> dict:
     """Run one shell command; a test command whose regex counts 0 tests is a failure."""
     p = subprocess.run(cmd, shell=True, cwd=cwd, capture_output=True, text=True)
@@ -573,7 +585,7 @@ def cmd_checks(a) -> int:
             continue
         files = " ".join(shlex.quote(f) for f in a.files) if a.files else ""
         cmd = cmd.replace("{files}", files)
-        res = run_command(cmd, root, r.dir / "logs" / f"check-{name}.log",
+        res = run_command(expand(cmd, r), root, r.dir / "logs" / f"check-{name}.log",
                           cmds.get("tests_ran_regex", "") if name == "test" else "", ad.count_tests)
         results.append({"name": name, **res})
     if not results:
@@ -663,7 +675,7 @@ def cmd_prove(a) -> int:
             raise Usage("--cmd decides the result itself; drop --result not-verified")
         regex = r.config["commands"].get("tests_ran_regex", "") if base_method in ("unit", "e2e") else ""
         log = r.dir / "verify" / f"{a.item}-{build[:12]}.log"
-        res = run_command(a.cmd, r.root, log, regex, adapter(r).count_tests)
+        res = run_command(expand(a.cmd, r), r.root, log, regex, adapter(r).count_tests)
         result, evidence = ("pass" if res["exit"] == 0 else "fail"), str(log)
         if "why" in res:
             a.note = res["why"]
@@ -983,6 +995,9 @@ def cmd_done(a) -> int:
     gate("review covers HEAD, no open P1/P2", lambda: review_problems(r))
     gate("no blocking question open", questions)
     gate("adapter done gates", extra)
+    gate_fn = getattr(adapter(r), "done_gates", None)
+    if gate_fn:
+        gate(f"{r.config['adapter']['name']} adapter gates", lambda: gate_fn(r, sys.modules[__name__]))
     gate("draft PR with ## Proof", pr)
     gate("handoff shape", lambda: handoff_problems(r))
 
@@ -1012,6 +1027,10 @@ def cmd_cleanup(a) -> int:
     if pr_state != "MERGED" and not (a.closed and pr_state == "CLOSED"):
         raise Fail(f"PR state is {pr_state}: cleanup runs after merge (or pass --closed for a closed PR)")
     root = Path(s["worktree"])
+    cleanup_fn = getattr(adapter(r), "cleanup", None)
+    if cleanup_fn:
+        for line in cleanup_fn(r, sys.modules[__name__]):
+            print(line)
     if root.exists():
         if r.dirty():
             raise Fail(f"worktree {root} has uncommitted changes: look before removing")
@@ -1114,7 +1133,9 @@ def parser() -> argparse.ArgumentParser:
     keyed("done", cmd_done, "the done checker: exit 0 only when the run is finished")
 
     import bootstrap
+    from adapters import ios
     bootstrap.register(sub, sys.modules[__name__])
+    ios.register(sub, sys.modules[__name__])
 
     s = keyed("cleanup", cmd_cleanup, "after merge: remove worktree and branch, archive the run folder")
     s.add_argument("--closed", action="store_true", help="also clean up when the PR was closed unmerged")

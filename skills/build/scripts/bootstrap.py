@@ -251,9 +251,11 @@ def cmd_doctor(a, h) -> int:
         try:
             notes = h.prepare_worktree(main, cfg, root, log)
             bad = [n for n in notes if n.startswith("WARN")]
-            ad = importlib.import_module(f"adapters.{cfg['adapter']['name']}") \
-                if cfg["adapter"]["name"] == "generic" else importlib.import_module("adapters.generic")
-            res = h.run_command(cfg["commands"].get("test", ""), root, log,
+            ad = importlib.import_module("adapters.generic")
+            test_cmd = cfg["commands"].get("test", "")
+            if "{sim}" in test_cmd or "{mock_port}" in test_cmd:
+                return "; ".join(bad)  # needs a claimed simulator: proven by the adapter's own checks
+            res = h.run_command(test_cmd.replace("{root}", str(root)), root, log,
                                 cfg["commands"].get("tests_ran_regex", ""), ad.count_tests)
             if res["exit"]:
                 bad.append(f"test command failed on base ({res.get('why', 'exit ' + str(res['exit']))}) → {log}")
@@ -274,6 +276,12 @@ def cmd_doctor(a, h) -> int:
     check("secret deny rules", deny)
     check("no tracked secret files", leaked)
     check("worktree round trip: setup + tests on base" + ("" if a.full else " (skipped; --full)"), round_trip)
+    try:
+        ad = importlib.import_module(f"adapters.{cfg['adapter']['name']}")
+    except ModuleNotFoundError:
+        ad = None
+    for name, fn in getattr(ad, "doctor_checks", lambda *_: [])(main, cfg, h):
+        check(name, fn)
 
     failed = False
     for name, problem in results:

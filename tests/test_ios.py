@@ -1,0 +1,242 @@
+import json
+import shlex
+import sys
+import tempfile
+import unittest
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+from support import HARNESS, Repo
+
+sys.path.insert(0, str(HARNESS.parent))
+from adapters import ios  # noqa: E402
+
+FAKE_SIMCTL = Path(__file__).resolve().parent / "fake_simctl.py"
+IOS_CONFIG = """
+[adapter]
+name = "ios"
+
+[app]
+moves_value = true
+
+[ios]
+mock_launch_args = "-HarnessBaseURL http://127.0.0.1:{mock_port}"
+"""
+CONTRACT = """# ABC-1 — Buy screen
+## Goal
+Users see the buy screen.
+## Acceptance
+1. Buy screen shows the fee
+2. Buying moves funds on a test account
+## Design
+Figma node 12:34
+## Open
+none
+"""
+INTENT = "## Acceptance\n- A1 [sim] Buy screen shows the fee\n- A2 [tx, risk] Buying moves funds\n"
+SNAPSHOT = {"content": [{"type": "text", "text": json.dumps({"elements": [
+    {"ref": "e1", "role": "button", "label": "Settings"},
+    {"ref": "e2", "role": "button", "label": "Buy now", "identifier": "buyButton"},
+    {"ref": "e3", "role": "button", "label": "Next", "identifier": "confirmPaymentButton"}]})}]}
+
+
+class IOSRepo(Repo):
+    def __init__(self, test_cmd="", contract=CONTRACT):
+        super().__init__(contract=contract, test_cmd=test_cmd)
+        self.sim_state = Path(self.tmp.name) / "simctl.json"
+        self.env["HARNESS_SIMCTL"] = f"{shlex.quote(sys.executable)} {shlex.quote(str(FAKE_SIMCTL))}"
+        self.env["FAKE_SIMCTL_STATE"] = str(self.sim_state)
+        cfg = self.main / ".harness" / "config.toml"
+        cfg.write_text(cfg.read_text().replace('[repo]', IOS_CONFIG + '\n[repo]'))
+        self.h("init", "ABC-1")
+        (self.run_dir / "intent.md").write_text(INTENT)
+
+    def sims(self):
+        return json.loads(self.sim_state.read_text())["devices"]
+
+
+class Detect(unittest.TestCase):
+    def test_xcode_project_commands(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            for rel in ("App.xcodeproj/project.pbxproj", "App.xcodeproj/xcshareddata/xcschemes/App.xcscheme",
+                        "App.xcodeproj/xcshareddata/xcschemes/AppTests.xcscheme",
+                        "App.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved",
+                        "AppTests.xctestplan", ".swiftlint.yml"):
+                (root / rel).parent.mkdir(parents=True, exist_ok=True)
+                (root / rel).write_text("")
+            found = ios.detect(root)
+        self.assertEqual(found["scheme"], "App")
+        self.assertIn("build-for-testing -project App.xcodeproj -scheme App", found["typecheck"])
+        self.assertIn("id={sim}", found["test"])
+        self.assertIn("-testPlan AppTests", found["test"])
+        self.assertEqual(found["lint"], "swiftlint lint --quiet")
+        self.assertIn("-resolvePackageDependencies", found["setup"])
+        self.assertEqual(ios.count_tests(found["tests_ran_regex"], "Executed 12 tests, with 0 failures"), 12)
+
+    def test_non_xcode_repo_falls_back_to_generic(self):
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "go.mod").write_text("module x\n")
+            self.assertEqual(ios.detect(Path(d))["stack"], "go")
+
+
+class Simulator(unittest.TestCase):
+    def setUp(self):
+        self.r = IOSRepo(test_cmd="echo 'build for {sim}' && echo 'Ran 3 tests'")
+        self.addCleanup(self.r.close)
+
+    def test_claim_picks_newest_runtime_pro_iphone_and_feeds_commands(self):
+        r = self.r
+        code, out = r.h("checks", "ABC-1")
+        self.assertEqual(code, 2)
+        self.assertIn("ios sim <T> claim", out)
+        code, out = r.h("ios", "sim", "claim", "ABC-1")
+        self.assertEqual(code, 0, out)
+        (udid, dev), = r.sims().items()
+        self.assertEqual((dev["name"], dev["type"], dev["state"]), ("harness-ABC-1", "t.iPhone-17-Pro", "Booted"))
+        self.assertIn("already claimed", r.h("ios", "sim", "claim", "ABC-1")[1])
+        self.assertEqual(r.h("checks", "ABC-1")[0], 0)
+        self.assertIn(f"build for {udid}", (r.run_dir / "logs" / "check-test.log").read_text())
+        r.h("ios", "sim", "release", "ABC-1")
+        self.assertEqual(r.sims(), {})
+
+    def test_preferred_device_falls_back_when_missing(self):
+        self.assertEqual(ios.pick_device.__doc__ is not None, True)
+        cfg = {"ios": {"device_type": "iPhone 99"}}
+        import os
+        os.environ.update({k: self.r.env[k] for k in ("HARNESS_SIMCTL", "FAKE_SIMCTL_STATE")})
+        self.assertEqual(ios.pick_device(cfg)[2], "iPhone 17 Pro")
+        self.assertEqual(ios.pick_device({"ios": {"device_type": "iPhone 17e"}})[2], "iPhone 17e")
+
+
+class Mock(unittest.TestCase):
+    def test_scenario_pack_serves_logs_and_stops(self):
+        r = IOSRepo()
+        self.addCleanup(r.close)
+        pack = r.main / ".harness" / "mock" / "low-amount"
+        pack.mkdir(parents=True)
+        (pack / "quote.json").write_text('{"fee": "0.50"}')
+        (pack / "routes.json").write_text(json.dumps({
+            "GET /v1/quote": {"body_file": "quote.json"},
+            "POST /v1/orders/*": {"status": 422, "body": {"code": "AMOUNT_TOO_LOW"}}}))
+        code, out = r.h("ios", "mock", "start", "ABC-1", "low-amount")
+        self.addCleanup(lambda: r.h("ios", "mock", "stop", "ABC-1"))
+        self.assertEqual(code, 0, out)
+        port = r.h("state", "ABC-1", "--get", "mock_port")[1].strip()
+        base = f"http://127.0.0.1:{port}"
+        self.assertEqual(json.loads(urllib.request.urlopen(f"{base}/v1/quote?x=1").read()), {"fee": "0.50"})
+        with self.assertRaises(urllib.error.HTTPError) as e:
+            urllib.request.urlopen(urllib.request.Request(f"{base}/v1/orders/9", data=b"{}", method="POST"))
+        self.assertEqual(e.exception.code, 422)
+        with self.assertRaises(urllib.error.HTTPError) as e:
+            urllib.request.urlopen(f"{base}/v2/unknown")
+        self.assertEqual(e.exception.code, 501)
+        log = [json.loads(l) for l in (r.run_dir / "verify" / "mock-requests.jsonl").read_text().splitlines()]
+        self.assertEqual([l["status"] for l in log], [200, 422, 501])
+        self.assertIsNone(log[2]["matched"])
+        self.assertEqual(r.h("ios", "mock", "args", "ABC-1")[1].strip(), f"-HarnessBaseURL http://127.0.0.1:{port}")
+        self.assertIn("STOPPED", r.h("ios", "mock", "stop", "ABC-1")[1])
+        self.assertIn("MOCK down", r.h("ios", "mock", "status", "ABC-1")[1])
+
+
+class Gates(unittest.TestCase):
+    def setUp(self):
+        self.r = IOSRepo()
+        self.addCleanup(self.r.close)
+
+    def test_tx_arming_only_for_tx_items_and_blocks_done_while_armed(self):
+        r = self.r
+        self.assertEqual(r.h("ios", "tx", "arm", "ABC-1", "A1", "--account", "test")[0], 1)
+        self.assertEqual(r.h("ios", "tx", "arm", "ABC-1", "A2", "--account", "test-wallet-3")[0], 0)
+        self.assertIn("tx is still armed", r.h("done", "ABC-1")[1])
+        r.h("ios", "tx", "disarm", "ABC-1")
+        self.assertNotIn("tx is still armed", r.h("done", "ABC-1")[1])
+
+    def test_design_section_requires_match_at_head(self):
+        r = self.r
+        self.assertIn("record a design review", r.h("done", "ABC-1")[1])
+        head = r.sh("git", "-C", str(r.root), "rev-parse", "HEAD")
+        review = r.run_dir / "reports" / "d.json"
+        review.write_text(json.dumps({"verdict": "MISMATCH", "head": head, "diffs": [{"what": "fee color"}]}))
+        self.assertEqual(r.h("ios", "design", "ABC-1", "--file", str(review))[0], 1)
+        self.assertIn("design review says MISMATCH", r.h("done", "ABC-1")[1])
+        review.write_text(json.dumps({"verdict": "MATCH", "head": head, "diffs": []}))
+        self.assertEqual(r.h("ios", "design", "ABC-1", "--file", str(review))[0], 0)
+        self.assertNotIn("design review", r.h("done", "ABC-1")[1])
+
+    def test_ui_diff_needs_a_screenshot_and_media_goes_to_its_own_branch(self):
+        r = self.r
+        r.write("App/BuyView.swift", "struct BuyView {}\n")
+        r.commit("App/BuyView.swift")
+        self.assertIn("no screenshot", r.h("done", "ABC-1")[1])
+        shot = r.run_dir / "verify" / "A1.png"
+        shot.write_bytes(b"\x89PNG fake")
+        code, out = r.h("ios", "media", "ABC-1", str(shot))
+        self.assertEqual(code, 0, out)
+        self.assertIn("![A1](", out)
+        heads = r.sh("git", "ls-remote", str(r.origin))
+        self.assertIn("refs/heads/harness-media/abc-1", heads)
+        branch = r.sh("git", "-C", str(r.root), "branch", "--show-current")
+        self.assertEqual(r.sh("git", "-C", str(r.root), "ls-tree", "-r", "--name-only", branch).count("A1.png"), 0)
+        # a second upload builds on the first commit (fast-forward, no force)
+        shot2 = r.run_dir / "verify" / "A2.png"
+        shot2.write_bytes(b"\x89PNG two")
+        self.assertEqual(r.h("ios", "media", "ABC-1", str(shot2))[0], 0)
+        tree = r.sh("git", "ls-tree", "-r", "--name-only", "refs/heads/harness-media/abc-1")
+        self.assertEqual(sorted(tree.split()), ["ABC-1/A1.png", "ABC-1/A2.png"])
+
+    def test_cleanup_releases_simulator(self):
+        r = self.r
+        r.h("ios", "sim", "claim", "ABC-1")
+        r.h("state", "ABC-1", "--set", "pr=https://github.com/acme/repo/pull/1")
+        r.gh_state.write_text(json.dumps({"state": "MERGED", "url": "u", "isDraft": True, "body": ""}))
+        code, out = r.h("cleanup", "ABC-1")
+        self.assertEqual(code, 0, out)
+        self.assertIn("RELEASED simulator", out)
+        self.assertEqual(r.sims(), {})
+
+
+class TapGuard(unittest.TestCase):
+    def setUp(self):
+        self.r = IOSRepo()
+        self.addCleanup(self.r.close)
+        self.tap = "mcp__mobilebuildmcp__tap"
+
+    def post(self, response):
+        import subprocess
+        from support import GUARD
+        event = {"hook_event_name": "PostToolUse", "tool_name": "mcp__mobilebuildmcp__snapshot_ui",
+                 "tool_input": {}, "tool_response": response, "cwd": str(self.r.main)}
+        subprocess.run([sys.executable, "-I", str(GUARD)], input=json.dumps(event), env=self.r.env, check=True, text=True)
+
+    def blocked(self, tool, inp):
+        return self.r.guard(tool, inp)[0] == 2
+
+    def test_value_taps_need_an_armed_tx(self):
+        self.assertTrue(self.blocked(self.tap, {"elementRef": "e1"}))  # nothing snapshotted yet
+        self.post(SNAPSHOT)
+        self.assertFalse(self.blocked(self.tap, {"elementRef": "e1"}))
+        self.assertTrue(self.blocked(self.tap, {"elementRef": "e2"}))  # label "Buy now"
+        self.assertTrue(self.blocked(self.tap, {"elementRef": "e3"}))  # id confirmPaymentButton
+        self.assertTrue(self.blocked(self.tap, {"elementRef": "e9"}))  # unknown ref
+        self.assertTrue(self.blocked("mcp__mobilebuildmcp__touch", {"x": 10, "y": 10}))
+        self.assertTrue(self.blocked("mcp__mobilebuildmcp__batch",
+                                     {"steps": [{"action": "tap", "elementRef": "e1"}, {"action": "tap", "elementRef": "e2"}]}))
+        self.assertFalse(self.blocked("mcp__mobilebuildmcp__snapshot_ui", {}))
+        self.r.h("ios", "tx", "arm", "ABC-1", "A2", "--account", "test-wallet")
+        self.assertFalse(self.blocked(self.tap, {"elementRef": "e2"}))
+
+    def test_text_snapshots_parse_too(self):
+        self.post({"content": [{"type": "text", "text": 'e1 button "Home"\ne2 button "Send money" id=sendButton'}]})
+        self.assertFalse(self.blocked(self.tap, {"elementRef": "e1"}))
+        self.assertTrue(self.blocked(self.tap, {"elementRef": "e2"}))
+
+    def test_apps_that_move_no_value_are_not_guarded(self):
+        cfg = self.r.main / ".harness" / "config.toml"
+        cfg.write_text(cfg.read_text().replace("moves_value = true", "moves_value = false"))
+        self.assertFalse(self.blocked(self.tap, {"elementRef": "e2"}))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -12,7 +12,7 @@ disable-model-invocation: true
 
 1. **Gather facts.** Run `harness inspect`, then read the guides it lists and every CI workflow file. CI is the truth about which commands the team actually runs. The detected commands are only a first guess.
 2. **Settle everything a file can settle.** Your goal is the most specific correct value for each of these, decided without asking:
-   - **adapter:** `ios` when `ios_markers` lists an Xcode project or workspace and `adapters/ios.py` exists; otherwise `generic`. If the repo is an iOS app but the iOS adapter isn't installed yet, say so in the report.
+   - **adapter:** `ios` when `ios_markers` lists an Xcode project or workspace; otherwise `generic`. For iOS, run `harness detect --adapter ios`: it reads the schemes, the test plan, SwiftLint/SwiftFormat and the package setup.
    - **base:** from `inspect`.
    - **commands:**
      - `setup` installs dependencies in a fresh worktree, from the lockfile (`pnpm install --frozen-lockfile`, `uv sync`, `bundle install`…).
@@ -35,6 +35,10 @@ disable-model-invocation: true
    Trigger: <the diff shape that brings it into play, e.g. "a new endpoint that writes to the DB">
    Check: <one or two sentences: what must be true>
    ```
+   - **iOS only:**
+     - Register the pinned UI driver for this repo: `claude mcp add --scope local mobilebuildmcp -- npx -y mobilebuildmcp@<pinned version from doctor> mcp`. This is part of the owner's yes to `/harness-init`.
+     - When the app reads a base-URL override, set `--set ios.mock_launch_args="<the app's override flag> http://127.0.0.1:{mock_port}"`.
+     - When `ROOT/docs/navigation-*.md` doesn't exist, say in the report that nav docs pay off on every UI run.
 5. **Prove it.** Run `harness doctor --full`. For each FAIL you can fix by changing config (a wrong command, a missing copy file, a regex that captures nothing), re-run `bootstrap` with the corrected `--set` and run doctor again. A FAIL that needs the owner, such as a missing tool, `gh auth login` or a red test suite on base, goes in the report.
 6. **Secure it.**
    - Team repo: run `harness backup` and report the snapshot path.

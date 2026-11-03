@@ -1,0 +1,418 @@
+"""iOS stack adapter: Xcode detection, one simulator per run, mock backend, tx arming, design and PR-media gates.
+
+Core hooks: detect · count_tests · done_gates · doctor_checks · cleanup · register (the `harness.py ios …` commands).
+"""
+from __future__ import annotations
+
+import fnmatch
+import json
+import os
+import re
+import shlex
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+from adapters.generic import count_tests  # noqa: F401  (core calls adapter.count_tests)
+
+UI_DRIVER = "mobilebuildmcp@2.7.1"   # pinned; bump deliberately, then re-run the UI proofs once
+UI_DRIVER_NAME = "mobilebuildmcp"
+TX_ARM_MINUTES = 15
+DEFAULT_UI_GLOBS = ["*View.swift", "*Screen.swift", "*ViewController.swift", "*.xib", "*.storyboard", "*.xcassets/*"]
+DEFAULT_VALUE_WORDS = ["buy", "sell", "send", "pay", "confirm", "sign", "withdraw", "transfer", "deposit",
+                       "swap", "approve", "purchase", "checkout", "subscribe", "place order", "submit order"]
+MOCK_SERVER = Path(__file__).resolve().parent / "ios_mock.py"
+
+
+def simctl() -> list[str]:
+    return shlex.split(os.environ.get("HARNESS_SIMCTL", "xcrun simctl"))
+
+
+def ios_cfg(cfg: dict) -> dict:
+    return {"device_type": "", "ui_globs": DEFAULT_UI_GLOBS, "value_words": DEFAULT_VALUE_WORDS,
+            "pr_media": "branch", "mock_launch_args": "", **cfg.get("ios", {})}
+
+
+# ---------------------------------------------------------------- detect
+
+def _find(root: Path, pattern: str, depth: int = 2) -> list[Path]:
+    out = []
+    for p in sorted(root.glob(pattern)) + sorted(root.glob(f"*/{pattern}"))[: 50 if depth > 1 else 0]:
+        if ".build" in p.parts or "Pods" in p.parts or p.name.startswith("."):
+            continue
+        out.append(p)
+    return out
+
+
+def detect(root: Path) -> dict:
+    workspaces = [w for w in _find(root, "*.xcworkspace") if w.parent.suffix != ".xcodeproj"]
+    projects = _find(root, "*.xcodeproj")
+    container = workspaces[0] if workspaces else projects[0] if projects else None
+    if not container:
+        from adapters import generic
+        return generic.detect(root)
+    flag = "-workspace" if container.suffix == ".xcworkspace" else "-project"
+    rel = container.relative_to(root)
+    schemes = sorted({s.stem for s in root.glob("**/xcshareddata/xcschemes/*.xcscheme")
+                      if "Pods" not in s.parts and ".build" not in s.parts})
+    name = container.stem
+    scheme = name if name in schemes else next((s for s in schemes if not s.endswith("Tests")), name)
+    plans = [p for p in root.glob("**/*.xctestplan") if "Pods" not in p.parts]
+    plan = f" -testPlan {shlex.quote(plans[0].stem)}" if plans else ""
+    dest = "-destination 'platform=iOS Simulator,id={sim}'"
+    base = f"{flag} {shlex.quote(str(rel))} -scheme {shlex.quote(scheme)} {dest}"
+    lint = []
+    if (root / ".swiftlint.yml").exists():
+        lint.append("swiftlint lint --quiet")
+    if (root / ".swiftformat").exists():
+        lint.append("swiftformat --lint .")
+    setup = []
+    if (root / "project.yml").exists():
+        setup.append("xcodegen generate")
+    if (root / "Podfile").exists():
+        setup.append("pod install")
+    if list(root.glob("**/Package.resolved")):
+        setup.append(f"xcodebuild -resolvePackageDependencies {flag} {shlex.quote(str(rel))} -scheme {shlex.quote(scheme)}")
+    return {"stack": "ios", "runner": "xctest", "scheme": scheme, "container": str(rel), "schemes": schemes,
+            "setup": " && ".join(setup),
+            "typecheck": f"xcodebuild build-for-testing {base} -quiet",
+            "lint": " && ".join(lint),
+            "test": f"xcodebuild test-without-building {base}{plan}",
+            "tests_ran_regex": r"Executed (\d+) tests?"}
+
+
+# ---------------------------------------------------------------- simulator: one per run
+
+def sim_json(*args: str) -> dict:
+    p = subprocess.run([*simctl(), "list", *args, "-j"], capture_output=True, text=True)
+    if p.returncode:
+        raise RuntimeError(f"simctl list {' '.join(args)} failed: {p.stderr.strip()}")
+    return json.loads(p.stdout)
+
+
+def pick_device(cfg: dict) -> tuple[str, str, str]:
+    """(runtime id, device type id, device type name): newest iOS runtime, preferred iPhone model."""
+    runtimes = [rt for rt in sim_json("runtimes")["runtimes"]
+                if rt.get("isAvailable") and rt.get("identifier", "").startswith("com.apple.CoreSimulator.SimRuntime.iOS")]
+    if not runtimes:
+        raise RuntimeError("no available iOS simulator runtime (Xcode → Settings → Components)")
+    rt = max(runtimes, key=lambda x: [int(n) for n in re.findall(r"\d+", x.get("version", "0"))])
+    phones = [d for d in rt.get("supportedDeviceTypes", []) if d.get("productFamily") == "iPhone"]
+    if not phones:
+        raise RuntimeError(f"runtime {rt.get('version')} supports no iPhone")
+    want = ios_cfg(cfg)["device_type"]
+    # A named device is a preference, not a gate: fall back instead of stopping.
+    dev = next((d for d in phones if d["name"] == want), None) or \
+        next((d for d in phones if d["name"].endswith(" Pro")), phones[0])
+    return rt["identifier"], dev["identifier"], dev["name"]
+
+
+def sim_exists(udid: str) -> bool:
+    devices = sim_json("devices")["devices"]
+    return any(d.get("udid") == udid for ds in devices.values() for d in ds)
+
+
+def cmd_sim(a, h) -> int:
+    r = h.Run(a.key).require()
+    s = r.state()
+    if a.action == "status":
+        print(f"SIM {s.get('sim_udid') or 'none'} {s.get('sim_name', '')}")
+        return 0
+    if a.action == "release":
+        for line in release_sim(r):
+            print(line)
+        return 0
+    if s.get("sim_udid") and sim_exists(s["sim_udid"]):
+        subprocess.run([*simctl(), "boot", s["sim_udid"]], capture_output=True)
+        print(f"SIM {s['sim_udid']} {s.get('sim_name', '')} (already claimed)")
+        return 0
+    runtime, devtype, devname = pick_device(r.config)
+    name = f"harness-{r.key}"
+    p = subprocess.run([*simctl(), "create", name, devtype, runtime], capture_output=True, text=True)
+    if p.returncode:
+        raise h.Usage(f"simctl create failed: {p.stderr.strip()}")
+    udid = p.stdout.strip().splitlines()[-1]
+    subprocess.run([*simctl(), "boot", udid], capture_output=True)
+    r.set(sim_udid=udid, sim_name=f"{devname} ({runtime.rsplit('.', 1)[-1]})")
+    r.journal("decided", f"simulator {devname} {udid}")
+    print(f"SIM {udid} {devname}")
+    return 0
+
+
+def release_sim(r) -> list[str]:
+    udid = r.state().get("sim_udid")
+    if not udid:
+        return []
+    subprocess.run([*simctl(), "shutdown", udid], capture_output=True)
+    subprocess.run([*simctl(), "delete", udid], capture_output=True)
+    r.set(sim_udid="", sim_name="")
+    return [f"RELEASED simulator {udid}"]
+
+
+# ---------------------------------------------------------------- mock backend
+
+def mock_alive(pid: str) -> bool:
+    try:
+        os.kill(int(pid), 0)
+        return True
+    except (ValueError, ProcessLookupError, PermissionError):
+        return False
+
+
+def stop_mock(r) -> list[str]:
+    pid = r.state().get("mock_pid")
+    if pid and mock_alive(pid):
+        os.kill(int(pid), signal.SIGTERM)
+        for _ in range(20):
+            if not mock_alive(pid):
+                break
+            time.sleep(0.1)
+    if pid:
+        r.set(mock_pid="", mock_port="", mock_scenario="")
+        return [f"STOPPED mock (pid {pid})"]
+    return []
+
+
+def cmd_mock(a, h) -> int:
+    r = h.Run(a.key).require()
+    s = r.state()
+    if a.action == "status":
+        alive = s.get("mock_pid") and mock_alive(s["mock_pid"])
+        print(f"MOCK {'up' if alive else 'down'} scenario={s.get('mock_scenario') or '-'} port={s.get('mock_port') or '-'}")
+        return 0
+    if a.action == "stop":
+        print("\n".join(stop_mock(r)) or "MOCK not running")
+        return 0
+    if a.action == "args":
+        args = ios_cfg(r.config)["mock_launch_args"]
+        if not args:
+            raise h.Usage("set [ios] mock_launch_args in .harness/config.toml, e.g. "
+                          "\"-HarnessBaseURL http://127.0.0.1:{mock_port}\"")
+        print(h.expand(args, r))
+        return 0
+    if not a.scenario:
+        raise h.Usage("mock start needs a scenario name (a folder in .harness/mock/)")
+    pack = r.main / ".harness" / "mock" / a.scenario
+    if not (pack / "routes.json").exists():
+        raise h.Usage(f"no scenario pack at {pack}/routes.json")
+    stop_mock(r)
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    log = open(r.dir / "logs" / "mock.log", "a")
+    proc = subprocess.Popen([sys.executable, "-I", str(MOCK_SERVER), "--pack", str(pack), "--port", str(port),
+                             "--log", str(r.dir / "verify" / "mock-requests.jsonl")],
+                            stdout=log, stderr=log, start_new_session=True)
+    for _ in range(50):
+        try:
+            with socket.create_connection(("127.0.0.1", port), timeout=0.2):
+                break
+        except OSError:
+            time.sleep(0.1)
+    else:
+        proc.kill()
+        raise h.Fail(f"mock server did not come up → {r.dir / 'logs' / 'mock.log'}")
+    r.set(mock_pid=proc.pid, mock_port=port, mock_scenario=a.scenario)
+    r.journal("decided", f"mock {a.scenario} on port {port}")
+    print(f"MOCK up scenario={a.scenario} port={port} requests→ {r.dir / 'verify' / 'mock-requests.jsonl'}")
+    return 0
+
+
+# ---------------------------------------------------------------- tx arming (read by the tap guard)
+
+def tx_armed(state: dict) -> bool:
+    at = state.get("tx_armed_at", "")
+    try:
+        return bool(state.get("tx_armed")) and time.time() - float(at) < TX_ARM_MINUTES * 60
+    except ValueError:
+        return False
+
+
+def cmd_tx(a, h) -> int:
+    r = h.Run(a.key).require()
+    if a.action == "disarm":
+        r.set(tx_armed="", tx_armed_at="", tx_account="")
+        print("TX disarmed")
+        return 0
+    items = {i["id"]: i for i in h.parse_intent(r.dir / "intent.md")}
+    if items.get(a.item, {}).get("method") != "tx":
+        raise h.Fail(f"{a.item} is not a [tx] item in intent.md: value-moving taps are armed only for a tx proof")
+    if not a.account:
+        raise h.Usage("--account names the test account the value moves on")
+    r.set(tx_armed=a.item, tx_armed_at=time.time(), tx_account=a.account)
+    r.journal("decided", f"tx armed for {a.item} on test account {a.account} ({TX_ARM_MINUTES} min)")
+    print(f"TX armed for {a.item} on {a.account} for {TX_ARM_MINUTES} minutes")
+    return 0
+
+
+# ---------------------------------------------------------------- design review record
+
+def cmd_design(a, h) -> int:
+    r = h.Run(a.key).require()
+    data = json.loads(Path(a.file).read_text())
+    if data.get("verdict") not in ("MATCH", "MISMATCH"):
+        raise h.Usage("design review verdict must be MATCH or MISMATCH")
+    if data.get("head") != r.head():
+        raise h.Fail(f"design review covers {str(data.get('head'))[:12]}, HEAD is {r.head()[:12]}: re-review HEAD")
+    (r.dir / "reports" / "design.json").write_text(json.dumps(data, indent=2))
+    r.journal("found", f"design review {data['verdict']} ({len(data.get('diffs', []))} diffs)")
+    print(f"DESIGN {data['verdict']}")
+    return 0 if data["verdict"] == "MATCH" else 1
+
+
+# ---------------------------------------------------------------- PR media (screenshots on a media branch)
+
+def github_slug(url: str) -> str:
+    m = re.search(r"github\.com[:/]([^/]+/[^/]+?)(?:\.git)?$", url.strip())
+    return m.group(1) if m else ""
+
+
+def cmd_media(a, h) -> int:
+    """Commit screenshots to `harness-media/<t>` (never the PR branch) and print image markdown for the PR body."""
+    r = h.Run(a.key).require()
+    remote = r.config["repo"]["remote"]
+    ref = f"refs/heads/harness-media/{r.key.lower()}"
+    env = {**os.environ, "GIT_INDEX_FILE": str(r.dir / "media.index")}
+
+    def g(*args, stdin=None):
+        p = subprocess.run(["git", "-C", str(r.main), *args], capture_output=True, text=True, env=env, input=stdin)
+        if p.returncode:
+            raise h.Usage(f"git {' '.join(args)} failed: {p.stderr.strip()}")
+        return p.stdout.strip()
+
+    subprocess.run(["git", "-C", str(r.main), "fetch", "--quiet", remote, f"{ref}:{ref}"], capture_output=True)
+    parent = subprocess.run(["git", "-C", str(r.main), "rev-parse", "--verify", "--quiet", ref],
+                            capture_output=True, text=True).stdout.strip()
+    (r.dir / "media.index").unlink(missing_ok=True)
+    if parent:
+        g("read-tree", parent)
+    names = []
+    for f in a.files:
+        p = Path(f)
+        if not p.is_file() or p.suffix.lower() not in (".png", ".jpg", ".jpeg", ".gif", ".mp4", ".mov"):
+            raise h.Usage(f"{f}: only existing image or video files")
+        blob = g("hash-object", "-w", str(p))
+        name = f"{r.key}/{p.name}"
+        g("update-index", "--add", "--cacheinfo", f"100644,{blob},{name}")
+        names.append(name)
+    tree = g("write-tree")
+    commit = g("commit-tree", tree, *(["-p", parent] if parent else []), "-m", f"{r.key} PR media")
+    g("update-ref", ref, commit)
+    push = subprocess.run(["git", "-C", str(r.main), "push", "--quiet", remote, f"{commit}:{ref}"],
+                          capture_output=True, text=True)
+    if push.returncode:
+        raise h.Usage(f"pushing media failed: {push.stderr.strip()}")
+    slug = github_slug(subprocess.run(["git", "-C", str(r.main), "remote", "get-url", remote],
+                                      capture_output=True, text=True).stdout)
+    for name in names:
+        url = f"https://github.com/{slug}/blob/{commit}/{name}?raw=true" if slug else f"{ref}:{name}"
+        print(f"![{Path(name).stem}]({url})")
+    return 0
+
+
+# ---------------------------------------------------------------- core hooks
+
+def ui_changed(r, h) -> list[str]:
+    files = h.git(r.root, "diff", "--name-only", f"{r.state()['base_sha']}..HEAD").splitlines()
+    globs = ios_cfg(r.config)["ui_globs"]
+    return [f for f in files if any(fnmatch.fnmatch(f, g) or fnmatch.fnmatch(Path(f).name, g) for g in globs)]
+
+
+def done_gates(r, h) -> list[str]:
+    problems = []
+    c = r.contract()
+    design = (c or {}).get("sections", {}).get("design", "").strip()
+    if design and design.lower() not in ("none", "n/a"):
+        p = r.dir / "reports" / "design.json"
+        if not p.exists():
+            problems.append("contract has ## Design: record a design review (`harness.py ios design`)")
+        else:
+            d = json.loads(p.read_text())
+            if d.get("head") != r.head():
+                problems.append("design review does not cover HEAD")
+            elif d.get("verdict") != "MATCH":
+                problems.append(f"design review says {d.get('verdict')}")
+    if ios_cfg(r.config)["pr_media"] != "off" and ui_changed(r, h):
+        body = (h.pr_view(r) or {}).get("body", "")
+        if not re.search(r"!\[[^\]]*\]\(|<img\s", body):
+            problems.append("UI files changed but the PR body has no screenshot (`harness.py ios media`)")
+    if r.state().get("tx_armed"):
+        problems.append("tx is still armed: `harness.py ios tx <T> disarm`")
+    return problems
+
+
+def cleanup(r, h) -> list[str]:
+    return stop_mock(r) + release_sim(r)
+
+
+def doctor_checks(main: Path, cfg: dict, h) -> list:
+    def xcode():
+        if not shutil.which("xcodebuild"):
+            return "xcodebuild not on PATH (install Xcode, then `xcode-select -s`)"
+        p = subprocess.run(["xcodebuild", "-version"], capture_output=True, text=True)
+        return "" if p.returncode == 0 else p.stderr.strip()[:200]
+
+    def runtime():
+        try:
+            pick_device(cfg)
+            return ""
+        except Exception as e:
+            return str(e)
+
+    def driver():
+        claude = shutil.which(os.environ.get("HARNESS_CLAUDE", "claude"))
+        if not claude:
+            return "claude CLI not on PATH: cannot check the UI driver"
+        p = subprocess.run([claude, "mcp", "get", UI_DRIVER_NAME], capture_output=True, text=True, cwd=main)
+        return "" if p.returncode == 0 else \
+            f"UI driver missing: claude mcp add --scope local {UI_DRIVER_NAME} -- npx -y {UI_DRIVER} mcp"
+
+    def mock():
+        args = ios_cfg(cfg)["mock_launch_args"]
+        packs = list((main / ".harness" / "mock").glob("*/routes.json"))
+        if packs and "{mock_port}" not in args:
+            return "mock packs exist but [ios] mock_launch_args has no {mock_port} for the app to reach them"
+        return ""
+
+    return [("xcode", xcode), ("iOS simulator runtime", runtime), (f"UI driver {UI_DRIVER}", driver),
+            ("mock launch args", mock)]
+
+
+def register(sub, h) -> None:
+    def bind(fn):
+        return lambda a: fn(a, h)
+
+    ios = sub.add_parser("ios", help="iOS adapter: simulator, mock backend, tx arming, design review, PR media")
+    isub = ios.add_subparsers(dest="ios_cmd", required=True)
+
+    s = isub.add_parser("sim", help="claim (create + boot), release or show this run's own simulator")
+    s.add_argument("action", choices=["claim", "release", "status"])
+    s.add_argument("key")
+    s.set_defaults(fn=bind(cmd_sim))
+
+    s = isub.add_parser("mock", help="start/stop the mock backend on a scenario pack, or print launch args")
+    s.add_argument("action", choices=["start", "stop", "status", "args"])
+    s.add_argument("key")
+    s.add_argument("scenario", nargs="?")
+    s.set_defaults(fn=bind(cmd_mock))
+
+    s = isub.add_parser("tx", help="arm value-moving taps for one [tx] item on a test account, or disarm")
+    s.add_argument("action", choices=["arm", "disarm"])
+    s.add_argument("key")
+    s.add_argument("item", nargs="?")
+    s.add_argument("--account")
+    s.set_defaults(fn=bind(cmd_tx))
+
+    s = isub.add_parser("design", help="record the design reviewer's verdict for HEAD")
+    s.add_argument("key")
+    s.add_argument("--file", required=True)
+    s.set_defaults(fn=bind(cmd_design))
+
+    s = isub.add_parser("media", help="push screenshots to a media branch and print PR image markdown")
+    s.add_argument("key")
+    s.add_argument("files", nargs="+")
+    s.set_defaults(fn=bind(cmd_media))

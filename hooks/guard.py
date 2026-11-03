@@ -3,6 +3,9 @@
 
 - secrets: refuse to read secret files, in every repo (scripts copy or source them instead).
 - shell, draft-only and main-tree rules: only in harness repos (a `.harness/config.toml`, or run folders).
+- tap guard: in a harness repo whose app moves value, a UI tap that reaches a value-moving control (or one the
+  guard cannot resolve to a label) is refused unless a [tx] proof is armed. PostToolUse caches elementRef →
+  label from every UI-driver response, so the guard reads the most recent live UI tree.
 """
 from __future__ import annotations
 
@@ -14,6 +17,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills" / "build" / "scripts"))
 import harness  # noqa: E402
+from adapters import ios  # noqa: E402
+
+TAP_TOOLS = re.compile(r"^mcp__.+__(tap|long_press|touch|batch)$")
+UI_TOOLS = re.compile(r"^mcp__.+__\w+$")
 
 READERS = r"(cat|less|more|head|tail|bat|grep|rg|ag|sed|awk|strings|xxd|od|base64|jq|yq|diff|open|code|vi|vim|nano)"
 
@@ -68,6 +75,89 @@ def check_force_push(cmd: str) -> None:
             block("force-with-lease must pin the expected oid: --force-with-lease=<ref>:<expected-oid>")
 
 
+def leaf_strings(o):
+    if isinstance(o, str):
+        yield o
+    elif isinstance(o, dict):
+        for v in o.values():
+            yield from leaf_strings(v)
+    elif isinstance(o, list):
+        for v in o:
+            yield from leaf_strings(v)
+
+
+def parse_refs(response) -> dict:
+    """elementRef → {label, identifier} from a UI-driver response (JSON objects, or text lines)."""
+    text = "\n".join(leaf_strings(response)).replace('\\"', '"')
+    refs = {}
+    for chunk in re.findall(r"\{[^{}]*\}", text):
+        m = re.search(r'"?(?:elementRef|ref)"?\s*[:=]\s*"?(e\d+)\b', chunk)
+        if m:
+            label = re.search(r'"?label"?\s*[:=]\s*"([^"]*)"', chunk)
+            ident = re.search(r'"?identifier"?\s*[:=]\s*"([^"]*)"', chunk)
+            refs[m.group(1)] = {"label": label.group(1) if label else "", "identifier": ident.group(1) if ident else ""}
+    if not refs:
+        for line in text.splitlines():
+            m = re.match(r"^\W*(e\d+)\b(.*)$", line.strip())
+            if m:
+                quoted = re.findall(r'"([^"]+)"', m.group(2))
+                ident = re.search(r"\bid(?:entifier)?[=:]\s*(\S+)", m.group(2))
+                refs[m.group(1)] = {"label": " ".join(quoted), "identifier": ident.group(1) if ident else ""}
+    return refs
+
+
+def value_runs(main_dir: Path | None) -> list[dict]:
+    if not main_dir or not harness.load_config(main_dir).get("app", {}).get("moves_value"):
+        return []
+    return harness.active_runs(main_dir)
+
+
+def ref_cache(main_dir: Path, run: dict) -> Path:
+    return main_dir / "task" / run["ticket"] / "verify" / "ui-refs.json"
+
+
+def is_value(el: dict, words: list[str]) -> bool:
+    label, ident = el.get("label", "").lower(), re.sub(r"[\s_-]", "", el.get("identifier", "").lower())
+    return any(re.search(rf"\b{re.escape(w)}\b", label) or w.replace(" ", "") in ident for w in words)
+
+
+def post_tool(event: dict, main_dir: Path | None) -> None:
+    if not UI_TOOLS.match(event.get("tool_name", "")):
+        return
+    runs = value_runs(main_dir)
+    refs = parse_refs(event.get("tool_response")) if runs else {}
+    for run in runs if refs else []:
+        path = ref_cache(main_dir, run)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(refs))
+
+
+def tap_guard(tool: str, inp: dict, main_dir: Path | None) -> None:
+    runs = value_runs(main_dir)
+    if not runs or not TAP_TOOLS.match(tool):
+        return
+    if any(ios.tx_armed(run) for run in runs):
+        return
+    kind = tool.rsplit("__", 1)[-1]
+    refs = [st.get("elementRef") for st in inp.get("steps", [])] if kind == "batch" else [inp.get("elementRef")]
+    if kind == "touch" or not all(refs):
+        block("this app moves value: raw coordinate touches are refused. Tap by elementRef from snapshot_ui, "
+              "so the guard can read the control's label.")
+    cache = {}
+    for run in runs:
+        p = ref_cache(main_dir, run)
+        if p.exists():
+            cache.update(json.loads(p.read_text()))
+    words = ios.ios_cfg(harness.load_config(main_dir))["value_words"]
+    for ref in refs:
+        el = cache.get(ref)
+        if el is None:
+            block(f"unknown elementRef {ref}: take snapshot_ui first so the guard can read what it is.")
+        if is_value(el, words):
+            block(f"'{el.get('label') or el.get('identifier')}' looks value-moving. Only a [tx] proof may tap it: "
+                  "`harness.py ios tx <T> arm A<n> --account <test account>`, on a test account only.")
+
+
 def main() -> None:
     try:
         event = json.load(sys.stdin)
@@ -76,6 +166,10 @@ def main() -> None:
     tool, inp = event.get("tool_name", ""), event.get("tool_input", {}) or {}
     cwd = event.get("cwd") or "."
     main_dir = harness_main(cwd)
+    if event.get("hook_event_name") == "PostToolUse":
+        post_tool(event, main_dir)
+        return
+    tap_guard(tool, inp, main_dir)
     extra = []
     if main_dir:
         extra = list(harness.load_config(main_dir).get("secrets", {}).get("patterns", []))

@@ -2,7 +2,7 @@
 
 A Claude Code plugin that turns one ticket into one worktree and one proven draft PR. The run is goal-first, and every rule is a script that exits non-zero when broken. It's distilled from the three blueprint documents in this folder. Vocabulary is in [CONTEXT.md](CONTEXT.md), and decisions are in [docs/adr/](docs/adr/).
 
-## What's here (v0.3, build-order steps 1–3)
+## What's here (v0.4, build-order steps 1–4)
 
 | Piece | Path |
 |---|---|
@@ -10,11 +10,12 @@ A Claude Code plugin that turns one ticket into one worktree and one proven draf
 | `/build-cleanup <T>`: after merge | `skills/build-cleanup/SKILL.md` |
 | `/harness-init`: bootstrap a repo (config, secret deny rules, excludes, review checks, doctor, backup) | `skills/harness-init/SKILL.md` |
 | Run-state and checkers (`init`, `lane`, `clarify`, `prove`, `verify-index`, `review`, `pr`, `done`, …) | `skills/build/scripts/harness.py` |
-| Reviewer agents: plan (Opus), code (Opus), fresh-eyes (Sonnet) | `agents/` |
-| Guard hook: secrets, shell hygiene, draft-only, main-tree edits | `hooks/` |
-| Generic adapter: detects typecheck/lint/test commands and test counts (node, python, go, rust, make) | `skills/build/scripts/adapters/generic.py` |
+| Agents: plan, code and design reviewers (Opus); fresh-eyes reviewer and ui-probe (Sonnet) | `agents/` |
+| Guard hook: secrets, shell hygiene, draft-only, main-tree edits, iOS tap guard | `hooks/` |
+| Generic adapter: detects typecheck/lint/test commands and test counts (node, python, go, rust, swift, make) | `skills/build/scripts/adapters/generic.py` |
+| iOS adapter: Xcode detection, one simulator per run, mock backend, tx arming, design-review and PR-media gates | `skills/build/scripts/adapters/ios.py`, [references/ios.md](skills/build/references/ios.md) |
 
-Planned next, in order: iOS adapter → `/hub` → spec pipeline → retro and scorecard.
+Planned next, in order: `/hub` → spec pipeline → retro and scorecard.
 
 ## Try it in a repo
 

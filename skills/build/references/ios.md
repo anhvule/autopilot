@@ -1,0 +1,56 @@
+# iOS runs
+
+Read this when `.harness/config.toml` says `adapter = "ios"`. Below, `harness ios …` means `python3 "<build skill>/scripts/harness.py" ios …`.
+
+## Simulator: one per run
+
+- Run `harness ios sim claim <T>` before the first build. It creates and boots `harness-<T>` on the newest iOS runtime and records `sim_udid`. The commands in config use `{sim}`, so `checks` and `prove --cmd` always build for that concrete simulator. A generic destination picks x86_64 and fails at link on arm64-only libraries.
+- `checks` runs `build-for-testing` as the typecheck and `test-without-building` as the test. **0 tests executed is a failure.** A plain build doesn't compile the test target under a test plan.
+- `/build-cleanup` releases the simulator and stops the mock. To do it mid-run: `harness ios sim release <T>`.
+- A device named in a spec is a preference. A simulator other than the named one is a proof, as long as the evidence names the simulator it ran on.
+
+## Driving the app
+
+- The UI driver is the `mobilebuildmcp` MCP server, at the version pinned in `adapters/ios.py`. Build and launch with `build_run_sim`, passing `simulatorId` = `sim_udid`, plus `launchArgs`.
+- Dispatch `ui-probe` per state. It returns files, and its context dies with it. Keep screenshots inside the probe and read accessibility text, not images.
+- **Reachability ladder:** deep link → launch args (DEBUG mocks, feature flags, mock base URL) → UI steps.
+- **App-group or plist writes** need the simulator shut down first, because cfprefsd caches them.
+- **SourceKit diagnostics inside worktrees are phantom.** Trust the build.
+- A SwiftUI "type-check timeout" after adding a modifier is global to the modifier chain: extract a `ViewModifier`.
+- Put accessibility ids on leaves. An id on a container hides its children's ids.
+
+## Mock backend (`mock:<scenario>` proofs)
+
+- Scenario packs live in `.harness/mock/<scenario>/routes.json`; the format is in `adapters/ios_mock.py`.
+- Start one with `harness ios mock start <T> <scenario>`, then get the app's launch args from `harness ios mock args <T>`.
+- Every request lands in `verify/mock-requests.jsonl`. Cite the matching lines as evidence, and treat an unmatched route (501) as a finding.
+- A mock proof is never the real proof. The PR body says "mock-only — real proof owed by <integration T>".
+
+## Value-moving taps (`[app] moves_value = true`)
+
+- The tap guard refuses:
+  - a coordinate touch
+  - a tap on an elementRef no snapshot has shown yet
+  - a tap on a control whose label or id reads as value-moving (Buy, Send, Pay, Sign, Confirm…)
+- To prove a `[tx]` item:
+  1. Run `harness ios tx arm <T> A<n> --account "<test account>"`. Arming lasts 15 minutes.
+  2. Do exactly that one flow.
+  3. Run `harness ios tx disarm <T>`. `done` refuses while tx is still armed.
+- If there's no test account, record `not-verified` and add a `[device]` item in the handoff.
+
+## Design review (contract has `## Design`)
+
+1. Prove the screens first, so the evidence exists.
+2. Dispatch `design-reviewer` with ROOT, RUN, the evidence files and `OUT=task/<T>/reports/design.json`.
+3. Record the result with `harness ios design <T> --file <OUT>`.
+4. A MISMATCH is a defect: fix it, re-prove, and review again. `done` needs MATCH at HEAD.
+
+## PR media
+
+When the diff touches UI files (`[ios] ui_globs`), `done` needs an image in the PR body.
+
+1. Run `harness ios media <T> <screenshots…>`. It pushes the files to the `harness-media/<t>` branch, never the PR branch, and prints the image markdown.
+2. Paste that markdown under `## Proof`.
+3. Re-run `harness pr`.
+
+Set `[ios] pr_media = "off"` for repos where a media branch isn't wanted.
