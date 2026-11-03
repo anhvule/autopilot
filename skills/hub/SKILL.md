@@ -33,7 +33,7 @@ The hub owns knowledge, decisions and answers. **It never builds tickets.** Tick
      - Dispatch `repo-reader` agents, one per repo, all in one message. Each gets the question, the repo row, the pulled sha and an output path `tasks/<slug>/findings/<repo>.md`.
      - You synthesize `findings.md`. Keep the judgement to yourself, because the readers only bring facts.
      - Run `hub check <slug>` until it prints `READY`.
-   - **spec** ("build feature X"): the spec pipeline isn't installed yet. Investigate first, and say that tickets come in the next plugin version.
+   - **spec** ("build feature X", which becomes several tickets): create the task with `--kind spec`, then follow [spec.md](references/spec.md) stage by stage. The spec is done when `hub spec-check <slug>` exits 0. Add `--unattended` and the run never stops for the owner.
    - **clarify:** see below.
 3. **Deliver.** `findings.md` opens with the box below, and every reply says what the files now contain.
 

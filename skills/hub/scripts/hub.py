@@ -23,7 +23,7 @@ SLUG_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+){0,3}$")
 TICKET_RE = re.compile(r"\b[A-Z][A-Z0-9]+-\d+\b")
 URL_RE = re.compile(r"https?://\S+")
 CITE_RE = re.compile(r"\b([\w.-]+):([\w./@+-]+?):(\d+)(?:-\d+)?@([0-9a-f]{7,40})\b")
-KINDS = ("answer", "investigate")
+KINDS = ("answer", "investigate", "spec")
 STATUSES = ("INVESTIGATE", "REPORTED", "ANSWERED", "CLEANED")
 NOTHING = "Nothing needs you"
 HUB_GITIGNORE = "tasks/\n.worktrees/\n__pycache__/\n"
@@ -339,16 +339,19 @@ def set_block(path: Path, qid: str, fields: dict) -> None:
 
 # ---------------------------------------------------------------- decisions
 
-def cmd_decision(a) -> int:
-    d = Hub().task(a.slug)
-    path = d / "DECISIONS.md"
-    if not a.source:
+def add_decision(d: Path, text: str, source: str) -> int:
+    if not source:
         raise h.Fail("every decision row is sourced: `owner <date>`, a doc section, or repo:path:line@sha")
+    path = d / "DECISIONS.md"
     n = 1 + len(re.findall(r"(?m)^\| \d+ \|", path.read_text()))
     with path.open("a") as f:
-        f.write(f"| {n} | {a.text.replace('|', '/')} | {a.source.replace('|', '/')} | {dt.date.today()} |\n")
-    journal(d, "decided", f"DECISIONS #{n}: {a.text}")
-    print(f"DECISION #{n}")
+        f.write(f"| {n} | {text.replace('|', '/')} | {source.replace('|', '/')} | {dt.date.today()} |\n")
+    journal(d, "decided", f"DECISIONS #{n}: {text}")
+    return n
+
+
+def cmd_decision(a) -> int:
+    print(f"DECISION #{add_decision(Hub().task(a.slug), a.text, a.source)}")
     return 0
 
 
@@ -484,6 +487,9 @@ def parser() -> argparse.ArgumentParser:
     s = sub.add_parser("check", help="a task's deliverable is ready: Read-this box, citations at pulled shas")
     s.add_argument("slug")
     s.set_defaults(fn=cmd_check)
+
+    import spec
+    spec.register(sub, sys.modules[__name__])
     return p
 
 

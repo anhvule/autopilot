@@ -24,6 +24,9 @@ _Avoid_: issue, story
 The file that defines a ticket's goal, acceptance items, backend reality, verify methods and scope, complete enough that a run needs to ask nobody.
 _Avoid_: spec, ticket description
 
+**Wave**:
+A group of tickets that can run in parallel on disjoint files. A ticket depends only on tickets in earlier waves.
+
 **Decision**:
 A sourced, append-only record of a settled fork, which later tickets inherit.
 
