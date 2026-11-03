@@ -1,0 +1,34 @@
+# .harness/config.toml — per-repo harness config, read by every harness script.
+# /harness-init generates this; edit by hand when the repo's commands change.
+
+[repo]
+base = "main"                 # base branch for worktrees and PRs
+branch_prefix = "harness/"    # branch = prefix + lowercased ticket id
+remote = "origin"
+
+[adapter]
+name = "generic"              # generic | ios
+
+[commands]
+# Each runs from the worktree root. Leave one empty to skip it.
+typecheck = ""
+lint = ""
+test = ""
+# Optional: a regex with one group that captures the number of tests that ran.
+# When set, a test run that captures 0 (or nothing) is a failure.
+tests_ran_regex = ""
+
+[lane]
+# Consequence categories that force the full lane.
+full_if = ["public-schema", "migration", "auth", "keys", "value-transfer", "user-data"]
+
+[done]
+# Extra shell commands (run from the worktree root) that must exit 0 before a run is done.
+extra = []
+
+[hub]
+tasks_dir = ""                # absolute path to a hub's tasks/ folder, if this repo has a hub
+
+[secrets]
+# Extra glob patterns the secret guard refuses to read, on top of the built-in list.
+patterns = []

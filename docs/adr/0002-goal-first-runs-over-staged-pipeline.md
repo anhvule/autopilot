@@ -1,0 +1,3 @@
+# Goal-first runs instead of the staged pipeline
+
+The most mature source harness (`build-ios`, about 270 runs) uses a staged router: PLAN → BATCH → REVIEW → VERIFY → SHIP. We're deliberately using the newer goal-first shape (`north-ios`) for the core runner instead. It's one short skill containing a goal, hard limits and a tools menu, and "done" is defined by a done checker that has to exit 0. The guarantees the stages gave move into checkers and hooks, which hold up better than stage prose. Strong current models don't need the scaffolding, and a single skill is far cheaper to maintain across many projects. If retro escapes show a need for stages, they can be added back.

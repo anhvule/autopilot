@@ -1,0 +1,67 @@
+import unittest
+
+from support import Repo
+
+
+class Guard(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.r = Repo()
+        cls.r.h("init", "ABC-1")
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.r.close()
+
+    def blocked(self, tool, inp, cwd=None):
+        code, err = self.r.guard(tool, inp, cwd)
+        return code == 2, err
+
+    def bash(self, cmd):
+        return self.blocked("Bash", {"command": cmd})[0]
+
+    def test_secrets_are_refused_everywhere(self):
+        self.assertTrue(self.blocked("Read", {"file_path": "/x/.env"}, cwd="/tmp")[0])
+        self.assertTrue(self.blocked("Read", {"file_path": "/x/.env.local"})[0])
+        self.assertTrue(self.blocked("Read", {"file_path": "/x/server.pem"})[0])
+        self.assertFalse(self.blocked("Read", {"file_path": "/x/.env.example"})[0])
+        self.assertTrue(self.bash("cat .dev.vars"))
+        self.assertTrue(self.bash("grep KEY .env"))
+        self.assertFalse(self.bash("cp .env .worktrees/ABC-1/.env"))
+
+    def test_shell_hygiene(self):
+        self.assertTrue(self.bash("sh -c 'echo hi'"))
+        self.assertTrue(self.bash("rm -rf $DIR/build"))
+        self.assertTrue(self.bash("find ~ -name x"))
+        self.assertTrue(self.bash("git add -A"))
+        self.assertTrue(self.bash("git -C /r add ."))
+        self.assertTrue(self.bash("git commit -am wip"))
+        self.assertFalse(self.bash("git commit --amend --no-edit"))
+        self.assertFalse(self.bash("git commit -m 'add a thing'"))
+        self.assertFalse(self.bash("git add src/a.py README.md"))
+        self.assertFalse(self.bash("rm -rf build/tmp"))
+
+    def test_draft_only(self):
+        self.assertTrue(self.bash("gh pr ready 12"))
+        self.assertTrue(self.bash("gh pr merge 12 --squash"))
+        self.assertTrue(self.bash("gh pr edit 12 --add-reviewer bob"))
+        self.assertTrue(self.bash("git push --force origin x"))
+        self.assertTrue(self.bash("git push -f"))
+        self.assertTrue(self.bash("git push --force-with-lease origin x"))
+        self.assertFalse(self.bash("git push --force-with-lease=harness/abc-1:0123abcd origin harness/abc-1"))
+        self.assertFalse(self.bash("gh pr view 12"))
+
+    def test_main_tree_edits_blocked_while_a_run_is_active(self):
+        r = self.r
+        blocked, err = self.blocked("Edit", {"file_path": str(r.main / "src" / "a.py")})
+        self.assertTrue(blocked)
+        self.assertIn("worktree", err)
+        self.assertFalse(self.blocked("Edit", {"file_path": str(r.root / "src" / "a.py")})[0])
+        self.assertFalse(self.blocked("Write", {"file_path": str(r.run_dir / "intent.md")})[0])
+
+    def test_rules_other_than_secrets_stay_out_of_other_repos(self):
+        self.assertFalse(self.blocked("Bash", {"command": "git add -A"}, cwd="/tmp")[0])
+
+
+if __name__ == "__main__":
+    unittest.main()

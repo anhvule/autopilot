@@ -1,0 +1,14 @@
+{
+  "name": "harness",
+  "version": "0.1.0",
+  "description": "One ticket → one worktree → proven draft PR. Goal-first build runs whose rules are checkers, not prose.",
+  "author": {
+    "name": "jale"
+  },
+  "license": "MIT",
+  "keywords": ["harness", "worktree", "proof", "review", "draft-pr"],
+  "skills": [
+    "./skills/build",
+    "./skills/build-cleanup"
+  ]
+}

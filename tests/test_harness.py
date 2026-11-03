@@ -1,0 +1,230 @@
+import json
+import unittest
+
+from support import Repo
+
+INTENT = """\
+# ABC-1 intent
+
+## Acceptance
+- A1 [unit] greet() returns "hi"
+- A2 [static] README mentions greet
+"""
+
+PR_BODY = """\
+## What
+Adds greet().
+
+## Proof
+- A1 unit — test passes
+- A2 static — README line
+
+## Notes
+None.
+"""
+
+HANDOFF = """\
+# ABC-1 handoff
+
+## Needs you
+Nothing needs you. Good to ship.
+
+## Decided for you
+- Kept the greeting lowercase.
+"""
+
+
+class Lifecycle(unittest.TestCase):
+    def setUp(self):
+        self.r = Repo()
+        self.addCleanup(self.r.close)
+
+    def start(self):
+        code, out = self.r.h("init", "abc-1")
+        self.assertEqual(code, 0, out)
+        self.assertIn("NEW ABC-1", out)
+        (self.r.run_dir / "intent.md").write_text(INTENT)
+        self.r.write("greet.py", 'def greet():\n    return "hi"\n')
+        self.r.write("README.md", "demo\nSee greet.\n")
+        return self.r.commit("greet.py", "README.md")
+
+    def deliver(self, head):
+        r = self.r
+        self.assertEqual(r.h("review", "ABC-1", "record", "--file", r.review("fresh", head))[0], 0)
+        self.assertEqual(r.h("checks", "ABC-1")[0], 0)
+        self.assertEqual(r.h("prove", "ABC-1", "A1", "--method", "unit", "--result", "pass")[0], 0)
+        self.assertEqual(r.h("prove", "ABC-1", "A2", "--method", "static", "--result", "pass")[0], 0)
+        (r.run_dir / "pr-body.md").write_text(PR_BODY)
+        code, out = r.h("pr", "ABC-1", "--title", "ABC-1: greeting", "--body-file", str(r.run_dir / "pr-body.md"))
+        self.assertEqual(code, 0, out)
+        (r.run_dir / "handoff.md").write_text(HANDOFF)
+
+    def test_full_quick_run_reaches_done_and_cleans_up(self):
+        r = self.r
+        head = self.start()
+        self.assertIn("LANE quick", r.h("lane", "ABC-1")[1])
+        self.assertEqual(r.h("done", "ABC-1")[0], 1)
+        self.deliver(head)
+        code, out = r.h("done", "ABC-1")
+        self.assertEqual(code, 0, out)
+        self.assertIn("status: delivered", r.h("state", "ABC-1")[1])
+        # resume is idempotent
+        self.assertIn("RESUME ABC-1", r.h("init", "ABC-1")[1])
+        # cleanup waits for the merge
+        self.assertEqual(r.h("cleanup", "ABC-1")[0], 1)
+        gh = json.loads(r.gh_state.read_text())
+        r.gh_state.write_text(json.dumps({**gh, "state": "MERGED"}))
+        code, out = r.h("cleanup", "ABC-1")
+        self.assertEqual(code, 0, out)
+        self.assertFalse(r.root.exists())
+        self.assertTrue((r.main / "task" / "_archive" / "ABC-1" / "state.yaml").exists())
+
+    def test_new_commit_after_verify_invalidates_proofs_and_review(self):
+        r = self.r
+        head = self.start()
+        r.h("lane", "ABC-1")
+        self.deliver(head)
+        r.write("greet.py", 'def greet():\n    return "hi!"\n')
+        r.commit("greet.py")
+        code, out = r.h("done", "ABC-1")
+        self.assertEqual(code, 1)
+        self.assertIn("no proof on build", out)
+        self.assertIn("no code review covers HEAD", out)
+        self.assertIn("checks ran on", out)
+
+    def test_open_p2_blocks_until_resolved_and_lesson_floor_raises_p3(self):
+        r = self.r
+        head = self.start()
+        f = [{"severity": "P2", "file": "greet.py", "line": 1, "summary": "x"},
+             {"severity": "P3", "file": "greet.py", "line": 2, "summary": "y", "check": "RC-1"}]
+        code, out = r.h("review", "ABC-1", "record", "--file", r.review("fresh", head, f))
+        self.assertIn("LESSON FLOOR raised to P2: R1-F2", out)
+        self.assertEqual(r.h("review", "ABC-1", "status")[0], 1)
+        r.h("review", "ABC-1", "resolve", "R1-F1", "--how", "fixed")
+        self.assertEqual(r.h("review", "ABC-1", "resolve", "R1-F2", "--how", "rejected")[0], 2)
+        r.h("review", "ABC-1", "resolve", "R1-F2", "--how", "rejected", "--note", "intended")
+        self.assertEqual(r.h("review", "ABC-1", "status")[0], 0)
+
+    def test_review_of_an_old_head_is_refused(self):
+        r = self.r
+        old = self.start()
+        r.write("greet.py", "x = 1\n")
+        r.commit("greet.py")
+        code, out = r.h("review", "ABC-1", "record", "--file", r.review("fresh", old))
+        self.assertEqual(code, 1)
+        self.assertIn("re-review HEAD", out)
+
+    def test_full_lane_needs_plan_code_and_fresh_reviews(self):
+        r = self.r
+        head = self.start()
+        r.h("lane", "ABC-1", "--escalate", "found a second module")
+        r.h("review", "ABC-1", "record", "--file", r.review("fresh", head))
+        code, out = r.h("review", "ABC-1", "status")
+        self.assertEqual(code, 1)
+        self.assertIn("full lane needs a plan review", out)
+        self.assertIn("full lane needs a code review", out)
+
+    def test_relabeled_proof_is_refused_and_not_verified_needs_a_reason(self):
+        r = self.r
+        self.start()
+        code, out = r.h("prove", "ABC-1", "A1", "--method", "static", "--result", "pass")
+        self.assertEqual(code, 1)
+        self.assertIn("relabel", out)
+        self.assertEqual(r.h("prove", "ABC-1", "A1", "--method", "unit", "--result", "not-verified")[0], 2)
+
+    def test_not_verified_item_must_be_named_in_handoff(self):
+        r = self.r
+        self.start()
+        r.h("prove", "ABC-1", "A1", "--method", "unit", "--result", "not-verified", "--note", "no runner")
+        r.h("prove", "ABC-1", "A2", "--method", "static", "--result", "pass")
+        self.assertEqual(r.h("verify-index", "ABC-1")[0], 0)
+        (r.run_dir / "handoff.md").write_text(HANDOFF)
+        code, out = r.h("handoff-check", "ABC-1")
+        self.assertEqual(code, 1)
+        self.assertIn("A1 is not verified", out)
+
+    def test_main_checkout_edit_trips_the_wire(self):
+        r = self.r
+        self.start()
+        (r.main / "stray.txt").write_text("oops")
+        code, out = r.h("tripwire", "ABC-1", "check")
+        self.assertEqual(code, 1)
+        self.assertIn("stray.txt", out)
+
+    def test_pr_body_without_proof_lines_is_refused(self):
+        r = self.r
+        self.start()
+        (r.run_dir / "pr-body.md").write_text("## What\nx\n## Proof\n- A1 ok\n## Notes\n")
+        code, out = r.h("pr", "ABC-1", "--title", "t", "--body-file", str(r.run_dir / "pr-body.md"))
+        self.assertEqual(code, 1)
+        self.assertIn("no line for A2", out)
+
+
+class Rules(unittest.TestCase):
+    def test_zero_tests_ran_is_a_failure(self):
+        r = Repo(tests_ran=0)
+        self.addCleanup(r.close)
+        r.h("init", "ABC-1")
+        code, out = r.h("checks", "ABC-1")
+        self.assertEqual(code, 1)
+        self.assertIn("0 tests ran", out)
+
+    def test_consequence_words_force_full_lane(self):
+        r = Repo(contract=CONTRACT_PAYMENT)
+        self.addCleanup(r.close)
+        r.h("init", "ABC-1")
+        out = r.h("lane", "ABC-1")[1]
+        self.assertIn("LANE full", out)
+        self.assertIn("value-transfer", out)
+
+    def test_open_contract_forces_full_lane(self):
+        r = Repo(contract=CONTRACT_PAYMENT.replace("payment", "greeting").replace("none", "which copy?"))
+        self.addCleanup(r.close)
+        r.h("init", "ABC-1")
+        self.assertIn("## Open is not 'none'", r.h("lane", "ABC-1")[1])
+
+    def test_invented_or_missing_ticket_is_refused(self):
+        r = Repo()
+        self.addCleanup(r.close)
+        self.assertEqual(r.h("init", "my-feature")[0], 2)
+        self.assertEqual(r.h("init", "ABC-9")[0], 2)  # no contract
+        self.assertEqual(r.h("init", "--adhoc", "tidy-logs")[0], 0)
+
+    def test_unattended_blocking_question_parks_and_waits(self):
+        r = Repo()
+        self.addCleanup(r.close)
+        r.h("init", "ABC-1", "--unattended")
+        code, out = r.h("clarify", "ABC-1", "ask", "--blocking", "--context", "which unit?", "--options", "A cents / B dollars")
+        self.assertEqual(code, 3)
+        self.assertIn("WAITING-HUB ABC-1 Q1", out)
+        self.assertIn("waiting: clarify", r.h("state", "ABC-1")[1])
+        self.assertEqual(r.h("clarify", "ABC-1", "status")[0], 3)
+        clar = r.run_dir / "clarify.md"
+        clar.write_text(clar.read_text().replace("status: OPEN", "status: ANSWERED"))
+        self.assertEqual(r.h("clarify", "ABC-1", "status")[0], 0)
+        # non-blocking needs an assumption
+        self.assertEqual(r.h("clarify", "ABC-1", "ask", "--context", "c", "--options", "o")[0], 2)
+
+    def test_handoff_shape_rules(self):
+        r = Repo()
+        self.addCleanup(r.close)
+        r.h("init", "ABC-1")
+        (r.run_dir / "intent.md").write_text(INTENT)
+        bad = "## Needs you\n- please confirm my recommendation on rounding\n## Decided for you\n- Should we round?\n"
+        (r.run_dir / "handoff.md").write_text(bad)
+        out = r.h("handoff-check", "ABC-1")[1]
+        self.assertIn("without a", out)
+        self.assertIn("statements, not questions", out)
+
+
+CONTRACT_PAYMENT = """# ABC-1 — Pay
+## Goal
+Users send a payment to a friend.
+## Acceptance
+1. send works
+## Open
+none
+"""
+
+if __name__ == "__main__":
+    unittest.main()

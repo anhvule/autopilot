@@ -1,0 +1,108 @@
+"""Shared fixture: a temp main checkout with a bare origin, a harness config and one contract."""
+import json
+import os
+import shlex
+import subprocess
+import sys
+import tempfile
+import textwrap
+from pathlib import Path
+
+PLUGIN = Path(__file__).resolve().parents[1]
+HARNESS = PLUGIN / "skills" / "build" / "scripts" / "harness.py"
+GUARD = PLUGIN / "hooks" / "guard.py"
+FAKE_GH = Path(__file__).resolve().parent / "fake_gh.py"
+
+GIT_ENV = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com",
+           "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com",
+           "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"}
+
+CONFIG = """
+[repo]
+base = "main"
+branch_prefix = "harness/"
+
+[commands]
+test = "python3 -c \\"print('Ran {n} tests')\\""
+tests_ran_regex = "Ran (\\\\d+) tests"
+"""
+
+CONTRACT = """# ABC-1 — Greeting
+Repo: demo · Size: S
+
+## Goal
+Users see a greeting.
+
+## Acceptance
+1. greet() returns "hi"
+2. README mentions greet
+
+## Open
+none
+"""
+
+
+class Repo:
+    def __init__(self, tests_ran: int = 3, contract: str = CONTRACT):
+        self.tmp = tempfile.TemporaryDirectory()
+        base = Path(self.tmp.name).resolve()
+        self.origin, self.main = base / "origin.git", base / "main"
+        self.gh_state = base / "gh.json"
+        self.env = {**os.environ, **GIT_ENV, "FAKE_GH_STATE": str(self.gh_state),
+                    "HARNESS_GH": f"{shlex.quote(sys.executable)} {shlex.quote(str(FAKE_GH))}"}
+        self.sh("git", "init", "-q", "--bare", "-b", "main", str(self.origin), cwd=base)
+        self.sh("git", "clone", "-q", str(self.origin), str(self.main), cwd=base)
+        (self.main / "README.md").write_text("demo\n")
+        (self.main / ".harness").mkdir()
+        (self.main / ".harness" / "config.toml").write_text(CONFIG.replace("{n}", str(tests_ran)))
+        (self.main / ".harness" / "review-checks.md").write_text("### RC-1 Errors carry a code\n")
+        (self.main / "tickets").mkdir()
+        (self.main / "tickets" / "ABC-1.md").write_text(contract)
+        self.sh("git", "add", "README.md", ".harness", "tickets")
+        self.sh("git", "commit", "-q", "-m", "init")
+        self.sh("git", "push", "-q", "origin", "main")
+
+    def sh(self, *cmd, cwd=None):
+        p = subprocess.run(cmd, cwd=cwd or self.main, env=self.env, capture_output=True, text=True)
+        if p.returncode:
+            raise AssertionError(f"{cmd} failed: {p.stderr}")
+        return p.stdout.strip()
+
+    def h(self, *args, cwd=None):
+        """Run harness.py; returns (exit code, stdout+stderr)."""
+        p = subprocess.run([sys.executable, str(HARNESS), *args], cwd=cwd or self.main,
+                           env=self.env, capture_output=True, text=True)
+        return p.returncode, p.stdout + p.stderr
+
+    @property
+    def run_dir(self):
+        return self.main / "task" / "ABC-1"
+
+    @property
+    def root(self):
+        return self.main / ".worktrees" / "ABC-1"
+
+    def write(self, rel, text, root=None):
+        p = (root or self.root) / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(textwrap.dedent(text))
+        return p
+
+    def commit(self, *paths, msg="change"):
+        self.sh("git", "-C", str(self.root), "add", *paths)
+        self.sh("git", "-C", str(self.root), "commit", "-q", "-m", msg)
+        return self.sh("git", "-C", str(self.root), "rev-parse", "HEAD")
+
+    def review(self, kind, head, findings=(), n=1):
+        p = self.run_dir / "reports" / f"review-{n}-{kind}.json"
+        p.write_text(json.dumps({"kind": kind, "head": head, "findings": list(findings)}))
+        return str(p)
+
+    def guard(self, tool, tool_input, cwd=None):
+        event = {"tool_name": tool, "tool_input": tool_input, "cwd": str(cwd or self.main)}
+        p = subprocess.run([sys.executable, "-I", str(GUARD)], input=json.dumps(event),
+                           env=self.env, capture_output=True, text=True)
+        return p.returncode, p.stderr
+
+    def close(self):
+        self.tmp.cleanup()

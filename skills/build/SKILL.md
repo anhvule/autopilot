@@ -1,0 +1,79 @@
+---
+name: build
+description: One ticket → one worktree → proven, independently reviewed draft PR with a handoff. Usage — /build <TICKET> [--hub <slug>] [--unattended] [--fix] | /build --adhoc <slug>
+disable-model-invocation: true
+argument-hint: <TICKET> [--hub <slug>] [--unattended] [--fix]
+---
+
+# Build
+
+**Goal:** turn one ticket into a draft PR where every acceptance item is proven on the final tree, the change has been reviewed by an agent that did not write it, and the handoff asks the owner only what no source settles. **The run is finished when `harness done <T>` exits 0.** Nothing else counts as finished: not a green build, and not your own judgement.
+
+`harness` below means `python3 "<this skill's base directory>/scripts/harness.py"`. Write that full quoted path in every call, because shell variables don't persist between calls. `harness <cmd> --help` lists the arguments. Exit codes: 0 ok · 1 rule failed (read the output and fix it) · 2 usage error · 3 waiting on a question.
+
+## Hard limits
+
+1. **Edit only under ROOT**, the worktree path `init` prints. Run git as `git -C "<ROOT>"`. A hook refuses main-checkout edits while a run is active. Run `harness tripwire <T> check` before every commit.
+2. **Delivery stops at a draft PR**, opened through `harness pr`. Marking it ready, merging and picking reviewers belong to the owner, and the hooks refuse them.
+3. **Stage explicit paths.** Commits and PRs carry no tool attribution.
+4. **Secret files** (`.env*`, keys, certs) are copied or sourced by scripts. Never open them.
+5. **Disk is memory.** Every decision lands in the run folder. A resume reads the run folder, never the old conversation.
+6. **Proof is honest.** Each item is proven by its planned method or recorded as `not-verified` with the reason, and disclosed in the handoff. Never relabel it.
+7. **The author never reviews itself.** Reviews come from the reviewer agents, started cold.
+8. **The hub is read-only** except for the clarify file, which you write only through `harness clarify`.
+9. **Remote belongs to CI and humans.** No deploys, no remote migrations, and no writes to trackers or chat.
+10. **A ticket id comes from the owner.** Without one, the run is `--adhoc <slug>`.
+11. **Unattended runs never open a dialog.** Questions go to `harness clarify`, and owner stops go to `harness wait`.
+
+## Route
+
+Pick your own depth inside this route. The done checker is the bar.
+
+1. **Start.** Run `harness init <T> [--hub <slug>] [--unattended] [--contract <file>]`.
+   - If the ticket lives in a tracker and has no contract file, save its text to a file first and pass `--contract`. The contract's shape is in [ticket-contract.md](references/ticket-contract.md).
+   - `RESUME` → read `state.yaml`, the journal tail and `intent.md`, run `harness done <T>`, and continue from the first failing gate.
+   - `NEW` → append the owner's ask verbatim to `inputs.md`.
+2. **Read** before changing anything:
+   - the contract (with a hub: `INDEX.md` → `DECISIONS.md` → the ticket → only what INDEX routes to)
+   - the repo guides (`CLAUDE.md`, `AGENTS.md`, `README.md`)
+   - `.harness/review-checks.md`
+3. **Lane.** Run `harness lane <T> --touches <categories> --modules <n> --open-questions <n>`, where the categories are public-schema, migration, auth, keys, value-transfer and user-data. The script decides the lane. If a quick run finds more work than it planned, run `harness lane <T> --escalate "<why>"` and continue as full.
+4. **Intent.** Write `task/<T>/intent.md` ([run-files.md](references/run-files.md)). It holds one acceptance item per contract item, each with exactly one proof method, plus risk tags, steps and files. In the full lane, dispatch `plan-reviewer` and record its findings before writing code.
+5. **Questions.** A fork that changes meaning, where no source settles it, is **blocking**: `harness clarify <T> ask --blocking`. Attended runs ask the owner in one batch: each question self-contained, recommendation first. A small fork is decided by you (`--assumed`) and listed under Decided for you.
+6. **Build** in ROOT, committing in small steps. For focused checks, run `harness checks <T> --files <paths>`.
+7. **Review** the committed HEAD before verifying.
+   - Dispatch reviewers in one message, each with ROOT, the range `<base_sha>..HEAD`, the run folder and an output path `task/<T>/reports/review-<n>-<kind>.json`.
+   - Quick lane: `fresh-eyes-reviewer`. Full lane: `code-reviewer` + `fresh-eyes-reviewer`.
+   - Record each review with `harness review <T> record --file <json>`. Fix P1/P2 findings, then `review resolve <id> --how fixed|rejected --note`, then send the reviewers the delta at the new HEAD.
+   - A third round only happens for an unresolved P1/P2. A P3 never opens a round.
+8. **Verify once on the final candidate.**
+   - Run `harness checks <T>` on the clean tree.
+   - Prove each item: `harness prove <T> A<n> --method <m> --result pass|fail|not-verified --evidence <file>`.
+   - Run `harness verify-index <T>`.
+   - Proofs belong to a build, so any later commit means proving again.
+9. **Deliver.**
+   - Write `task/<T>/pr-body.md`, then run `harness pr <T> --title "<T>: <title>" --body-file task/<T>/pr-body.md`.
+   - Write `task/<T>/handoff.md`.
+   - Run `harness done <T>` until it exits 0, then report the PR link and the Needs-you items.
+
+**Waiting on the owner** (an approval, a device step, a decision): run `harness wait <T> owner "<reason>"`. That ends the turn. On resume, run `harness wait <T> clear`.
+
+**`--fix`** (the owner reported a problem after the PR):
+1. Append the report to `inputs.md`.
+2. Reproduce it as a failing proof where you can.
+3. Fix it, then review the delta.
+4. Re-prove, re-run `harness pr` (which updates the body), then run `done`.
+
+**Journal** judgement calls with `harness note <T> decided "<statement>"`. The scripts journal everything else.
+
+## Lessons that cost the most
+
+- **0 tests ran is a failure.** A green run with no tests proves nothing.
+- **A meaning-changing question answered by assumption costs a full fix round.** Make it blocking.
+- **Review before verify.** Reviews find far more than verification does, and verifying twice is the expensive path.
+- **A device or simulator named in a spec is a preference, not a gate.** Use what you have and say so.
+- **Missing proof is disclosed, defects block.** `not-verified: <reason>` beats a relabeled proof.
+- **ROOT comes from state.** `git rev-parse --show-toplevel` returns whichever tree the shell drifted into.
+- **Shell that stays unattended:** quoted heredocs (`<<'EOF'`), quoted zsh globs, script files rather than `sh -c`, and literal paths for `rm`.
+- **"Confirm my recommendation" is never an ask.** Decide it, and write it under Decided for you.
+- **Hand off near 200k context.** A fresh session resumes cheaper from disk, so keep disk complete enough to resume.

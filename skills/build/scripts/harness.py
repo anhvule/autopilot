@@ -1,0 +1,1006 @@
+#!/usr/bin/env python3
+"""harness: run-state and checkers for one-ticket build runs.
+
+Every rule that matters is a subcommand that exits non-zero when the rule is broken.
+Run `harness.py <command> --help` for arguments.
+
+Exit codes: 0 ok · 1 rule failed · 2 usage or environment error · 3 waiting on a question.
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import fnmatch
+import hashlib
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tomllib
+from pathlib import Path
+
+PLUGIN_ROOT = Path(__file__).resolve().parents[3]
+TICKET_RE = re.compile(r"^[A-Za-z][A-Za-z0-9]*-[0-9]+$")
+SLUG_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+){0,3}$")
+METHODS = {"static", "unit", "e2e", "api", "sim", "mock", "tx", "device"}
+SEVERITIES = ("P1", "P2", "P3")
+NEEDS_TAGS = ("[device]", "[product]", "[approval]", "[risk]")
+NOTHING_LINE = "Nothing needs you. Good to ship."
+ACTIVE_STATUSES = {"intake", "work"}
+EXCLUDES = ("task/", ".worktrees/")
+
+DEFAULT_CONFIG = {
+    "repo": {"base": "main", "branch_prefix": "harness/", "remote": "origin"},
+    "adapter": {"name": "generic"},
+    "commands": {"typecheck": "", "lint": "", "test": "", "tests_ran_regex": ""},
+    "lane": {"full_if": ["public-schema", "migration", "auth", "keys", "value-transfer", "user-data"]},
+    "done": {"extra": []},
+    "hub": {"tasks_dir": ""},
+    "secrets": {"patterns": []},
+}
+
+# Words in a contract's goal or acceptance that force the full lane on their own.
+CONSEQUENCE_WORDS = {
+    "migration": "migration", "schema": "public-schema", "openapi": "public-schema",
+    "auth": "auth", "login": "auth", "permission": "auth", "token": "keys", "api key": "keys",
+    "secret": "keys", "signing": "keys", "payment": "value-transfer", "transfer": "value-transfer",
+    "withdraw": "value-transfer", "deposit": "value-transfer", "balance": "value-transfer",
+    "money": "value-transfer", "kyc": "user-data", "personal data": "user-data", "pii": "user-data",
+    "cache user": "user-data",
+}
+
+
+class Fail(Exception):
+    """A rule failed (exit 1)."""
+
+
+class Usage(Exception):
+    """Bad arguments or environment (exit 2)."""
+
+
+# ---------------------------------------------------------------- git and paths
+
+def run(cmd: list[str], cwd: Path | str | None = None, check: bool = False) -> subprocess.CompletedProcess:
+    p = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True)
+    if check and p.returncode != 0:
+        raise Usage(f"{' '.join(cmd)} failed: {p.stderr.strip() or p.stdout.strip()}")
+    return p
+
+
+def git(cwd: Path, *args: str, check: bool = True) -> str:
+    return run(["git", "-C", str(cwd), *args], check=check).stdout.strip()
+
+
+def main_root(start: Path | None = None) -> Path:
+    """The main checkout. Derived from --git-common-dir: --show-toplevel returns a worktree."""
+    start = start or Path.cwd()
+    p = run(["git", "-C", str(start), "rev-parse", "--path-format=absolute", "--git-common-dir"])
+    if p.returncode != 0:
+        raise Usage(f"not inside a git repo: {start}")
+    return Path(p.stdout.strip()).parent
+
+
+def now() -> str:
+    return dt.datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def gh_cmd() -> list[str]:
+    return shlex.split(os.environ.get("HARNESS_GH", "gh"))
+
+
+def gh(*args: str, cwd: Path) -> subprocess.CompletedProcess:
+    return run([*gh_cmd(), *args], cwd=cwd)
+
+
+def load_config(main: Path) -> dict:
+    cfg = json.loads(json.dumps(DEFAULT_CONFIG))
+    path = main / ".harness" / "config.toml"
+    if path.exists():
+        with path.open("rb") as f:
+            for section, values in tomllib.load(f).items():
+                cfg.setdefault(section, {}).update(values)
+    return cfg
+
+
+def harness_version() -> str:
+    """Protocol version + a hash over executable behavior (scripts, skills, agents, hooks)."""
+    h = hashlib.sha256()
+    for sub in ("skills", "agents", "hooks"):
+        for f in sorted((PLUGIN_ROOT / sub).rglob("*")):
+            if f.is_file() and f.suffix in {".py", ".md", ".json"} and "test" not in f.name:
+                h.update(f.read_bytes())
+    manifest = PLUGIN_ROOT / ".claude-plugin" / "plugin.json"
+    version = json.loads(manifest.read_text()).get("version", "0") if manifest.exists() else "0"
+    return f"{version}+{h.hexdigest()[:10]}"
+
+
+# ---------------------------------------------------------------- run folder and state
+
+class Run:
+    def __init__(self, key: str, start: Path | None = None):
+        self.key = key
+        self.main = main_root(start)
+        self.dir = self.main / "task" / key
+        self.config = load_config(self.main)
+
+    @property
+    def state_path(self) -> Path:
+        return self.dir / "state.yaml"
+
+    def exists(self) -> bool:
+        return self.state_path.exists()
+
+    def require(self) -> "Run":
+        if not self.exists():
+            raise Usage(f"no run folder for {self.key}: run `harness.py init {self.key}` first")
+        return self
+
+    def state(self) -> dict:
+        return read_flat(self.state_path) if self.exists() else {}
+
+    def set(self, **values) -> None:
+        s = self.state()
+        s.update({k: ("" if v is None else str(v)) for k, v in values.items()})
+        write_flat(self.state_path, s)
+
+    @property
+    def root(self) -> Path:
+        wt = self.state().get("worktree")
+        if not wt:
+            raise Usage(f"{self.key} has no worktree in state.yaml")
+        return Path(wt)
+
+    def head(self) -> str:
+        return git(self.root, "rev-parse", "HEAD")
+
+    def dirty(self) -> list[str]:
+        out = git(self.root, "status", "--porcelain")
+        return [l for l in out.splitlines() if l.strip()]
+
+    def build_id(self) -> str:
+        return self.head() + ("-dirty" if self.dirty() else "")
+
+    def contract(self) -> dict | None:
+        path = self.state().get("contract")
+        return parse_contract(Path(path).read_text()) if path and Path(path).exists() else None
+
+    def journal(self, kind: str, text: str) -> None:
+        with (self.dir / "journal.md").open("a") as f:
+            f.write(f"- {now()} **{kind}** {text}\n")
+
+
+def read_flat(path: Path) -> dict:
+    out = {}
+    for line in path.read_text().splitlines():
+        if line.strip() and not line.lstrip().startswith("#") and ":" in line:
+            k, v = line.split(":", 1)
+            out[k.strip()] = v.strip()
+    return out
+
+
+def write_flat(path: Path, values: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text("".join(f"{k}: {v}\n" for k, v in values.items()))
+    os.replace(tmp, path)
+
+
+def active_runs(main: Path) -> list[dict]:
+    runs = []
+    for sp in sorted((main / "task").glob("*/state.yaml")):
+        s = read_flat(sp)
+        if s.get("status") in ACTIVE_STATUSES:
+            runs.append(s)
+    return runs
+
+
+# ---------------------------------------------------------------- contract and intent parsing
+
+def sections(text: str) -> dict[str, str]:
+    out, name, buf = {}, None, []
+    for line in text.splitlines():
+        m = re.match(r"^##\s+(.+?)\s*$", line)
+        if m:
+            if name is not None:
+                out[name] = "\n".join(buf).strip()
+            name, buf = m.group(1).split("  ")[0].strip().lower(), []
+        elif name is not None:
+            buf.append(line)
+    if name is not None:
+        out[name] = "\n".join(buf).strip()
+    return out
+
+
+def parse_contract(text: str) -> dict:
+    sec = sections(text)
+    acceptance = [m.group(2).strip() for m in
+                  (re.match(r"^\s*(\d+)[.)]\s+(.*)", l) for l in sec.get("acceptance", "").splitlines()) if m]
+    touches = re.findall(r"`([^`]+)`", sec.get("touches", "")) or [
+        l.lstrip("-* ").strip() for l in sec.get("touches", "").splitlines() if l.strip().startswith(("-", "*"))]
+    return {"sections": sec, "goal": sec.get("goal", ""), "acceptance": acceptance,
+            "open": sec.get("open", ""), "touches": touches, "text": text}
+
+
+INTENT_ITEM_RE = re.compile(r"^-\s+(A\d+)\s+\[([^\]]+)\]\s+(.+)$")
+
+
+def parse_intent(path: Path) -> list[dict]:
+    """`- A1 [unit] text` or `- A2 [sim, risk] text`, under `## Acceptance` in intent.md."""
+    if not path.exists():
+        raise Usage(f"missing {path}: write the acceptance items there first (see references/run-files.md)")
+    items = []
+    for line in sections(path.read_text()).get("acceptance", "").splitlines():
+        m = INTENT_ITEM_RE.match(line.strip())
+        if not m:
+            continue
+        tags = [t.strip().lower() for t in m.group(2).split(",")]
+        method = tags[0]
+        if method.split(":")[0] not in METHODS:
+            raise Fail(f"{m.group(1)}: unknown proof method '{method}' (use one of {sorted(METHODS)})")
+        items.append({"id": m.group(1), "method": method, "risk": "risk" in tags[1:], "text": m.group(3)})
+    if not items:
+        raise Fail(f"{path} has no acceptance items in `- A1 [method] text` form")
+    return items
+
+
+# ---------------------------------------------------------------- commands: run lifecycle
+
+def ensure_excludes(main: Path) -> None:
+    exclude = Path(git(main, "rev-parse", "--path-format=absolute", "--git-path", "info/exclude"))
+    exclude.parent.mkdir(parents=True, exist_ok=True)
+    lines = exclude.read_text().splitlines() if exclude.exists() else []
+    missing = [e for e in EXCLUDES if e not in lines]
+    if missing:
+        with exclude.open("a") as f:
+            f.write("".join(f"{e}\n" for e in missing))
+
+
+def find_contract(r: Run, ticket: str, hub_slug: str, explicit: str) -> str:
+    if explicit:
+        p = Path(explicit).expanduser().resolve()
+        if not p.exists():
+            raise Usage(f"--contract {p} does not exist")
+        return str(p)
+    tasks = r.config["hub"].get("tasks_dir", "")
+    candidates = []
+    if hub_slug and tasks:
+        candidates.append(Path(tasks).expanduser() / hub_slug / "tickets" / f"{ticket}.md")
+    candidates.append(r.main / "tickets" / f"{ticket}.md")
+    return next((str(c) for c in candidates if c.exists()), "")
+
+
+def cmd_init(a) -> int:
+    if a.adhoc:
+        if not SLUG_RE.match(a.adhoc):
+            raise Usage("--adhoc needs a kebab-case slug of at most 4 words")
+        key = f"adhoc-{a.adhoc}"
+    elif a.ticket and TICKET_RE.match(a.ticket):
+        key = a.ticket.upper()
+    else:
+        raise Usage("give a ticket id like ABC-123, or --adhoc <slug>. Never invent a ticket id.")
+    r = Run(key)
+    ensure_excludes(r.main)
+    cfg = r.config["repo"]
+
+    if r.exists():
+        s = r.state()
+        print(f"RESUME {key} status={s.get('status')} lane={s.get('lane') or '-'}")
+        print(f"ROOT={s.get('worktree')}\nRUN={r.dir}")
+        return 0
+
+    hub_slug = a.hub or ""
+    if hub_slug and not r.config["hub"].get("tasks_dir"):
+        raise Usage("--hub given but [hub] tasks_dir is empty in .harness/config.toml")
+    contract = find_contract(r, key, hub_slug, a.contract or "")
+    if not contract and not a.adhoc:
+        raise Usage(f"no contract for {key}: pass --contract <file>, put it at tickets/{key}.md, "
+                    "or save the tracker's ticket to a file first")
+
+    base, remote = cfg["base"], cfg["remote"]
+    branch = cfg["branch_prefix"] + key.lower()
+    root = r.main / ".worktrees" / key
+    has_remote = run(["git", "-C", str(r.main), "remote", "get-url", remote]).returncode == 0
+    if has_remote:
+        git(r.main, "fetch", "--quiet", remote, base)
+        start = f"{remote}/{base}"
+    else:
+        start = base
+    base_sha = git(r.main, "rev-parse", start)
+    if not root.exists():
+        git(r.main, "worktree", "add", "--quiet", "-b", branch, str(root), start)
+
+    r.dir.mkdir(parents=True, exist_ok=True)
+    for sub in ("verify", "reports", "logs"):
+        (r.dir / sub).mkdir(exist_ok=True)
+    inputs = r.dir / "inputs.md"
+    if not inputs.exists():
+        inputs.write_text(f"# {key} inputs (verbatim, append-only)\n\n")
+    write_flat(r.state_path, {
+        "ticket": key, "status": "intake", "lane": "", "lane_reason": "",
+        "contract": contract, "hub_slug": hub_slug, "unattended": str(bool(a.unattended)).lower(),
+        "branch": branch, "worktree": str(root), "base": base, "base_sha": base_sha,
+        "waiting": "", "waiting_reason": "", "waiting_since": "", "pr": "",
+        "harness_version": harness_version(), "started": now(), "delivered": "",
+    })
+    snapshot_main(r)
+    r.journal("started", f"worktree {root} on {branch} from {start}@{base_sha[:10]}")
+    print(f"NEW {key}\nROOT={root}\nRUN={r.dir}\nCONTRACT={contract or '(adhoc: write intent.md from inputs.md)'}")
+    return 0
+
+
+def cmd_state(a) -> int:
+    r = Run(a.key).require()
+    if a.set:
+        pairs = {}
+        for kv in a.set:
+            if "=" not in kv:
+                raise Usage(f"expected KEY=VALUE, got {kv}")
+            k, v = kv.split("=", 1)
+            pairs[k] = v
+        r.set(**pairs)
+    s = r.state()
+    if a.get:
+        print(s.get(a.get, ""))
+    elif not a.set:
+        print("".join(f"{k}: {v}\n" for k, v in s.items()), end="")
+    return 0
+
+
+def cmd_note(a) -> int:
+    r = Run(a.key).require()
+    r.journal(a.kind, " ".join(a.text))
+    print(f"NOTED {a.kind}")
+    return 0
+
+
+def cmd_wait(a) -> int:
+    r = Run(a.key).require()
+    if a.who == "clear":
+        r.set(waiting="", waiting_reason="", waiting_since="")
+        r.journal("resumed", "waiting cleared")
+        print(f"RESUMED {a.key}")
+        return 0
+    if not a.reason:
+        raise Usage("a waiting state needs a reason")
+    r.set(waiting=a.who, waiting_reason=a.reason, waiting_since=now())
+    r.journal("blocked", f"waiting on {a.who}: {a.reason}")
+    print(f"WAITING-{a.who.upper()} {a.key} {a.reason}")
+    return 3
+
+
+def cmd_lane(a) -> int:
+    r = Run(a.key).require()
+    if a.escalate:
+        r.set(lane="full", lane_reason=f"escalated: {a.escalate}")
+        r.journal("decided", f"lane full (escalated: {a.escalate})")
+        print(f"LANE full · escalated: {a.escalate}")
+        return 0
+    full_if = set(r.config["lane"]["full_if"])
+    reasons = [f"touches {t}" for t in (a.touches or "").split(",") if t.strip() and t.strip() in full_if]
+    c = r.contract()
+    text = (c["goal"] + "\n" + "\n".join(c["acceptance"])).lower() if c else ""
+    if not c:
+        intent = r.dir / "intent.md"
+        text = intent.read_text().lower() if intent.exists() else ""
+    for word, cat in CONSEQUENCE_WORDS.items():
+        if cat in full_if and re.search(rf"\b{re.escape(word)}", text):
+            reasons.append(f"mentions '{word}' ({cat})")
+    if a.modules > 1:
+        reasons.append(f"{a.modules} modules")
+    if a.open_questions > 0:
+        reasons.append(f"{a.open_questions} open question(s)")
+    if c:
+        if c["open"].strip().lower().rstrip(".") not in ("", "none"):
+            reasons.append("contract ## Open is not 'none'")
+        sentences = len([s for s in re.split(r"(?<=[.!?])\s+", c["goal"].strip()) if s])
+        if sentences > 3:
+            reasons.append(f"goal is {sentences} sentences")
+    lane = "full" if reasons else "quick"
+    reason = "; ".join(dict.fromkeys(reasons)) or "one module, short goal, no consequence category"
+    r.set(lane=lane, lane_reason=reason)
+    r.journal("decided", f"lane {lane} ({reason})")
+    print(f"LANE {lane} · {reason}")
+    return 0
+
+
+# ---------------------------------------------------------------- clarify
+
+def clarify_path(r: Run) -> Path:
+    s, tasks = r.state(), r.config["hub"].get("tasks_dir", "")
+    if s.get("hub_slug") and tasks:
+        return Path(tasks).expanduser() / s["hub_slug"] / "clarify" / f"{r.key}.md"
+    return r.dir / "clarify.md"
+
+
+def parse_clarify(path: Path) -> list[dict]:
+    if not path.exists():
+        return []
+    blocks = []
+    for chunk in re.split(r"(?m)^## (Q\d+)\s*$", path.read_text())[1:]:
+        if re.match(r"^Q\d+$", chunk):
+            blocks.append({"id": chunk})
+        else:
+            for line in chunk.splitlines():
+                m = re.match(r"^(\w+):\s*(.*)$", line)
+                if m and m.group(1) not in blocks[-1]:
+                    blocks[-1][m.group(1)] = m.group(2).strip()
+    return blocks
+
+
+def cmd_clarify(a) -> int:
+    r = Run(a.key).require()
+    path = clarify_path(r)
+    qs = parse_clarify(path)
+    if a.action == "ask":
+        if not (a.context and a.options):
+            raise Usage("clarify ask needs --context and --options")
+        if not a.blocking and not a.assumed:
+            raise Usage("a non-blocking question needs --assumed (what the run does meanwhile)")
+        qid = f"Q{len(qs) + 1}"
+        block = (f"\n## {qid}\nstatus: OPEN\nblocking: {str(a.blocking).lower()}\n"
+                 f"asked: {now()} ({a.stage})\ncontext: {a.context}\noptions: {a.options}\n"
+                 f"assumed: {a.assumed or ''}\nanswer:\nsource:\nanswered:\nanswered_by:\ncause:\n")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a") as f:
+            f.write(block)
+        r.journal("blocked" if a.blocking else "decided",
+                  f"{qid} {'blocking' if a.blocking else 'assumed: ' + a.assumed} → {path}")
+        if a.blocking and r.state().get("unattended") == "true":
+            r.set(waiting="clarify", waiting_reason=f"{qid} {path}", waiting_since=now())
+            print(f"WAITING-HUB {r.key} {qid} {path}")
+            return 3
+        print(f"ASKED {qid} {path}")
+        return 0
+    # status
+    open_blocking = [q for q in qs if q.get("blocking") == "true" and q.get("status") != "ANSWERED"]
+    for q in qs:
+        print(f"{q['id']} {q.get('status', '?')} blocking={q.get('blocking')} answer={q.get('answer') or '-'}")
+    if open_blocking:
+        print(f"BLOCKED by {', '.join(q['id'] for q in open_blocking)} ({path})")
+        return 3
+    print(f"CLEAR {len(qs)} question(s)")
+    return 0
+
+
+# ---------------------------------------------------------------- tripwire
+
+def main_dirt(r: Run) -> list[str]:
+    return sorted(l for l in git(r.main, "status", "--porcelain").splitlines() if l.strip())
+
+
+def snapshot_main(r: Run) -> None:
+    (r.dir / "tripwire.txt").write_text("\n".join(main_dirt(r)) + "\n")
+
+
+def tripwire_new(r: Run) -> list[str]:
+    snap = r.dir / "tripwire.txt"
+    before = set(snap.read_text().splitlines()) if snap.exists() else set()
+    return [l for l in main_dirt(r) if l not in before]
+
+
+def cmd_tripwire(a) -> int:
+    r = Run(a.key).require()
+    if a.action == "snapshot":
+        snapshot_main(r)
+        print("SNAPSHOT main tree")
+        return 0
+    new = tripwire_new(r)
+    if new:
+        print("TRIPPED: new changes in the MAIN checkout (an edit missed the worktree):")
+        print("\n".join(f"  {l}" for l in new))
+        return 1
+    print("CLEAN main tree")
+    return 0
+
+
+# ---------------------------------------------------------------- checks (adapter commands)
+
+def cmd_checks(a) -> int:
+    r = Run(a.key).require()
+    cmds, root = r.config["commands"], r.root
+    results, ok = [], True
+    for name in ("typecheck", "lint", "test"):
+        cmd = (cmds.get(name) or "").strip()
+        if not cmd:
+            continue
+        if a.files and "{files}" in cmd:
+            cmd = cmd.replace("{files}", " ".join(shlex.quote(f) for f in a.files))
+        else:
+            cmd = cmd.replace("{files}", "")
+        log = r.dir / "logs" / f"check-{name}.log"
+        p = subprocess.run(cmd, shell=True, cwd=root, capture_output=True, text=True)
+        log.write_text(p.stdout + p.stderr)
+        res = {"name": name, "cmd": cmd, "exit": p.returncode, "log": str(log)}
+        if name == "test" and cmds.get("tests_ran_regex"):
+            found = re.findall(cmds["tests_ran_regex"], p.stdout + p.stderr)
+            ran = sum(int(x) for x in found) if found else 0
+            res["tests_ran"] = ran
+            if ran == 0:
+                res["exit"] = res["exit"] or 1
+                res["why"] = "0 tests ran"
+        ok &= res["exit"] == 0
+        results.append(res)
+        tail = "" if res["exit"] == 0 else f"  → tail -50 {log}"
+        print(f"{'PASS' if res['exit'] == 0 else 'FAIL'} {name}{' (' + res['why'] + ')' if 'why' in res else ''}{tail}")
+    if not results:
+        print("FAIL no check commands configured in .harness/config.toml [commands]")
+        ok = False
+    if not a.files:
+        (r.dir / "verify" / "checks.json").write_text(json.dumps(
+            {"build": r.build_id(), "at": now(), "ok": ok, "results": results}, indent=2))
+    return 0 if ok else 1
+
+
+# ---------------------------------------------------------------- proof and verify index
+
+def proofs(r: Run) -> list[dict]:
+    path = r.dir / "verify" / "proofs.jsonl"
+    return [json.loads(l) for l in path.read_text().splitlines() if l.strip()] if path.exists() else []
+
+
+def cmd_prove(a) -> int:
+    r = Run(a.key).require()
+    items = {i["id"]: i for i in parse_intent(r.dir / "intent.md")}
+    if a.item not in items:
+        raise Usage(f"{a.item} is not an acceptance item in intent.md ({', '.join(items)})")
+    planned = items[a.item]["method"]
+    if a.method != planned and a.result != "not-verified":
+        raise Fail(f"{a.item} is planned as [{planned}]; a [{a.method}] proof would relabel it. "
+                   f"Prove it as {planned}, or record --result not-verified with the reason.")
+    if a.result == "not-verified" and not a.note:
+        raise Usage("not-verified needs --note with the reason")
+    if a.evidence and not Path(a.evidence).exists():
+        raise Usage(f"evidence {a.evidence} does not exist")
+    row = {"item": a.item, "method": a.method, "result": a.result, "build": r.build_id(),
+           "evidence": a.evidence or "", "note": a.note or "", "at": now()}
+    with (r.dir / "verify" / "proofs.jsonl").open("a") as f:
+        f.write(json.dumps(row) + "\n")
+    print(f"PROOF {a.item} {a.result} [{a.method}] on {row['build'][:12]}")
+    return 0
+
+
+def verify_problems(r: Run) -> tuple[list[str], list[str], list[dict]]:
+    """(problems, lines of INDEX.md, item rows)."""
+    items = parse_intent(r.dir / "intent.md")
+    build = r.build_id()
+    latest = {}
+    for p in proofs(r):
+        if p["build"] == build:
+            latest[p["item"]] = p
+    problems, rows = [], []
+    c = r.contract()
+    if c and c["acceptance"] and len(c["acceptance"]) != len(items):
+        problems.append(f"contract has {len(c['acceptance'])} acceptance items, intent.md has {len(items)}")
+    for it in items:
+        p = latest.get(it["id"])
+        if not p:
+            state = "MISSING"
+            problems.append(f"{it['id']}: no proof on build {build[:12]}")
+        elif p["result"] == "fail":
+            state = "FAIL"
+            problems.append(f"{it['id']}: proof failed ({p['note'] or p['evidence']})")
+        elif p["result"] == "not-verified":
+            state = f"not verified: {p['note']}"
+        else:
+            state = "PASS"
+            if it["risk"] and p["method"] == "static":
+                problems.append(f"{it['id']}: a risk item needs a non-static proof")
+        rows.append({**it, "state": state, "proof": p})
+    lines = [f"# {r.key} — final state · by item", "", f"Build `{build[:12]}`", "",
+             "| Item | Method | State | Evidence | What |", "|---|---|---|---|---|"]
+    for row in rows:
+        ev = (row["proof"] or {}).get("evidence", "")
+        lines.append(f"| {row['id']}{' (risk)' if row['risk'] else ''} | {row['method']} | {row['state']} | "
+                     f"{ev} | {row['text']} |")
+    return problems, lines, rows
+
+
+def cmd_verify_index(a) -> int:
+    r = Run(a.key).require()
+    problems, lines, _ = verify_problems(r)
+    (r.dir / "verify" / "INDEX.md").write_text("\n".join(lines) + "\n")
+    print("\n".join(lines))
+    if problems:
+        print("\nNOT COMPLETE:\n" + "\n".join(f"  - {p}" for p in problems))
+        return 1
+    print("\nCOMPLETE")
+    return 0
+
+
+# ---------------------------------------------------------------- review
+
+def reviews_path(r: Run) -> Path:
+    return r.dir / "reports" / "reviews.json"
+
+
+def load_reviews(r: Run) -> list[dict]:
+    p = reviews_path(r)
+    return json.loads(p.read_text()) if p.exists() else []
+
+
+def known_checks(main: Path) -> set[str]:
+    p = main / ".harness" / "review-checks.md"
+    return set(re.findall(r"\bRC-\d+\b", p.read_text())) if p.exists() else set()
+
+
+def cmd_review(a) -> int:
+    r = Run(a.key).require()
+    reviews = load_reviews(r)
+    if a.action == "record":
+        data = json.loads(Path(a.file).read_text())
+        kind = data.get("kind")
+        if kind not in ("plan", "code", "fresh"):
+            raise Usage("review kind must be plan | code | fresh")
+        head = r.head()
+        if kind != "plan" and data.get("head") != head:
+            raise Fail(f"review covers {str(data.get('head'))[:12]}, but HEAD is {head[:12]}: re-review HEAD")
+        checks, n, raised = known_checks(r.main), len(reviews) + 1, []
+        findings = []
+        for k, f in enumerate(data.get("findings", []), 1):
+            sev = f.get("severity")
+            if sev not in SEVERITIES:
+                raise Usage(f"finding {k}: severity must be one of {SEVERITIES}")
+            cited = f.get("check") or ""
+            if cited in checks and sev == "P3":
+                raised.append(f"R{n}-F{k}")
+                sev = "P2"
+            findings.append({**f, "id": f"R{n}-F{k}", "severity": sev, "status": "open"})
+        reviews.append({"n": n, "kind": kind, "head": data.get("head", head), "at": now(),
+                        "file": str(Path(a.file).resolve()), "findings": findings})
+        reviews_path(r).write_text(json.dumps(reviews, indent=2))
+        counts = {s: sum(f["severity"] == s for f in findings) for s in SEVERITIES}
+        r.journal("found", f"review R{n} ({kind}) P1={counts['P1']} P2={counts['P2']} P3={counts['P3']}")
+        print(f"RECORDED R{n} {kind} " + " ".join(f"{s}={c}" for s, c in counts.items()))
+        if raised:
+            print(f"LESSON FLOOR raised to P2: {', '.join(raised)}")
+        return 0
+    if a.action == "resolve":
+        if a.how == "rejected" and not a.note:
+            raise Usage("rejecting a finding needs --note with the reason")
+        for rv in reviews:
+            for f in rv["findings"]:
+                if f["id"] == a.finding:
+                    f["status"], f["resolution"] = a.how, a.note or ""
+                    reviews_path(r).write_text(json.dumps(reviews, indent=2))
+                    r.journal("fixed" if a.how == "fixed" else "decided", f"{a.finding} {a.how} {a.note or ''}")
+                    print(f"{a.finding} {a.how}")
+                    return 0
+        raise Usage(f"no finding {a.finding}")
+    problems = review_problems(r, reviews)
+    for rv in reviews:
+        opened = [f for f in rv["findings"] if f["status"] == "open"]
+        print(f"R{rv['n']} {rv['kind']} @{rv['head'][:12]} open: " +
+              (", ".join(f"{f['id']}({f['severity']})" for f in opened) or "none"))
+    if problems:
+        print("NOT CLEAR:\n" + "\n".join(f"  - {p}" for p in problems))
+        return 1
+    print("CLEAR")
+    return 0
+
+
+def review_problems(r: Run, reviews: list[dict] | None = None) -> list[str]:
+    reviews = load_reviews(r) if reviews is None else reviews
+    lane, head, problems = r.state().get("lane"), r.head(), []
+    code = [rv for rv in reviews if rv["kind"] in ("code", "fresh")]
+    if not any(rv["head"] == head for rv in code):
+        problems.append(f"no code review covers HEAD {head[:12]}")
+    if lane == "full":
+        for kind in ("plan", "code", "fresh"):
+            if not any(rv["kind"] == kind for rv in reviews):
+                problems.append(f"full lane needs a {kind} review")
+    for rv in reviews:
+        for f in rv["findings"]:
+            if f["status"] == "open" and f["severity"] in ("P1", "P2"):
+                problems.append(f"{f['id']} {f['severity']} open: {f.get('summary', '')}")
+    return problems
+
+
+# ---------------------------------------------------------------- handoff
+
+def handoff_problems(r: Run) -> list[str]:
+    path = r.dir / "handoff.md"
+    if not path.exists():
+        return [f"missing {path}"]
+    sec = sections(path.read_text())
+    problems = []
+    if "needs you" not in sec:
+        problems.append("missing `## Needs you`")
+    if "decided for you" not in sec:
+        problems.append("missing `## Decided for you`")
+    needs = [l.strip() for l in sec.get("needs you", "").splitlines() if l.strip()]
+    if needs == [NOTHING_LINE]:
+        pass
+    elif not needs:
+        problems.append(f"`## Needs you` is empty: write the items, or exactly '{NOTHING_LINE}'")
+    else:
+        for l in needs:
+            body = l.lstrip("-*0123456789. ").strip()
+            if l == NOTHING_LINE:
+                problems.append("'Nothing needs you' cannot sit beside items")
+            elif not body.startswith(NEEDS_TAGS):
+                problems.append(f"Needs-you item without a {'/'.join(NEEDS_TAGS)} tag: {l[:60]}")
+            elif re.search(r"confirm (my|the|this) recommendation|do you agree|let me know", body, re.I):
+                problems.append(f"'confirm my recommendation' is not a Needs-you item; decide it: {l[:60]}")
+            elif len(body) < 25:
+                problems.append(f"Needs-you item too short to carry its context: {l[:60]}")
+    for l in sec.get("decided for you", "").splitlines():
+        if l.strip().endswith("?"):
+            problems.append(f"Decided-for-you holds statements, not questions: {l.strip()[:60]}")
+    text = path.read_text()
+    try:
+        _, _, rows = verify_problems(r)
+        for row in rows:
+            if row["state"].startswith("not verified") and row["id"] not in text:
+                problems.append(f"{row['id']} is not verified but the handoff never mentions it")
+    except (Fail, Usage):
+        pass
+    return problems
+
+
+def cmd_handoff_check(a) -> int:
+    r = Run(a.key).require()
+    problems = handoff_problems(r)
+    if problems:
+        print("HANDOFF INVALID:\n" + "\n".join(f"  - {p}" for p in problems))
+        return 1
+    print("HANDOFF OK")
+    return 0
+
+
+# ---------------------------------------------------------------- PR
+
+def pr_body_problems(body: str, items: list[dict]) -> list[str]:
+    sec = sections(body)
+    problems = [f"PR body missing `## {s}`" for s in ("What", "Proof", "Notes") if s.lower() not in sec]
+    proof = sec.get("proof", "")
+    problems += [f"`## Proof` has no line for {i['id']}" for i in items if not re.search(rf"\b{i['id']}\b", proof)]
+    if re.search(r"(generated with|co-authored-by)", body, re.I):
+        problems.append("PR body carries tool attribution; registry convention is none")
+    return problems
+
+
+def cmd_pr(a) -> int:
+    r = Run(a.key).require()
+    s = r.state()
+    body = Path(a.body_file).read_text()
+    problems = pr_body_problems(body, parse_intent(r.dir / "intent.md"))
+    if r.dirty():
+        problems.append("worktree has uncommitted changes")
+    if problems:
+        print("PR REFUSED:\n" + "\n".join(f"  - {p}" for p in problems))
+        return 1
+    remote = r.config["repo"]["remote"]
+    git(r.root, "push", "--quiet", "-u", remote, s["branch"])
+    if s.get("pr"):
+        p = gh("pr", "edit", s["pr"], "--body-file", a.body_file, cwd=r.root)
+        if p.returncode != 0:
+            raise Usage(f"gh pr edit failed: {p.stderr.strip()}")
+        print(f"PR UPDATED {s['pr']}")
+        return 0
+    p = gh("pr", "create", "--draft", "--base", s["base"], "--head", s["branch"],
+           "--title", a.title, "--body-file", a.body_file, cwd=r.root)
+    if p.returncode != 0:
+        raise Usage(f"gh pr create failed: {p.stderr.strip()}")
+    url = p.stdout.strip().splitlines()[-1]
+    r.set(pr=url)
+    r.journal("shipped", f"draft PR {url}")
+    print(f"PR DRAFT {url}")
+    return 0
+
+
+def pr_view(r: Run) -> dict | None:
+    s = r.state()
+    if not s.get("pr"):
+        return None
+    p = gh("pr", "view", s["pr"], "--json", "isDraft,body,state,url,headRefOid", cwd=r.root)
+    return json.loads(p.stdout) if p.returncode == 0 else None
+
+
+# ---------------------------------------------------------------- done
+
+def cmd_done(a) -> int:
+    r = Run(a.key).require()
+    gates: list[tuple[str, list[str]]] = []
+
+    def gate(name, fn):
+        try:
+            gates.append((name, fn()))
+        except (Fail, Usage) as e:
+            gates.append((name, [str(e)]))
+
+    def tree():
+        out = [f"uncommitted: {l}" for l in r.dirty()]
+        return out + [f"main checkout dirt: {l}" for l in tripwire_new(r)]
+
+    def checks():
+        p = r.dir / "verify" / "checks.json"
+        if not p.exists():
+            return ["no full `checks` run recorded"]
+        c = json.loads(p.read_text())
+        if c["build"] != r.build_id():
+            return [f"checks ran on {c['build'][:12]}, not the final tree {r.build_id()[:12]}"]
+        return [] if c["ok"] else ["checks failed on the final tree"]
+
+    def verify():
+        return verify_problems(r)[0]
+
+    def questions():
+        qs = parse_clarify(clarify_path(r))
+        return [f"{q['id']} blocking and {q.get('status')}" for q in qs
+                if q.get("blocking") == "true" and q.get("status") != "ANSWERED"]
+
+    def extra():
+        out = []
+        for cmd in r.config["done"].get("extra", []):
+            p = subprocess.run(cmd, shell=True, cwd=r.root, capture_output=True, text=True)
+            if p.returncode != 0:
+                out.append(f"`{cmd}` exited {p.returncode}: {(p.stdout + p.stderr).strip()[-200:]}")
+        return out
+
+    def pr():
+        v = pr_view(r)
+        if not v:
+            return ["no draft PR recorded (`harness.py pr`)"]
+        out = [] if v.get("isDraft") else ["PR is not a draft"]
+        if v.get("headRefOid") and v["headRefOid"] != r.head():
+            out.append("PR head is not the final HEAD: push it")
+        return out + pr_body_problems(v.get("body", ""), parse_intent(r.dir / "intent.md"))
+
+    gate("tree clean", tree)
+    gate("checks on final tree", checks)
+    gate("every item proven", verify)
+    gate("review covers HEAD, no open P1/P2", lambda: review_problems(r))
+    gate("no blocking question open", questions)
+    gate("adapter done gates", extra)
+    gate("draft PR with ## Proof", pr)
+    gate("handoff shape", lambda: handoff_problems(r))
+
+    failed = False
+    for name, problems in gates:
+        print(f"{'PASS' if not problems else 'FAIL'} {name}")
+        for p in problems:
+            print(f"     - {p}")
+        failed |= bool(problems)
+    if failed:
+        print("NOT DONE")
+        return 1
+    if r.state().get("status") != "delivered":
+        r.set(status="delivered", delivered=now(), waiting="", waiting_reason="", waiting_since="")
+        r.journal("shipped", "done checker passed")
+    print(f"DONE {r.key} {r.state().get('pr')}")
+    return 0
+
+
+# ---------------------------------------------------------------- cleanup
+
+def cmd_cleanup(a) -> int:
+    r = Run(a.key).require()
+    s = r.state()
+    v = pr_view(r)
+    pr_state = (v or {}).get("state", "NONE")
+    if pr_state != "MERGED" and not (a.closed and pr_state == "CLOSED"):
+        raise Fail(f"PR state is {pr_state}: cleanup runs after merge (or pass --closed for a closed PR)")
+    root = Path(s["worktree"])
+    if root.exists():
+        if r.dirty():
+            raise Fail(f"worktree {root} has uncommitted changes: look before removing")
+        git(r.main, "worktree", "remove", str(root))
+    git(r.main, "branch", "-D", s["branch"], check=False)
+    git(r.main, "worktree", "prune")
+    r.set(status="cleaned")
+    r.journal("cleaned", f"PR {pr_state}; worktree and branch removed")
+    archive = r.main / "task" / "_archive" / r.key
+    archive.parent.mkdir(parents=True, exist_ok=True)
+    if archive.exists():
+        archive = archive.with_name(f"{r.key}-{dt.datetime.now():%Y%m%d%H%M%S}")
+    shutil.move(str(r.dir), str(archive))
+    print(f"CLEANED {r.key} → {archive}")
+    return 0
+
+
+# ---------------------------------------------------------------- CLI
+
+def parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="harness.py", description=__doc__,
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    s = sub.add_parser("init", help="create (or resume) the run folder and worktree")
+    s.add_argument("ticket", nargs="?")
+    s.add_argument("--adhoc", help="kebab-case slug for work without a ticket")
+    s.add_argument("--hub", help="hub task slug whose spec this run reads")
+    s.add_argument("--contract", help="path to the ticket contract file")
+    s.add_argument("--unattended", action="store_true")
+    s.set_defaults(fn=cmd_init)
+
+    def keyed(name, fn, help_):
+        s = sub.add_parser(name, help=help_)
+        s.add_argument("key", help="run key: the ticket id, or adhoc-<slug>")
+        s.set_defaults(fn=fn)
+        return s
+
+    s = keyed("state", cmd_state, "print or set flat state.yaml values")
+    s.add_argument("--get")
+    s.add_argument("--set", nargs="+", metavar="KEY=VALUE")
+
+    s = keyed("note", cmd_note, "append a dated journal entry")
+    s.add_argument("kind", choices=["found", "decided", "blocked", "fixed", "shipped"])
+    s.add_argument("text", nargs="+")
+
+    s = keyed("wait", cmd_wait, "record a stop for the owner or the hub (exit 3), or clear it")
+    s.add_argument("who", choices=["owner", "clarify", "clear"])
+    s.add_argument("reason", nargs="?")
+
+    s = keyed("lane", cmd_lane, "consequence test: decide quick or full")
+    s.add_argument("--touches", help="comma list of consequence categories the change touches")
+    s.add_argument("--modules", type=int, default=1, help="how many modules the change spans")
+    s.add_argument("--open-questions", type=int, default=0)
+    s.add_argument("--escalate", help="move a quick run to full, with the reason")
+
+    s = keyed("clarify", cmd_clarify, "park a question, or check for blocking ones (exit 3)")
+    s.add_argument("action", choices=["ask", "status"])
+    s.add_argument("--context")
+    s.add_argument("--options")
+    s.add_argument("--blocking", action="store_true")
+    s.add_argument("--assumed")
+    s.add_argument("--stage", default="work")
+
+    s = keyed("tripwire", cmd_tripwire, "snapshot or check the main checkout for stray edits")
+    s.add_argument("action", choices=["snapshot", "check"])
+
+    s = keyed("checks", cmd_checks, "run the adapter's typecheck/lint/test in the worktree")
+    s.add_argument("--files", nargs="*", help="focused run on these files (not recorded as final)")
+
+    s = keyed("prove", cmd_prove, "record one proof for one acceptance item on the current build")
+    s.add_argument("item")
+    s.add_argument("--method", required=True)
+    s.add_argument("--result", required=True, choices=["pass", "fail", "not-verified"])
+    s.add_argument("--evidence")
+    s.add_argument("--note")
+
+    keyed("verify-index", cmd_verify_index, "render verify/INDEX.md; exit 1 until every item is proven")
+
+    s = keyed("review", cmd_review, "record a review, resolve a finding, or check review status")
+    s.add_argument("action", choices=["record", "resolve", "status"])
+    s.add_argument("finding", nargs="?")
+    s.add_argument("--file", help="findings JSON written by the reviewer (record)")
+    s.add_argument("--how", choices=["fixed", "rejected"])
+    s.add_argument("--note")
+
+    keyed("handoff-check", cmd_handoff_check, "validate handoff.md")
+
+    s = keyed("pr", cmd_pr, "push the branch and open (or update) the draft PR")
+    s.add_argument("--title", required=True)
+    s.add_argument("--body-file", required=True)
+
+    keyed("done", cmd_done, "the done checker: exit 0 only when the run is finished")
+
+    s = keyed("cleanup", cmd_cleanup, "after merge: remove worktree and branch, archive the run folder")
+    s.add_argument("--closed", action="store_true", help="also clean up when the PR was closed unmerged")
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    a = parser().parse_args(argv)
+    if getattr(a, "key", None) and TICKET_RE.match(a.key):
+        a.key = a.key.upper()
+    if a.cmd == "review":
+        if a.action == "record" and not a.file:
+            raise SystemExit("review record needs --file")
+        if a.action == "resolve" and not (a.finding and a.how):
+            raise SystemExit("review resolve needs <finding> and --how")
+    try:
+        return a.fn(a)
+    except Fail as e:
+        print(f"FAIL {e}")
+        return 1
+    except Usage as e:
+        print(f"ERROR {e}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

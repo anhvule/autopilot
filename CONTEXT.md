@@ -1,0 +1,103 @@
+# Agent Harness Kit
+
+`harness`: a reusable Claude Code plugin that turns one ticket into one proven draft PR, coordinated by an optional planning hub. Distilled from the three blueprint documents in this folder.
+
+## Planning
+
+**Hub**:
+The optional planning repo, used when a project spans several repos, that owns specs, decisions, ticket contracts and answers to parked questions. It never builds tickets.
+_Avoid_: mission control, mc, orchestrator
+
+**Task**:
+One unit of hub work (an answer, investigation, design, spec or small change), kept in its own folder and resumed from disk.
+_Avoid_: job, project
+
+**Ticket**:
+One deliverable sized for exactly one run and one PR, identified by a string id from any tracker or a local contract file.
+_Avoid_: issue, story
+
+**Ticket contract**:
+The file that defines a ticket's goal, acceptance items, backend reality, verify methods and scope, complete enough that a run needs to ask nobody.
+_Avoid_: spec, ticket description
+
+**Decision**:
+A sourced, append-only record of a settled fork, which later tickets inherit.
+
+**Repo map**:
+The list of repos a spec touches, each tagged as reference (already ships the behavior), backend (serves the data) or client (where tickets land).
+
+**Probe**:
+A raw capture of a real upstream payload, taken by a script that holds the key itself, and stored as citable evidence for a spec.
+
+**Cold read**:
+A review in which an agent reads a ticket contract exactly as the builder will, and lists only the questions it would have to ask.
+
+**Clarify file**:
+The per-ticket file through which a run parks questions for the hub; the only place a run may write in the hub.
+_Avoid_: inbox, questions file
+
+## Building
+
+**Build harness**:
+The machinery that executes runs in one repo: the shared core skills plus that repo's stack adapter and config.
+_Avoid_: pipeline, bot
+
+**Run**:
+One execution of the build harness on one ticket, in its own worktree, with its own run folder.
+_Avoid_: session, job, build
+
+**Stack adapter**:
+The stack-specific half of a build harness (build/test commands, state reachability, proof drivers) that the core calls through fixed hooks.
+_Avoid_: plugin, integration
+
+**Generic adapter**:
+The minimal stack adapter that only wraps a repo's typecheck, lint and test commands.
+
+**Lane**:
+The depth of a run, quick or full, chosen by a scripted consequence test rather than by the run's judgment.
+_Avoid_: mode, track
+
+**Done checker**:
+The checker that decides when a run is finished; a goal-first run ends only when it exits 0.
+_Avoid_: definition of done (as prose)
+
+**Unattended**:
+A run that never opens a dialog: it parks questions in the clarify file and records its waiting state on disk.
+_Avoid_: headless, background
+
+**Bootstrap**:
+The one-time skill that inspects a repo and generates its harness config and stack-specific files.
+_Avoid_: installer, init
+
+**Acceptance item**:
+A numbered, independently checkable claim in a ticket contract, proven by exactly one proof.
+
+**Proof**:
+Evidence that one acceptance item holds on the final build, tagged with a single method; an item without one is "not verified", never relabeled.
+_Avoid_: test result, evidence trail
+
+**Checker**:
+A script that enforces a rule by exiting non-zero; the preferred form of any rule that matters.
+_Avoid_: validator, linter (unless it is one)
+
+**Review check**:
+A learned, repo-local rule triggered by a diff shape. Any finding that cites one is raised to at least P2.
+_Avoid_: lesson, lint rule
+
+**Handoff**:
+The single file that ends every run, holding the Needs-you list and the decided-for-you statements.
+_Avoid_: summary, report
+
+**Needs you**:
+The only channel to the owner: device steps, product calls, approvals and risks no source settles.
+
+## Learning
+
+**Scorecard**:
+Per-run metrics record used to grade runs and compare them within one harness version.
+
+**Escape**:
+A defect the owner caught that the harness should have caught.
+
+**Retro**:
+The periodic pass that turns repeat escapes into checkers first, review checks second, prose last.
