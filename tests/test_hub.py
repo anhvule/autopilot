@@ -1,0 +1,157 @@
+import json
+import subprocess
+import sys
+import tomllib
+import unittest
+from pathlib import Path
+
+from support import PLUGIN, Repo
+
+HUB = PLUGIN / "skills" / "hub" / "scripts" / "hub.py"
+
+
+class HubCase(unittest.TestCase):
+    def setUp(self):
+        self.product = Repo()
+        self.addCleanup(self.product.close)
+        self.hub = Path(self.product.tmp.name).resolve() / "hub"
+        self.assertEqual(self.hb("init", str(self.hub), cwd=self.product.tmp.name)[0], 0)
+
+    def hb(self, *args, cwd=None):
+        p = subprocess.run([sys.executable, str(HUB), *args], cwd=cwd or self.hub, env=self.product.env,
+                           capture_output=True, text=True)
+        return p.returncode, p.stdout + p.stderr
+
+    def add_product(self):
+        code, out = self.hb("repo", "add", "app", "--path", str(self.product.main), "--role", "the client app")
+        self.assertEqual(code, 0, out)
+        return out
+
+    def registry(self):
+        return tomllib.loads((self.hub / "hub.toml").read_text())
+
+
+class Registry(HubCase):
+    def test_init_and_repo_add_link_the_harness(self):
+        self.assertTrue((self.hub / "CLAUDE.md").exists())
+        self.assertIn("tasks/", (self.hub / ".gitignore").read_text())
+        out = self.add_product()
+        self.assertIn("LINKED app", out)
+        row = self.registry()["repos"]["app"]
+        self.assertEqual((row["base"], row["mode"], row["guides"]), ("main", "build", ["README.md"]))
+        settings = json.loads((self.hub / ".claude" / "settings.json").read_text())
+        self.assertIn(str(self.product.main), settings["permissions"]["additionalDirectories"])
+        self.assertIn("Read(**/.env)", settings["permissions"]["deny"])
+        cfg = tomllib.loads((self.product.main / ".harness" / "config.toml").read_text())
+        self.assertEqual(cfg["hub"]["tasks_dir"], str(self.hub / "tasks"))
+        local = json.loads((self.product.main / ".claude" / "settings.local.json").read_text())
+        self.assertIn(str(self.hub / "tasks"), local["permissions"]["additionalDirectories"])
+
+    def test_repo_add_needs_a_role_and_a_checkout(self):
+        self.assertEqual(self.hb("repo", "add", "app", "--path", str(self.product.main))[0], 2)
+        self.assertEqual(self.hb("repo", "add", "app", "--path", "/tmp", "--role", "x")[0], 2)
+
+
+class Tasks(HubCase):
+    def test_find_resumes_by_ticket_and_asks_when_unsure(self):
+        self.assertIn("NEW", self.hb("find", "why", "do", "quotes", "expire")[1])
+        self.assertEqual(self.hb("new", "quote-expiry", "--kind", "investigate", "why do quotes expire early? ABC-7")[0], 0)
+        self.assertEqual(self.hb("new", "quote-fees", "--kind", "answer", "what fee do quotes show")[0], 0)
+        self.assertIn("RESUME quote-expiry", self.hb("find", "follow up on ABC-7")[1])
+        self.assertIn("ASK", self.hb("find", "quote", "question")[1])
+
+    def test_slug_rules(self):
+        self.assertEqual(self.hb("new", "abc-12-fix", "--kind", "answer", "x")[0], 2)
+        self.assertEqual(self.hb("new", "one-two-three-four-five", "--kind", "answer", "x")[0], 2)
+        self.assertEqual(self.hb("new", "ok-slug", "--kind", "answer")[0], 2)  # no ask
+
+    def test_decisions_are_numbered_and_sourced(self):
+        self.hb("new", "fees", "--kind", "answer", "fees?")
+        self.assertEqual(self.hb("decision", "fees", "Round fees to 2 decimals")[0], 1)
+        self.assertIn("DECISION #1", self.hb("decision", "fees", "Round to 2", "--source", "owner 2026-11-03")[1])
+        self.assertIn("DECISION #2", self.hb("decision", "fees", "Show unit", "--source", "web:src/fee.ts:4@abc1234")[1])
+
+
+class Pull(HubCase):
+    def setUp(self):
+        super().setUp()
+        self.api = Repo()
+        self.addCleanup(self.api.close)
+        self.hb("repo", "add", "api", "--path", str(self.api.main), "--role", "backend", "--investigate-only")
+        self.hb("new", "why-slow", "--kind", "investigate", "why is the quote slow")
+
+    def test_clean_checkout_pulls_and_records_sha(self):
+        code, out = self.hb("pull", "api", "--slug", "why-slow")
+        self.assertEqual(code, 0, out)
+        sha = self.api.sh("git", "rev-parse", "HEAD")[:12]
+        self.assertIn(f"PULLED api@{sha}", out)
+        self.assertIn(f"api@{sha}", self.hb("state", "why-slow")[1])
+
+    def test_other_branch_or_dirt_is_left_alone_and_read_at_sha(self):
+        self.api.sh("git", "checkout", "-q", "-b", "wip")
+        (self.api.main / "README.md").write_text("local edit\n")
+        code, out = self.hb("pull", "api", "--slug", "why-slow")
+        self.assertEqual(code, 0, out)
+        self.assertIn("NOT PULLED api", out)
+        self.assertIn("READ AT api@", out)
+        self.assertEqual(self.api.sh("git", "branch", "--show-current"), "wip")
+        self.assertEqual((self.api.main / "README.md").read_text(), "local edit\n")
+
+    def test_check_requires_box_and_citations_at_pulled_sha(self):
+        self.hb("pull", "api", "--slug", "why-slow")
+        sha = self.api.sh("git", "rev-parse", "HEAD")[:12]
+        findings = self.hub / "tasks" / "why-slow" / "findings.md"
+        findings.write_text("Quotes call the DB twice.\n")
+        self.assertIn("Read this", self.hb("check", "why-slow")[1])
+        box = "**Read this**\nWhat: two DB calls per quote\nNeeds you: Nothing needs you — findings are final.\n\n"
+        findings.write_text(box + f"See api:README.md:1@{sha}.\n")
+        code, out = self.hb("check", "why-slow")
+        self.assertEqual(code, 0, out)
+        self.assertIn("status: REPORTED", self.hb("state", "why-slow")[1])
+        findings.write_text(box + "See api:README.md:1@deadbeef12.\n")
+        self.assertIn("but the task read", self.hb("check", "why-slow")[1])
+        findings.write_text(box + "See web:x.ts:1@abcdef1.\n")
+        self.assertIn("unknown repo 'web'", self.hb("check", "why-slow")[1])
+        findings.write_text("**Read this**\nWhat: x\nNeeds you: please confirm my recommendation\n\n"
+                            f"api:README.md:1@{sha}\n")
+        self.assertIn("never a Needs-you item", self.hb("check", "why-slow")[1])
+
+
+class ClarifyRoundTrip(HubCase):
+    def test_build_parks_hub_answers_build_resumes(self):
+        self.add_product()
+        p = self.product
+        self.hb("new", "new-checkout", "--kind", "investigate", "spec the new checkout")
+        self.assertEqual(p.h("init", "ABC-1", "--hub", "new-checkout", "--unattended")[0], 0)
+        code, out = p.h("clarify", "ABC-1", "ask", "--blocking", "--context", "fee unit?", "--options", "A cents / B dollars")
+        self.assertEqual(code, 3, out)
+        clar = self.hub / "tasks" / "new-checkout" / "clarify" / "ABC-1.md"
+        self.assertTrue(clar.exists())
+        out = self.hb("clarify", "list")[1]
+        self.assertIn("new-checkout ABC-1 Q1 OPEN blocking=true", out)
+        self.assertEqual(self.hb("clarify", "answer", "new-checkout", "ABC-1", "Q1", "--answer", "B")[0], 1)
+        self.assertIn("never settles", self.hb("clarify", "answer", "new-checkout", "ABC-1", "Q1", "--answer", "B",
+                                               "--source", "findings says likely dollars")[1])
+        self.assertEqual(p.h("clarify", "ABC-1", "status")[0], 3)
+        code, out = self.hb("clarify", "answer", "new-checkout", "ABC-1", "Q1", "--answer", "B dollars",
+                            "--source", "DECISIONS #3", "--cause", "spec-said")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(p.h("clarify", "ABC-1", "status")[0], 0)
+        text = clar.read_text()
+        self.assertIn("answer: B dollars", text)
+        self.assertIn("answered_by: hub", text)
+        self.assertIn("0 open", self.hb("clarify", "list")[1])
+
+    def test_unsettled_questions_go_to_the_owner(self):
+        self.add_product()
+        p = self.product
+        self.hb("new", "new-checkout", "--kind", "investigate", "spec")
+        p.h("init", "ABC-1", "--hub", "new-checkout")
+        p.h("clarify", "ABC-1", "ask", "--blocking", "--context", "refund on expiry?", "--options", "A yes / B no")
+        self.assertEqual(self.hb("clarify", "needs-owner", "new-checkout", "ABC-1", "Q1")[0], 0)
+        self.assertIn("1 need the owner", self.hb("clarify", "list")[1])
+        self.assertEqual(p.h("clarify", "ABC-1", "status")[0], 3)
+
+
+if __name__ == "__main__":
+    unittest.main()

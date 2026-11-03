@@ -8,6 +8,10 @@
 The optional planning repo, used when a project spans several repos, that owns specs, decisions, ticket contracts and answers to parked questions. It never builds tickets.
 _Avoid_: mission control, mc, orchestrator
 
+**Repo registry**:
+The hub's table of repos (path, role, guides, base, quirks), read before working in any of them.
+_Avoid_: config.md, repo list
+
 **Task**:
 One unit of hub work (an answer, investigation, design, spec or small change), kept in its own folder and resumed from disk.
 _Avoid_: job, project
