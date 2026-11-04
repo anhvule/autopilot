@@ -32,6 +32,8 @@ class Scorecard(LifecycleBase):
         self.assertIsInstance(card["hours_to_pr"], float)
         self.assertEqual(r.h("owner", "ABC-1", "fix", "fee rounds wrong")[0], 2)  # an escape needs its layer
         self.assertIn("grade now C", r.h("owner", "ABC-1", "fix", "fee rounds wrong", "--layer", "review")[1])
+        self.assertIn("status: work", r.h("state", "ABC-1")[1])  # the fix round is an active run again
+        self.assertEqual(r.h("done", "ABC-1")[0], 0)
         self.assertIn("grade now D", r.h("owner", "ABC-1", "fix", "again", "--layer", "verify")[1])
         # owner events still land after cleanup archives the run
         gh = json.loads(r.gh_state.read_text())

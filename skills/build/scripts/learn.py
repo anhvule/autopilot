@@ -54,6 +54,11 @@ def cmd_owner(a, h) -> int:
         f.write(json.dumps(ev) + "\n")
     with (d / "journal.md").open("a") as f:
         f.write(f"- {ev['at']} **found** owner {a.kind}: {ev['text']} (missed by {ev['layer'] or '-'})\n")
+    state = h.read_flat(d / "state.yaml")
+    if a.kind == "fix" and state.get("status") == "delivered":
+        # A fix round makes the run active again, so the main-checkout guard and `done` apply to it.
+        state["status"] = "work"
+        h.write_flat(d / "state.yaml", state)
     card = write_scorecard(h, r, d)
     print(f"RECORDED owner {a.kind} · grade now {card['grade']}")
     return 0

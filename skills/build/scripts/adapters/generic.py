@@ -51,7 +51,11 @@ def _python(root: Path) -> dict | None:
     pytest = "pytest" in text or (root / "pytest.ini").exists() or (root / "tests").is_dir()
     lint = f"{uv}ruff check ." if "ruff" in text else f"{uv}flake8" if "flake8" in text else ""
     typecheck = f"{uv}mypy ." if "mypy" in text else f"{uv}pyright" if "pyright" in text else ""
-    test = f"{uv}pytest -q" if pytest else f"{uv}python -m unittest"
+    # `python -m pytest` puts the repo root on sys.path; the bare `pytest` binary does not.
+    if pytest:
+        test = f"{uv}pytest -q" if uv else "python3 -m pytest -q"
+    else:
+        test = f"{uv}python -m unittest" if uv else "python3 -m unittest"
     return {"stack": "python", "typecheck": typecheck, "lint": lint, "test": test,
             "runner": "pytest" if pytest else "unittest"}
 

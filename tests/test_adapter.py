@@ -50,6 +50,11 @@ class Detect(unittest.TestCase):
         self.assertEqual(found["typecheck"], "uv run mypy .")
         self.assertEqual(generic.count_tests(found["tests_ran_regex"], "==== 5 passed in 0.2s ===="), 5)
 
+    def test_python_without_uv_runs_pytest_as_a_module(self):
+        # The bare `pytest` binary leaves the repo root off sys.path, so `from calc import x` fails.
+        found = self.detect({"pyproject.toml": "[tool.pytest.ini_options]\n", "tests/test_x.py": ""})
+        self.assertEqual(found["test"], "python3 -m pytest -q")
+
     def test_go_and_rust(self):
         go = self.detect({"go.mod": "module x\n"})
         self.assertEqual(generic.count_tests(go["tests_ran_regex"], "=== RUN A\n--- PASS: A\n    --- PASS: A/b\nok x"), 2)
