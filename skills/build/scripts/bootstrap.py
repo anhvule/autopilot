@@ -51,7 +51,7 @@ def toml_value(v) -> str:
 
 
 def write_toml(path: Path, cfg: dict) -> None:
-    out = ["# .harness/config.toml — written by /harness-init; safe to edit by hand.", ""]
+    out = ["# .harness/config.toml — written by /harness:harness-init; safe to edit by hand.", ""]
     for section, values in cfg.items():
         out.append(f"[{section}]")
         out += [f"{k} = {toml_value(v)}" for k, v in values.items()]
@@ -188,7 +188,7 @@ def cmd_doctor(a, h) -> int:
 
     def config():
         if not (main / ".harness" / "config.toml").exists():
-            return "no .harness/config.toml (run /harness-init)"
+            return "no .harness/config.toml (run /harness:harness-init)"
         if cfg["adapter"]["name"] != "generic":
             try:
                 importlib.import_module(f"adapters.{cfg['adapter']['name']}")
@@ -372,7 +372,7 @@ def register(sub, h) -> None:
     def bind(fn):
         return lambda a: fn(a, h)
 
-    s = sub.add_parser("inspect", help="print repo facts for /harness-init (JSON)")
+    s = sub.add_parser("inspect", help="print repo facts for /harness:harness-init (JSON)")
     s.set_defaults(fn=bind(cmd_inspect))
 
     s = sub.add_parser("bootstrap", help="write .harness/ config, excludes and secret deny rules")

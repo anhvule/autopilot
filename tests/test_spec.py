@@ -177,7 +177,7 @@ class Handoff(SpecCase):
     def test_kickoffs_in_wave_order_and_build_reads_the_hub_contract(self):
         out = self.hb("kickoffs", "quote-fees")[1].splitlines()
         self.assertTrue(out[0].startswith("W1 app"))
-        self.assertIn('/build CHK-1 --hub quote-fees — title this session "CHK-1 · fee line on the quote"', out[0])
+        self.assertIn('/harness:build CHK-1 --hub quote-fees — title this session "CHK-1 · fee line on the quote"', out[0])
         code, out = self.product.h("init", "CHK-1", "--hub", "quote-fees")
         self.assertEqual(code, 0, out)
         self.assertIn(f"CONTRACT={self.d / 'tickets' / 'CHK-1.md'}", out)

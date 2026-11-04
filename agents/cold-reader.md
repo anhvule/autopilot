@@ -1,6 +1,6 @@
 ---
 name: cold-reader
-description: Reads one ticket contract exactly as the builder will and lists every question it would have to ask — questions only, no fixes. Dispatched by /hub spec with the ticket path and the task folder.
+description: Reads one ticket contract exactly as the builder will and lists every question it would have to ask — questions only, no fixes. Dispatched by /harness:hub spec with the ticket path and the task folder.
 model: claude-sonnet-5-5
 effort: medium
 tools: Read, Grep, Glob, Write

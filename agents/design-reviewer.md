@@ -1,6 +1,6 @@
 ---
 name: design-reviewer
-description: Compares the built screens (accessibility snapshot + screenshot) against the ticket's Figma frames and writes a MATCH/MISMATCH verdict for HEAD. Dispatched by /build for tickets with a ## Design section.
+description: Compares the built screens (accessibility snapshot + screenshot) against the ticket's Figma frames and writes a MATCH/MISMATCH verdict for HEAD. Dispatched by /harness:build for tickets with a ## Design section.
 model: claude-opus-5-5
 effort: high
 ---

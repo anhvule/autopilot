@@ -1,22 +1,22 @@
 ---
 name: hub
-description: Planning hub for multi-repo projects — answer a question, investigate across repos with citations, or answer build runs' parked questions. Usage — /hub <the ask> | /hub clarify [<slug>] [--autopilot] | /hub init <path>
+description: Planning hub for multi-repo projects — answer a question, investigate across repos with citations, or answer build runs' parked questions. Usage — /harness:hub <the ask> | /harness:hub clarify [<slug>] [--autopilot] | /harness:hub init <path>
 disable-model-invocation: true
 argument-hint: <the ask> | clarify [<slug>] | init <path>
 ---
 
 # Hub
 
-The hub owns knowledge, decisions and answers. **It never builds tickets.** Ticket work goes to `/build <T> --hub <slug>` in the product repo.
+The hub owns knowledge, decisions and answers. **It never builds tickets.** Ticket work goes to `/harness:build <T> --hub <slug>` in the product repo.
 
-`hub` below means `python3 "<this skill's base directory>/scripts/hub.py"`. Run it from inside the hub repo, the folder with `hub.toml`. If there's no hub yet, `/hub init <path>` runs `hub init <path>`, and each repo is then registered with `hub repo add <name> --path <checkout> --role "<what it is, how it deploys, who calls it, its gotchas>" [--investigate-only]`.
+`hub` below means `python3 "<this skill's base directory>/scripts/hub.py"`. Run it from inside the hub repo, the folder with `hub.toml`. If there's no hub yet, `/harness:hub init <path>` runs `hub init <path>`, and each repo is then registered with `hub repo add <name> --path <checkout> --role "<what it is, how it deploys, who calls it, its gotchas>" [--investigate-only]`.
 
 ## Hard limits
 
 1. **Pull before reading** a repo: `hub pull <repo> --slug <slug>`. If it prints `NOT PULLED`, read at the sha it gives (`git show`, `git grep`), never the working tree. The pull never stashes, resets or discards, and neither do you.
 2. **Cite every claim** as `repo:path:line@sha`, at the sha the task pulled.
 3. **Disk is memory.** Resume a task in this order: `state.yaml` → `INDEX.md` → `DECISIONS.md` → the journal tail → only the files INDEX routes to. When the journal and a state field disagree, the journal wins: fix the field and say so.
-4. **No edits in product repos** from the hub. Edits go through a `/build` run in that repo. `hub repo add` linking a harness is the one exception.
+4. **No edits in product repos** from the hub. Edits go through a `/harness:build` run in that repo. `hub repo add` linking a harness is the one exception.
 5. **External writes** (tickets, chat posts, PR comments) each need their own yes from the owner, and are never made from a test.
 6. **Read a repo's registry row** (`hub repo list`, then its `[repos.<name>]` table in `hub.toml`) and its `guides` before working in it.
 
@@ -30,7 +30,7 @@ The hub owns knowledge, decisions and answers. **It never builds tickets.** Tick
    - **answer:** a few reads settle it. Answer inline with citations, add `findings.md` with the Read-this box and the citations, then run `hub check <slug>`.
    - **investigate:** "why does X happen" or "how does Y work across services".
      - Pull each repo involved.
-     - Dispatch `repo-reader` agents, one per repo, all in one message. Each gets the question, the repo row, the pulled sha and an output path `tasks/<slug>/findings/<repo>.md`.
+     - Dispatch `harness:repo-reader` agents, one per repo, all in one message. Each gets the question, the repo row, the pulled sha and an output path `tasks/<slug>/findings/<repo>.md`.
      - You synthesize `findings.md`. Keep the judgement to yourself, because the readers only bring facts.
      - Run `hub check <slug>` until it prints `READY`.
    - **spec** ("build feature X", which becomes several tickets): create the task with `--kind spec`, then follow [spec.md](references/spec.md) stage by stage. The spec is done when `hub spec-check <slug>` exits 0. Add `--unattended` and the run never stops for the owner.
@@ -48,11 +48,11 @@ Needs you: 1. <context> · <recommendation> · <one concrete question>
 
 ## Clarify: answering parked build questions
 
-`/hub clarify [<slug>] [--autopilot]`:
+`/harness:hub clarify [<slug>] [--autopilot]`:
 
 1. Run `hub clarify list [<slug>]`.
 2. Answer each OPEN question **only from settled sources**: a `DECISIONS.md` row, an earlier answered block, the ticket contract, the non-superseded PRD, or code at a pulled sha.
-   - Dispatch the `lookup` agent per question, in one message. It returns a cited answer or `NOT-SETTLED`.
+   - Dispatch the `harness:lookup` agent per question, in one message. It returns a cited answer or `NOT-SETTLED`.
    - A cited answer: `hub clarify answer <slug> <T> <Qn> --answer "…" --source "…" --cause <kind>`.
    - A durable answer (one the next ticket will hit too) also becomes a decision: `hub decision <slug> "<decision>" --source "<source>"`.
 3. **A "likely" in a findings file never settles a product call.** Without a citation, run `hub clarify needs-owner <slug> <T> <Qn>`. Ask the owner all NEEDS-OWNER questions in one batch, each self-contained with a recommendation first, unless `--autopilot` is set, in which case end the turn with the list.

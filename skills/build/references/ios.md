@@ -6,13 +6,13 @@ Read this when `.harness/config.toml` says `adapter = "ios"`. Below, `harness io
 
 - Run `harness ios sim claim <T>` before the first build. It creates and boots `harness-<T>` on the newest iOS runtime and records `sim_udid`. The commands in config use `{sim}`, so `checks` and `prove --cmd` always build for that concrete simulator. A generic destination picks x86_64 and fails at link on arm64-only libraries.
 - `checks` runs `build-for-testing` as the typecheck and `test-without-building` as the test. **0 tests executed is a failure.** A plain build doesn't compile the test target under a test plan.
-- `/build-cleanup` releases the simulator and stops the mock. To do it mid-run: `harness ios sim release <T>`.
+- `/harness:build-cleanup` releases the simulator and stops the mock. To do it mid-run: `harness ios sim release <T>`.
 - A device named in a spec is a preference. A simulator other than the named one is a proof, as long as the evidence names the simulator it ran on.
 
 ## Driving the app
 
 - The UI driver is the `mobilebuildmcp` MCP server, at the version pinned in `adapters/ios.py`. Build and launch with `build_run_sim`, passing `simulatorId` = `sim_udid`, plus `launchArgs`.
-- Dispatch `ui-probe` per state. It returns files, and its context dies with it. Keep screenshots inside the probe and read accessibility text, not images.
+- Dispatch `harness:ui-probe` per state. It returns files, and its context dies with it. Keep screenshots inside the probe and read accessibility text, not images.
 - **Reachability ladder:** deep link → launch args (DEBUG mocks, feature flags, mock base URL) → UI steps.
 - **App-group or plist writes** need the simulator shut down first, because cfprefsd caches them.
 - **SourceKit diagnostics inside worktrees are phantom.** Trust the build.
@@ -41,7 +41,7 @@ Read this when `.harness/config.toml` says `adapter = "ios"`. Below, `harness io
 ## Design review (contract has `## Design`)
 
 1. Prove the screens first, so the evidence exists.
-2. Dispatch `design-reviewer` with ROOT, RUN, the evidence files and `OUT=task/<T>/reports/design.json`.
+2. Dispatch `harness:design-reviewer` with ROOT, RUN, the evidence files and `OUT=task/<T>/reports/design.json`.
 3. Record the result with `harness ios design <T> --file <OUT>`.
 4. A MISMATCH is a defect: fix it, re-prove, and review again. `done` needs MATCH at HEAD.
 

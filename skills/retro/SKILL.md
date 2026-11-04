@@ -1,6 +1,6 @@
 ---
 name: retro
-description: Turn repeat misses into code — read the scorecards since the last retro, trace each escape to the layer that missed it, and fix it code-first with no net prose growth. Usage — /retro (from the repo's main checkout; due every 5 delivered runs)
+description: Turn repeat misses into code — read the scorecards since the last retro, trace each escape to the layer that missed it, and fix it code-first with no net prose growth. Usage — /harness:retro (from the repo's main checkout; due every 5 delivered runs)
 disable-model-invocation: true
 ---
 
@@ -17,7 +17,7 @@ disable-model-invocation: true
 3. **Climb the fix ladder.** For each cause, take the first rung that holds:
    1. **Code, repo-local:** a script under `.harness/checks/` wired into `[done] extra`, a lint rule, a nav-doc fix, or an adapter config value. Apply it.
    2. **A review check** in `.harness/review-checks.md`: `### RC-<n>`, a `Trigger:` that names a diff shape, and a `Check:` of at most two sentences. It is **replay-gated**:
-      - Dispatch `code-reviewer` on the escape's diff (the PR's merge commit, `gh pr view <pr> --json mergeCommit`) with only that check in the prompt. It must fire.
+      - Dispatch `harness:code-reviewer` on the escape's diff (the PR's merge commit, `gh pr view <pr> --json mergeCommit`) with only that check in the prompt. It must fire.
       - Then dispatch it on two clean runs' diffs. It must not fire there.
       - Record `fired_on_escape` and `misfires`.
    3. **Prose,** only once two runs show the same named signal (`signal_runs`). A prose rule whose escape recurs is replaced, not reworded.

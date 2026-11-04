@@ -1,6 +1,6 @@
 ---
 name: repo-reader
-description: Reads one repo at a pinned sha to answer a hub question, as a reference implementation or a backend; writes a cited findings file. Dispatched by /hub with the question, the repo's registry row, the sha and an output path.
+description: Reads one repo at a pinned sha to answer a hub question, as a reference implementation or a backend; writes a cited findings file. Dispatched by /harness:hub with the question, the repo's registry row, the sha and an output path.
 model: claude-opus-5-5
 effort: medium
 tools: Read, Grep, Glob, Bash, Write

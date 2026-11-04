@@ -1,6 +1,6 @@
 ---
 name: sweeper
-description: Collects the threads, docs and PR history the owner linked into one sourced sweep file — facts and quotes, no analysis. Dispatched by /hub spec.
+description: Collects the threads, docs and PR history the owner linked into one sourced sweep file — facts and quotes, no analysis. Dispatched by /harness:hub spec.
 model: claude-sonnet-5-5
 effort: low
 ---

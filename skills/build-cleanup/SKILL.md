@@ -1,6 +1,6 @@
 ---
 name: build-cleanup
-description: After a run's PR merged (or closed) — remove its worktree and branch and archive the run folder. Usage — /build-cleanup <TICKET> [--closed]
+description: After a run's PR merged (or closed) — remove its worktree and branch and archive the run folder. Usage — /harness:build-cleanup <TICKET> [--closed]
 disable-model-invocation: true
 argument-hint: <TICKET> [--closed]
 ---

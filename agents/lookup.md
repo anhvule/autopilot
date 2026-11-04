@@ -1,6 +1,6 @@
 ---
 name: lookup
-description: Settles ONE parked question from settled sources only (decisions, answered blocks, contract, PRD, code at a pulled sha) or returns NOT-SETTLED. Dispatched by /hub clarify.
+description: Settles ONE parked question from settled sources only (decisions, answered blocks, contract, PRD, code at a pulled sha) or returns NOT-SETTLED. Dispatched by /harness:hub clarify.
 model: claude-sonnet-5-5
 effort: medium
 tools: Read, Grep, Glob, Bash

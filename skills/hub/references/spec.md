@@ -19,9 +19,9 @@ Each stage begins with `hub stage <slug> <STAGE>`, so a resume knows where it is
 
 Pull each repo once with `hub pull <repo> --slug <slug>`. Then dispatch everything in one message, in the background:
 
-- `repo-reader`, one per repo, writing `findings/<repo>.md` with backend-reality rows.
-- `figma-cataloger`, one per shard, when there is a Figma link. Get the shard plan first, deterministically: save the Figma metadata XML to `figma/metadata.xml`, then run `hub figma-shards <slug> --metadata figma/metadata.xml`.
-- `sweeper`, for the linked threads, docs and PR history, writing `findings/sweep.md`. It reads only what the owner linked.
+- `harness:repo-reader`, one per repo, writing `findings/<repo>.md` with backend-reality rows.
+- `harness:figma-cataloger`, one per shard, when there is a Figma link. Get the shard plan first, deterministically: save the Figma metadata XML to `figma/metadata.xml`, then run `hub figma-shards <slug> --metadata figma/metadata.xml`.
+- `harness:sweeper`, for the linked threads, docs and PR history, writing `findings/sweep.md`. It reads only what the owner linked.
 - **Probes**, for upstream payloads that the docs or code don't pin down:
   ```
   hub probe <slug> <name> --url "https://…" --env-file <deny-listed dev secrets file> --header "Authorization: Bearer ${API_KEY}"
@@ -65,7 +65,7 @@ Pull each repo once with `hub pull <repo> --slug <slug>`. Then dispatch everythi
 
 ## COLD READ
 
-1. For every ticket, dispatch `cold-reader` with the ticket path and the task folder, all in one message. Each writes `coldread/<T>.md`.
+1. For every ticket, dispatch `harness:cold-reader` with the ticket path and the task folder, all in one message. Each writes `coldread/<T>.md`.
 2. Record each one: `hub coldread <slug> <T> --file coldread/<T>.md`.
 3. When there are questions, fix the contract (or add a decision) and read it cold again until it raises 0 questions.
 4. A cold read is pinned to the contract's hash, so any later edit requires a fresh one.

@@ -1,6 +1,6 @@
 ---
 name: plan-reviewer
-description: Reviews a full-lane build run's intent.md against its contract and the code before implementation starts. Dispatched by /build with ROOT, the run folder and an output path.
+description: Reviews a full-lane build run's intent.md against its contract and the code before implementation starts. Dispatched by /harness:build with ROOT, the run folder and an output path.
 model: claude-opus-5-5
 effort: high
 tools: Read, Grep, Glob, Bash, Write

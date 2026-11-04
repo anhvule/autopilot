@@ -6,13 +6,13 @@ A Claude Code plugin that turns one ticket into one worktree and one proven draf
 
 | Piece | Path |
 |---|---|
-| `/build <T>`: the goal-first run | `skills/build/SKILL.md` |
-| `/build-cleanup <T>`: after merge | `skills/build-cleanup/SKILL.md` |
-| `/harness-init`: bootstrap a repo (config, secret deny rules, excludes, review checks, doctor, backup) | `skills/harness-init/SKILL.md` |
+| `/harness:build <T>`: the goal-first run | `skills/build/SKILL.md` |
+| `/harness:build-cleanup <T>`: after merge | `skills/build-cleanup/SKILL.md` |
+| `/harness:harness-init`: bootstrap a repo (config, secret deny rules, excludes, review checks, doctor, backup) | `skills/harness-init/SKILL.md` |
 | Run-state and checkers (`init`, `lane`, `clarify`, `prove`, `verify-index`, `review`, `pr`, `done`, …) | `skills/build/scripts/harness.py` |
-| `/hub`: optional planning repo for multi-repo projects (registry, answer, investigate, clarify) | `skills/hub/SKILL.md`, `skills/hub/scripts/hub.py` |
-| `/hub` spec pipeline: feature → cold-read ticket contracts, gated by `spec-check` | [references/spec.md](skills/hub/references/spec.md), `skills/hub/scripts/spec.py` |
-| `/retro`: scorecards → escapes → fix ladder (code → replay-gated review check → prose), no net prose growth; core changes only proposed | `skills/retro/SKILL.md`, `skills/build/scripts/learn.py` |
+| `/harness:hub`: optional planning repo for multi-repo projects (registry, answer, investigate, clarify) | `skills/hub/SKILL.md`, `skills/hub/scripts/hub.py` |
+| `/harness:hub` spec pipeline: feature → cold-read ticket contracts, gated by `spec-check` | [references/spec.md](skills/hub/references/spec.md), `skills/hub/scripts/spec.py` |
+| `/harness:retro`: scorecards → escapes → fix ladder (code → replay-gated review check → prose), no net prose growth; core changes only proposed | `skills/retro/SKILL.md`, `skills/build/scripts/learn.py` |
 | Agents: plan, code and design reviewers and repo-reader (Opus); fresh-eyes reviewer, ui-probe, lookup, cold-reader, sweeper and figma-cataloger (Sonnet) | `agents/` |
 | Guard hook: secrets, shell hygiene, draft-only, main-tree edits, iOS tap guard | `hooks/` |
 | Generic adapter: detects typecheck/lint/test commands and test counts (node, python, go, rust, swift, make) | `skills/build/scripts/adapters/generic.py` |
@@ -26,9 +26,9 @@ Deferred by design: Linear autopilot and auto-merge chains, break-it critics and
    ```bash
    claude --plugin-dir /Users/jale/Documents/autopilot
    ```
-2. In the target repo's main checkout, run `/harness-init`. It detects commands, asks whether the repo is team or solo, whether it moves money, and for past bugs, then writes `.harness/` and passes `doctor --full`.
-3. For a project that spans several repos, make a hub: `/hub init ~/projects/<name>-hub`, then register each repo with `hub.py repo add`. This links each repo's runs to the hub.
-4. Write a contract at `tickets/<T>.md` ([format](skills/build/references/ticket-contract.md)), then run `/build <T>`.
+2. In the target repo's main checkout, run `/harness:harness-init`. It detects commands, asks whether the repo is team or solo, whether it moves money, and for past bugs, then writes `.harness/` and passes `doctor --full`.
+3. For a project that spans several repos, make a hub: `/harness:hub init ~/projects/<name>-hub`, then register each repo with `hub.py repo add`. This links each repo's runs to the hub.
+4. Write a contract at `tickets/<T>.md` ([format](skills/build/references/ticket-contract.md)), then run `/harness:build <T>`.
 
 ## Changing the plugin
 

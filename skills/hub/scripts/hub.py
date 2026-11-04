@@ -29,9 +29,9 @@ NOTHING = "Nothing needs you"
 HUB_GITIGNORE = "tasks/\n.worktrees/\n__pycache__/\n"
 HUB_CLAUDE = """# Hub
 
-Planning repo for a multi-repo project. It never builds tickets: `/build` runs in each product repo.
+Planning repo for a multi-repo project. It never builds tickets: `/harness:build` runs in each product repo.
 
-- Every ask starts with `/hub <the ask>`.
+- Every ask starts with `/harness:hub <the ask>`.
 - `hub.toml` is the repo registry. Read a repo's row (role, guides, extras) before working in that repo.
 - `tasks/<slug>/` holds one task each. Resume a task from its files, never from chat.
 - Pull a repo with `hub.py pull` before reading it, and cite `repo:path:line@sha`.
@@ -155,9 +155,9 @@ def cmd_repo(a) -> int:
         cfg["hub"]["tasks_dir"] = str(hub.tasks)
         bootstrap.write_toml(path / ".harness" / "config.toml", cfg)
         merge_json(path / ".claude" / "settings.local.json", ["permissions", "additionalDirectories"], [str(hub.tasks)])
-        print(f"LINKED {a.name}: its runs read and park questions under {hub.tasks} (`/build <T> --hub <slug>`)")
+        print(f"LINKED {a.name}: its runs read and park questions under {hub.tasks} (`/harness:build <T> --hub <slug>`)")
     elif row["mode"] == "build":
-        print(f"NOTE {a.name} has no .harness/: run /harness-init there, then `hub.py repo add` again to link it")
+        print(f"NOTE {a.name} has no .harness/: run /harness:harness-init there, then `hub.py repo add` again to link it")
     return 0
 
 

@@ -1,6 +1,6 @@
 ---
 name: code-reviewer
-description: Checklist code review of one build run's diff against its contract, intent and the repo's learned review checks. Dispatched by /build with ROOT, a commit range, the run folder and an output path.
+description: Checklist code review of one build run's diff against its contract, intent and the repo's learned review checks. Dispatched by /harness:build with ROOT, a commit range, the run folder and an output path.
 model: claude-opus-5-5
 effort: high
 tools: Read, Grep, Glob, Bash, Write

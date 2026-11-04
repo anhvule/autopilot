@@ -1,5 +1,5 @@
 # .harness/config.toml — per-repo harness config, read by every harness script.
-# /harness-init generates this; edit by hand when the repo's commands change.
+# /harness:harness-init generates this; edit by hand when the repo's commands change.
 
 [repo]
 base = "main"                 # base branch for worktrees and PRs

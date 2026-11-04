@@ -427,7 +427,7 @@ def cmd_kickoffs(a, m) -> int:
         title = re.match(r"^#\s+\S+\s+[—-]\s+(.+)$", text.splitlines()[0])
         words = " ".join((title.group(1) if title else t).split()[:5]).lower()
         path = hub.cfg["repos"].get(repo, {}).get("path", "?")
-        print(f"W{waves.get(t, '?')} {repo} ({path}): /build {t} --hub {a.slug} — title this session \"{t} · {words}\"")
+        print(f"W{waves.get(t, '?')} {repo} ({path}): /harness:build {t} --hub {a.slug} — title this session \"{t} · {words}\"")
     return 0
 
 
@@ -486,6 +486,6 @@ def register(sub, m) -> None:
     s.add_argument("tracker_id")
     s.set_defaults(fn=bind(cmd_ticket))
 
-    s = sub.add_parser("kickoffs", help="print /build kickoff pointers in wave order")
+    s = sub.add_parser("kickoffs", help="print /harness:build kickoff pointers in wave order")
     s.add_argument("slug")
     s.set_defaults(fn=bind(cmd_kickoffs))

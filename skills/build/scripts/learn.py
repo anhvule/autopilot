@@ -139,11 +139,11 @@ def transcript_dirs(main: Path) -> list[Path]:
 
 
 def transcript_tokens(r, s: dict) -> dict | str:
-    """Tokens of the sessions that ran this ticket (a user message names `/build <T>`), deduped by message id."""
+    """Tokens of the sessions that ran this ticket (a user message names `/harness:build <T>`), deduped by message id."""
     key = s.get("ticket", "")
     if not key:
         return "unknown"
-    pattern = re.compile(rf"/build\s+{re.escape(key)}\b|harness\.py\"?\s+\w[\w-]*\s+{re.escape(key)}\b")
+    pattern = re.compile(rf"/(?:harness:)?build\s+{re.escape(key)}\b|harness\.py\"?\s+\w[\w-]*\s+{re.escape(key)}\b")
     totals, seen, sessions = {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, set(), 0
     for folder in transcript_dirs(r.main):
         for f in sorted(folder.glob("*.jsonl")):
@@ -193,7 +193,7 @@ def since_last_retro(main: Path) -> list[dict]:
 
 def retro_due_line(main: Path) -> str:
     pending = since_last_retro(main)
-    return f"RETRO DUE: {len(pending)} delivered runs since the last retro — run /retro" if len(pending) >= RETRO_EVERY else ""
+    return f"RETRO DUE: {len(pending)} delivered runs since the last retro — run /harness:retro" if len(pending) >= RETRO_EVERY else ""
 
 
 def check_fires(main: Path) -> dict:

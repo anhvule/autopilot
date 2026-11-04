@@ -1,6 +1,6 @@
 ---
 name: ui-probe
-description: Drives the run's own iOS simulator to reach one app state and capture proof (accessibility snapshot first, screenshot second). Dispatched by /build with the simulator id, app/launch details, the target state and an evidence folder.
+description: Drives the run's own iOS simulator to reach one app state and capture proof (accessibility snapshot first, screenshot second). Dispatched by /harness:build with the simulator id, app/launch details, the target state and an evidence folder.
 model: claude-sonnet-5-5
 effort: medium
 ---

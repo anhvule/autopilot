@@ -1,6 +1,6 @@
 """Generic stack adapter: detect a repo's typecheck/lint/test commands and how to count tests that ran.
 
-The core calls `detect(root)` (via `harness.py detect`, and later /harness-init). Detection only reads
+The core calls `detect(root)` (via `harness.py detect`, and later /harness:harness-init). Detection only reads
 manifest files; it never runs anything. Every guess is a suggestion the owner can edit in config.toml.
 """
 from __future__ import annotations

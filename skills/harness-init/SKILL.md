@@ -1,6 +1,6 @@
 ---
 name: harness-init
-description: Bootstrap a repo for /build runs — detect its commands, write .harness/config.toml, secret deny rules, excludes, review checks, then prove it with doctor. Usage — /harness-init (from the repo's main checkout)
+description: Bootstrap a repo for /harness:build runs — detect its commands, write .harness/config.toml, secret deny rules, excludes, review checks, then prove it with doctor. Usage — /harness:harness-init (from the repo's main checkout)
 disable-model-invocation: true
 ---
 
@@ -36,7 +36,7 @@ disable-model-invocation: true
    Check: <one or two sentences: what must be true>
    ```
    - **iOS only:**
-     - Register the pinned UI driver for this repo: `claude mcp add --scope local mobilebuildmcp -- npx -y mobilebuildmcp@<pinned version from doctor> mcp`. This is part of the owner's yes to `/harness-init`.
+     - Register the pinned UI driver for this repo: `claude mcp add --scope local mobilebuildmcp -- npx -y mobilebuildmcp@<pinned version from doctor> mcp`. This is part of the owner's yes to `/harness:harness-init`.
      - When the app reads a base-URL override, set `--set ios.mock_launch_args="<the app's override flag> http://127.0.0.1:{mock_port}"`.
      - When `ROOT/docs/navigation-*.md` doesn't exist, say in the report that nav docs pay off on every UI run.
 5. **Prove it.** Run `harness doctor --full`. For each FAIL you can fix by changing config (a wrong command, a missing copy file, a regex that captures nothing), re-run `bootstrap` with the corrected `--set` and run doctor again. A FAIL that needs the owner, such as a missing tool, `gh auth login` or a red test suite on base, goes in the report.
@@ -48,7 +48,7 @@ disable-model-invocation: true
    **Read this**
    What: adapter, policy, commands (one line each)
    Doctor: OK | n FAIL
-   Needs you: numbered owner steps from doctor, or "Nothing needs you. /build is ready."
+   Needs you: numbered owner steps from doctor, or "Nothing needs you. /harness:build is ready."
    ```
 
-Re-running `/harness-init` is safe. Bootstrap merges into the existing config and deny rules, and keeps the review checks.
+Re-running `/harness:harness-init` is safe. Bootstrap merges into the existing config and deny rules, and keeps the review checks.

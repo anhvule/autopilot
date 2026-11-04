@@ -1,6 +1,6 @@
 ---
 name: fresh-eyes-reviewer
-description: Cold adversarial review of a diff with no plan, contract or checklist — tries to break it. Dispatched by /build with ROOT, a commit range and an output path.
+description: Cold adversarial review of a diff with no plan, contract or checklist — tries to break it. Dispatched by /harness:build with ROOT, a commit range and an output path.
 model: claude-sonnet-5-5
 effort: high
 tools: Read, Grep, Glob, Bash, Write

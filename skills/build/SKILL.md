@@ -1,6 +1,6 @@
 ---
 name: build
-description: One ticket → one worktree → proven, independently reviewed draft PR with a handoff. Usage — /build <TICKET> [--hub <slug>] [--unattended] [--fix] | /build --adhoc <slug>
+description: One ticket → one worktree → proven, independently reviewed draft PR with a handoff. Usage — /harness:build <TICKET> [--hub <slug>] [--unattended] [--fix] | /harness:build --adhoc <slug>
 disable-model-invocation: true
 argument-hint: <TICKET> [--hub <slug>] [--unattended] [--fix]
 ---
@@ -39,12 +39,12 @@ Pick your own depth inside this route. The done checker is the bar.
    - `.harness/review-checks.md`
    - [ios.md](references/ios.md), when config says `adapter = "ios"`: simulator, UI driving, mock, tx, design and media rules.
 3. **Lane.** Run `harness lane <T> --touches <categories> --modules <n> --open-questions <n>`, where the categories are public-schema, migration, auth, keys, value-transfer and user-data. The script decides the lane. If a quick run finds more work than it planned, run `harness lane <T> --escalate "<why>"` and continue as full.
-4. **Intent.** Write `task/<T>/intent.md` ([run-files.md](references/run-files.md)). It holds one acceptance item per contract item, each with exactly one proof method, plus risk tags, steps and files. In the full lane, dispatch `plan-reviewer` and record its findings before writing code.
+4. **Intent.** Write `task/<T>/intent.md` ([run-files.md](references/run-files.md)). It holds one acceptance item per contract item, each with exactly one proof method, plus risk tags, steps and files. In the full lane, dispatch `harness:plan-reviewer` and record its findings before writing code.
 5. **Questions.** A fork that changes meaning, where no source settles it, is **blocking**: `harness clarify <T> ask --blocking`. Attended runs ask the owner in one batch: each question self-contained, recommendation first. A small fork is decided by you (`--assumed`) and listed under Decided for you.
 6. **Build** in ROOT, committing in small steps. For focused checks, run `harness checks <T> --files <paths>`.
 7. **Review** the committed HEAD before verifying.
    - Dispatch reviewers in one message, each with ROOT, the range `<base_sha>..HEAD`, the run folder and an output path `task/<T>/reports/review-<n>-<kind>.json`.
-   - Quick lane: `fresh-eyes-reviewer`. Full lane: `code-reviewer` + `fresh-eyes-reviewer`.
+   - Quick lane: `harness:fresh-eyes-reviewer`. Full lane: `harness:code-reviewer` + `harness:fresh-eyes-reviewer`.
    - Record each review with `harness review <T> record --file <json>`. Fix P1/P2 findings, then `review resolve <id> --how fixed|rejected --note`, then send the reviewers the delta at the new HEAD.
    - A third round only happens for an unresolved P1/P2. A P3 never opens a round.
 8. **Verify once on the final candidate.**
@@ -59,7 +59,7 @@ Pick your own depth inside this route. The done checker is the bar.
 9. **Deliver.**
    - Write `task/<T>/pr-body.md`, then run `harness pr <T> --title "<T>: <title>" --body-file task/<T>/pr-body.md`.
    - Write `task/<T>/handoff.md`.
-   - Run `harness done <T>` until it exits 0, then report the PR link and the Needs-you items. When `done` prints `RETRO DUE`, add a line suggesting `/retro`.
+   - Run `harness done <T>` until it exits 0, then report the PR link and the Needs-you items. When `done` prints `RETRO DUE`, add a line suggesting `/harness:retro`.
 
 **Waiting on the owner** (an approval, a device step, a decision): run `harness wait <T> owner "<reason>"`. That ends the turn. On resume, run `harness wait <T> clear`.
 

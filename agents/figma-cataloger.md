@@ -1,6 +1,6 @@
 ---
 name: figma-cataloger
-description: Catalogs one Figma shard — per frame the purpose, data shown, navigation, variants and a data checklist — plus PNGs. Dispatched by /hub spec, one per shard from figma/shards.md.
+description: Catalogs one Figma shard — per frame the purpose, data shown, navigation, variants and a data checklist — plus PNGs. Dispatched by /harness:hub spec, one per shard from figma/shards.md.
 model: claude-sonnet-5-5
 effort: medium
 ---
