@@ -306,7 +306,7 @@ class Pass:
             self.set_status(tid, rec, "blocked", f"{tid} cleanup did not finish: look at its window", notify=True)
 
     def set_status(self, tid: str, rec: dict, status: str, text: str, notify: bool = False) -> None:
-        rec["status"] = status
+        rec["status"], rec["detail"] = status, text
         self.save()
         self.event(text, notify=notify or status in ("lost", "failed"))
 
