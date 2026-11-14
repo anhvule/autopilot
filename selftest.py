@@ -6,5 +6,8 @@ from pathlib import Path
 
 tests = Path(__file__).resolve().parent / "tests"
 sys.path.insert(0, str(tests))
-result = unittest.TextTestRunner(verbosity=1).run(unittest.defaultTestLoader.discover(str(tests)))
+loader = unittest.defaultTestLoader
+suite = unittest.TestSuite([loader.discover(str(tests)),
+                            loader.discover(str(tests.parent / "autopilot"), pattern="selftest.py")])
+result = unittest.TextTestRunner(verbosity=1).run(suite)
 sys.exit(0 if result.wasSuccessful() else 1)

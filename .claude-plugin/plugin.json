@@ -8,6 +8,7 @@
   "license": "MIT",
   "keywords": ["harness", "worktree", "proof", "review", "draft-pr"],
   "skills": [
+    "./skills/autopilot",
     "./skills/build",
     "./skills/build-cleanup",
     "./skills/harness-init",

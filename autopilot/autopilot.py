@@ -1,0 +1,383 @@
+#!/usr/bin/env python3
+"""The Autopilot: picks up tickets the owner made ready, starts one run each, watches it, cleans up.
+
+  autopilot.py run [--once] [--dry-run] | status | check | reset <T> | adopt <T>
+
+Machine config and state live in ~/.harness/autopilot/ (override with $HARNESS_HOME):
+config.toml · ledger.json · events.log · autopilot.lock · PAUSE. It never decides product questions, never
+writes into a run folder, and writes to Linear once per ticket: the move to "started".
+"""
+from __future__ import annotations
+
+import argparse
+import fcntl
+import json
+import os
+import subprocess
+import sys
+import time
+import tomllib
+import urllib.request
+from pathlib import Path
+
+PLUGIN = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(PLUGIN / "skills" / "build" / "scripts"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import trigger  # noqa: E402
+
+HARNESS = PLUGIN / "skills" / "build" / "scripts" / "harness.py"
+LIVE = {"claimed", "dispatched", "running", "blocked", "cleaning"}
+GRACE_SECONDS = 600
+
+
+def home() -> Path:
+    return Path(os.environ.get("HARNESS_HOME") or Path.home() / ".harness") / "autopilot"
+
+
+# ---------------------------------------------------------------- config and ledger
+
+DEFAULTS = {"interval": 300, "global_cap": 3, "owner": "", "repos": {},
+            "ai": {"claude": {"cmd": "claude"}}}
+
+
+def load_config(path: Path | None = None) -> dict:
+    path = path or home() / "config.toml"
+    cfg = {**DEFAULTS, **(tomllib.loads(path.read_text()) if path.exists() else {})}
+    for name, repo in cfg["repos"].items():
+        repo.setdefault("cap", 1)
+        repo.setdefault("ai", "claude")
+        if not repo.get("path"):
+            raise SystemExit(f"config: [repos.{name}] needs a path")
+    return cfg
+
+
+class Ledger:
+    """Every ticket the Autopilot knows, claimed before any terminal opens."""
+
+    def __init__(self, path: Path):
+        self.path = path
+        self.data = json.loads(path.read_text()) if path.exists() else {}
+        self.data.setdefault("tickets", {})
+        self.data.setdefault("refusals", {})
+
+    @property
+    def tickets(self) -> dict:
+        return self.data["tickets"]
+
+    def save(self) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(self.data, indent=2, sort_keys=True))
+        os.replace(tmp, self.path)
+
+    def live(self, repo: str | None = None) -> int:
+        return sum(1 for t in self.tickets.values()
+                   if t["status"] in LIVE and (repo is None or t["repo"] == repo))
+
+
+# ---------------------------------------------------------------- real dependencies
+
+class Linear:
+    """Minimal GraphQL client. NOT yet exercised against live Linear: check it on a scratch ticket first."""
+    URL = "https://api.linear.app/graphql"
+
+    def __init__(self):
+        self.key = os.environ.get("LINEAR_API_KEY") or subprocess.run(
+            ["security", "find-generic-password", "-s", "harness-linear", "-w"],
+            capture_output=True, text=True).stdout.strip()
+
+    def q(self, query: str, variables: dict | None = None) -> dict:
+        req = urllib.request.Request(self.URL, json.dumps({"query": query, "variables": variables or {}}).encode(),
+                                     {"Authorization": self.key, "Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=30) as r:
+            body = json.load(r)
+        if body.get("errors"):
+            raise RuntimeError(body["errors"][0]["message"])
+        return body["data"]
+
+    def candidates(self, owner: str) -> list[dict]:
+        data = self.q("""query($o:ID!){ issues(filter:{assignee:{id:{eq:$o}},state:{type:{in:["unstarted","started","backlog"]}}}){
+          nodes{ identifier title description state{type} assignee{id} team{key}
+                 history(first:50){nodes{createdAt updatedDescription descriptionUpdatedBy{id}}}
+                 inverseRelations{nodes{type issue{identifier state{type}}}} } } }""", {"o": owner})
+        out = []
+        for n in data["issues"]["nodes"]:
+            hist = [{"at": h["createdAt"], "editor": (h["descriptionUpdatedBy"] or {}).get("id", "")}
+                    for h in n["history"]["nodes"] if h.get("updatedDescription")]
+            out.append({"id": n["identifier"], "title": n["title"], "description": n["description"] or "",
+                        "assignee": (n["assignee"] or {}).get("id"), "state_type": n["state"]["type"],
+                        "team": n["team"]["key"], "description_history": hist,
+                        "blocked_by": [{"id": r["issue"]["identifier"], "state_type": r["issue"]["state"]["type"]}
+                                       for r in n["inverseRelations"]["nodes"] if r["type"] == "blocks"]})
+        return out
+
+    def mark_started(self, ticket: str) -> None:
+        d = self.q("query($i:String!){issue(id:$i){id team{states{nodes{id type}}}}}", {"i": ticket})["issue"]
+        state = next(s["id"] for s in d["team"]["states"]["nodes"] if s["type"] == "started")
+        self.q("mutation($i:String!,$s:String!){issueUpdate(id:$i,input:{stateId:$s}){success}}",
+               {"i": d["id"], "s": state})
+
+
+class Real:
+    def __init__(self, cfg: dict):
+        from terminal import Tmux
+        self.cfg, self.terminal, self.linear = cfg, Tmux(), Linear()
+
+    def candidates(self) -> list[dict]:
+        return self.linear.candidates(self.cfg["owner"])
+
+    def harness_state(self, repo_path: str, ticket: str) -> dict | None:
+        p = subprocess.run([sys.executable, str(HARNESS), "state", ticket, "--json"], cwd=repo_path,
+                           capture_output=True, text=True)
+        return json.loads(p.stdout) if p.returncode == 0 and p.stdout.strip() else None
+
+    def existing(self, repo_path: str, ticket: str) -> str | None:
+        if (Path(repo_path) / "task" / ticket / "state.yaml").exists():
+            return "run folder"
+        if self.terminal.status(ticket) != "missing":
+            return "terminal window"
+        p = subprocess.run(["gh", "pr", "list", "--state", "open", "--search", ticket, "--json", "number"],
+                           cwd=repo_path, capture_output=True, text=True)
+        return "open PR" if p.returncode == 0 and json.loads(p.stdout or "[]") else None
+
+    def pr_state(self, repo_path: str, pr: str) -> str:
+        p = subprocess.run(["gh", "pr", "view", pr, "--json", "state", "-q", ".state"], cwd=repo_path,
+                           capture_output=True, text=True)
+        return p.stdout.strip() or "UNKNOWN"
+
+    def cleaned(self, repo_path: str, ticket: str) -> bool:
+        return (Path(repo_path) / "task" / "_archive" / ticket).exists()
+
+    def notify(self, message: str) -> None:
+        subprocess.run(["osascript", "-e", f'display notification {json.dumps(message)} with title "Autopilot"'],
+                       capture_output=True)
+
+    def now(self) -> float:
+        return time.time()
+
+
+# ---------------------------------------------------------------- the pass
+
+class Pass:
+    def __init__(self, cfg: dict, ledger: Ledger, deps, dry_run: bool = False):
+        self.cfg, self.ledger, self.d, self.dry = cfg, ledger, deps, dry_run
+        self.log = home() / "events.log"
+
+    def event(self, text: str, notify: bool = False) -> None:
+        print(text)
+        if self.dry:
+            return
+        self.log.parent.mkdir(parents=True, exist_ok=True)
+        with self.log.open("a") as f:
+            f.write(f"{time.strftime('%Y-%m-%dT%H:%M:%S')} {text}\n")
+        if notify:
+            self.d.notify(text)
+
+    def refuse(self, ticket: str, reason: str) -> None:
+        print(f"not picked up {ticket} [{reason}]")
+        seen = self.ledger.data["refusals"].setdefault(ticket, [])
+        if reason not in seen:
+            seen.append(reason)
+            self.event(f"not picked up {ticket} [{reason}]", notify=True)
+
+    def route(self, ticket: dict, notes: dict) -> str | None:
+        repos = self.cfg["repos"]
+        if notes.get("repo") in repos:
+            return notes["repo"]
+        for name, r in repos.items():
+            if ticket.get("team") and ticket["team"] == r.get("team"):
+                return name
+        for name, r in repos.items():
+            if r.get("prefix") and ticket["id"].startswith(r["prefix"] + "-"):
+                return name
+        return None
+
+    def pick_up(self) -> None:
+        for t in self.d.candidates():
+            tid = t["id"].upper()
+            if tid in self.ledger.tickets:
+                continue
+            ok, reason, notes = trigger.check(t, self.cfg["owner"])
+            if not ok:
+                if reason not in ("not-assigned-to-owner", "ticket-closed", "no-ready-marker"):
+                    self.refuse(tid, reason)
+                continue
+            repo = self.route(t, notes)
+            if not repo:
+                self.refuse(tid, "no-repo")
+                continue
+            rcfg = self.cfg["repos"][repo]
+            existing = self.d.existing(rcfg["path"], tid)
+            if existing:
+                self.ledger.tickets[tid] = {"status": "adopted", "repo": repo, "adopted_from": existing}
+                self.save()
+                self.event(f"adopted {tid} ({existing} already exists)")
+                continue
+            open_blockers = [b["id"] for b in t.get("blocked_by", []) if b["state_type"] != "completed"]
+            if open_blockers:
+                self.refuse(tid, f"blocked-by-{open_blockers[0]}")
+                continue
+            if self.ledger.live(repo) >= rcfg["cap"]:
+                self.refuse(tid, f"repo-cap-{repo}")
+                continue
+            if self.ledger.live() >= self.cfg["global_cap"]:
+                self.refuse(tid, "global-cap")
+                continue
+            self.ledger.data["refusals"].pop(tid, None)
+            if self.dry:
+                print(f"would pick up {tid} → {repo}")
+                continue
+            self.ledger.tickets[tid] = {"status": "claimed", "repo": repo, "ai": rcfg["ai"],
+                                        "title": t.get("title", ""), "claimed_at": self.d.now(),
+                                        "hub": notes.get("mc", "")}
+            self.save()
+            self.dispatch(tid)
+
+    def save(self) -> None:
+        if not self.dry:
+            self.ledger.save()
+
+    def dispatch(self, tid: str) -> None:
+        rec = self.ledger.tickets[tid]
+        path = self.cfg["repos"][rec["repo"]]["path"]
+        words = " ".join(rec["title"].split()[:4])
+        try:
+            agent = self.cfg["ai"][rec["ai"]]["cmd"]
+            self.d.terminal.start(tid, words, path, agent)
+            cwd = self.d.terminal.cwd(tid)
+            if not cwd or Path(cwd).resolve() != Path(path).resolve():
+                raise RuntimeError(f"window cwd is {cwd}, expected {path}")
+            hub = f" --hub {rec['hub']}" if rec.get("hub") else ""
+            self.d.terminal.send(tid, f"/harness:build {tid} --unattended{hub}")
+            self.d.linear.mark_started(tid)
+        except Exception as e:  # noqa: BLE001
+            rec["status"] = "failed"
+            self.save()
+            self.event(f"{tid} failed at dispatch: {e}", notify=True)
+            return
+        rec["status"] = "dispatched"
+        self.save()
+        self.event(f"dispatched {tid} → {rec['repo']}")
+
+    def watch(self) -> None:
+        for tid, rec in list(self.ledger.tickets.items()):
+            if rec["status"] in ("dispatched", "running", "blocked", "delivered", "cleaning"):
+                self.watch_one(tid, rec)
+
+    def watch_one(self, tid: str, rec: dict) -> None:
+        path = self.cfg["repos"][rec["repo"]]["path"]
+        term = self.d.terminal.status(tid)
+        if rec["status"] == "cleaning":
+            return self.watch_cleanup(tid, rec, path, term)
+        s = self.d.harness_state(path, tid)
+        if s is None:
+            if term == "missing":
+                return self.set_status(tid, rec, "lost", f"{tid} lost: agent gone before a run folder existed")
+            if self.d.now() - rec["claimed_at"] > GRACE_SECONDS and not rec.get("no_state_notified"):
+                rec["no_state_notified"] = True
+                self.save()
+                self.event(f"{tid}: no run state {GRACE_SECONDS // 60} min after dispatch", notify=True)
+            return
+        if s["done"]:
+            if rec["status"] != "delivered":
+                self.set_status(tid, rec, "delivered", f"{tid} delivered {s['pr']}", notify=True)
+            return self.try_cleanup(tid, rec, path, s, term)
+        if term in ("missing", "dead") and not s["pr"]:
+            return self.set_status(tid, rec, "lost", f"{tid} lost: agent gone before a PR")
+        if s["waiting"]:
+            if rec["status"] != "blocked":
+                self.set_status(tid, rec, "blocked", f"{tid} needs you: {s['waiting_reason']}", notify=True)
+        elif rec["status"] != "running":
+            self.set_status(tid, rec, "running", f"{tid} running")
+
+    def try_cleanup(self, tid: str, rec: dict, path: str, s: dict, term: str) -> None:
+        if not s["pr"] or self.d.pr_state(path, s["pr"]) != "MERGED" or term != "idle":
+            return
+        if self.dry:
+            return print(f"would clean up {tid}")
+        self.d.terminal.send(tid, f"/harness:build-cleanup {tid}")
+        self.set_status(tid, rec, "cleaning", f"{tid} merged: cleaning up")
+
+    def watch_cleanup(self, tid: str, rec: dict, path: str, term: str) -> None:
+        if self.d.cleaned(path, tid):
+            self.d.terminal.close(tid)
+            return self.set_status(tid, rec, "cleaned", f"{tid} cleaned")
+        if term == "idle":  # the command returned but nothing was archived: it failed
+            self.set_status(tid, rec, "blocked", f"{tid} cleanup did not finish: look at its window", notify=True)
+
+    def set_status(self, tid: str, rec: dict, status: str, text: str, notify: bool = False) -> None:
+        rec["status"] = status
+        self.save()
+        self.event(text, notify=notify or status in ("lost", "failed"))
+
+    def run(self) -> None:
+        self.watch()
+        if not (home() / "PAUSE").exists():
+            self.pick_up()
+        self.save()
+
+
+# ---------------------------------------------------------------- CLI
+
+def board(ledger: Ledger) -> str:
+    rows = [(t, r["repo"], r.get("ai", "-"), r["status"]) for t, r in sorted(ledger.tickets.items())]
+    w = [max(len(str(r[i])) for r in rows + [("ticket", "repo", "ai", "status")]) for i in range(4)]
+    fmt = "  ".join(f"{{:<{x}}}" for x in w)
+    return "\n".join([fmt.format("ticket", "repo", "ai", "status"), *(fmt.format(*r) for r in rows)])
+
+
+def main(argv: list[str] | None = None, deps=None) -> int:
+    p = argparse.ArgumentParser(prog="autopilot.py", description=__doc__,
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest="cmd", required=True)
+    s = sub.add_parser("run")
+    s.add_argument("--once", action="store_true")
+    s.add_argument("--dry-run", action="store_true")
+    sub.add_parser("status")
+    sub.add_parser("check")
+    for name in ("reset", "adopt"):
+        sub.add_parser(name).add_argument("ticket")
+    a = p.parse_args(argv)
+    cfg = load_config()
+    ledger_path = home() / "ledger.json"
+
+    if a.cmd == "status":
+        print(board(Ledger(ledger_path)))
+        return 0
+    if a.cmd == "check":
+        problems = [f"[repos.{n}] path {r['path']} is not a git checkout" for n, r in cfg["repos"].items()
+                    if not (Path(r["path"]) / ".git").exists()]
+        problems += [] if cfg["owner"] else ["config: owner (Linear user id) is empty"]
+        problems += [] if cfg["repos"] else ["config: no [repos.*] defined"]
+        print("\n".join(problems) or "OK")
+        return 1 if problems else 0
+    if a.cmd in ("reset", "adopt"):
+        ledger = Ledger(ledger_path)
+        t = a.ticket.upper()
+        if a.cmd == "reset":
+            ledger.tickets.pop(t, None)
+            ledger.data["refusals"].pop(t, None)
+        else:
+            ledger.tickets[t] = {"status": "adopted", "repo": "-", "adopted_from": "by hand"}
+        ledger.save()
+        print(f"{a.cmd} {t}")
+        return 0
+
+    home().mkdir(parents=True, exist_ok=True)
+    lock = (home() / "autopilot.lock").open("w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        print("another autopilot is running", file=sys.stderr)
+        return 1
+    deps = deps or Real(cfg)
+    while True:
+        ledger = Ledger(ledger_path)
+        Pass(cfg, ledger, deps, a.dry_run).run()
+        if a.once or a.dry_run:
+            return 0
+        time.sleep(cfg["interval"])
+
+
+if __name__ == "__main__":
+    sys.exit(main())
