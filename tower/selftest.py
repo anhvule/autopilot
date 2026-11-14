@@ -53,11 +53,11 @@ class Tower(unittest.TestCase):
         path = tw.tower_dir() / "rules.toml"
         rid = tw.append_rule(path, "add", "mute_repo", "ios")
         tw.append_rule(path, "add", "mute_keyword", "colour")
-        self.set_ledger(**{"A-1": {"status": "blocked", "repo": "ios", "detail": "x"},
-                           "A-2": {"status": "blocked", "repo": "api", "detail": "pick a colour"},
-                           "A-3": {"status": "blocked", "repo": "api", "detail": "other"}})
+        self.set_ledger(**{"A-1": {"status": "delivered", "repo": "ios", "detail": "x"},
+                           "A-2": {"status": "delivered", "repo": "api", "detail": "pick a colour"},
+                           "A-3": {"status": "delivered", "repo": "api", "detail": "other"}})
         self.passed()
-        self.assertEqual([t for _, t in self.s.sent], ["needs you · other"])
+        self.assertEqual([t for _, t in self.s.sent], ["PR ready · other"])
         before = path.read_text()
         tw.append_rule(path, "cancel", cancels=rid)
         self.assertTrue(path.read_text().startswith(before))  # appended, never edited in place
