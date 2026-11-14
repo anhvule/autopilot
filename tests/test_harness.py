@@ -225,6 +225,49 @@ class Rules(unittest.TestCase):
         self.assertIn("statements, not questions", out)
 
 
+class WatcherAndLock(unittest.TestCase):
+    def setUp(self):
+        self.r = Repo()
+        self.addCleanup(self.r.close)
+
+    def test_state_json_has_a_stable_shape(self):
+        r = self.r
+        r.h("init", "ABC-1")
+        code, out = r.h("state", "ABC-1", "--json")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(json.loads(out), {"status": "intake", "waiting": "", "waiting_reason": "",
+                                           "pr": "", "done": False})
+        r.h("wait", "ABC-1", "owner", "pick a colour")
+        s = json.loads(r.h("state", "ABC-1", "--json")[1])
+        self.assertEqual((s["waiting"], s["waiting_reason"]), ("owner", "pick a colour"))
+        r.h("state", "ABC-1", "--set", "status=delivered", "pr=https://x/1")
+        s = json.loads(r.h("state", "ABC-1", "--json")[1])
+        self.assertEqual((s["done"], s["pr"]), (True, "https://x/1"))
+
+    def test_init_refuses_while_another_init_holds_the_lock(self):
+        import fcntl
+        r = self.r
+        r.run_dir.mkdir(parents=True)
+        with (r.run_dir / ".lock").open("w") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            code, out = r.h("init", "ABC-1")
+        self.assertEqual(code, 1, out)
+        self.assertIn("one live run per ticket", out)
+        self.assertFalse(r.root.exists())
+
+    def test_two_inits_racing_start_one_run(self):
+        import subprocess
+        import sys
+        from support import HARNESS
+        r = self.r
+        procs = [subprocess.Popen([sys.executable, str(HARNESS), "init", "ABC-1"], cwd=r.main, env=r.env,
+                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) for _ in range(2)]
+        outs = [p.communicate()[0] for p in procs]
+        self.assertEqual(sum(o.startswith("NEW ABC-1") for o in outs), 1, outs)
+        self.assertEqual(sum("worktree" in o and "fatal" in o for o in outs), 0, outs)
+        self.assertTrue(r.root.exists())
+
+
 CONTRACT_PAYMENT = """# ABC-1 — Pay
 ## Goal
 Users send a payment to a friend.

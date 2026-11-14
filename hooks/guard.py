@@ -45,6 +45,19 @@ DRAFT_RULES = [
 ]
 
 
+REMOTE_TOOL = re.compile(r"^mcp__.*(linear|slack).*$", re.I)
+READ_VERB = re.compile(r"(^|_)(get|list|search|read|fetch|find|query|view|download)(_|$)", re.I)
+
+
+def remote_write_guard(tool: str, main_dir: Path | None) -> None:
+    """Build rule 9 as code: inside a run, tracker and chat tools are read-only."""
+    if not main_dir or not REMOTE_TOOL.match(tool) or READ_VERB.search(tool.rsplit("__", 1)[-1]):
+        return
+    if harness.active_runs(main_dir):
+        block(f"{tool} writes to a tracker or chat: a run never does that. Put it in the handoff's Needs you, "
+              "or `harness.py clarify` it.")
+
+
 def block(msg: str) -> None:
     print(f"harness guard: {msg}", file=sys.stderr)
     sys.exit(2)
@@ -170,6 +183,7 @@ def main() -> None:
         post_tool(event, main_dir)
         return
     tap_guard(tool, inp, main_dir)
+    remote_write_guard(tool, main_dir)
     extra = []
     if main_dir:
         extra = list(harness.load_config(main_dir).get("secrets", {}).get("patterns", []))

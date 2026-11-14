@@ -1,0 +1,12 @@
+{
+  "id": "ABC-7",
+  "assignee": "u-owner",
+  "state_type": "started",
+  "description_history": [
+    {
+      "at": "2026-11-10T09:00:00Z",
+      "editor": "u-owner"
+    }
+  ],
+  "description": "Add a greeting.\n"
+}

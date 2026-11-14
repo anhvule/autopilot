@@ -59,6 +59,15 @@ class Guard(unittest.TestCase):
         self.assertFalse(self.blocked("Edit", {"file_path": str(r.root / "src" / "a.py")})[0])
         self.assertFalse(self.blocked("Write", {"file_path": str(r.run_dir / "intent.md")})[0])
 
+    def test_tracker_and_chat_writes_are_refused_inside_a_run(self):
+        for tool in ("mcp__linear__save_issue", "mcp__claude_ai_Linear__create_comment",
+                     "mcp__slack__post_message", "mcp__plugin_x_slack__send_message"):
+            self.assertTrue(self.blocked(tool, {})[0], tool)
+        for tool in ("mcp__linear__get_issue", "mcp__linear__list_issues", "mcp__slack__search_messages",
+                     "mcp__other__save_thing"):
+            self.assertFalse(self.blocked(tool, {})[0], tool)
+        self.assertFalse(self.blocked("mcp__linear__save_issue", {}, cwd="/tmp")[0])
+
     def test_rules_other_than_secrets_stay_out_of_other_repos(self):
         self.assertFalse(self.blocked("Bash", {"command": "git add -A"}, cwd="/tmp")[0])
 

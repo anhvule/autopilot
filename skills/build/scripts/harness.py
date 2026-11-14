@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import fcntl
 import fnmatch
 import hashlib
 import importlib
@@ -318,6 +319,13 @@ def cmd_init(a) -> int:
     ensure_excludes(r.main)
     cfg = r.config["repo"]
 
+    r.dir.mkdir(parents=True, exist_ok=True)
+    lock = (r.dir / ".lock").open("w")  # held until this process exits
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        raise Fail(f"another `init {key}` is running right now: one live run per ticket")
+
     if r.exists():
         s = r.state()
         print(f"RESUME {key} status={s.get('status')} lane={s.get('lane') or '-'}")
@@ -365,6 +373,17 @@ def cmd_init(a) -> int:
     return 0
 
 
+def watcher_state(s: dict) -> dict:
+    """The stable shape watchers (Autopilot, Tower) read. They never parse state.yaml themselves."""
+    return {
+        "status": s.get("status", ""),
+        "waiting": s.get("waiting", ""),
+        "waiting_reason": s.get("waiting_reason", ""),
+        "pr": s.get("pr", ""),
+        "done": s.get("status") in ("delivered", "cleaned"),
+    }
+
+
 def cmd_state(a) -> int:
     r = Run(a.key).require()
     if a.set:
@@ -376,7 +395,9 @@ def cmd_state(a) -> int:
             pairs[k] = v
         r.set(**pairs)
     s = r.state()
-    if a.get:
+    if a.json:
+        print(json.dumps(watcher_state(s), sort_keys=True))
+    elif a.get:
         print(s.get(a.get, ""))
     elif not a.set:
         print("".join(f"{k}: {v}\n" for k, v in s.items()), end="")
@@ -1079,6 +1100,7 @@ def parser() -> argparse.ArgumentParser:
 
     s = keyed("state", cmd_state, "print or set flat state.yaml values")
     s.add_argument("--get")
+    s.add_argument("--json", action="store_true", help="status, waiting, waiting_reason, pr, done as one JSON line")
     s.add_argument("--set", nargs="+", metavar="KEY=VALUE")
 
     s = keyed("note", cmd_note, "append a dated journal entry")

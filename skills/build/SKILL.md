@@ -22,7 +22,7 @@ argument-hint: <TICKET> [--hub <slug>] [--unattended] [--fix]
 7. **The author never reviews itself.** Reviews come from the reviewer agents, started cold.
 8. **The hub is read-only** except for the clarify file, which you write only through `harness clarify`.
 9. **Remote belongs to CI and humans.** No deploys, no remote migrations, and no writes to trackers or chat.
-10. **A ticket id comes from the owner.** Without one, the run is `--adhoc <slug>`.
+10. **A ticket id comes from the owner, either typed or by an Owner's edit.** Without one, the run is `--adhoc <slug>`.
 11. **Unattended runs never open a dialog.** Questions go to `harness clarify`, and owner stops go to `harness wait`.
 
 ## Route
