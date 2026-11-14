@@ -143,6 +143,37 @@ class Tower(unittest.TestCase):
         f.write_text(f.read_text().replace("NEEDS-OWNER", "ANSWERED"))
         self.assertFalse(tw.still_true(ev, self.ledger))
 
+    def test_rules_never_mute_a_needs_you_event(self):
+        tw.append_rule(tw.tower_dir() / "rules.toml", "add", "mute_repo", "ios")
+        self.set_ledger(**{"A-1": {"status": "blocked", "repo": "ios", "detail": "x"},
+                           "A-2": {"status": "delivered", "repo": "ios", "detail": "y"}})
+        self.passed()
+        self.assertEqual([t for _, t in self.s.sent], ["needs you · x"])
+
+    def test_quiet_notices_offer_a_mute_button_and_needs_you_never_does(self):
+        self.set_ledger(**{"A-1": {"status": "blocked", "repo": "ios", "detail": "x"},
+                           "A-2": {"status": "delivered", "repo": "ios", "detail": "y"}})
+        by = {e["ticket"]: e["buttons"] for e in tw.ledger_events(self.ledger)}
+        self.assertEqual(by["A-1"], [])
+        self.assertEqual(by["A-2"], [("Mute ios", "rule|add|mute_repo|ios")])
+
+    def test_tapping_add_appends_a_rule_and_undo_cancels_it(self):
+        path = tw.tower_dir() / "rules.toml"
+        reply = tw.handle_update(self.tap("rule|add|mute_repo|ios"), self.cfg)
+        self.assertIn("rule added", reply)
+        rid = tw.read_rules(path)[0]["id"]
+        self.assertIn("already muted", tw.handle_update(self.tap("rule|add|mute_repo|ios"), self.cfg))
+        self.assertIn("removed", tw.handle_update(self.tap(f"rule|cancel|{rid}"), self.cfg))
+        self.assertEqual(tw.read_rules(path), [])
+        self.assertIn("already gone", tw.handle_update(self.tap(f"rule|cancel|{rid}"), self.cfg))
+
+    def test_rule_taps_from_other_chats_or_bad_kinds_change_nothing(self):
+        path = tw.tower_dir() / "rules.toml"
+        self.assertIsNone(tw.handle_update(self.tap("rule|add|mute_repo|ios", chat=7), self.cfg))
+        self.assertIsNone(tw.handle_update(self.tap("rule|add|mute_everything|ios"), self.cfg))
+        self.assertIsNone(tw.handle_update(self.tap("rule|add|mute_repo|a b"), self.cfg))
+        self.assertEqual(tw.read_rules(path), [])
+
     def test_invalid_rule_kind_is_refused(self):
         with self.assertRaises(ValueError):
             tw.append_rule(tw.tower_dir() / "rules.toml", "add", "mute_everything", "x")

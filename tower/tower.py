@@ -62,7 +62,9 @@ def append_rule(path: Path, action: str, kind: str = "", value: str = "", cancel
 
 
 def muted(event: dict, rules: list[dict]) -> str | None:
-    """The id of the first rule that mutes this event, or None."""
+    """The id of the first rule that mutes this event, or None. Needs-you events are never muted."""
+    if event.get("urgent"):
+        return None
     for r in rules:
         v = r["value"].lower()
         if r["kind"] == "mute_repo" and event.get("repo", "").lower() == v:
@@ -87,8 +89,11 @@ def ledger_events(ledger_path: Path) -> list[dict]:
         if rec["status"] in NOTICE:
             detail = rec.get("detail", "")
             out.append({"key": f"ledger:{tid}:{rec['status']}:{hashlib.sha1(detail.encode()).hexdigest()[:8]}",
-                        "source": "ledger", "ticket": tid, "status": rec["status"], "repo": rec.get("repo", ""),
-                        "text": f"{NOTICE[rec['status']]} · {detail or tid}"})
+                        "source": "ledger", "urgent": rec["status"] == "blocked", "ticket": tid, "status": rec["status"], "repo": rec.get("repo", ""),
+                        "text": f"{NOTICE[rec['status']]} · {detail or tid}",
+                        # a needs-you notice never carries a mute button; the quieter kinds propose one
+                        "buttons": [] if rec["status"] == "blocked" or not rec.get("repo") else
+                                   [(f"Mute {rec['repo']}", f"rule|add|mute_repo|{rec['repo']}")]})
     return out
 
 
@@ -106,7 +111,7 @@ def clarify_events(patterns: list[str]) -> list[dict]:
                 if q.get("status") != "NEEDS-OWNER":
                     continue
                 opts = split_options(q.get("options", ""))
-                out.append({"key": f"clarify:{slug}:{path.stem}:{q['id']}", "source": "clarify", "path": f,
+                out.append({"key": f"clarify:{slug}:{path.stem}:{q['id']}", "source": "clarify", "urgent": True, "path": f,
                             "ticket": path.stem, "qid": q["id"], "repo": "", "slug": slug,
                             "text": f"question · {path.stem} {q['id']}: {q.get('context', '')}",
                             "buttons": [(o, f"ans|{slug}|{path.stem}|{q['id']}|{i}") for i, o in enumerate(opts)]})
@@ -132,6 +137,22 @@ def from_owner(update: dict, chat_id: int) -> bool:
     return (msg.get("chat") or {}).get("id") == chat_id
 
 
+def handle_rule_tap(parts: list[str], cfg: dict) -> str | None:
+    """Add (or undo) a Tower rule from a tap. Rules only ever append to rules.toml."""
+    path = tower_dir() / "rules.toml"
+    if len(parts) == 3 and parts[0] == "add" and parts[1] in RULE_KINDS and SAFE.match(parts[2]):
+        if any(r["kind"] == parts[1] and r["value"] == parts[2] for r in read_rules(path)):
+            return f"already muted: {parts[2]}"
+        rid = append_rule(path, "add", parts[1], parts[2])
+        return f"rule added: {parts[1]} {parts[2]} (undo: rule|cancel|{rid})"
+    if len(parts) == 2 and parts[0] == "cancel" and SAFE.match(parts[1]):
+        if parts[1] not in {r["id"] for r in read_rules(path)}:
+            return "that rule is already gone"
+        append_rule(path, "cancel", cancels=parts[1])
+        return f"rule {parts[1]} removed"
+    return None
+
+
 def handle_update(update: dict, cfg: dict, run=subprocess.run) -> str | None:
     """A tap on a question button writes the owner's answer through `hub.py clarify answer`.
     Returns a reply, or None when the update is not the owner's or not a button we sent."""
@@ -139,6 +160,8 @@ def handle_update(update: dict, cfg: dict, run=subprocess.run) -> str | None:
         return None
     data = (update.get("callback_query") or {}).get("data", "")
     kind, *parts = data.split("|")
+    if kind == "rule":
+        return handle_rule_tap(parts, cfg)
     if kind != "ans" or len(parts) != 4 or not all(SAFE.match(x) for x in parts):
         return None
     slug, ticket, qid, idx = parts
