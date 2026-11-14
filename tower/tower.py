@@ -10,9 +10,11 @@ Every event goes: Tower rules (script) → check against the real state → send
 from __future__ import annotations
 
 import argparse
+import glob
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -21,7 +23,13 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+PLUGIN = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(PLUGIN / "skills" / "build" / "scripts"))
+import harness  # noqa: E402  (parse_clarify only: Tower never writes a run folder)
+
+HUB = PLUGIN / "skills" / "hub" / "scripts" / "hub.py"
 RULE_KINDS = {"mute_repo", "mute_channel", "mute_keyword"}
+SAFE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
 
 
 def home() -> Path:
@@ -84,8 +92,32 @@ def ledger_events(ledger_path: Path) -> list[dict]:
     return out
 
 
+def split_options(options: str) -> list[str]:
+    return [o.strip() for o in re.split(r"\s*\|\s*|;\s*", options) if o.strip()]
+
+
+def clarify_events(patterns: list[str]) -> list[dict]:
+    """Questions the hub marked NEEDS-OWNER, as events with one button per option."""
+    out = []
+    for pattern in patterns:
+        for f in sorted(glob.glob(pattern)):
+            path, slug = Path(f), Path(f).parent.parent.name
+            for q in harness.parse_clarify(path):
+                if q.get("status") != "NEEDS-OWNER":
+                    continue
+                opts = split_options(q.get("options", ""))
+                out.append({"key": f"clarify:{slug}:{path.stem}:{q['id']}", "source": "clarify", "path": f,
+                            "ticket": path.stem, "qid": q["id"], "repo": "", "slug": slug,
+                            "text": f"question · {path.stem} {q['id']}: {q.get('context', '')}",
+                            "buttons": [(o, f"ans|{slug}|{path.stem}|{q['id']}|{i}") for i, o in enumerate(opts)]})
+    return out
+
+
 def still_true(event: dict, ledger_path: Path) -> bool:
     """Check against the real state just before sending: a stale event is dropped."""
+    if event["source"] == "clarify":
+        return any(q["id"] == event["qid"] and q.get("status") == "NEEDS-OWNER"
+                   for q in harness.parse_clarify(Path(event["path"])))
     if event["source"] != "ledger":
         return True
     rec = json.loads(ledger_path.read_text()).get("tickets", {}).get(event["ticket"], {})
@@ -100,14 +132,46 @@ def from_owner(update: dict, chat_id: int) -> bool:
     return (msg.get("chat") or {}).get("id") == chat_id
 
 
+def handle_update(update: dict, cfg: dict, run=subprocess.run) -> str | None:
+    """A tap on a question button writes the owner's answer through `hub.py clarify answer`.
+    Returns a reply, or None when the update is not the owner's or not a button we sent."""
+    if not from_owner(update, cfg["chat_id"]):
+        return None
+    data = (update.get("callback_query") or {}).get("data", "")
+    kind, *parts = data.split("|")
+    if kind != "ans" or len(parts) != 4 or not all(SAFE.match(x) for x in parts):
+        return None
+    slug, ticket, qid, idx = parts
+    hub_root = Path(cfg.get("hub_root", "")).expanduser()
+    path = next((Path(f) for pat in cfg.get("clarify_globs", []) for f in glob.glob(pat)
+                 if Path(f).parent.parent.name == slug and Path(f).stem == ticket), None)
+    qs = harness.parse_clarify(path) if path else []
+    q = next((q for q in qs if q["id"] == qid and q.get("status") == "NEEDS-OWNER"), None)
+    options = split_options(q.get("options", "")) if q else []
+    if not q or not idx.isdigit() or int(idx) >= len(options):
+        return f"{ticket} {qid}: already answered or no longer open"
+    p = run([sys.executable, str(HUB), "clarify", "answer", slug, ticket, qid, "--answer", options[int(idx)],
+             "--source", "owner via Tower", "--by", "owner"], cwd=hub_root, capture_output=True, text=True)
+    return f"{ticket} {qid}: answered '{options[int(idx)]}'" if p.returncode == 0 else f"{ticket} {qid}: failed: {p.stdout.strip()}"
+
+
 class Telegram:
     def __init__(self, service: str = "harness-tower"):
         self.token = os.environ.get("TOWER_BOT_TOKEN") or subprocess.run(
             ["security", "find-generic-password", "-s", service, "-w"], capture_output=True, text=True).stdout.strip()
 
-    def send(self, chat_id: int, text: str) -> None:
-        data = urllib.parse.urlencode({"chat_id": chat_id, "text": text}).encode()
-        urllib.request.urlopen(f"https://api.telegram.org/bot{self.token}/sendMessage", data, timeout=30).read()
+    def call(self, method: str, **fields) -> dict:
+        data = urllib.parse.urlencode({k: v for k, v in fields.items() if v is not None}).encode()
+        with urllib.request.urlopen(f"https://api.telegram.org/bot{self.token}/{method}", data, timeout=40) as r:
+            return json.load(r)
+
+    def send(self, chat_id: int, text: str, buttons: list | None = None) -> None:
+        markup = json.dumps({"inline_keyboard": [[{"text": t, "callback_data": d}] for t, d in buttons]}) \
+            if buttons else None
+        self.call("sendMessage", chat_id=chat_id, text=text, reply_markup=markup)
+
+    def updates(self, offset: int) -> list[dict]:
+        return self.call("getUpdates", offset=offset, timeout=0).get("result", [])
 
 
 # ---------------------------------------------------------------- the pass
@@ -128,7 +192,7 @@ def run_pass(cfg: dict, sender, shadow: bool = True) -> list[str]:
     """One check-once pass. Returns what was sent (or, in shadow mode, would have been)."""
     d, ledger = tower_dir(), home() / "autopilot" / "ledger.json"
     rules, seen, sent = read_rules(d / "rules.toml"), Seen(d / "seen.log"), []
-    for ev in ledger_events(ledger):
+    for ev in ledger_events(ledger) + clarify_events(cfg.get("clarify_globs", [])):
         if ev["key"] in seen.keys or muted(ev, rules) or not still_true(ev, ledger):
             continue
         if shadow:
@@ -136,10 +200,20 @@ def run_pass(cfg: dict, sender, shadow: bool = True) -> list[str]:
             with (d / "shadow.log").open("a") as f:
                 f.write(f"{time.strftime('%Y-%m-%dT%H:%M:%S')} would send: {ev['text']}\n")
         else:
-            sender.send(cfg["chat_id"], ev["text"])
+            sender.send(cfg["chat_id"], ev["text"], ev.get("buttons"))
         seen.add(ev["key"])
         sent.append(ev["text"])
     return sent
+
+
+def poll(cfg: dict, tg, offset: int) -> int:
+    """Handle button taps. Anything from another chat is dropped; the offset moves past it either way."""
+    for u in tg.updates(offset):
+        offset = u["update_id"] + 1
+        reply = handle_update(u, cfg)
+        if reply:
+            tg.send(cfg["chat_id"], reply)
+    return offset
 
 
 def load_config() -> dict:
@@ -182,9 +256,12 @@ def main(argv: list[str] | None = None, sender=None) -> int:
 
     shadow = a.shadow or cfg["shadow"]
     sender = sender or (None if shadow else Telegram())
+    offset = 0
     while True:
         for line in run_pass(cfg, sender, shadow):
             print(("[shadow] " if shadow else "") + line)
+        if not shadow:
+            offset = poll(cfg, sender, offset)
         if a.once:
             return 0
         time.sleep(cfg["interval"])
