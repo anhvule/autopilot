@@ -116,6 +116,35 @@ _Avoid_: summary, report
 **Needs you**:
 The only channel to the owner: device steps, product calls, approvals and risks no source settles.
 
+## Operating
+
+**Autopilot**:
+The loop that picks up tickets the owner has made ready, starts one run per ticket, watches each run, and cleans up after the merge. It never decides product questions.
+_Avoid_: mc-autopilot, scheduler, dispatcher
+
+**Tower**:
+The owner's phone channel. It carries Needs-you items, clarify questions and PR-ready notices to the owner, and it spots new work in chat and trackers. It sends nothing outward and starts nothing without the owner's tap.
+_Avoid_: bot, inbox, Major Tom
+
+**Tower rule**:
+A filter the owner approved with one tap (mute a channel, keyword or repo), applied by a script before any model sees an event.
+_Avoid_: preference, memory
+
+**Owner's edit**:
+The trigger for a run: the ticket is assigned to the owner, its description carries the ready marker, and the owner made the last edit to that description. An edit by anyone else starts nothing.
+
+**Ready marker**:
+The line in a ticket description that tells the autopilot the ticket may run.
+_Avoid_: flag, label
+
+**Ledger**:
+The autopilot's own record of every ticket it knows about, claimed before any terminal opens, so a ticket never has two runs. A run the owner started by hand is adopted into it, never started again.
+_Avoid_: queue, state file
+
+**Run status**:
+A ticket's place in the ledger: claimed → dispatched → running ⇄ blocked → delivered → cleaning → cleaned. Blocked means the run is waiting on the owner or a step failed.
+_Avoid_: phase, stage
+
 ## Learning
 
 **Scorecard**:
