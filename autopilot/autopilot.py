@@ -73,7 +73,8 @@ class Ledger:
 
     def live(self, repo: str | None = None) -> int:
         return sum(1 for t in self.tickets.values()
-                   if t["status"] in LIVE and (repo is None or t["repo"] == repo))
+                   if (t["status"] in LIVE or (t["status"] == "adopted" and t.get("active")))
+                   and (repo is None or t["repo"] == repo))
 
 
 # ---------------------------------------------------------------- real dependencies
@@ -162,7 +163,9 @@ class Real:
         return p.stdout.strip() or "UNKNOWN"
 
     def cleaned(self, repo_path: str, ticket: str) -> bool:
-        return (Path(repo_path) / "task" / "_archive" / ticket).exists()
+        # cleanup moves the whole run folder into the archive, so the folder going away is the signal.
+        # (An archive entry can predate this run: a reset and re-run would look cleaned at once.)
+        return not (Path(repo_path) / "task" / ticket).exists()
 
     def notify(self, message: str) -> None:
         subprocess.run(["osascript", "-e", f'display notification {json.dumps(message)} with title "Autopilot"'],
@@ -225,7 +228,9 @@ class Pass:
             rcfg = self.cfg["repos"][repo]
             existing = self.d.existing(rcfg["path"], tid)
             if existing:
-                self.ledger.tickets[tid] = {"status": "adopted", "repo": repo, "adopted_from": existing}
+                s = self.d.harness_state(rcfg["path"], tid)
+                self.ledger.tickets[tid] = {"status": "adopted", "repo": repo, "adopted_from": existing,
+                                            "active": bool(s and not s["done"])}
                 self.save()
                 self.event(f"adopted {tid} ({existing} already exists)")
                 continue
@@ -270,7 +275,6 @@ class Pass:
                 raise RuntimeError("agent never showed its prompt: look at its window (a trust or warning dialog?)")
             hub = f" --hub {rec['hub']}" if rec.get("hub") else ""
             self.d.terminal.send(tid, f"/harness:build {tid} --unattended --contract {rec['contract']}{hub}")
-            self.d.linear.mark_started(tid)
         except Exception as e:  # noqa: BLE001
             rec["status"] = "failed"
             self.save()
@@ -279,11 +283,25 @@ class Pass:
         rec["status"] = "dispatched"
         self.save()
         self.event(f"dispatched {tid} → {rec['repo']}")
+        try:  # the agent is already running: a Linear failure must not make it untracked
+            self.d.linear.mark_started(tid)
+        except Exception as e:  # noqa: BLE001
+            self.event(f"{tid} is running but the Linear move to started failed: {e}", notify=True)
 
     def watch(self) -> None:
         for tid, rec in list(self.ledger.tickets.items()):
             if rec["status"] in ("dispatched", "running", "blocked", "delivered", "cleaning"):
                 self.watch_one(tid, rec)
+            elif rec["status"] == "adopted" and rec.get("repo") in self.cfg["repos"]:
+                self.watch_adopted(tid, rec)
+
+    def watch_adopted(self, tid: str, rec: dict) -> None:
+        """An adopted run is never dispatched or driven, but while it is live it uses up a cap slot."""
+        s = self.d.harness_state(self.cfg["repos"][rec["repo"]]["path"], tid)
+        active = bool(s and not s["done"])
+        if rec.get("active") != active:
+            rec["active"] = active
+            self.save()
 
     def watch_one(self, tid: str, rec: dict) -> None:
         path = self.cfg["repos"][rec["repo"]]["path"]
@@ -292,7 +310,7 @@ class Pass:
             return self.watch_cleanup(tid, rec, path, term)
         s = self.d.harness_state(path, tid)
         if s is None:
-            if term == "missing":
+            if term in ("missing", "dead"):
                 return self.set_status(tid, rec, "lost", f"{tid} lost: agent gone before a run folder existed")
             if self.d.now() - rec["claimed_at"] > GRACE_SECONDS and not rec.get("no_state_notified"):
                 rec["no_state_notified"] = True
@@ -323,7 +341,7 @@ class Pass:
         if self.d.cleaned(path, tid):
             self.d.terminal.close(tid)
             return self.set_status(tid, rec, "cleaned", f"{tid} cleaned")
-        if term == "idle":  # the command returned but nothing was archived: it failed
+        if term in ("idle", "dead", "missing"):  # the command returned or the agent is gone, nothing archived
             self.set_status(tid, rec, "blocked", f"{tid} cleanup did not finish: look at its window", notify=True)
 
     def set_status(self, tid: str, rec: dict, status: str, text: str, notify: bool = False) -> None:
@@ -373,6 +391,14 @@ def main(argv: list[str] | None = None, deps=None) -> int:
         print("\n".join(problems) or "OK")
         return 1 if problems else 0
     if a.cmd in ("reset", "adopt"):
+        home().mkdir(parents=True, exist_ok=True)
+        lock = (home() / "autopilot.lock").open("w")  # a running pass would save its own copy over ours
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            print("another autopilot is running: stop it (or wait for --once to finish) before changing the ledger",
+                  file=sys.stderr)
+            return 1
         ledger = Ledger(ledger_path)
         t = a.ticket.upper()
         if a.cmd == "reset":

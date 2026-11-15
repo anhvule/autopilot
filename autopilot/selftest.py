@@ -253,6 +253,67 @@ class Loop(unittest.TestCase):
                                                  "descriptionUpdatedBy": None}])
         self.assertEqual([e["editor"] for e in h], ["me", "mate"])
 
+    def test_linear_failure_after_the_send_keeps_the_agent_tracked(self):
+        self.d.tickets = [ticket(1)]
+        self.d.linear.mark_started = lambda t: (_ for _ in ()).throw(RuntimeError("linear down"))
+        self.go()
+        self.assertEqual(self.status("IOS-1"), "dispatched")
+        self.assertEqual(len(self.d.terminal.sent), 1)
+        self.assertTrue(any("Linear move to started failed" in n for n in self.d.notes))
+
+    def test_dead_pane_with_no_run_state_is_lost(self):
+        self.d.tickets = [ticket(1)]
+        self.go()
+        self.d.terminal.windows["IOS-1"]["status"] = "dead"
+        self.go()
+        self.assertEqual(self.status("IOS-1"), "lost")
+
+    def test_cleanup_whose_agent_is_gone_is_blocked_not_stuck(self):
+        self.d.tickets = [ticket(1)]
+        self.go()
+        self.d.states["IOS-1"] = self.state(status="delivered", pr="p", done=True)
+        self.d.prs["p"] = "MERGED"
+        self.go()
+        self.d.terminal.windows.clear()
+        self.go()
+        self.assertEqual(self.status("IOS-1"), "blocked")
+
+    def test_a_live_adopted_run_uses_up_the_repo_cap_until_it_is_done(self):
+        self.d.existing_map["IOS-1"] = "run folder"
+        self.d.tickets = [ticket(1), ticket(2)]
+        self.d.states["IOS-1"] = self.state()
+        self.go()
+        self.assertEqual(self.status("IOS-1"), "adopted")
+        self.go()
+        self.assertNotIn("IOS-2", ap.Ledger(self.path).tickets)
+        self.assertIn("repo-cap-ios", ap.Ledger(self.path).data["refusals"]["IOS-2"])
+        self.d.states["IOS-1"] = self.state(status="delivered", pr="p", done=True)
+        self.go()
+        self.go()
+        self.assertEqual(self.status("IOS-2"), "dispatched")
+
+    def test_an_old_archive_does_not_make_a_new_run_look_cleaned(self):
+        with tempfile.TemporaryDirectory() as repo:
+            (Path(repo) / "task" / "_archive" / "IOS-1").mkdir(parents=True)
+            (Path(repo) / "task" / "IOS-1").mkdir()
+            real = ap.Real.__new__(ap.Real)
+            self.assertFalse(real.cleaned(repo, "IOS-1"))
+            (Path(repo) / "task" / "IOS-1").rmdir()
+            self.assertTrue(real.cleaned(repo, "IOS-1"))
+
+    def test_reset_and_adopt_refuse_while_an_autopilot_holds_the_lock(self):
+        import fcntl
+        ap.home().mkdir(parents=True, exist_ok=True)
+        with (ap.home() / "autopilot.lock").open("w") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            real_cfg = ap.load_config
+            ap.load_config = lambda *a: self.cfg
+            try:
+                self.assertEqual(ap.main(["reset", "IOS-1"]), 1)
+                self.assertEqual(ap.main(["adopt", "IOS-1"]), 1)
+            finally:
+                ap.load_config = real_cfg
+
     def test_status_board_lists_every_ticket(self):
         self.d.tickets = [ticket(1)]
         self.go()

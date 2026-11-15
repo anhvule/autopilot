@@ -3,7 +3,7 @@
 
 A window is addressed by its ticket id (its name starts with `<T> `), never by index, so a human
 reordering windows cannot redirect a send. tmux is the first backend; the interface stays small
-so another backend can replace it. Nothing here ever kills a process: `close` removes only the window.
+so another backend can replace it. `close` removes the window, which ends the idle agent in it; it is only called after a clean `build-cleanup`.
 """
 from __future__ import annotations
 
