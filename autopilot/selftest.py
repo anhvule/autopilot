@@ -11,7 +11,7 @@ import autopilot as ap  # noqa: E402
 
 class FakeTerminal:
     def __init__(self):
-        self.windows, self.sent, self.fail_start, self.cwd_override = {}, [], False, None
+        self.windows, self.sent, self.fail_start, self.cwd_override, self.ready = {}, [], False, None, True
 
     def start(self, ticket, label, cwd, cmd):
         if self.fail_start:
@@ -20,6 +20,7 @@ class FakeTerminal:
 
     def cwd(self, t): return self.windows[t]["cwd"] if t in self.windows else None
     def status(self, t): return self.windows[t]["status"] if t in self.windows else "missing"
+    def wait_ready(self, t, timeout=0): return self.ready
     def send(self, t, text): self.sent.append((t, text))
     def close(self, t): self.windows.pop(t, None)
 
@@ -76,7 +77,10 @@ class Loop(unittest.TestCase):
         self.d.tickets = [ticket(1)]
         led = self.go()
         self.assertEqual(led.tickets["IOS-1"]["status"], "dispatched")
-        self.assertEqual(self.d.terminal.sent, [("IOS-1", "/harness:build IOS-1 --unattended")])
+        contract = ap.home() / "contracts" / "IOS-1.md"
+        self.assertEqual(self.d.terminal.sent,
+                         [("IOS-1", f"/harness:build IOS-1 --unattended --contract {contract}")])
+        self.assertEqual(contract.read_text(), "# IOS-1 \u2014 Add a greeting screen now\n\n## Goal\nx\n")
         self.go()
         self.assertEqual(self.d.linear.started, ["IOS-1"])
         self.assertEqual(len(self.d.terminal.sent), 1)
@@ -98,6 +102,13 @@ class Loop(unittest.TestCase):
         self.assertEqual(self.go().tickets["IOS-1"]["status"], "failed")
         self.assertTrue(any("failed at dispatch" in n for n in self.d.notes))
         self.assertEqual(self.d.linear.started, [])
+
+    def test_an_agent_that_never_shows_its_prompt_gets_nothing_sent(self):
+        self.d.terminal.ready = False
+        self.d.tickets = [ticket(1)]
+        self.assertEqual(self.go().tickets["IOS-1"]["status"], "failed")
+        self.assertEqual((self.d.terminal.sent, self.d.linear.started), ([], []))
+        self.assertTrue(any("never showed its prompt" in n for n in self.d.notes))
 
     def test_wrong_cwd_fails_before_anything_is_sent(self):
         self.d.terminal.cwd_override = "/elsewhere"

@@ -13,6 +13,7 @@ import argparse
 import fcntl
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -83,6 +84,14 @@ def description_history(created_at: str, creator: str, nodes: list[dict]) -> lis
     edits = [{"at": h["createdAt"], "editor": (h["descriptionUpdatedBy"] or {}).get("id", "")}
              for h in nodes if h.get("updatedDescription")]
     return [{"at": created_at, "editor": creator}, *edits]
+
+
+def contract_text(ticket: dict) -> str:
+    """The ticket as a contract file: the title, and the description (minus the Owner's notes block) as the goal."""
+    body = ticket.get("description", "")
+    starts = [m.start() for m in re.finditer(r"(?im)^\W*owner'?s notes\W*$", body)]
+    body = (body[:starts[-1]] if starts else body).strip()
+    return f"# {ticket['id']} \u2014 {ticket.get('title', '')}\n\n## Goal\n{body or ticket.get('title', '')}\n"
 
 
 class Linear:
@@ -234,9 +243,12 @@ class Pass:
             if self.dry:
                 print(f"would pick up {tid} → {repo}")
                 continue
+            contract = home() / "contracts" / f"{tid}.md"
+            contract.parent.mkdir(parents=True, exist_ok=True)
+            contract.write_text(contract_text(t))
             self.ledger.tickets[tid] = {"status": "claimed", "repo": repo, "ai": rcfg["ai"],
                                         "title": t.get("title", ""), "claimed_at": self.d.now(),
-                                        "hub": notes.get("mc", "")}
+                                        "hub": notes.get("mc", ""), "contract": str(contract)}
             self.save()
             self.dispatch(tid)
 
@@ -254,8 +266,10 @@ class Pass:
             cwd = self.d.terminal.cwd(tid)
             if not cwd or Path(cwd).resolve() != Path(path).resolve():
                 raise RuntimeError(f"window cwd is {cwd}, expected {path}")
+            if not self.d.terminal.wait_ready(tid):
+                raise RuntimeError("agent never showed its prompt: look at its window (a trust or warning dialog?)")
             hub = f" --hub {rec['hub']}" if rec.get("hub") else ""
-            self.d.terminal.send(tid, f"/harness:build {tid} --unattended{hub}")
+            self.d.terminal.send(tid, f"/harness:build {tid} --unattended --contract {rec['contract']}{hub}")
             self.d.linear.mark_started(tid)
         except Exception as e:  # noqa: BLE001
             rec["status"] = "failed"

@@ -9,9 +9,11 @@ from __future__ import annotations
 
 import re
 import subprocess
+import time
 
 SESSION = "autopilot"
 BUSY = re.compile(r"esc to interrupt", re.I)
+READY = re.compile(r"bypass permissions on|\? for shortcuts|accept edits on|plan mode on", re.I)
 
 
 class Tmux:
@@ -58,6 +60,15 @@ class Tmux:
         if w["dead"]:
             return "dead"
         return "busy" if BUSY.search(self.read(ticket, 15)) else "idle"
+
+    def wait_ready(self, ticket: str, timeout: float = 90) -> bool:
+        """True once the agent shows its input prompt. A trust or warning dialog is not ready: the owner answers those."""
+        end = time.time() + timeout
+        while time.time() < end:
+            if READY.search(self.read(ticket, 15)) and not re.search(r"Enter to confirm", self.read(ticket, 15)):
+                return True
+            time.sleep(1)
+        return False
 
     def send(self, ticket: str, text: str) -> None:
         w = self._find(ticket)
