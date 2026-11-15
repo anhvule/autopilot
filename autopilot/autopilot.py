@@ -77,6 +77,14 @@ class Ledger:
 
 # ---------------------------------------------------------------- real dependencies
 
+def description_history(created_at: str, creator: str, nodes: list[dict]) -> list[dict]:
+    """Description authors, oldest first. Creating the ticket is the first write of the description,
+    so a ticket made with its notes block and never edited was last edited by its creator."""
+    edits = [{"at": h["createdAt"], "editor": (h["descriptionUpdatedBy"] or {}).get("id", "")}
+             for h in nodes if h.get("updatedDescription")]
+    return [{"at": created_at, "editor": creator}, *edits]
+
+
 class Linear:
     """Minimal GraphQL client. NOT yet exercised against live Linear: check it on a scratch ticket first."""
     URL = "https://api.linear.app/graphql"
@@ -97,13 +105,12 @@ class Linear:
 
     def candidates(self, owner: str) -> list[dict]:
         data = self.q("""query($o:ID!){ issues(filter:{assignee:{id:{eq:$o}},state:{type:{in:["unstarted","started","backlog"]}}}){
-          nodes{ identifier title description state{type} assignee{id} team{key}
+          nodes{ identifier title description createdAt creator{id} state{type} assignee{id} team{key}
                  history(first:50){nodes{createdAt updatedDescription descriptionUpdatedBy{id}}}
                  inverseRelations{nodes{type issue{identifier state{type}}}} } } }""", {"o": owner})
         out = []
         for n in data["issues"]["nodes"]:
-            hist = [{"at": h["createdAt"], "editor": (h["descriptionUpdatedBy"] or {}).get("id", "")}
-                    for h in n["history"]["nodes"] if h.get("updatedDescription")]
+            hist = description_history(n["createdAt"], (n["creator"] or {}).get("id", ""), n["history"]["nodes"])
             out.append({"id": n["identifier"], "title": n["title"], "description": n["description"] or "",
                         "assignee": (n["assignee"] or {}).get("id"), "state_type": n["state"]["type"],
                         "team": n["team"]["key"], "description_history": hist,
