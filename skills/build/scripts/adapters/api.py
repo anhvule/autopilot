@@ -3,7 +3,8 @@
 Core hooks: detect · count_tests · cleanup · register · redact (prove/checks logs)
 · doctor_checks · bootstrap_worktree_copy (script-copied secrets, never Read)
 · contract-diff (OpenAPI vs base / generated)
-· server shutdown/gc (SessionEnd multi-server GC).
+· server shutdown/gc (SessionEnd multi-server GC)
+· server+inspector port pairs (`.harness-port` marker).
 """
 from __future__ import annotations
 
@@ -24,6 +25,7 @@ from pathlib import Path
 from adapters.generic import count_tests  # noqa: F401  (core calls adapter.count_tests)
 
 BASE_PORT = 8800
+BASE_INSPECTOR = 9300
 LOCK_TIMEOUT_S = 60
 HTTP_OPS = ("get", "put", "post", "delete", "options", "head", "patch", "trace")
 # JSON only in this slice — YAML needs a parser dep the plugin does not carry.
@@ -231,6 +233,11 @@ def _ledger_lock(main: Path):
 
 
 def _read_ledger(path: Path) -> list[dict]:
+    """Parse ledger rows.
+
+    Current: port \\t inspector \\t root \\t key \\t pid \\t session
+    Legacy (pre-inspector): port \\t root \\t key \\t pid [\\t session]
+    """
     if not path.exists():
         return []
     rows = []
@@ -240,23 +247,57 @@ def _read_ledger(path: Path) -> list[dict]:
         parts = line.split("\t")
         if len(parts) < 4:
             continue
-        rows.append({
-            "port": parts[0],
-            "root": parts[1],
-            "key": parts[2],
-            "pid": parts[3],
-            "session": parts[4] if len(parts) > 4 else "",
-        })
+        if len(parts) >= 6:
+            rows.append({
+                "port": parts[0],
+                "inspector": parts[1],
+                "root": parts[2],
+                "key": parts[3],
+                "pid": parts[4],
+                "session": parts[5],
+            })
+        else:
+            # 4- or 5-column legacy rows have no inspector column.
+            rows.append({
+                "port": parts[0],
+                "inspector": "",
+                "root": parts[1],
+                "key": parts[2],
+                "pid": parts[3],
+                "session": parts[4] if len(parts) > 4 else "",
+            })
     return rows
 
 
 def _write_ledger(path: Path, rows: list[dict]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     body = "".join(
-        f"{r['port']}\t{r['root']}\t{r['key']}\t{r['pid']}\t{r.get('session', '')}\n"
+        f"{r['port']}\t{r.get('inspector', '')}\t{r['root']}\t{r['key']}\t"
+        f"{r['pid']}\t{r.get('session', '')}\n"
         for r in rows
     )
     path.write_text(body)
+
+
+def _next_free_port(start: int, used: set[int]) -> int:
+    port = start
+    while port in used or _port_listening(port):
+        port += 1
+    return port
+
+
+def _harness_port_path(root: Path) -> Path:
+    return Path(root) / ".harness-port"
+
+
+def write_harness_port(root: Path, port: str | int, inspector: str | int, pid: str | int) -> None:
+    _harness_port_path(root).write_text(f"{port} {inspector} {pid}\n")
+
+
+def clear_harness_port(root: Path) -> None:
+    path = _harness_port_path(root)
+    if path.exists():
+        path.unlink()
 
 
 def _pid_alive(pid: str) -> bool:
@@ -286,28 +327,47 @@ def owner_session(explicit: str = "") -> str:
     )
 
 
-def claim_port(main: Path, key: str, root: Path, session: str = "") -> int:
-    """Reserve a port for this run. Resume reclaims the same binding when present."""
+def claim_port(main: Path, key: str, root: Path, session: str = "") -> tuple[int, int]:
+    """Reserve a server+inspector port pair. Resume reclaims the same pair when present.
+
+    Legacy rows without an inspector gain one on the next claim.
+    """
     with _ledger_lock(main):
         path = ledger_path(main)
         rows = _read_ledger(path)
         root_s = str(root.resolve())
+
+        def _used() -> set[int]:
+            used: set[int] = set()
+            for r in rows:
+                used.add(int(r["port"]))
+                if r.get("inspector"):
+                    used.add(int(r["inspector"]))
+            return used
+
         for row in rows:
             if row["key"] == key:
                 row["root"] = root_s
                 if session:
                     row["session"] = session
+                if not row.get("inspector"):
+                    row["inspector"] = str(_next_free_port(BASE_INSPECTOR, _used()))
                 _write_ledger(path, rows)
-                return int(row["port"])
-        used = {int(r["port"]) for r in rows}
-        port = BASE_PORT
-        while port in used or _port_listening(port):
-            port += 1
+                return int(row["port"]), int(row["inspector"])
+        used = _used()
+        port = _next_free_port(BASE_PORT, used)
+        used.add(port)
+        inspector = _next_free_port(BASE_INSPECTOR, used)
         rows.append({
-            "port": str(port), "root": root_s, "key": key, "pid": "", "session": session,
+            "port": str(port),
+            "inspector": str(inspector),
+            "root": root_s,
+            "key": key,
+            "pid": "",
+            "session": session,
         })
         _write_ledger(path, rows)
-        return port
+        return port, inspector
 
 
 def update_ledger_pid(main: Path, key: str, pid: str, session: str | None = None) -> None:
@@ -317,7 +377,8 @@ def update_ledger_pid(main: Path, key: str, pid: str, session: str | None = None
         for row in rows:
             if row["key"] == key:
                 row["pid"] = pid
-                if session is not None:
+                # Only set when non-empty so a start without env cannot wipe a prior owner.
+                if session:
                     row["session"] = session
         _write_ledger(path, rows)
 
@@ -363,14 +424,19 @@ def stop_server(r, release: bool = False) -> list[str]:
     lines = []
     if _kill_pid(pid):
         lines.append(f"STOPPED api server (pid {pid})")
-    if s.get("api_pid") or s.get("api_port"):
+    if s.get("api_pid") or s.get("api_port") or s.get("api_inspector"):
         port = s.get("api_port", "")
+        inspector = s.get("api_inspector", "")
         r.set(api_pid="")
         update_ledger_pid(r.main, r.key, "")
+        root = s.get("worktree") or ""
+        if root:
+            clear_harness_port(Path(root))
         if release and port:
             release_port(r.main, r.key)
-            r.set(api_port="")
-            lines.append(f"RELEASED port {port}")
+            r.set(api_port="", api_inspector="")
+            detail = f"port {port}" + (f" inspector {inspector}" if inspector else "")
+            lines.append(f"RELEASED {detail}")
         elif not lines:
             lines.append("STOPPED api server")
     return lines
@@ -415,6 +481,7 @@ def shutdown_session(main: Path, session: str, h) -> list[str]:
             lines.append(f"SHUTDOWN {row['key']} already down port={row['port']}")
         else:
             lines.append(f"SHUTDOWN {row['key']} idle port={row['port']}")
+        clear_harness_port(Path(row["root"]))
         _clear_run_pid(h, row["key"])
     with _ledger_lock(main):
         path = ledger_path(main)
@@ -445,6 +512,7 @@ def gc_ledger(main: Path, h) -> list[str]:
             lines.append(f"GC {row['key']} stopped orphan pid={pid} port={row['port']}")
         else:
             lines.append(f"GC {row['key']} reaped gone root port={row['port']}")
+        clear_harness_port(Path(row["root"]))
         _clear_run_pid(h, row["key"])
     gone_keys = {r["key"] for r in gone}
     with _ledger_lock(main):
@@ -479,7 +547,10 @@ def cmd_server(a, h) -> int:
     s = r.state()
     if action == "status":
         alive = bool(s.get("api_pid") and _pid_alive(s["api_pid"]))
-        print(f"SERVER {'up' if alive else 'down'} port={s.get('api_port') or '-'} pid={s.get('api_pid') or '-'}")
+        print(
+            f"SERVER {'up' if alive else 'down'} port={s.get('api_port') or '-'} "
+            f"inspector={s.get('api_inspector') or '-'} pid={s.get('api_pid') or '-'}"
+        )
         return 0
     if action == "stop":
         print("\n".join(stop_server(r)) or "SERVER not running")
@@ -489,20 +560,30 @@ def cmd_server(a, h) -> int:
     session = owner_session(getattr(a, "session", "") or "")
     if s.get("api_pid") and _pid_alive(s["api_pid"]) and s.get("api_port"):
         # Refresh session ownership when the same process is reused mid-session.
+        # Also upgrade a pre-inspector binding so .harness-port never lacks the pair.
+        port, inspector = claim_port(r.main, r.key, r.root, session=session)
+        r.set(api_port=str(port), api_inspector=str(inspector))
         if session:
             update_ledger_pid(r.main, r.key, s["api_pid"], session=session)
-        print(f"SERVER up port={s['api_port']} pid={s['api_pid']} (already running)")
+        write_harness_port(r.root, port, inspector, s["api_pid"])
+        print(
+            f"SERVER up port={port} inspector={inspector} "
+            f"pid={s['api_pid']} (already running)"
+        )
         return 0
 
     server = api_cfg(r.config)["server"]
     if not server:
-        raise h.Usage('set [api] server in .harness/config.toml, e.g. "pnpm dev --port {port}"')
+        raise h.Usage(
+            'set [api] server in .harness/config.toml, '
+            'e.g. "pnpm dev --port {port}" (optional {inspector})'
+        )
     if "{port}" not in server:
         raise h.Usage("[api] server must include {port}")
 
     stop_server(r)  # clear a stale pid without releasing the ledger binding
-    port = claim_port(r.main, r.key, r.root, session=session)
-    r.set(api_port=str(port))
+    port, inspector = claim_port(r.main, r.key, r.root, session=session)
+    r.set(api_port=str(port), api_inspector=str(inspector))
     cmd = h.expand(server, r)
     log_path = r.dir / "logs" / "api-server.log"
     log_path.parent.mkdir(parents=True, exist_ok=True)
@@ -527,11 +608,13 @@ def cmd_server(a, h) -> int:
     if not _port_listening(port):
         if proc.poll() is None:
             proc.kill()
+        clear_harness_port(r.root)
         raise h.Fail(f"api server did not come up on port {port} → {log_path}")
-    r.set(api_pid=str(proc.pid), api_port=str(port))
+    r.set(api_pid=str(proc.pid), api_port=str(port), api_inspector=str(inspector))
     update_ledger_pid(r.main, r.key, str(proc.pid), session=session)
-    r.journal("decided", f"api server on port {port}")
-    print(f"SERVER up port={port} pid={proc.pid}")
+    write_harness_port(r.root, port, inspector, proc.pid)
+    r.journal("decided", f"api server on port {port} inspector {inspector}")
+    print(f"SERVER up port={port} inspector={inspector} pid={proc.pid}")
     if not session:
         print(
             "WARN no owner session (set HARNESS_API_SESSION / CLAUDE_SESSION_ID "

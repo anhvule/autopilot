@@ -780,16 +780,21 @@ class SessionEndGc(unittest.TestCase):
         self.assertEqual(code, 0, out)
         rows = self.ledger()
         self.assertEqual(len(rows), 1)
-        self.assertGreaterEqual(len(rows[0]), 5, rows[0])
-        self.assertEqual(rows[0][4], "sess-a")
+        # port inspector root key pid session
+        self.assertGreaterEqual(len(rows[0]), 6, rows[0])
+        self.assertEqual(rows[0][5], "sess-a")
         self.r.h("api", "server", "stop", "ABC-1")
 
     def test_shutdown_stops_only_this_session_servers(self):
         self.assertEqual(self._start("ABC-1", "sess-a")[0], 0)
         self.assertEqual(self._start("ABC-2", "sess-b")[0], 0)
+        root_a = Path(self.r.h("state", "ABC-1", "--get", "worktree")[1].strip())
+        marker_a = root_a / ".harness-port"
+        self.assertTrue(marker_a.is_file(), marker_a)
         code, out = self._shutdown("sess-a")
         self.assertEqual(code, 0, out)
         self.assertIn("SHUTDOWN", out)
+        self.assertFalse(marker_a.exists(), "SessionEnd shutdown should clear .harness-port")
         status_a = self.r.h("api", "server", "status", "ABC-1")[1]
         status_b = self.r.h("api", "server", "status", "ABC-2")[1]
         self.assertIn("SERVER down", status_a)
@@ -811,7 +816,8 @@ class SessionEndGc(unittest.TestCase):
     def test_gc_reaps_gone_root_and_stops_orphan(self):
         self.assertEqual(self._start("ABC-1", "sess-a")[0], 0)
         row = self.ledger()[0]
-        port, root, key, pid = row[0], row[1], row[2], row[3]
+        # port inspector root key pid session
+        port, root, key, pid = row[0], row[2], row[3], row[4]
         self.assertTrue(Path(root).is_dir())
         # Simulate a removed worktree while the process is still up.
         import shutil
@@ -851,5 +857,118 @@ class SessionEndGc(unittest.TestCase):
         self.r.h("api", "server", "stop", "ABC-1")
 
 
+class InspectorPortPairs(unittest.TestCase):
+    """Ticket 08: ledger assigns a server+inspector pair; {inspector} expands."""
+
+    def setUp(self):
+        self.r = ApiRepo()
+        self.addCleanup(self.r.close)
+
+    def ledger(self):
+        path = self.r.main / ".harness" / "ports.ledger"
+        if not path.exists():
+            return []
+        return [line.split("\t") for line in path.read_text().splitlines() if line.strip()]
+
+    def _pair(self, row):
+        self.assertGreaterEqual(len(row), 6, row)
+        port, inspector = row[0], row[1]
+        self.assertTrue(port.isdigit() and inspector.isdigit(), row)
+        self.assertGreaterEqual(int(port), api.BASE_PORT, row)
+        self.assertGreaterEqual(int(inspector), api.BASE_INSPECTOR, row)
+        self.assertNotEqual(port, inspector, row)
+        return port, inspector
+
+    def test_start_claims_port_and_inspector_pair(self):
+        code, out = self.r.h("api", "server", "start", "ABC-1")
+        self.assertEqual(code, 0, out)
+        rows = self.ledger()
+        self.assertEqual(len(rows), 1, rows)
+        port, inspector = self._pair(rows[0])
+        code, insp_state = self.r.h("state", "ABC-1", "--get", "api_inspector")
+        self.assertEqual(code, 0, insp_state)
+        self.assertEqual(insp_state.strip(), inspector)
+        self.assertIn(f"inspector={inspector}", out)
+        self.assertIn(f"port={port}", out)
+        self.r.h("api", "server", "stop", "ABC-1")
+
+    def test_resume_reclaims_same_pair(self):
+        self.assertEqual(self.r.h("api", "server", "start", "ABC-1")[0], 0)
+        port, inspector = self._pair(self.ledger()[0])
+        self.assertEqual(self.r.h("api", "server", "stop", "ABC-1")[0], 0)
+        code, out = self.r.h("api", "server", "start", "ABC-1")
+        self.assertEqual(code, 0, out)
+        self.assertIn(f"port={port}", out)
+        self.assertIn(f"inspector={inspector}", out)
+        self.assertEqual(self._pair(self.ledger()[0]), (port, inspector))
+        self.r.h("api", "server", "stop", "ABC-1")
+
+    def test_two_runs_claim_different_pairs(self):
+        (self.r.main / "tickets" / "ABC-2.md").write_text(
+            "# ABC-2\n## Goal\nx\n## Acceptance\n1. y\n## Open\nnone\n")
+        self.assertEqual(self.r.h("init", "ABC-2")[0], 0)
+        self.assertEqual(self.r.h("api", "server", "start", "ABC-1")[0], 0)
+        self.assertEqual(self.r.h("api", "server", "start", "ABC-2")[0], 0)
+        pairs = [self._pair(row) for row in self.ledger()]
+        self.assertEqual(len(pairs), 2, self.ledger())
+        ports = {p for p, _ in pairs}
+        inspectors = {i for _, i in pairs}
+        self.assertEqual(len(ports), 2, pairs)
+        self.assertEqual(len(inspectors), 2, pairs)
+        self.assertTrue(ports.isdisjoint(inspectors), pairs)
+        self.r.h("api", "server", "stop", "ABC-1")
+        self.r.h("api", "server", "stop", "ABC-2")
+
+    def test_inspector_placeholder_expands_in_commands(self):
+        (self.r.run_dir / "intent.md").write_text(INTENT_API)
+        code, out = self.r.h("api", "server", "start", "ABC-1")
+        self.assertEqual(code, 0, out)
+        inspector = self._pair(self.ledger()[0])[1]
+        code, out = self.r.h(
+            "prove", "ABC-1", "A1", "--method", "api",
+            "--cmd", (
+                f"{shlex.quote(sys.executable)} -c "
+                f"\"import sys; sys.exit(0 if '{{inspector}}' == '{inspector}' else 1)\""
+            ),
+        )
+        self.assertEqual(code, 0, out)
+        self.r.h("api", "server", "stop", "ABC-1")
+
+    def test_harness_port_file_written_and_cleared(self):
+        root = Path(self.r.h("state", "ABC-1", "--get", "worktree")[1].strip())
+        marker = root / ".harness-port"
+        self.assertFalse(marker.exists())
+        self.assertEqual(self.r.h("api", "server", "start", "ABC-1")[0], 0)
+        port, inspector = self._pair(self.ledger()[0])
+        pid = self.ledger()[0][4]
+        self.assertTrue(marker.is_file(), marker)
+        self.assertEqual(marker.read_text().strip(), f"{port} {inspector} {pid}")
+        self.assertEqual(self.r.h("api", "server", "stop", "ABC-1")[0], 0)
+        self.assertFalse(marker.exists(), "stop should remove .harness-port")
+        # Binding survives stop; resume rewrites the marker.
+        self.assertEqual(len(self.ledger()), 1)
+        self.assertEqual(self.r.h("api", "server", "start", "ABC-1")[0], 0)
+        self.assertTrue(marker.is_file())
+        self.r.h("api", "server", "stop", "ABC-1")
+        self.assertFalse(marker.exists())
+
+    def test_legacy_ledger_row_gains_inspector_on_claim(self):
+        # Pre-seed a 5-column legacy row (port root key pid session) with no inspector.
+        path = self.r.main / ".harness" / "ports.ledger"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        root = Path(self.r.h("state", "ABC-1", "--get", "worktree")[1].strip())
+        path.write_text(f"8800\t{root}\tABC-1\t\tsess-legacy\n")
+        code, out = self.r.h("api", "server", "start", "ABC-1")
+        self.assertEqual(code, 0, out)
+        port, inspector = self._pair(self.ledger()[0])
+        self.assertEqual(port, "8800")
+        self.assertGreaterEqual(int(inspector), api.BASE_INSPECTOR)
+        self.assertEqual(self.ledger()[0][3], "ABC-1")
+        self.assertIn("sess-legacy", self.ledger()[0][5])
+        self.r.h("api", "server", "stop", "ABC-1")
+
+
 if __name__ == "__main__":
     unittest.main()
+
+

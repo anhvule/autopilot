@@ -4,15 +4,15 @@ Read this when `.harness/config.toml` says `adapter = "api"`. Below, `harness ap
 
 ## Per-run dev server
 
-- Set `[api] server` to the command that boots this repo's local server. It **must** include `{port}` (filled from the port ledger). Example: `pnpm dev --port {port}`.
-- Start with `harness api server start <T>` before live prove/checks that need localhost. The adapter claims a port from `.harness/ports.ledger` (from 8800 up), boots the command, and records `api_port` / `api_pid` on the run.
-- Parallel runs claim different ports. A stop keeps the ledger binding so `server start` on resume reclaims the same port. `/harness:build-cleanup` stops the server and releases the binding.
+- Set `[api] server` to the command that boots this repo's local server. It **must** include `{port}` (filled from the port ledger). Optional `{inspector}` for a debugger/inspector listen port. Example: `pnpm dev --port {port}` or `node --inspect=127.0.0.1:{inspector} ./server.js --port {port}`.
+- Start with `harness api server start <T>` before live prove/checks that need localhost. The adapter claims a **port pair** from `.harness/ports.ledger` (server ports from 8800, inspector ports from 9300), boots the command, and records `api_port` / `api_inspector` / `api_pid` on the run. The worktree root gets `.harness-port` as `port inspector pid` (removed on stop / SessionEnd shutdown).
+- Parallel runs claim different pairs. A stop keeps the ledger binding so `server start` on resume reclaims the same pair. `/harness:build-cleanup` stops the server and releases the binding. Legacy ledger rows without an inspector column still load; the next claim fills inspector.
 - Mid-run: `harness api server status <T>` / `harness api server stop <T>`.
-- **Session ownership:** `server start` records the owner session (`--session`, else `HARNESS_API_SESSION` / `CLAUDE_SESSION_ID`) on the ledger row. The plugin SessionEnd hook runs `hooks/api_session_end.py`, which calls `harness api server shutdown` for that session only — every server that session started goes down; other sessions stay up; ledger bindings survive so resume reclaims the same port. Servers started with no session id (and legacy four-column ledger rows) are left alone with a WARN — stop them with `server stop <T>` or cleanup. `harness api server gc` reaps rows whose worktree root is gone (and stops orphaned pids).
+- **Session ownership:** `server start` records the owner session (`--session`, else `HARNESS_API_SESSION` / `CLAUDE_SESSION_ID`) on the ledger row. The plugin SessionEnd hook runs `hooks/api_session_end.py`, which calls `harness api server shutdown` for that session only — every server that session started goes down; other sessions stay up; ledger bindings survive so resume reclaims the same pair. Servers started with no session id (and legacy rows with an empty session) are left alone with a WARN — stop them with `server stop <T>` or cleanup. `harness api server gc` reaps rows whose worktree root is gone (and stops orphaned pids).
 
 ## Localhost prove / checks + redacted auth
 
-- Put `{port}` in `[commands] test` / prove `--cmd` so checks and acceptance hits go to `http://127.0.0.1:{port}/…` on this run’s server (not a shared default).
+- Put `{port}` in `[commands] test` / prove `--cmd` so checks and acceptance hits go to `http://127.0.0.1:{port}/…` on this run’s server (not a shared default). `{inspector}` expands the same way when a command needs the paired inspector port.
 - Auth material is scrubbed before it lands in `task/<T>/verify/` or check logs: `Authorization` / `Bearer` forms, plus any values from env vars listed in `[api] redact_env` (example: `redact_env = ["API_BEARER_TOKEN"]`). Prefer reading tokens from those env vars (or the script-copied secrets file) instead of pasting them into the command string.
 
 ## Detect and bootstrap
