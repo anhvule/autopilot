@@ -2,7 +2,8 @@
 
 Core hooks: detect · count_tests · cleanup · register · redact (prove/checks logs)
 · doctor_checks · bootstrap_worktree_copy (script-copied secrets, never Read)
-· contract-diff (OpenAPI vs base / generated).
+· contract-diff (OpenAPI vs base / generated)
+· server shutdown/gc (SessionEnd multi-server GC).
 """
 from __future__ import annotations
 
@@ -239,13 +240,22 @@ def _read_ledger(path: Path) -> list[dict]:
         parts = line.split("\t")
         if len(parts) < 4:
             continue
-        rows.append({"port": parts[0], "root": parts[1], "key": parts[2], "pid": parts[3]})
+        rows.append({
+            "port": parts[0],
+            "root": parts[1],
+            "key": parts[2],
+            "pid": parts[3],
+            "session": parts[4] if len(parts) > 4 else "",
+        })
     return rows
 
 
 def _write_ledger(path: Path, rows: list[dict]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    body = "".join(f"{r['port']}\t{r['root']}\t{r['key']}\t{r['pid']}\n" for r in rows)
+    body = "".join(
+        f"{r['port']}\t{r['root']}\t{r['key']}\t{r['pid']}\t{r.get('session', '')}\n"
+        for r in rows
+    )
     path.write_text(body)
 
 
@@ -267,7 +277,16 @@ def _port_listening(port: int) -> bool:
         return False
 
 
-def claim_port(main: Path, key: str, root: Path) -> int:
+def owner_session(explicit: str = "") -> str:
+    """Session that owns a started server. Subagents should inherit the parent id via env."""
+    return (
+        (explicit or "").strip()
+        or os.environ.get("HARNESS_API_SESSION", "").strip()
+        or os.environ.get("CLAUDE_SESSION_ID", "").strip()
+    )
+
+
+def claim_port(main: Path, key: str, root: Path, session: str = "") -> int:
     """Reserve a port for this run. Resume reclaims the same binding when present."""
     with _ledger_lock(main):
         path = ledger_path(main)
@@ -276,24 +295,30 @@ def claim_port(main: Path, key: str, root: Path) -> int:
         for row in rows:
             if row["key"] == key:
                 row["root"] = root_s
+                if session:
+                    row["session"] = session
                 _write_ledger(path, rows)
                 return int(row["port"])
         used = {int(r["port"]) for r in rows}
         port = BASE_PORT
         while port in used or _port_listening(port):
             port += 1
-        rows.append({"port": str(port), "root": root_s, "key": key, "pid": ""})
+        rows.append({
+            "port": str(port), "root": root_s, "key": key, "pid": "", "session": session,
+        })
         _write_ledger(path, rows)
         return port
 
 
-def update_ledger_pid(main: Path, key: str, pid: str) -> None:
+def update_ledger_pid(main: Path, key: str, pid: str, session: str | None = None) -> None:
     with _ledger_lock(main):
         path = ledger_path(main)
         rows = _read_ledger(path)
         for row in rows:
             if row["key"] == key:
                 row["pid"] = pid
+                if session is not None:
+                    row["session"] = session
         _write_ledger(path, rows)
 
 
@@ -306,24 +331,37 @@ def release_port(main: Path, key: str) -> None:
 
 # ---------------------------------------------------------------- server lifecycle
 
+def _kill_pid(pid: str) -> bool:
+    """SIGTERM then SIGKILL a process group. Returns True if a signal was sent."""
+    if not pid or not _pid_alive(pid):
+        return False
+    try:
+        os.killpg(int(pid), signal.SIGTERM)
+    except ProcessLookupError:
+        try:
+            os.kill(int(pid), signal.SIGTERM)
+        except ProcessLookupError:
+            return False
+    for _ in range(40):
+        if not _pid_alive(pid):
+            return True
+        time.sleep(0.05)
+    if _pid_alive(pid):
+        try:
+            os.killpg(int(pid), signal.SIGKILL)
+        except ProcessLookupError:
+            try:
+                os.kill(int(pid), signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+    return True
+
+
 def stop_server(r, release: bool = False) -> list[str]:
     s = r.state()
     pid = s.get("api_pid", "")
     lines = []
-    if pid and _pid_alive(pid):
-        try:
-            os.killpg(int(pid), signal.SIGTERM)
-        except ProcessLookupError:
-            os.kill(int(pid), signal.SIGTERM)
-        for _ in range(40):
-            if not _pid_alive(pid):
-                break
-            time.sleep(0.05)
-        if _pid_alive(pid):
-            try:
-                os.killpg(int(pid), signal.SIGKILL)
-            except ProcessLookupError:
-                os.kill(int(pid), signal.SIGKILL)
+    if _kill_pid(pid):
         lines.append(f"STOPPED api server (pid {pid})")
     if s.get("api_pid") or s.get("api_port"):
         port = s.get("api_port", "")
@@ -338,19 +376,96 @@ def stop_server(r, release: bool = False) -> list[str]:
     return lines
 
 
+def _clear_run_pid(h, key: str) -> None:
+    """Clear api_pid on the run state when present; ignore missing runs."""
+    try:
+        r = h.Run(key).require()
+    except h.Usage:
+        return
+    if r.state().get("api_pid"):
+        r.set(api_pid="")
+
+
+def shutdown_session(main: Path, session: str, h) -> list[str]:
+    """Stop every server owned by this session; keep port bindings for resume."""
+    if not session:
+        raise h.Usage(
+            "shutdown needs a session id: set HARNESS_API_SESSION / CLAUDE_SESSION_ID "
+            "or pass --session"
+        )
+    lines = []
+    with _ledger_lock(main):
+        path = ledger_path(main)
+        rows = _read_ledger(path)
+        for row in rows:
+            if row.get("session") != session:
+                continue
+            pid = row.get("pid", "")
+            if _kill_pid(pid):
+                lines.append(f"SHUTDOWN {row['key']} pid={pid} port={row['port']}")
+            elif pid:
+                lines.append(f"SHUTDOWN {row['key']} already down port={row['port']}")
+            else:
+                lines.append(f"SHUTDOWN {row['key']} idle port={row['port']}")
+            row["pid"] = ""
+            _clear_run_pid(h, row["key"])
+        _write_ledger(path, rows)
+    return lines
+
+
+def gc_ledger(main: Path, h) -> list[str]:
+    """Reap ledger rows whose worktree root is gone; stop orphaned pids."""
+    lines = []
+    with _ledger_lock(main):
+        path = ledger_path(main)
+        rows = _read_ledger(path)
+        keep = []
+        for row in rows:
+            root = Path(row["root"])
+            if root.is_dir():
+                keep.append(row)
+                continue
+            pid = row.get("pid", "")
+            if _kill_pid(pid):
+                lines.append(f"GC {row['key']} stopped orphan pid={pid} port={row['port']}")
+            else:
+                lines.append(f"GC {row['key']} reaped gone root port={row['port']}")
+            _clear_run_pid(h, row["key"])
+            # Drop the binding so a later claim can reuse the port.
+        _write_ledger(path, keep)
+    return lines
+
+
 def cmd_server(a, h) -> int:
+    action = a.action
+    if action == "shutdown":
+        session = owner_session(getattr(a, "session", "") or "")
+        lines = shutdown_session(h.main_root(Path.cwd()), session, h)
+        print("\n".join(lines) or f"SHUTDOWN none for session={session}")
+        return 0
+    if action == "gc":
+        lines = gc_ledger(h.main_root(Path.cwd()), h)
+        print("\n".join(lines) or "GC none")
+        return 0
+
+    if not getattr(a, "key", None):
+        raise h.Usage(f"api server {action} requires <T>")
     r = h.Run(a.key).require()
     s = r.state()
-    if a.action == "status":
+    if action == "status":
         alive = bool(s.get("api_pid") and _pid_alive(s["api_pid"]))
         print(f"SERVER {'up' if alive else 'down'} port={s.get('api_port') or '-'} pid={s.get('api_pid') or '-'}")
         return 0
-    if a.action == "stop":
+    if action == "stop":
         print("\n".join(stop_server(r)) or "SERVER not running")
         return 0
 
     # start
+    session = owner_session(getattr(a, "session", "") or "")
     if s.get("api_pid") and _pid_alive(s["api_pid"]) and s.get("api_port"):
+        # Refresh session ownership when the same process is reused mid-session.
+        if session:
+            update_ledger_pid(r.main, r.key, s["api_pid"], session=session)
         print(f"SERVER up port={s['api_port']} pid={s['api_pid']} (already running)")
         return 0
 
@@ -361,7 +476,7 @@ def cmd_server(a, h) -> int:
         raise h.Usage("[api] server must include {port}")
 
     stop_server(r)  # clear a stale pid without releasing the ledger binding
-    port = claim_port(r.main, r.key, r.root)
+    port = claim_port(r.main, r.key, r.root, session=session)
     r.set(api_port=str(port))
     cmd = h.expand(server, r)
     log_path = r.dir / "logs" / "api-server.log"
@@ -389,7 +504,7 @@ def cmd_server(a, h) -> int:
             proc.kill()
         raise h.Fail(f"api server did not come up on port {port} → {log_path}")
     r.set(api_pid=str(proc.pid), api_port=str(port))
-    update_ledger_pid(r.main, r.key, str(proc.pid))
+    update_ledger_pid(r.main, r.key, str(proc.pid), session=session)
     r.journal("decided", f"api server on port {port}")
     print(f"SERVER up port={port} pid={proc.pid}")
     return 0
@@ -659,9 +774,22 @@ def register(sub, h) -> None:
     api_p = sub.add_parser("api", help="API adapter: per-run port-ledgered dev server")
     asub = api_p.add_subparsers(dest="api_cmd", required=True)
 
-    s = asub.add_parser("server", help="start/stop/status the run's ledger-assigned dev server")
-    s.add_argument("action", choices=["start", "stop", "status"])
-    s.add_argument("key")
+    s = asub.add_parser(
+        "server",
+        help="start/stop/status one run; shutdown (SessionEnd) / gc for multi-server cleanup",
+    )
+    s.add_argument(
+        "action",
+        choices=["start", "stop", "status", "shutdown", "gc"],
+    )
+    s.add_argument(
+        "key", nargs="?", default="",
+        help="ticket id (required for start/stop/status)",
+    )
+    s.add_argument(
+        "--session", default="",
+        help="owner session id (default: HARNESS_API_SESSION or CLAUDE_SESSION_ID)",
+    )
     s.set_defaults(fn=bind(cmd_server))
 
     c = asub.add_parser(

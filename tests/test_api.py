@@ -743,5 +743,101 @@ redact_env = ["API_BEARER_TOKEN"]
             r.h("api", "server", "stop", "ABC-1")
 
 
+class SessionEndGc(unittest.TestCase):
+    """Ticket 07: session-scoped multi-server shutdown + gc of gone roots."""
+
+    def setUp(self):
+        self.r = ApiRepo()
+        self.addCleanup(self.r.close)
+        (self.r.main / "tickets" / "ABC-2.md").write_text(
+            "# ABC-2\n## Goal\nx\n## Acceptance\n1. y\n## Open\nnone\n")
+        self.assertEqual(self.r.h("init", "ABC-2")[0], 0)
+
+    def ledger(self):
+        path = self.r.main / ".harness" / "ports.ledger"
+        if not path.exists():
+            return []
+        return [line.split("\t") for line in path.read_text().splitlines() if line.strip()]
+
+    def _start(self, key: str, session: str):
+        env = {**self.r.env, "HARNESS_API_SESSION": session}
+        p = subprocess.run(
+            [sys.executable, str(HARNESS), "api", "server", "start", key],
+            cwd=self.r.main, env=env, capture_output=True, text=True,
+        )
+        return p.returncode, p.stdout + p.stderr
+
+    def _shutdown(self, session: str):
+        env = {**self.r.env, "HARNESS_API_SESSION": session}
+        p = subprocess.run(
+            [sys.executable, str(HARNESS), "api", "server", "shutdown"],
+            cwd=self.r.main, env=env, capture_output=True, text=True,
+        )
+        return p.returncode, p.stdout + p.stderr
+
+    def test_start_records_session_on_ledger(self):
+        code, out = self._start("ABC-1", "sess-a")
+        self.assertEqual(code, 0, out)
+        rows = self.ledger()
+        self.assertEqual(len(rows), 1)
+        self.assertGreaterEqual(len(rows[0]), 5, rows[0])
+        self.assertEqual(rows[0][4], "sess-a")
+        self.r.h("api", "server", "stop", "ABC-1")
+
+    def test_shutdown_stops_only_this_session_servers(self):
+        self.assertEqual(self._start("ABC-1", "sess-a")[0], 0)
+        self.assertEqual(self._start("ABC-2", "sess-b")[0], 0)
+        code, out = self._shutdown("sess-a")
+        self.assertEqual(code, 0, out)
+        self.assertIn("SHUTDOWN", out)
+        status_a = self.r.h("api", "server", "status", "ABC-1")[1]
+        status_b = self.r.h("api", "server", "status", "ABC-2")[1]
+        self.assertIn("SERVER down", status_a)
+        self.assertIn("SERVER up", status_b)
+        # bindings survive for resume
+        ports = {row[0] for row in self.ledger()}
+        self.assertEqual(len(ports), 2, self.ledger())
+        self.r.h("api", "server", "stop", "ABC-2")
+
+    def test_shutdown_stops_all_servers_for_same_session(self):
+        self.assertEqual(self._start("ABC-1", "sess-a")[0], 0)
+        self.assertEqual(self._start("ABC-2", "sess-a")[0], 0)
+        code, out = self._shutdown("sess-a")
+        self.assertEqual(code, 0, out)
+        self.assertIn("SERVER down", self.r.h("api", "server", "status", "ABC-1")[1])
+        self.assertIn("SERVER down", self.r.h("api", "server", "status", "ABC-2")[1])
+        self.assertEqual(len(self.ledger()), 2)
+
+    def test_gc_reaps_gone_root_and_stops_orphan(self):
+        self.assertEqual(self._start("ABC-1", "sess-a")[0], 0)
+        row = self.ledger()[0]
+        port, root, key, pid = row[0], row[1], row[2], row[3]
+        self.assertTrue(Path(root).is_dir())
+        # Simulate a removed worktree while the process is still up.
+        import shutil
+        shutil.rmtree(root)
+        code, out = self.r.h("api", "server", "gc")
+        self.assertEqual(code, 0, out)
+        self.assertIn("GC", out)
+        self.assertEqual(self.ledger(), [])
+        # orphaned pid should be dead
+        self.assertFalse(api._pid_alive(pid))
+        # port free for a later claim
+        self.assertFalse(api._port_listening(int(port)))
+
+    def test_session_end_hook_shuts_down_api_session(self):
+        hook = Path(__file__).resolve().parents[1] / "hooks" / "api_session_end.py"
+        self.assertTrue(hook.is_file(), "SessionEnd hook script missing")
+        self.assertEqual(self._start("ABC-1", "sess-hook")[0], 0)
+        event = json.dumps({"session_id": "sess-hook", "cwd": str(self.r.main)})
+        p = subprocess.run(
+            [sys.executable, "-I", str(hook)],
+            input=event, cwd=self.r.main, env=self.r.env,
+            capture_output=True, text=True,
+        )
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("SERVER down", self.r.h("api", "server", "status", "ABC-1")[1])
+
+
 if __name__ == "__main__":
     unittest.main()
