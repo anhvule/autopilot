@@ -574,14 +574,31 @@ def expand(cmd: str, r: Run) -> str:
     return cmd.replace("{root}", shlex.quote(s.get("worktree", "")))
 
 
-def run_command(cmd: str, cwd: Path, log: Path, regex: str = "", count_tests=None) -> dict:
-    """Run one shell command; a test command whose regex counts 0 tests is a failure."""
+def adapter_redact(ad, r):
+    """Optional adapter.redact(text, r) → scrubbed text for durable verify artifacts."""
+    fn = getattr(ad, "redact", None)
+    if not callable(fn):
+        return None
+    return lambda text: fn(text, r)
+
+
+def run_command(cmd: str, cwd: Path, log: Path, regex: str = "", count_tests=None, redact=None) -> dict:
+    """Run one shell command; a test command whose regex counts 0 tests is a failure.
+
+    When `redact` is set (API adapter), scrub auth from the stored cmd and log body so
+    bearer tokens never land in verify/checks artifacts.
+    """
     p = subprocess.run(cmd, shell=True, cwd=cwd, capture_output=True, text=True)
     out = p.stdout + p.stderr
-    log.write_text(out)
-    res = {"cmd": cmd, "exit": p.returncode, "log": str(log)}
-    if regex and count_tests:
-        res["tests_ran"] = count_tests(regex, out)
+    # Count tests on the raw output, then scrub what we persist.
+    tests_ran = count_tests(regex, out) if regex and count_tests else None
+    stored_cmd, stored_out = cmd, out
+    if redact:
+        stored_cmd, stored_out = redact(cmd), redact(out)
+    log.write_text(stored_out)
+    res = {"cmd": stored_cmd, "exit": p.returncode, "log": str(log)}
+    if tests_ran is not None:
+        res["tests_ran"] = tests_ran
         if res["tests_ran"] == 0:
             res["exit"] = res["exit"] or 1
             res["why"] = "0 tests ran"
@@ -600,6 +617,7 @@ def failure_signature(text: str, root: Path) -> str:
 def cmd_checks(a) -> int:
     r = Run(a.key).require()
     cmds, root, ad = r.config["commands"], r.root, adapter(r)
+    scrub = adapter_redact(ad, r)
     results = []
     for name in ("typecheck", "lint", "test"):
         cmd = (cmds.get(name) or "").strip()
@@ -608,7 +626,8 @@ def cmd_checks(a) -> int:
         files = " ".join(shlex.quote(f) for f in a.files) if a.files else ""
         cmd = cmd.replace("{files}", files)
         res = run_command(expand(cmd, r), root, r.dir / "logs" / f"check-{name}.log",
-                          cmds.get("tests_ran_regex", "") if name == "test" else "", ad.count_tests)
+                          cmds.get("tests_ran_regex", "") if name == "test" else "", ad.count_tests,
+                          redact=scrub)
         results.append({"name": name, **res})
     if not results:
         print("FAIL no check commands configured in .harness/config.toml [commands] (try `harness.py detect`)")
@@ -692,13 +711,17 @@ def cmd_prove(a) -> int:
     base_method = a.method.split(":")[0]
     build = r.build_id()
     result, evidence = a.result, a.evidence or ""
+    ad = adapter(r)
+    scrub = adapter_redact(ad, r)
+    stored_cmd = a.cmd or ""
     if a.cmd:
         if result == "not-verified":
             raise Usage("--cmd decides the result itself; drop --result not-verified")
-        regex = r.config["commands"].get("tests_ran_regex", "") if base_method in ("unit", "e2e") else ""
+        regex = r.config["commands"].get("tests_ran_regex", "") if base_method in ("unit", "e2e", "api") else ""
         log = r.dir / "verify" / f"{a.item}-{build[:12]}.log"
-        res = run_command(expand(a.cmd, r), r.root, log, regex, adapter(r).count_tests)
+        res = run_command(expand(a.cmd, r), r.root, log, regex, ad.count_tests, redact=scrub)
         result, evidence = ("pass" if res["exit"] == 0 else "fail"), str(log)
+        stored_cmd = res["cmd"]
         if "why" in res:
             a.note = res["why"]
     elif result is None:
@@ -710,8 +733,10 @@ def cmd_prove(a) -> int:
             raise Fail(f"a [{base_method}] pass needs --evidence (screenshot, UI dump, or log)")
         if base_method == "static" and not a.note:
             raise Fail("a [static] pass needs --note naming what you read (file:line)")
+    if scrub and stored_cmd:
+        stored_cmd = scrub(stored_cmd)
     row = {"item": a.item, "method": a.method, "result": result, "build": build,
-           "evidence": evidence, "note": a.note or "", "cmd": a.cmd or "", "at": now()}
+           "evidence": evidence, "note": a.note or "", "cmd": stored_cmd, "at": now()}
     with (r.dir / "verify" / "proofs.jsonl").open("a") as f:
         f.write(json.dumps(row) + "\n")
     print(f"PROOF {a.item} {result} [{a.method}] on {build[:12]}{' · ' + row['note'] if row['note'] else ''}"
