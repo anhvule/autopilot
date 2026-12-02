@@ -4,8 +4,10 @@
   tower.py run [--once] [--shadow] | check | rules [list | add <kind> <value> | remove <id>]
 
 State lives in ~/.harness/tower/ ($HARNESS_HOME): config.toml · rules.toml (append-only) · seen.log ·
-shadow.log. It reads the Autopilot's ledger and never writes it, sends nothing outward, and starts nothing.
-Every event goes: Tower rules (script) → check against the real state → send or drop → remember in seen.log.
+shadow.log · slack_pulled_at. It reads the Autopilot's ledger and never writes it, sends nothing outward,
+and starts nothing. Slack mentions + configured channels are pulled on a 15-minute cadence, sorted by
+Haiku into my_work or silent, checked once and kept nowhere (no inbox). Every survivor goes: Tower rules
+(script) → check against the real state → send or drop → remember in seen.log.
 """
 from __future__ import annotations
 
@@ -168,6 +170,102 @@ def still_true(event: dict, ledger_path: Path) -> bool:
     return rec.get("status") == event["status"]
 
 
+# ---------------------------------------------------------------- Slack check-once ingest
+
+def sort_slack(msg: dict, sorter) -> str:
+    """Haiku sorts each Slack message into 'my_work' or 'silent' before any send path."""
+    label = sorter(msg)
+    if label not in ("my_work", "silent"):
+        raise ValueError(f"slack sort must be my_work or silent, got {label!r}")
+    return label
+
+
+def make_haiku_sorter(cfg: dict, run=subprocess.run):
+    """Shell out to the configured Haiku CLI; reply must be my_work or silent."""
+    ai = ((cfg.get("ai") or {}).get("haiku") or {})
+    cmd, model = ai.get("cmd", "claude"), ai.get("model", "haiku")
+
+    def sorter(msg: dict) -> str:
+        prompt = ("Classify this Slack message for the owner. "
+                  "Reply with exactly one token: my_work or silent.\n"
+                  "my_work = needs the owner's attention or action. silent = noise.\n\n"
+                  f"Message:\n{msg.get('text', '')}")
+        p = run([cmd, "--model", model, "-p", prompt], capture_output=True, text=True, timeout=60)
+        token = (p.stdout or "").strip().split()[0].lower().replace("-", "_") if p.returncode == 0 and p.stdout.strip() else ""
+        return "my_work" if token in ("my_work", "mywork") else "silent"
+
+    return sorter
+
+
+class Slack:
+    """Pull-only Slack client: mentions plus configured channel histories."""
+
+    def __init__(self, token: str | None = None, service: str = "harness-tower-slack"):
+        self.token = token or os.environ.get("TOWER_SLACK_TOKEN") or subprocess.run(
+            ["security", "find-generic-password", "-s", service, "-w"],
+            capture_output=True, text=True).stdout.strip()
+
+    def call(self, method: str, **fields) -> dict:
+        data = urllib.parse.urlencode({k: v for k, v in fields.items() if v is not None}).encode()
+        req = urllib.request.Request(
+            f"https://slack.com/api/{method}", data=data,
+            headers={"Authorization": f"Bearer {self.token}",
+                     "Content-Type": "application/x-www-form-urlencoded"})
+        with urllib.request.urlopen(req, timeout=40) as r:
+            body = json.load(r)
+        if not body.get("ok"):
+            raise RuntimeError(f"slack {method}: {body.get('error', 'unknown')}")
+        return body
+
+    def pull(self, channels: list[str]) -> list[dict]:
+        out, seen_keys = [], set()
+        for msg in self._mentions() + [m for ch in channels for m in self._history(ch)]:
+            key = (msg["channel"], msg["ts"])
+            if key in seen_keys:
+                continue
+            seen_keys.add(key)
+            out.append(msg)
+        return out
+
+    def _mentions(self) -> list[dict]:
+        body = self.call("search.messages", query="is:mention", sort="timestamp", sort_dir="desc", count="20")
+        matches = (body.get("messages") or {}).get("matches") or []
+        return [{"channel": (m.get("channel") or {}).get("name") or (m.get("channel") or {}).get("id", ""),
+                 "ts": m["ts"], "text": m.get("text", ""), "mention": True} for m in matches if m.get("ts")]
+
+    def _history(self, channel: str) -> list[dict]:
+        body = self.call("conversations.history", channel=channel, limit="20")
+        return [{"channel": channel, "ts": m["ts"], "text": m.get("text", ""), "mention": False}
+                for m in body.get("messages") or [] if m.get("ts") and not m.get("subtype")]
+
+
+def slack_key(msg: dict) -> str:
+    return f"slack:{msg['channel']}:{msg['ts']}"
+
+
+def slack_events(cfg: dict, client, sorter, seen) -> list[dict]:
+    """Pull mentions + configured channels once; silent marks seen and is kept nowhere."""
+    channels = list(cfg.get("slack_channels") or [])
+    watched = set(channels)
+    out = []
+    for msg in client.pull(channels):
+        if not msg.get("mention") and msg.get("channel") not in watched:
+            continue  # only mentions and configured channels
+        key = slack_key(msg)
+        if key in seen.keys:
+            continue
+        if sort_slack(msg, sorter) == "silent":
+            seen.add(key)
+            continue
+        out.append({
+            "key": key, "source": "slack", "urgent": False,
+            "channel": msg["channel"], "ts": msg["ts"],
+            "text": f"slack · #{msg['channel']}: {msg['text']}",
+            "buttons": [],
+        })
+    return out
+
+
 # ---------------------------------------------------------------- the owner's chat only
 
 def from_owner(update: dict, chat_id: int) -> bool:
@@ -281,11 +379,33 @@ class Seen:
         self.keys.add(key)
 
 
-def run_pass(cfg: dict, sender, shadow: bool = True) -> list[str]:
+def slack_due(cfg: dict, now: float | None = None) -> bool:
+    """Slack pulls on its own cadence (default 15 minutes), not every Tower tick."""
+    interval = int(cfg.get("slack_interval", 900))
+    if interval <= 0:
+        return True
+    path = tower_dir() / "slack_pulled_at"
+    if not path.exists():
+        return True
+    return (time.time() if now is None else now) - float(path.read_text().strip()) >= interval
+
+
+def mark_slack_pulled(now: float | None = None) -> None:
+    d = tower_dir()
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "slack_pulled_at").write_text(str(time.time() if now is None else now))
+
+
+def run_pass(cfg: dict, sender, shadow: bool = True, slack=None, sorter=None,
+             now: float | None = None) -> list[str]:
     """One check-once pass. Returns what was sent (or, in shadow mode, would have been)."""
     d, ledger = tower_dir(), home() / "autopilot" / "ledger.json"
     rules, seen, sent = read_rules(d / "rules.toml"), Seen(d / "seen.log"), []
-    for ev in ledger_events(ledger) + clarify_events(cfg.get("clarify_globs", [])):
+    events = ledger_events(ledger) + clarify_events(cfg.get("clarify_globs", []))
+    if slack is not None and slack_due(cfg, now):
+        events = events + slack_events(cfg, slack, sorter or make_haiku_sorter(cfg), seen)
+        mark_slack_pulled(now)
+    for ev in events:
         if ev["key"] in seen.keys or muted(ev, rules) or not still_true(ev, ledger):
             continue
         if shadow:
@@ -311,13 +431,14 @@ def poll(cfg: dict, tg, offset: int) -> int:
 
 def load_config() -> dict:
     p = tower_dir() / "config.toml"
-    cfg = {"chat_id": 0, "interval": 60, "shadow": True,
-           "ai": {"claude": {"cmd": "claude", "model": "claude-sonnet-5-5"}},
+    cfg = {"chat_id": 0, "interval": 60, "shadow": True, "slack_channels": [], "slack_interval": 900,
+           "ai": {"haiku": {"cmd": "claude", "model": "haiku"},
+                  "claude": {"cmd": "claude", "model": "claude-sonnet-5-5"}},
            **(tomllib.loads(p.read_text()) if p.exists() else {})}
     return cfg
 
 
-def main(argv: list[str] | None = None, sender=None) -> int:
+def main(argv: list[str] | None = None, sender=None, slack=None, sorter=None) -> int:
     p = argparse.ArgumentParser(prog="tower.py", description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -351,9 +472,12 @@ def main(argv: list[str] | None = None, sender=None) -> int:
 
     shadow = a.shadow or cfg["shadow"]
     sender = sender or (None if shadow else Telegram())
+    if slack is None and (cfg.get("slack_channels") or os.environ.get("TOWER_SLACK_TOKEN")):
+        slack = Slack()
+    sorter = sorter or (make_haiku_sorter(cfg) if slack is not None else None)
     offset = 0
     while True:
-        for line in run_pass(cfg, sender, shadow):
+        for line in run_pass(cfg, sender, shadow, slack=slack, sorter=sorter):
             print(("[shadow] " if shadow else "") + line)
         if not shadow:
             offset = poll(cfg, sender, offset)
