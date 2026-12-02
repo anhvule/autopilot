@@ -334,10 +334,135 @@ class Tower(unittest.TestCase):
         self.assertTrue(search)
         self.assertIn("<@U012OWNER>", search[0].get("query", ""))
         self.assertNotIn("is:mention", search[0].get("query", ""))
-        self.assertIn("after:2023-11-14", search[0].get("query", ""))
+        # 1700000000 is 2023-11-14 22:13:20 UTC. Slack after: excludes that date,
+        # so the query must start two UTC days earlier (timezone margin).
+        self.assertIn("after:2023-11-12", search[0].get("query", ""))
+        self.assertNotIn("after:2023-11-14", search[0].get("query", ""))
         self.assertEqual(history[0].get("channel"), "C0123ENG1")
         self.assertEqual(str(history[0].get("oldest")), "1700000000")
         self.assertLessEqual(int(history[0].get("limit", "999")), 100)
+
+    def test_mention_search_after_is_two_utc_days_before_the_cursor(self):
+        # Slack after:YYYY-MM-DD excludes that calendar day. The cursor day
+        # itself must still match, plus one extra day for the token timezone.
+        q = tw.mention_query("U012OWNER", "1700000000")
+        self.assertIn("<@U012OWNER>", q)
+        self.assertIn("after:2023-11-12", q)
+        self.assertNotIn("after:2023-11-13", q)
+        self.assertNotIn("after:2023-11-14", q)
+        self.assertNotIn("after:", tw.mention_query("U012OWNER", None))
+
+    def test_a_failed_channel_list_is_not_cached_and_does_not_advance_the_stamp(self):
+        lists = []
+
+        def handler(method, fields):
+            if method == "conversations.list":
+                lists.append(fields.get("cursor") or "")
+                return {"ok": False, "error": "ratelimited"}
+            if method == "search.messages":
+                return {"ok": True, "messages": {"matches": []}}
+            if method == "conversations.history":
+                return {"ok": True, "messages": [{"ts": "80.1", "text": "should wait"}]}
+            return {"ok": False, "error": "unexpected"}
+
+        slack = ApiSlack(handler)
+        self.set_ledger()
+        self.cfg.update(slack_channels=["#eng"], slack_mention="U012OWNER", slack_interval=900)
+        with self.assertRaises(RuntimeError):
+            tw.run_pass(self.cfg, self.s, shadow=False, slack=slack,
+                        sorter=lambda m: "my_work", now=2_000.0)
+        self.assertFalse((tw.tower_dir() / "slack_pulled_at").exists())
+        self.assertEqual(self.s.sent, [])
+        self.assertIsNone(getattr(slack, "_names", None))
+        with self.assertRaises(RuntimeError):
+            slack.resolve_channel("#eng")
+        self.assertGreaterEqual(len(lists), 2)  # empty failure was not kept
+        self.assertIsNone(getattr(slack, "_names", None))
+
+    def test_a_failed_later_list_page_is_not_cached(self):
+        lists = []
+
+        def handler(method, fields):
+            if method == "conversations.list":
+                lists.append(fields.get("cursor") or "")
+                if fields.get("cursor") != "page-2":
+                    return {"ok": True, "channels": [{"id": "C0123ENG1", "name": "eng"}],
+                            "response_metadata": {"next_cursor": "page-2"}}
+                return {"ok": False, "error": "ratelimited"}
+            return {"ok": False, "error": "unexpected"}
+
+        slack = ApiSlack(handler)
+        with self.assertRaises(RuntimeError):
+            slack.resolve_channel("#eng")
+        self.assertIsNone(getattr(slack, "_names", None))
+        with self.assertRaises(RuntimeError):
+            slack.resolve_channel("#eng")
+        self.assertGreaterEqual(len(lists), 3)  # page 1 was not kept
+        self.assertIsNone(getattr(slack, "_names", None))
+
+    def test_an_unknown_name_after_a_complete_list_resolves_to_no_id(self):
+        calls = []
+
+        def handler(method, fields):
+            calls.append(method)
+            if method == "conversations.list":
+                return {"ok": True, "channels": [{"id": "C0123ENG1", "name": "eng"}],
+                        "response_metadata": {"next_cursor": ""}}
+            return {"ok": False, "error": "unexpected"}
+
+        slack = ApiSlack(handler)
+        self.assertEqual(slack.resolve_channel("#nope"), (None, "nope"))
+        self.assertEqual(slack._history("#nope"), [])
+        self.assertEqual(slack.resolve_channel("eng"), ("C0123ENG1", "eng"))
+        self.assertEqual(calls.count("conversations.list"), 1)
+
+    def test_an_id_configured_channel_shows_the_listed_name(self):
+        def handler(method, fields):
+            if method == "conversations.list":
+                return {"ok": True, "channels": [{"id": "C0123ENG1", "name": "eng"}],
+                        "response_metadata": {"next_cursor": ""}}
+            if method == "conversations.history":
+                return {"ok": True, "messages": [{"ts": "70.1", "text": "from history"}]}
+            return {"ok": False, "error": "unexpected"}
+
+        self.cfg.update(slack_channels=["C0123ENG1"])
+        events = tw.slack_events(self.cfg, ApiSlack(handler), lambda m: "my_work",
+                                 tw.Seen(tw.tower_dir() / "seen.log"))
+        self.assertEqual(events[0]["channel"], "eng")
+        self.assertEqual(events[0]["channel_id"], "C0123ENG1")
+        self.assertIn("slack · #eng:", events[0]["text"])
+
+    def test_mute_by_channel_name_matches_an_id_configured_channel(self):
+        def handler(method, fields):
+            if method == "conversations.list":
+                return {"ok": True, "channels": [{"id": "C0123ENG1", "name": "eng"}],
+                        "response_metadata": {"next_cursor": ""}}
+            if method == "conversations.history":
+                return {"ok": True, "messages": [{"ts": "70.2", "text": "from history"}]}
+            return {"ok": False, "error": "unexpected"}
+
+        self.set_ledger()
+        self.cfg.update(slack_channels=["C0123ENG1"], slack_interval=0)
+        tw.append_rule(tw.tower_dir() / "rules.toml", "add", "mute_channel", "eng")
+        tw.run_pass(self.cfg, self.s, shadow=False, slack=ApiSlack(handler),
+                    sorter=lambda m: "my_work")
+        self.assertEqual(self.s.sent, [])
+
+    def test_id_configured_history_still_pulls_when_the_name_list_fails(self):
+        def handler(method, fields):
+            if method == "conversations.list":
+                return {"ok": False, "error": "ratelimited"}
+            if method == "conversations.history":
+                return {"ok": True, "messages": [{"ts": "70.3", "text": "from history"}]}
+            return {"ok": False, "error": "unexpected"}
+
+        self.cfg.update(slack_channels=["C0123ENG1"])
+        slack = ApiSlack(handler)
+        events = tw.slack_events(self.cfg, slack, lambda m: "my_work",
+                                 tw.Seen(tw.tower_dir() / "seen.log"))
+        self.assertEqual(events[0]["channel_id"], "C0123ENG1")
+        self.assertIn("from history", events[0]["text"])
+        self.assertIsNone(getattr(slack, "_names", None))
 
     def test_one_bad_channel_does_not_drop_mentions_or_a_good_channel(self):
         def handler(method, fields):

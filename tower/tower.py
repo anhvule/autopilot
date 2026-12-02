@@ -187,8 +187,11 @@ def mention_query(target: str, oldest: str | None = None) -> str:
         q = "@" + target
     if oldest:
         try:
-            day = time.strftime("%Y-%m-%d", time.gmtime(float(oldest)))
-        except (TypeError, ValueError, OSError):
+            # Slack after:YYYY-MM-DD excludes that date, and search uses the
+            # token user's timezone. Two UTC days before the cursor keeps the
+            # cursor day inside the window.
+            day = time.strftime("%Y-%m-%d", time.gmtime(float(oldest) - 2 * 86400))
+        except (TypeError, ValueError, OSError, OverflowError):
             day = ""
         if day:
             q = f"{q} after:{day}"
@@ -264,29 +267,43 @@ class Slack:
         if not bare:
             return None, ""
         if _CHANNEL_ID.match(bare):
-            return bare, bare
+            return bare, self._name_for_id(bare) or bare
         cid = self._id_for_name(bare)
         return (cid, bare) if cid else (None, bare)
 
+    def _ensure_directory(self) -> None:
+        """Load channel names once. A failed list leaves the cache unset and raises."""
+        if getattr(self, "_names", None) is not None:
+            return
+        names: dict[str, str] = {}
+        ids: dict[str, str] = {}
+        cursor, seen_cursors = "", set()
+        while True:
+            body = self.call("conversations.list", limit="200",
+                             types="public_channel,private_channel",
+                             exclude_archived="true", cursor=cursor or None)
+            for ch in body.get("channels") or []:
+                if ch.get("name") and ch.get("id"):
+                    names[ch["name"].lower()] = ch["id"]
+                    ids[ch["id"]] = ch["name"]
+            cursor = ((body.get("response_metadata") or {}).get("next_cursor") or "").strip()
+            if not cursor or cursor in seen_cursors:
+                break
+            seen_cursors.add(cursor)
+        self._names = names
+        self._ids = ids
+
     def _id_for_name(self, name: str) -> str | None:
-        if getattr(self, "_names", None) is None:
-            self._names = {}
-            cursor, seen_cursors = "", set()
-            try:
-                while True:
-                    body = self.call("conversations.list", limit="200",
-                                     types="public_channel,private_channel",
-                                     exclude_archived="true", cursor=cursor or None)
-                    for ch in body.get("channels") or []:
-                        if ch.get("name") and ch.get("id"):
-                            self._names[ch["name"].lower()] = ch["id"]
-                    cursor = ((body.get("response_metadata") or {}).get("next_cursor") or "").strip()
-                    if not cursor or cursor in seen_cursors:
-                        break
-                    seen_cursors.add(cursor)
-            except RuntimeError:
-                pass
+        self._ensure_directory()
         return self._names.get(name.lower())
+
+    def _name_for_id(self, cid: str) -> str:
+        """Display name for an id. A failed list does not block history for that id."""
+        try:
+            self._ensure_directory()
+        except RuntimeError:
+            return ""
+        return (getattr(self, "_ids", None) or {}).get(cid, "")
 
     def _history(self, channel: str, oldest: str | None = None) -> list[dict]:
         cid, name = self.resolve_channel(channel)
