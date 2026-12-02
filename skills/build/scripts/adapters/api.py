@@ -439,6 +439,22 @@ def diff_openapi(base: dict, head: dict) -> dict:
     return {"breaking": breaking, "changelog": changelog}
 
 
+def attribute_diffs(prod: dict, generated: dict) -> dict:
+    """Keep only findings present in both prod-vs-head and generated-vs-head.
+
+    Prod-only lines are main-vs-prod drift (Notes). Real branch impact appears in both.
+    """
+    prod_breaking = list(prod.get("breaking") or [])
+    prod_changelog = list(prod.get("changelog") or [])
+    gen_breaking = set(generated.get("breaking") or [])
+    gen_changelog = set(generated.get("changelog") or [])
+    breaking = [line for line in prod_breaking if line in gen_breaking]
+    changelog = [line for line in prod_changelog if line in gen_changelog]
+    notes = [line for line in prod_breaking if line not in gen_breaking]
+    notes += [line for line in prod_changelog if line not in gen_changelog]
+    return {"breaking": breaking, "changelog": changelog, "notes": notes}
+
+
 def _parse_spec_text(text: str, label: str, h) -> dict:
     text = text.lstrip("\ufeff")
     try:
@@ -533,15 +549,29 @@ def write_contract_artifacts(out_dir: Path, base: dict, head: dict, result: dict
     (out_dir / "changelog.txt").write_text(
         ("\n".join(result["changelog"]) + "\n") if result["changelog"] else ""
     )
+    if "notes" in result:
+        (out_dir / "notes.txt").write_text(
+            ("\n".join(result["notes"]) + "\n") if result["notes"] else ""
+        )
+
+
+def _default_base_ref(r) -> str:
+    repo = r.config.get("repo", {})
+    return f"{repo.get('remote', 'origin')}/{repo.get('base', 'main')}"
 
 
 def cmd_contract_diff(a, h) -> int:
     r = h.Run(a.key).require()
     base_source = getattr(a, "base", None) or api_cfg(r.config).get("contract_base") or ""
     generated = bool(getattr(a, "generated", False))
+    attribute = bool(getattr(a, "attribute", False))
     base_ref_arg = getattr(a, "base_ref", "") or ""
-    if base_ref_arg and not generated:
-        raise h.Usage("--base-ref requires --generated")
+    if attribute and generated:
+        raise h.Usage("--attribute requires --base / [api] contract_base (not --generated alone)")
+    if attribute and not base_source:
+        raise h.Usage("--attribute requires --base / [api] contract_base")
+    if base_ref_arg and not generated and not attribute:
+        raise h.Usage("--base-ref requires --generated or --attribute")
     if base_source and generated:
         raise h.Usage("pass either --base / [api] contract_base or --generated, not both")
     if not base_source and not generated:
@@ -552,26 +582,39 @@ def cmd_contract_diff(a, h) -> int:
 
     head = fetch_run_openapi(r, h)
     if generated:
-        repo = r.config.get("repo", {})
-        default_ref = f"{repo.get('remote', 'origin')}/{repo.get('base', 'main')}"
-        base_ref = base_ref_arg or default_ref
+        base_ref = base_ref_arg or _default_base_ref(r)
         base = load_generated_base(r.main, base_ref, h)
+        result = diff_openapi(base, head)
     else:
         base = load_openapi_source(str(base_source), h, main=r.main)
+        prod_result = diff_openapi(base, head)
+        if attribute:
+            base_ref = base_ref_arg or _default_base_ref(r)
+            generated_base = load_generated_base(r.main, base_ref, h)
+            generated_result = diff_openapi(generated_base, head)
+            result = attribute_diffs(prod_result, generated_result)
+            # Keep prod as base.json so artifacts show what --base compared against.
+        else:
+            result = prod_result
 
-    result = diff_openapi(base, head)
     out_dir = r.dir / "verify" / "contract"
     write_contract_artifacts(out_dir, base, head, result)
+    note_n = len(result.get("notes") or [])
     r.journal(
         "decided",
-        f"contract-diff breaking={len(result['breaking'])} changelog={len(result['changelog'])}",
+        f"contract-diff breaking={len(result['breaking'])} changelog={len(result['changelog'])}"
+        + (f" notes={note_n}" if attribute else ""),
     )
     if result["breaking"]:
         print(f"CONTRACT breaking ({len(result['breaking'])}) → {out_dir / 'breaking.txt'}")
         for line in result["breaking"]:
             print(f"  - {line}")
+        if note_n:
+            print(f"CONTRACT notes ({note_n} main-vs-prod drift) → {out_dir / 'notes.txt'}")
         return 1
     print(f"CONTRACT ok → {out_dir}")
+    if note_n:
+        print(f"CONTRACT notes ({note_n} main-vs-prod drift) → {out_dir / 'notes.txt'}")
     return 0
 
 
@@ -630,6 +673,11 @@ def register(sub, h) -> None:
     )
     c.add_argument(
         "--base-ref", default="",
-        help="git ref for --generated (default: origin/<repo.base>)",
+        help="git ref for --generated / --attribute (default: origin/<repo.base>)",
+    )
+    c.add_argument(
+        "--attribute", action="store_true",
+        help="with --base: also diff --generated and keep only findings present in both "
+        "(prod-only drift → notes.txt)",
     )
     c.set_defaults(fn=bind(cmd_contract_diff))

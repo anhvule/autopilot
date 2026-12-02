@@ -570,5 +570,178 @@ redact_env = ["API_BEARER_TOKEN"]
             r.h("api", "server", "stop", "ABC-1")
 
 
+# Prod lags main: still serves /legacy. Main already dropped it. A branch may also remove POST.
+PROD_OPENAPI = {
+    "openapi": "3.0.0",
+    "info": {"title": "demo", "version": "0.9.0"},
+    "paths": {
+        "/items": {
+            "get": {"responses": {"200": {"description": "ok"}}},
+            "post": {"responses": {"201": {"description": "created"}}},
+        },
+        "/legacy": {
+            "get": {"responses": {"200": {"description": "old"}}},
+        },
+    },
+}
+
+HEAD_DRIFT_ONLY = {
+    "openapi": "3.0.0",
+    "info": {"title": "demo", "version": "1.1.0"},
+    "paths": {
+        "/items": {
+            "get": {"responses": {"200": {"description": "ok"}}},
+            "post": {"responses": {"201": {"description": "created"}}},
+        },
+        "/health": {
+            "get": {"responses": {"200": {"description": "ok"}}},
+        },
+    },
+}
+
+HEAD_REAL_BREAK = {
+    "openapi": "3.0.0",
+    "info": {"title": "demo", "version": "2.0.0"},
+    "paths": {
+        "/items": {
+            "get": {"responses": {"200": {"description": "ok"}}},
+            # post removed on this branch
+        },
+        "/health": {
+            "get": {"responses": {"200": {"description": "ok"}}},
+        },
+    },
+}
+
+
+class AttributeDiffs(unittest.TestCase):
+    """Ticket 06: intersect prod-vs-head with generated-vs-head; drift → notes."""
+
+    def test_prod_only_break_becomes_note(self):
+        prod = api.diff_openapi(PROD_OPENAPI, HEAD_DRIFT_ONLY)
+        generated = api.diff_openapi(BASE_OPENAPI, HEAD_DRIFT_ONLY)
+        result = api.attribute_diffs(prod, generated)
+        self.assertEqual(result["breaking"], [])
+        self.assertTrue(any("/health" in line for line in result["changelog"]))
+        self.assertTrue(any("removed path /legacy" in line for line in result["notes"]))
+        self.assertFalse(any("legacy" in line for line in result["breaking"]))
+
+    def test_break_in_both_stays_breaking(self):
+        prod = api.diff_openapi(PROD_OPENAPI, HEAD_REAL_BREAK)
+        generated = api.diff_openapi(BASE_OPENAPI, HEAD_REAL_BREAK)
+        result = api.attribute_diffs(prod, generated)
+        self.assertTrue(any("POST /items" in line for line in result["breaking"]))
+        self.assertTrue(any("removed path /legacy" in line for line in result["notes"]))
+        self.assertFalse(any("legacy" in line for line in result["breaking"]))
+
+
+class ContractDiffAttribution(unittest.TestCase):
+    """Ticket 06: --attribute with --base writes notes.txt and exits on attributed breaks only."""
+
+    def _repo(self, head_spec: dict) -> Repo:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        openapi_path = Path(tmp.name) / "head-openapi.json"
+        openapi_path.write_text(json.dumps(head_spec))
+        server = (
+            f"{shlex.quote(sys.executable)} {shlex.quote(str(FAKE_SERVER))} "
+            f"--port {{port}} --openapi-file {shlex.quote(str(openapi_path))} --require-auth"
+        )
+        r = Repo(test_cmd=_localhost_cmd())
+        self.addCleanup(r.close)
+        cfg = r.main / ".harness" / "config.toml"
+        api_block = f"""
+[adapter]
+name = "api"
+
+[api]
+server = {json.dumps(server)}
+openapi = "/openapi.json"
+redact_env = ["API_BEARER_TOKEN"]
+"""
+        cfg.write_text(cfg.read_text().replace("[repo]", api_block + "\n[repo]"))
+        r.env = {**r.env, "API_BEARER_TOKEN": TOKEN}
+        # Generated base = main's committed OpenAPI (lags prod on /legacy only).
+        (r.main / "openapi.json").write_text(json.dumps(BASE_OPENAPI))
+        r.sh("git", "add", "openapi.json")
+        r.sh("git", "commit", "-q", "-m", "base openapi on main")
+        r.sh("git", "push", "-q", "origin", "main")
+        self.assertEqual(r.h("init", "ABC-1")[0], 0)
+        return r
+
+    def test_attribute_requires_base(self):
+        r = self._repo(HEAD_DRIFT_ONLY)
+        code, out = r.h("api", "server", "start", "ABC-1")
+        self.assertEqual(code, 0, out)
+        try:
+            code, out = r.h(
+                "api", "contract-diff", "ABC-1", "--attribute", "--generated",
+                "--base-ref", "origin/main",
+            )
+            self.assertEqual(code, 2, out)
+            self.assertRegex(out.lower(), r"attribute.*base|--base")
+        finally:
+            r.h("api", "server", "stop", "ABC-1")
+
+    def test_drift_only_exits_0_and_writes_notes(self):
+        r = self._repo(HEAD_DRIFT_ONLY)
+        prod_file = r.main / "prod-openapi.json"
+        prod_file.write_text(json.dumps(PROD_OPENAPI))
+        code, out = r.h("api", "server", "start", "ABC-1")
+        self.assertEqual(code, 0, out)
+        try:
+            code, out = r.h(
+                "api", "contract-diff", "ABC-1",
+                "--base", str(prod_file), "--attribute", "--base-ref", "origin/main",
+            )
+            self.assertEqual(code, 0, out)
+            self.assertIn("CONTRACT ok", out)
+            out_dir = r.run_dir / "verify" / "contract"
+            self.assertEqual((out_dir / "breaking.txt").read_text().strip(), "")
+            notes = (out_dir / "notes.txt").read_text()
+            self.assertIn("removed path /legacy", notes)
+            self.assertIn("/health", (out_dir / "changelog.txt").read_text())
+            self.assertNotIn(TOKEN, notes)
+        finally:
+            r.h("api", "server", "stop", "ABC-1")
+
+    def test_attributed_break_exits_nonzero(self):
+        r = self._repo(HEAD_REAL_BREAK)
+        prod_file = r.main / "prod-openapi.json"
+        prod_file.write_text(json.dumps(PROD_OPENAPI))
+        code, out = r.h("api", "server", "start", "ABC-1")
+        self.assertEqual(code, 0, out)
+        try:
+            code, out = r.h(
+                "api", "contract-diff", "ABC-1",
+                "--base", str(prod_file), "--attribute", "--base-ref", "origin/main",
+            )
+            self.assertEqual(code, 1, out)
+            self.assertIn("CONTRACT breaking", out)
+            breaking = (r.run_dir / "verify" / "contract" / "breaking.txt").read_text()
+            notes = (r.run_dir / "verify" / "contract" / "notes.txt").read_text()
+            self.assertIn("POST /items", breaking)
+            self.assertNotIn("legacy", breaking)
+            self.assertIn("removed path /legacy", notes)
+        finally:
+            r.h("api", "server", "stop", "ABC-1")
+
+    def test_without_attribute_prod_drift_still_fails(self):
+        """Ticket 05 behavior preserved: prod-only removals fail without --attribute."""
+        r = self._repo(HEAD_DRIFT_ONLY)
+        prod_file = r.main / "prod-openapi.json"
+        prod_file.write_text(json.dumps(PROD_OPENAPI))
+        code, out = r.h("api", "server", "start", "ABC-1")
+        self.assertEqual(code, 0, out)
+        try:
+            code, out = r.h("api", "contract-diff", "ABC-1", "--base", str(prod_file))
+            self.assertEqual(code, 1, out)
+            breaking = (r.run_dir / "verify" / "contract" / "breaking.txt").read_text()
+            self.assertIn("removed path /legacy", breaking)
+            self.assertFalse((r.run_dir / "verify" / "contract" / "notes.txt").exists())
+        finally:
+            r.h("api", "server", "stop", "ABC-1")
+
+
 if __name__ == "__main__":
     unittest.main()
