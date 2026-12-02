@@ -7,6 +7,7 @@
   guard cannot resolve to a label) is refused unless a [tx] proof is armed. PostToolUse caches elementRef →
   label from every UI-driver response, so the guard reads the most recent live UI tree.
 - Tower free-text: when HARNESS_TOWER=1 or cwd has `.tower-session`, refuse every write and outbound action.
+- Tower Slack Send (M4): Slack write tools stay refused unless `.tower-slack-send` (or HARNESS_TOWER_SLACK_SEND=1) is armed by an owner Send tap.
 """
 from __future__ import annotations
 
@@ -48,9 +49,11 @@ DRAFT_RULES = [
 
 
 REMOTE_TOOL = re.compile(r"^mcp__.*(linear|slack).*$", re.I)
+SLACK_TOOL = re.compile(r"^mcp__.*slack.*$", re.I)
 READ_VERB = re.compile(r"(^|_)(get|list|search|read|fetch|find|query|view|download)(_|$)", re.I)
 TOWER_WRITE_TOOLS = {"Write", "Edit", "MultiEdit", "NotebookEdit"}
 TOWER_SESSION_MARKER = ".tower-session"
+TOWER_SLACK_SEND_MARKER = ".tower-slack-send"
 
 
 def remote_write_guard(tool: str, main_dir: Path | None) -> None:
@@ -69,10 +72,28 @@ def is_tower_session(cwd: str) -> bool:
     return (Path(cwd) / TOWER_SESSION_MARKER).exists()
 
 
+def is_tower_slack_send_armed(cwd: str) -> bool:
+    """M4: owner Send tap arms a one-shot Slack write gate."""
+    if os.environ.get("HARNESS_TOWER_SLACK_SEND") == "1":
+        return True
+    return (Path(cwd) / TOWER_SLACK_SEND_MARKER).exists()
+
+
+def is_slack_write_tool(tool: str) -> bool:
+    return bool(SLACK_TOOL.match(tool) and not READ_VERB.search(tool.rsplit("__", 1)[-1]))
+
+
 def tower_readonly_guard(tool: str, cwd: str) -> None:
-    """Q16: Tower free-text refuses every write and every outbound action."""
+    """Q16: Tower free-text refuses every write and every outbound action.
+
+    M4 exception: a Slack write tool is allowed only while the owner Send gate is armed.
+    """
     if not is_tower_session(cwd):
         return
+    if is_slack_write_tool(tool):
+        if is_tower_slack_send_armed(cwd):
+            return
+        block("Tower Slack write refused without an owner Send tap")
     if tool in TOWER_WRITE_TOOLS:
         block(f"Tower free-text is read-only: {tool} writes are refused")
     if tool == "Bash":

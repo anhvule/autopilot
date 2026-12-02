@@ -4,12 +4,13 @@
   tower.py run [--once] [--shadow] | check | cost | rules [list | add <kind> <value> | remove <id>]
 
 State lives in ~/.harness/tower/ ($HARNESS_HOME): config.toml · rules.toml (append-only) · seen.log ·
-shadow.log · cost.log · slack_pulled_at · run_asks/. It reads the Autopilot's ledger and never writes it,
-sends nothing outward, and starts nothing without a tap. Slack my_work notices carry a Run button that
-starts a hub task; Linear new-work is notice-only (builds still need an Owner's edit). Slack mentions +
-configured channels are pulled on a 15-minute cadence, sorted by Haiku into my_work or silent, checked
-once and kept nowhere (no inbox). Every survivor goes: Tower rules (script) → check against the real
-state → send or drop → remember in seen.log.
+shadow.log · cost.log · slack_pulled_at · run_asks/ · drafts/. It reads the Autopilot's ledger and never
+writes it, and starts nothing without a tap. Slack my_work notices carry a drafted reply with Send /
+Don't send (first outward write: only a Send tap posts) plus a Run button that starts a hub task;
+Linear new-work is notice-only (builds still need an Owner's edit). Slack mentions + configured
+channels are pulled on a 15-minute cadence, sorted by Haiku into my_work or silent, checked once and
+kept nowhere (no inbox). Every survivor goes: Tower rules (script) → check against the real state →
+send or drop → remember in seen.log.
 
 Shadow is the default. After ≥1 week of shadow.log traffic, run `tower.py cost` to compare estimates to
 the write-up (~$0.004 quiet Slack check, ~$0.05 per reply), then set shadow = false and
@@ -39,6 +40,7 @@ import harness  # noqa: E402  (parse_clarify only: Tower never writes a run fold
 HUB = PLUGIN / "skills" / "hub" / "scripts" / "hub.py"
 TOWER_AGENT = PLUGIN / "agents" / "tower-answer.md"
 TOWER_SESSION_MARKER = ".tower-session"
+TOWER_SLACK_SEND_MARKER = ".tower-slack-send"
 RULE_KINDS = {"mute_repo", "mute_channel", "mute_keyword"}
 SAFE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
 # Write-up unit costs (docs/plans/2026-11-autopilot-and-tower.md M3 Done when).
@@ -318,7 +320,7 @@ def make_haiku_sorter(cfg: dict, run=subprocess.run):
 
 
 class Slack:
-    """Pull-only Slack client: mentions plus configured channel histories."""
+    """Slack client: pull mentions + channel history; post only after an owner Send tap."""
 
     def __init__(self, token: str | None = None, service: str = "harness-tower-slack"):
         self.token = token or os.environ.get("TOWER_SLACK_TOKEN") or subprocess.run(
@@ -346,6 +348,10 @@ class Slack:
             seen_keys.add(key)
             out.append(msg)
         return out
+
+    def post(self, channel: str, text: str, thread_ts: str | None = None) -> dict:
+        """Outward write — callers must only invoke this after an owner Send tap."""
+        return self.call("chat.postMessage", channel=channel, text=text, thread_ts=thread_ts)
 
     def _mentions(self) -> list[dict]:
         body = self.call("search.messages", query="is:mention", sort="timestamp", sort_dir="desc", count="20")
@@ -381,16 +387,84 @@ def load_run_ask(rid: str) -> dict | None:
     return json.loads(path.read_text())
 
 
+def store_draft(payload: dict) -> str:
+    """Persist a drafted Slack reply under a short SAFE id until Send / Don't send."""
+    did = hashlib.sha1(json.dumps(payload, sort_keys=True).encode()).hexdigest()[:8]
+    d = tower_dir() / "drafts"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / f"{did}.json").write_text(json.dumps(payload))
+    return did
+
+
+def load_draft(did: str) -> dict | None:
+    if not SAFE.match(did):
+        return None
+    path = tower_dir() / "drafts" / f"{did}.json"
+    if not path.exists():
+        return None
+    return json.loads(path.read_text())
+
+
+def drop_draft(did: str) -> None:
+    if not SAFE.match(did):
+        return
+    path = tower_dir() / "drafts" / f"{did}.json"
+    if path.exists():
+        path.unlink()
+
+
+def arm_slack_send() -> Path:
+    """Arm the guard's one-shot Slack write gate for the duration of an owner Send."""
+    d = tower_dir() / "sessions" / "slack-send"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / TOWER_SLACK_SEND_MARKER).write_text("armed\n")
+    return d
+
+
+def disarm_slack_send(session: Path) -> None:
+    marker = session / TOWER_SLACK_SEND_MARKER
+    if marker.exists():
+        marker.unlink()
+
+
 def slug_from_ask(text: str) -> str:
     """Kebab slug ≤4 words for hub new; falls back when the ask has no usable words."""
     words = re.findall(r"[a-z0-9]+", text.lower())[:4]
     return "-".join(words) or "slack-ask"
 
 
-def slack_events(cfg: dict, client, sorter, seen) -> list[dict]:
-    """Pull mentions + configured channels once; silent marks seen and is kept nowhere."""
+def draft_slack_reply(msg: dict, drafter) -> str:
+    """Produce a short reply draft for a my_work Slack message; records reply unit cost."""
+    text = (drafter(msg) or "").strip()
+    if not text:
+        text = "Thanks — looking into this."
+    record_cost("reply", WRITEUP_REPLY_USD)
+    return text
+
+
+def make_reply_drafter(cfg: dict, run=subprocess.run):
+    """Shell out to Haiku for a short Slack reply draft the owner can Send or drop."""
+    ai = ((cfg.get("ai") or {}).get("haiku") or {})
+    cmd, model = ai.get("cmd", "claude"), ai.get("model", "haiku")
+
+    def drafter(msg: dict) -> str:
+        prompt = ("Draft a short Slack reply the owner can send. "
+                  "Plain text only, under 500 characters, no greeting padding.\n\n"
+                  f"Message:\n{msg.get('text', '')}")
+        p = run([cmd, "--model", model, "-p", prompt], capture_output=True, text=True, timeout=60)
+        return (p.stdout or "").strip() if p.returncode == 0 else ""
+
+    return drafter
+
+
+def slack_events(cfg: dict, client, sorter, seen, drafter=None) -> list[dict]:
+    """Pull mentions + configured channels once; silent marks seen and is kept nowhere.
+
+    my_work events carry a drafted reply with Send / Don't send, plus Run for a hub task.
+    """
     channels = list(cfg.get("slack_channels") or [])
     watched = set(channels)
+    draft_fn = drafter or make_reply_drafter(cfg)
     out = []
     for msg in client.pull(channels):
         if not msg.get("mention") and msg.get("channel") not in watched:
@@ -402,11 +476,17 @@ def slack_events(cfg: dict, client, sorter, seen) -> list[dict]:
             seen.add(key)
             continue
         rid = store_run_ask({"channel": msg["channel"], "ts": msg["ts"], "text": msg.get("text", "")})
+        draft = draft_slack_reply(msg, draft_fn)
+        did = store_draft({"channel": msg["channel"], "ts": msg["ts"], "draft": draft})
         out.append({
             "key": key, "source": "slack", "urgent": False,
             "channel": msg["channel"], "ts": msg["ts"],
-            "text": f"slack · #{msg['channel']}: {msg['text']}",
-            "buttons": [("Run", f"run|{rid}")],
+            "text": f"slack · #{msg['channel']}: {msg['text']}\n---\ndraft: {draft}",
+            "buttons": [
+                ("Send", f"send|{did}"),
+                ("Don't send", f"nosend|{did}"),
+                ("Run", f"run|{rid}"),
+            ],
         })
     return out
 
@@ -537,8 +617,44 @@ def handle_run_tap(parts: list[str], cfg: dict, run=subprocess.run) -> str | Non
     return f"hub task failed: {err}"
 
 
-def handle_update(update: dict, cfg: dict, run=subprocess.run, ask=None) -> str | None:
-    """Button taps write clarify answers or start hub tasks; free-text goes to a read-only Sonnet agent.
+def handle_send_tap(parts: list[str], slack) -> str | None:
+    """Post the drafted Slack reply. The only path that may write outward to Slack."""
+    if slack is None or len(parts) != 1 or not SAFE.match(parts[0]):
+        return None
+    did = parts[0]
+    draft = load_draft(did)
+    if not draft:
+        return "draft already gone"
+    text = (draft.get("draft") or "").strip()
+    channel = draft.get("channel") or ""
+    if not text or not channel:
+        drop_draft(did)
+        return "draft already gone"
+    session = arm_slack_send()
+    try:
+        slack.post(channel, text, thread_ts=draft.get("ts"))
+    except Exception as e:  # keep the draft so the owner can retry
+        return f"send failed: {e}"
+    finally:
+        disarm_slack_send(session)
+    drop_draft(did)
+    return f"sent to #{channel}"
+
+
+def handle_nosend_tap(parts: list[str]) -> str | None:
+    """Drop a drafted Slack reply without posting."""
+    if len(parts) != 1 or not SAFE.match(parts[0]):
+        return None
+    did = parts[0]
+    if not load_draft(did):
+        return "draft already gone"
+    drop_draft(did)
+    return "draft dropped"
+
+
+def handle_update(update: dict, cfg: dict, run=subprocess.run, ask=None, slack=None) -> str | None:
+    """Button taps write clarify answers, Send/Don't send drafts, or start hub tasks;
+    free-text goes to a read-only Sonnet agent.
     Returns a reply, or None when the update is not the owner's or not something we handle."""
     if not from_owner(update, cfg["chat_id"]):
         return None
@@ -549,6 +665,10 @@ def handle_update(update: dict, cfg: dict, run=subprocess.run, ask=None) -> str 
             return handle_rule_tap(parts, cfg)
         if kind == "run":
             return handle_run_tap(parts, cfg, run)
+        if kind == "send":
+            return handle_send_tap(parts, slack)
+        if kind == "nosend":
+            return handle_nosend_tap(parts)
         if kind != "ans" or len(parts) != 4 or not all(SAFE.match(x) for x in parts):
             return None
         slug, ticket, qid, idx = parts
@@ -620,13 +740,14 @@ def mark_slack_pulled(now: float | None = None) -> None:
 
 
 def run_pass(cfg: dict, sender, shadow: bool = True, slack=None, sorter=None,
-             linear=None, now: float | None = None) -> list[str]:
+             linear=None, drafter=None, now: float | None = None) -> list[str]:
     """One check-once pass. Returns what was sent (or, in shadow mode, would have been)."""
     d, ledger = tower_dir(), home() / "autopilot" / "ledger.json"
     rules, seen, sent = read_rules(d / "rules.toml"), Seen(d / "seen.log"), []
     events = ledger_events(ledger) + clarify_events(cfg.get("clarify_globs", []))
     if slack is not None and slack_due(cfg, now):
-        events = events + slack_events(cfg, slack, sorter or make_haiku_sorter(cfg), seen)
+        events = events + slack_events(cfg, slack, sorter or make_haiku_sorter(cfg), seen,
+                                       drafter=drafter)
         mark_slack_pulled(now)
     if linear is not None:
         events = events + linear_events(linear, seen)
@@ -644,11 +765,11 @@ def run_pass(cfg: dict, sender, shadow: bool = True, slack=None, sorter=None,
     return sent
 
 
-def poll(cfg: dict, tg, offset: int) -> int:
+def poll(cfg: dict, tg, offset: int, slack=None) -> int:
     """Handle button taps. Anything from another chat is dropped; the offset moves past it either way."""
     for u in tg.updates(offset):
         offset = u["update_id"] + 1
-        reply = handle_update(u, cfg)
+        reply = handle_update(u, cfg, slack=slack)
         if reply:
             tg.send(cfg["chat_id"], reply)
     return offset
@@ -664,7 +785,8 @@ def load_config() -> dict:
     return cfg
 
 
-def main(argv: list[str] | None = None, sender=None, slack=None, sorter=None, linear=None) -> int:
+def main(argv: list[str] | None = None, sender=None, slack=None, sorter=None,
+         linear=None, drafter=None) -> int:
     p = argparse.ArgumentParser(prog="tower.py", description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -727,12 +849,14 @@ def main(argv: list[str] | None = None, sender=None, slack=None, sorter=None, li
     if linear is None and (cfg.get("linear_notices") or os.environ.get("TOWER_LINEAR_OWNER")):
         linear = LinearNotice()
     sorter = sorter or (make_haiku_sorter(cfg) if slack is not None else None)
+    drafter = drafter or (make_reply_drafter(cfg) if slack is not None else None)
     offset = 0
     while True:
-        for line in run_pass(cfg, sender, shadow, slack=slack, sorter=sorter, linear=linear):
+        for line in run_pass(cfg, sender, shadow, slack=slack, sorter=sorter,
+                             linear=linear, drafter=drafter):
             print(("[shadow] " if shadow else "") + line)
         if not shadow:
-            offset = poll(cfg, sender, offset)
+            offset = poll(cfg, sender, offset, slack=slack)
         if a.once:
             return 0
         time.sleep(cfg["interval"])

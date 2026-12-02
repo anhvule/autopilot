@@ -1,3 +1,4 @@
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -88,6 +89,23 @@ class Guard(unittest.TestCase):
         self.assertFalse(self.blocked("Read", {"file_path": str(session / "x")}, cwd=session)[0])
         self.assertFalse(self.blocked("mcp__slack__search_messages", {}, cwd=session)[0])
         self.assertFalse(self.blocked("Write", {"file_path": "/tmp/x"}, cwd="/tmp")[0])
+
+    def test_tower_slack_write_needs_an_owner_send_arm(self):
+        """M4 first outward write: Slack write tools stay refused until Send arms the gate."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        session = Path(tmp.name)
+        # Tower context without Send arm → refuse Slack writes
+        os.environ["HARNESS_TOWER"] = "1"
+        self.addCleanup(os.environ.pop, "HARNESS_TOWER", None)
+        blocked, err = self.blocked("mcp__slack__post_message", {}, cwd=session)
+        self.assertTrue(blocked)
+        self.assertIn("Send", err)
+        self.assertTrue(self.blocked("mcp__plugin_x_slack__send_message", {}, cwd=session)[0])
+        self.assertFalse(self.blocked("mcp__slack__search_messages", {}, cwd=session)[0])
+        # Armed Send gate → Slack write allowed (only this path may write outward)
+        (session / ".tower-slack-send").write_text("armed\n")
+        self.assertFalse(self.blocked("mcp__slack__post_message", {}, cwd=session)[0])
 
 
 if __name__ == "__main__":

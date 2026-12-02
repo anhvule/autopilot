@@ -303,9 +303,10 @@ class Tower(unittest.TestCase):
         def sorter(msg):
             return "my_work" if "please look" in msg["text"] else "silent"
 
+        drafter = lambda msg: "draft"
         self.cfg.update(slack_channels=["eng"], slack_interval=0)
         seen = tw.Seen(tw.tower_dir() / "seen.log")
-        events = tw.slack_events(self.cfg, FakeSlack(), sorter, seen)
+        events = tw.slack_events(self.cfg, FakeSlack(), sorter, seen, drafter=drafter)
         self.assertEqual([e["key"] for e in events], ["slack:eng:2.0"])
         self.assertIn("slack:eng:1.0", seen.keys)
         self.assertNotIn("slack:eng:2.0", seen.keys)  # my_work waits for the send path
@@ -314,7 +315,7 @@ class Tower(unittest.TestCase):
         self.assertFalse(any(p.name.startswith("slack") and p.suffix in {".json", ".toml", ".md"}
                              for p in tower.iterdir() if p.is_file()))
         # second pull: silent stays checked; my_work still offered until seen after send
-        events2 = tw.slack_events(self.cfg, FakeSlack(), sorter, seen)
+        events2 = tw.slack_events(self.cfg, FakeSlack(), sorter, seen, drafter=drafter)
         self.assertEqual([e["key"] for e in events2], ["slack:eng:2.0"])
 
     def test_only_mentions_and_configured_channels_are_watched(self):
@@ -327,9 +328,10 @@ class Tower(unittest.TestCase):
                 ]
 
         sorter = lambda msg: "my_work"
+        drafter = lambda msg: "draft"
         self.cfg.update(slack_channels=["eng"])
         seen = tw.Seen(tw.tower_dir() / "seen.log")
-        events = tw.slack_events(self.cfg, FakeSlack(), sorter, seen)
+        events = tw.slack_events(self.cfg, FakeSlack(), sorter, seen, drafter=drafter)
         self.assertEqual(sorted(e["key"] for e in events), ["slack:eng:1.0", "slack:ops:3.0"])
 
     def test_my_work_slack_survives_to_send_and_mute_channel_filters(self):
@@ -342,11 +344,13 @@ class Tower(unittest.TestCase):
                 ]
 
         sorter = lambda msg: "my_work" if "please look" in msg["text"] else "silent"
+        drafter = lambda msg: "draft"
         self.set_ledger()
         self.cfg.update(slack_channels=["eng", "ops"], slack_interval=0)
-        tw.run_pass(self.cfg, self.s, shadow=False, slack=FakeSlack(), sorter=sorter)
+        tw.run_pass(self.cfg, self.s, shadow=False, slack=FakeSlack(), sorter=sorter, drafter=drafter)
         self.assertEqual(sorted(t for _, t, *_ in self.s.sent),
-                         ["slack · #eng: please look", "slack · #ops: please look ops"])
+                         ["slack · #eng: please look\n---\ndraft: draft",
+                          "slack · #ops: please look ops\n---\ndraft: draft"])
         seen = (tw.tower_dir() / "seen.log").read_text()
         self.assertIn("slack:eng:1.0", seen)  # silent checked
         self.assertIn("slack:eng:2.0", seen)  # sent → seen
@@ -359,15 +363,16 @@ class Tower(unittest.TestCase):
                     {"channel": "eng", "ts": "4.0", "text": "please look again", "mention": False},
                     {"channel": "ops", "ts": "5.0", "text": "please look muted", "mention": True},
                 ]
-        tw.run_pass(self.cfg, self.s, shadow=False, slack=FakeSlack2(), sorter=sorter)
-        self.assertEqual([t for _, t, *_ in self.s.sent], ["slack · #eng: please look again"])
+        tw.run_pass(self.cfg, self.s, shadow=False, slack=FakeSlack2(), sorter=sorter, drafter=drafter)
+        self.assertEqual([t for _, t, *_ in self.s.sent],
+                         ["slack · #eng: please look again\n---\ndraft: draft"])
         # shadowed path logs instead of sending
         self.s.sent.clear()
         class FakeSlack3:
             def pull(self, channels):
                 return [{"channel": "eng", "ts": "6.0", "text": "please look shadow", "mention": False}]
-        out = tw.run_pass(self.cfg, self.s, shadow=True, slack=FakeSlack3(), sorter=sorter)
-        self.assertEqual(out, ["slack · #eng: please look shadow"])
+        out = tw.run_pass(self.cfg, self.s, shadow=True, slack=FakeSlack3(), sorter=sorter, drafter=drafter)
+        self.assertEqual(out, ["slack · #eng: please look shadow\n---\ndraft: draft"])
         self.assertEqual(self.s.sent, [])
         self.assertIn("please look shadow", (tw.tower_dir() / "shadow.log").read_text())
 
@@ -400,12 +405,16 @@ class Tower(unittest.TestCase):
                          "text": "please look", "mention": False}]
 
         sorter = lambda msg: "my_work"
+        drafter = lambda msg: "draft"
         self.set_ledger()
         self.cfg.update(slack_channels=["eng"], slack_interval=900)
-        tw.run_pass(self.cfg, self.s, shadow=False, slack=FakeSlack(), sorter=sorter, now=1_000.0)
-        tw.run_pass(self.cfg, self.s, shadow=False, slack=FakeSlack(), sorter=sorter, now=1_100.0)
+        tw.run_pass(self.cfg, self.s, shadow=False, slack=FakeSlack(), sorter=sorter,
+                    drafter=drafter, now=1_000.0)
+        tw.run_pass(self.cfg, self.s, shadow=False, slack=FakeSlack(), sorter=sorter,
+                    drafter=drafter, now=1_100.0)
         self.assertEqual(len(pulls), 1)  # still inside the 15-minute window
-        tw.run_pass(self.cfg, self.s, shadow=False, slack=FakeSlack(), sorter=sorter, now=1_000.0 + 900)
+        tw.run_pass(self.cfg, self.s, shadow=False, slack=FakeSlack(), sorter=sorter,
+                    drafter=drafter, now=1_000.0 + 900)
         self.assertEqual(len(pulls), 2)
     def msg(self, text, chat=42):
         return {"update_id": 1, "message": {"chat": {"id": chat}, "text": text}}
@@ -432,11 +441,13 @@ class Tower(unittest.TestCase):
                          "mention": False}]
 
         sorter = lambda msg: "my_work"
+        drafter = lambda msg: "I'll look."
         self.cfg.update(slack_channels=["eng"])
         seen = tw.Seen(tw.tower_dir() / "seen.log")
-        events = tw.slack_events(self.cfg, FakeSlack(), sorter, seen)
+        events = tw.slack_events(self.cfg, FakeSlack(), sorter, seen, drafter=drafter)
         self.assertEqual(len(events), 1)
         labels = [b[0] for b in events[0]["buttons"]]
+        self.assertEqual(labels[:2], ["Send", "Don't send"])
         self.assertIn("Run", labels)
         run = next(b for b in events[0]["buttons"] if b[0] == "Run")
         self.assertTrue(run[1].startswith("run|"))
@@ -510,6 +521,96 @@ class Tower(unittest.TestCase):
         tw.run_pass(self.cfg, self.s, shadow=False, linear=FakeLinear())
         # surviving path is notice text only — never a build/claim command
         self.assertTrue(all("build" not in t.lower() for _, t, _ in self.s.sent))
+
+    def test_my_work_slack_reaches_phone_with_draft_send_buttons(self):
+        class FakeSlack:
+            def __init__(self):
+                self.posts = []
+
+            def pull(self, channels):
+                return [{"channel": "eng", "ts": "11.0", "text": "please look at flaky checkout",
+                         "mention": False}]
+
+            def post(self, channel, text, thread_ts=None):
+                self.posts.append({"channel": channel, "text": text, "thread_ts": thread_ts})
+
+        sorter = lambda msg: "my_work"
+        drafter = lambda msg: "I'll look at the flaky checkout."
+        self.cfg.update(slack_channels=["eng"], slack_interval=0)
+        self.set_ledger()
+        slack = FakeSlack()
+        tw.run_pass(self.cfg, self.s, shadow=False, slack=slack, sorter=sorter, drafter=drafter)
+        self.assertEqual(len(self.s.sent), 1)
+        chat, text, buttons = self.s.sent[0]
+        self.assertEqual(chat, 42)
+        self.assertIn("please look at flaky checkout", text)
+        self.assertIn("I'll look at the flaky checkout.", text)
+        labels = [b[0] for b in buttons]
+        self.assertEqual(labels[:2], ["Send", "Don't send"])
+        self.assertIn("Run", labels)
+        send = next(b for b in buttons if b[0] == "Send")
+        nosend = next(b for b in buttons if b[0] == "Don't send")
+        self.assertTrue(send[1].startswith("send|"))
+        self.assertTrue(nosend[1].startswith("nosend|"))
+        self.assertEqual(slack.posts, [])  # draft alone never posts
+
+    def test_send_tap_posts_draft_once_and_dont_send_drops(self):
+        class FakeSlack:
+            def __init__(self):
+                self.posts = []
+
+            def post(self, channel, text, thread_ts=None):
+                self.posts.append({"channel": channel, "text": text, "thread_ts": thread_ts})
+                return {"ok": True}
+
+        slack = FakeSlack()
+        did = tw.store_draft({"channel": "eng", "ts": "11.0",
+                              "draft": "I'll look at the flaky checkout."})
+        # without a Send tap, nothing posts
+        self.assertEqual(slack.posts, [])
+        self.assertIsNotNone(tw.load_draft(did))
+
+        reply = tw.handle_update(self.tap(f"send|{did}"), self.cfg, slack=slack)
+        self.assertIn("sent", reply.lower())
+        self.assertEqual(slack.posts, [{"channel": "eng",
+                                        "text": "I'll look at the flaky checkout.",
+                                        "thread_ts": "11.0"}])
+        self.assertIsNone(tw.load_draft(did))  # consumed after send
+
+        # a second Send does not post again
+        again = tw.handle_update(self.tap(f"send|{did}"), self.cfg, slack=slack)
+        self.assertIn("gone", again.lower())
+        self.assertEqual(len(slack.posts), 1)
+
+        did2 = tw.store_draft({"channel": "eng", "ts": "12.0", "draft": "skip this one"})
+        dropped = tw.handle_update(self.tap(f"nosend|{did2}"), self.cfg, slack=slack)
+        self.assertIn("dropped", dropped.lower())
+        self.assertIsNone(tw.load_draft(did2))
+        self.assertEqual(len(slack.posts), 1)  # Don't send never posts
+
+    def test_nothing_sends_to_slack_without_a_send_tap(self):
+        class FakeSlack:
+            def __init__(self):
+                self.posts = []
+
+            def pull(self, channels):
+                return [{"channel": "eng", "ts": "13.0", "text": "please look", "mention": False}]
+
+            def post(self, channel, text, thread_ts=None):
+                self.fail("Slack post must not run without a Send tap")
+
+        sorter = lambda msg: "my_work"
+        drafter = lambda msg: "draft body"
+        self.cfg.update(slack_channels=["eng"], slack_interval=0)
+        self.set_ledger()
+        slack = FakeSlack()
+        tw.run_pass(self.cfg, self.s, shadow=False, slack=slack, sorter=sorter, drafter=drafter)
+        # free-text and foreign taps must not post either
+        tw.handle_update(self.msg("hi"), self.cfg, ask=lambda *a, **k: "x", slack=slack)
+        tw.handle_update(self.tap("send|deadbeef", chat=7), self.cfg, slack=slack)
+        tw.handle_update(self.tap("nosend|" + tw.store_draft(
+            {"channel": "eng", "ts": "13.0", "draft": "x"})), self.cfg, slack=slack)
+        self.assertEqual(slack.posts, [])
 
 
 if __name__ == "__main__":
