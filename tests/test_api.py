@@ -788,9 +788,13 @@ class SessionEndGc(unittest.TestCase):
     def test_shutdown_stops_only_this_session_servers(self):
         self.assertEqual(self._start("ABC-1", "sess-a")[0], 0)
         self.assertEqual(self._start("ABC-2", "sess-b")[0], 0)
+        root_a = Path(self.r.h("state", "ABC-1", "--get", "worktree")[1].strip())
+        marker_a = root_a / ".harness-port"
+        self.assertTrue(marker_a.is_file(), marker_a)
         code, out = self._shutdown("sess-a")
         self.assertEqual(code, 0, out)
         self.assertIn("SHUTDOWN", out)
+        self.assertFalse(marker_a.exists(), "SessionEnd shutdown should clear .harness-port")
         status_a = self.r.h("api", "server", "status", "ABC-1")[1]
         status_b = self.r.h("api", "server", "status", "ABC-2")[1]
         self.assertIn("SERVER down", status_a)

@@ -560,12 +560,14 @@ def cmd_server(a, h) -> int:
     session = owner_session(getattr(a, "session", "") or "")
     if s.get("api_pid") and _pid_alive(s["api_pid"]) and s.get("api_port"):
         # Refresh session ownership when the same process is reused mid-session.
+        # Also upgrade a pre-inspector binding so .harness-port never lacks the pair.
+        port, inspector = claim_port(r.main, r.key, r.root, session=session)
+        r.set(api_port=str(port), api_inspector=str(inspector))
         if session:
             update_ledger_pid(r.main, r.key, s["api_pid"], session=session)
-        inspector = s.get("api_inspector") or "-"
-        write_harness_port(r.root, s["api_port"], inspector if inspector != "-" else "", s["api_pid"])
+        write_harness_port(r.root, port, inspector, s["api_pid"])
         print(
-            f"SERVER up port={s['api_port']} inspector={inspector} "
+            f"SERVER up port={port} inspector={inspector} "
             f"pid={s['api_pid']} (already running)"
         )
         return 0
