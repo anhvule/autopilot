@@ -4,10 +4,12 @@
   tower.py run [--once] [--shadow] | check | rules [list | add <kind> <value> | remove <id>]
 
 State lives in ~/.harness/tower/ ($HARNESS_HOME): config.toml · rules.toml (append-only) · seen.log ·
-shadow.log · slack_pulled_at. It reads the Autopilot's ledger and never writes it, sends nothing outward,
-and starts nothing. Slack mentions + configured channels are pulled on a 15-minute cadence, sorted by
-Haiku into my_work or silent, checked once and kept nowhere (no inbox). Every survivor goes: Tower rules
-(script) → check against the real state → send or drop → remember in seen.log.
+shadow.log · slack_pulled_at · run_asks/. It reads the Autopilot's ledger and never writes it, sends
+nothing outward, and starts nothing without a tap. Slack my_work notices carry a Run button that starts
+a hub task; Linear new-work is notice-only (builds still need an Owner's edit). Slack mentions +
+configured channels are pulled on a 15-minute cadence, sorted by Haiku into my_work or silent, checked
+once and kept nowhere (no inbox). Every survivor goes: Tower rules (script) → check against the real
+state → send or drop → remember in seen.log.
 """
 from __future__ import annotations
 
@@ -243,6 +245,30 @@ def slack_key(msg: dict) -> str:
     return f"slack:{msg['channel']}:{msg['ts']}"
 
 
+def store_run_ask(payload: dict) -> str:
+    """Persist Slack ask text under a short SAFE id (Telegram callback_data is tiny)."""
+    rid = hashlib.sha1(json.dumps(payload, sort_keys=True).encode()).hexdigest()[:8]
+    d = tower_dir() / "run_asks"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / f"{rid}.json").write_text(json.dumps(payload))
+    return rid
+
+
+def load_run_ask(rid: str) -> dict | None:
+    if not SAFE.match(rid):
+        return None
+    path = tower_dir() / "run_asks" / f"{rid}.json"
+    if not path.exists():
+        return None
+    return json.loads(path.read_text())
+
+
+def slug_from_ask(text: str) -> str:
+    """Kebab slug ≤4 words for hub new; falls back when the ask has no usable words."""
+    words = re.findall(r"[a-z0-9]+", text.lower())[:4]
+    return "-".join(words) or "slack-ask"
+
+
 def slack_events(cfg: dict, client, sorter, seen) -> list[dict]:
     """Pull mentions + configured channels once; silent marks seen and is kept nowhere."""
     channels = list(cfg.get("slack_channels") or [])
@@ -257,13 +283,66 @@ def slack_events(cfg: dict, client, sorter, seen) -> list[dict]:
         if sort_slack(msg, sorter) == "silent":
             seen.add(key)
             continue
+        rid = store_run_ask({"channel": msg["channel"], "ts": msg["ts"], "text": msg.get("text", "")})
         out.append({
             "key": key, "source": "slack", "urgent": False,
             "channel": msg["channel"], "ts": msg["ts"],
             "text": f"slack · #{msg['channel']}: {msg['text']}",
+            "buttons": [("Run", f"run|{rid}")],
+        })
+    return out
+
+
+# ---------------------------------------------------------------- Linear new-work notices (no Run)
+
+def linear_events(client, seen) -> list[dict]:
+    """Notice-only new-work events. Never attach a Run button — builds need an Owner's edit."""
+    out = []
+    for t in client.pull():
+        tid = t["id"]
+        key = f"linear:{tid}"
+        if key in seen.keys:
+            continue
+        title = (t.get("title") or "").strip()
+        out.append({
+            "key": key, "source": "linear", "urgent": False,
+            "ticket": tid, "repo": "",
+            "text": f"new work · {tid}: {title}" if title else f"new work · {tid}",
             "buttons": [],
         })
     return out
+
+
+class LinearNotice:
+    """Read-only Linear pull for Tower notices. Never claims, dispatches, or marks started."""
+
+    def __init__(self, token: str | None = None, service: str = "harness-linear"):
+        self.key = token or os.environ.get("LINEAR_API_KEY") or subprocess.run(
+            ["security", "find-generic-password", "-s", service, "-w"],
+            capture_output=True, text=True).stdout.strip()
+
+    def q(self, query: str, variables: dict | None = None) -> dict:
+        req = urllib.request.Request(
+            "https://api.linear.app/graphql",
+            json.dumps({"query": query, "variables": variables or {}}).encode(),
+            {"Authorization": self.key, "Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=30) as r:
+            body = json.load(r)
+        if body.get("errors"):
+            raise RuntimeError(body["errors"][0]["message"])
+        return body["data"]
+
+    def pull(self) -> list[dict]:
+        """Assigned unstarted/backlog tickets as notice fodder — not Autopilot candidates."""
+        owner = os.environ.get("TOWER_LINEAR_OWNER", "")
+        if not owner:
+            return []
+        data = self.q(
+            """query($o:ID!){ issues(filter:{assignee:{id:{eq:$o}},
+               state:{type:{in:["unstarted","backlog"]}}}){
+               nodes{ identifier title } } }""", {"o": owner})
+        return [{"id": n["identifier"], "title": n.get("title") or ""}
+                for n in (data.get("issues") or {}).get("nodes") or []]
 
 
 # ---------------------------------------------------------------- the owner's chat only
@@ -316,8 +395,31 @@ def ask_sonnet(text: str, cfg: dict, run=subprocess.run) -> str:
     return f"(no answer: {err})"
 
 
+def handle_run_tap(parts: list[str], cfg: dict, run=subprocess.run) -> str | None:
+    """Start a hub task from a Slack Run tap. Never starts a build run."""
+    if len(parts) != 1 or not SAFE.match(parts[0]):
+        return None
+    ask = load_run_ask(parts[0])
+    if not ask:
+        return None
+    hub_root = Path(cfg.get("hub_root", "")).expanduser()
+    if not hub_root or not (hub_root / "hub.toml").exists():
+        return "hub task failed: hub_root is missing or has no hub.toml"
+    text = (ask.get("text") or "").strip()
+    if not text:
+        return "hub task failed: empty ask"
+    slug = slug_from_ask(text)
+    # hub new takes the ask as trailing words (or --ask-file); never /harness:build
+    p = run([sys.executable, str(HUB), "new", slug, "--kind", "investigate", text],
+            cwd=hub_root, capture_output=True, text=True)
+    if p.returncode == 0:
+        return f"hub task started: {slug}"
+    err = (p.stdout or p.stderr or "").strip() or f"exit {p.returncode}"
+    return f"hub task failed: {err}"
+
+
 def handle_update(update: dict, cfg: dict, run=subprocess.run, ask=None) -> str | None:
-    """Button taps write clarify answers; free-text from the owner goes to a read-only Sonnet agent.
+    """Button taps write clarify answers or start hub tasks; free-text goes to a read-only Sonnet agent.
     Returns a reply, or None when the update is not the owner's or not something we handle."""
     if not from_owner(update, cfg["chat_id"]):
         return None
@@ -326,6 +428,8 @@ def handle_update(update: dict, cfg: dict, run=subprocess.run, ask=None) -> str 
         kind, *parts = data.split("|")
         if kind == "rule":
             return handle_rule_tap(parts, cfg)
+        if kind == "run":
+            return handle_run_tap(parts, cfg, run)
         if kind != "ans" or len(parts) != 4 or not all(SAFE.match(x) for x in parts):
             return None
         slug, ticket, qid, idx = parts
@@ -397,7 +501,7 @@ def mark_slack_pulled(now: float | None = None) -> None:
 
 
 def run_pass(cfg: dict, sender, shadow: bool = True, slack=None, sorter=None,
-             now: float | None = None) -> list[str]:
+             linear=None, now: float | None = None) -> list[str]:
     """One check-once pass. Returns what was sent (or, in shadow mode, would have been)."""
     d, ledger = tower_dir(), home() / "autopilot" / "ledger.json"
     rules, seen, sent = read_rules(d / "rules.toml"), Seen(d / "seen.log"), []
@@ -405,6 +509,8 @@ def run_pass(cfg: dict, sender, shadow: bool = True, slack=None, sorter=None,
     if slack is not None and slack_due(cfg, now):
         events = events + slack_events(cfg, slack, sorter or make_haiku_sorter(cfg), seen)
         mark_slack_pulled(now)
+    if linear is not None:
+        events = events + linear_events(linear, seen)
     for ev in events:
         if ev["key"] in seen.keys or muted(ev, rules) or not still_true(ev, ledger):
             continue
@@ -438,7 +544,7 @@ def load_config() -> dict:
     return cfg
 
 
-def main(argv: list[str] | None = None, sender=None, slack=None, sorter=None) -> int:
+def main(argv: list[str] | None = None, sender=None, slack=None, sorter=None, linear=None) -> int:
     p = argparse.ArgumentParser(prog="tower.py", description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -474,10 +580,12 @@ def main(argv: list[str] | None = None, sender=None, slack=None, sorter=None) ->
     sender = sender or (None if shadow else Telegram())
     if slack is None and (cfg.get("slack_channels") or os.environ.get("TOWER_SLACK_TOKEN")):
         slack = Slack()
+    if linear is None and (cfg.get("linear_notices") or os.environ.get("TOWER_LINEAR_OWNER")):
+        linear = LinearNotice()
     sorter = sorter or (make_haiku_sorter(cfg) if slack is not None else None)
     offset = 0
     while True:
-        for line in run_pass(cfg, sender, shadow, slack=slack, sorter=sorter):
+        for line in run_pass(cfg, sender, shadow, slack=slack, sorter=sorter, linear=linear):
             print(("[shadow] " if shadow else "") + line)
         if not shadow:
             offset = poll(cfg, sender, offset)

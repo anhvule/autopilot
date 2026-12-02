@@ -12,7 +12,7 @@ import tower as tw  # noqa: E402
 
 class Sender:
     def __init__(self): self.sent = []
-    def send(self, chat, text, buttons=None): self.sent.append((chat, text))
+    def send(self, chat, text, buttons=None): self.sent.append((chat, text, buttons or []))
 
 
 class Tower(unittest.TestCase):
@@ -48,9 +48,9 @@ class Tower(unittest.TestCase):
                            "A-2": {"status": "running", "repo": "ios"},
                            "A-3": {"status": "delivered", "repo": "ios", "detail": "A-3 delivered https://x/3"}})
         self.passed()
-        self.assertEqual(sorted(t for _, t in self.s.sent),
+        self.assertEqual(sorted(t for _, t, *_ in self.s.sent),
                          ["PR ready · https://x/3", "needs you · A-1 needs you: pick a colour"])
-        self.assertEqual({c for c, _ in self.s.sent}, {42})
+        self.assertEqual({c for c, *_ in self.s.sent}, {42})
 
     def test_delivered_pr_ready_includes_title_handoff_verdict_and_link(self):
         repo = Path(os.environ["HARNESS_HOME"]) / "repos" / "ios"
@@ -59,7 +59,7 @@ class Tower(unittest.TestCase):
         self.set_ledger(**{"A-3": {"status": "delivered", "repo": "ios", "title": "Add a greeting screen",
                                    "detail": "A-3 delivered https://x/3"}})
         self.passed()
-        self.assertEqual([t for _, t in self.s.sent],
+        self.assertEqual([t for _, t, *_ in self.s.sent],
                          ["PR ready · Add a greeting screen · Nothing needs you. Good to ship. · https://x/3"])
 
     def test_delivered_without_handoff_omits_verdict_without_inventing(self):
@@ -91,7 +91,7 @@ class Tower(unittest.TestCase):
                            "A-2": {"status": "delivered", "repo": "api", "detail": "pick a colour"},
                            "A-3": {"status": "delivered", "repo": "api", "detail": "other"}})
         self.passed()
-        self.assertEqual([t for _, t in self.s.sent], ["PR ready · other"])
+        self.assertEqual([t for _, t, *_ in self.s.sent], ["PR ready · other"])
         before = path.read_text()
         tw.append_rule(path, "cancel", cancels=rid)
         self.assertTrue(path.read_text().startswith(before))  # appended, never edited in place
@@ -182,7 +182,7 @@ class Tower(unittest.TestCase):
         self.set_ledger(**{"A-1": {"status": "blocked", "repo": "ios", "detail": "x"},
                            "A-2": {"status": "delivered", "repo": "ios", "detail": "y"}})
         self.passed()
-        self.assertEqual([t for _, t in self.s.sent], ["needs you · x"])
+        self.assertEqual([t for _, t, *_ in self.s.sent], ["needs you · x"])
 
     def test_quiet_notices_offer_a_mute_button_and_needs_you_never_does(self):
         self.set_ledger(**{"A-1": {"status": "blocked", "repo": "ios", "detail": "x"},
@@ -272,7 +272,7 @@ class Tower(unittest.TestCase):
         self.set_ledger()
         self.cfg.update(slack_channels=["eng", "ops"], slack_interval=0)
         tw.run_pass(self.cfg, self.s, shadow=False, slack=FakeSlack(), sorter=sorter)
-        self.assertEqual(sorted(t for _, t in self.s.sent),
+        self.assertEqual(sorted(t for _, t, *_ in self.s.sent),
                          ["slack · #eng: please look", "slack · #ops: please look ops"])
         seen = (tw.tower_dir() / "seen.log").read_text()
         self.assertIn("slack:eng:1.0", seen)  # silent checked
@@ -287,7 +287,7 @@ class Tower(unittest.TestCase):
                     {"channel": "ops", "ts": "5.0", "text": "please look muted", "mention": True},
                 ]
         tw.run_pass(self.cfg, self.s, shadow=False, slack=FakeSlack2(), sorter=sorter)
-        self.assertEqual([t for _, t in self.s.sent], ["slack · #eng: please look again"])
+        self.assertEqual([t for _, t, *_ in self.s.sent], ["slack · #eng: please look again"])
         # shadowed path logs instead of sending
         self.s.sent.clear()
         class FakeSlack3:
@@ -351,6 +351,92 @@ class Tower(unittest.TestCase):
     def test_free_text_from_other_chats_is_dropped(self):
         boom = lambda *a, **k: self.fail("must not ask")  # noqa: E731
         self.assertIsNone(tw.handle_update(self.msg("hi", chat=7), self.cfg, ask=boom))
+
+    def test_my_work_slack_offers_a_run_button(self):
+        class FakeSlack:
+            def pull(self, channels):
+                return [{"channel": "eng", "ts": "9.0", "text": "please look at flaky checkout",
+                         "mention": False}]
+
+        sorter = lambda msg: "my_work"
+        self.cfg.update(slack_channels=["eng"])
+        seen = tw.Seen(tw.tower_dir() / "seen.log")
+        events = tw.slack_events(self.cfg, FakeSlack(), sorter, seen)
+        self.assertEqual(len(events), 1)
+        labels = [b[0] for b in events[0]["buttons"]]
+        self.assertIn("Run", labels)
+        run = next(b for b in events[0]["buttons"] if b[0] == "Run")
+        self.assertTrue(run[1].startswith("run|"))
+        rid = run[1].split("|", 1)[1]
+        self.assertTrue(tw.SAFE.match(rid))
+        ask = tw.load_run_ask(rid)
+        self.assertEqual(ask["text"], "please look at flaky checkout")
+        self.assertEqual(ask["channel"], "eng")
+
+    def test_run_tap_starts_a_hub_task_not_a_build(self):
+        hub = Path(os.environ["HARNESS_HOME"]) / "hub"
+        (hub / "hub.toml").parent.mkdir(parents=True, exist_ok=True)
+        (hub / "hub.toml").write_text("[hub]\n")
+        self.cfg["hub_root"] = str(hub)
+        rid = tw.store_run_ask({"channel": "eng", "ts": "9.0",
+                                "text": "please look at flaky checkout"})
+        calls = []
+
+        class Done:
+            returncode, stdout = 0, "NEW"
+
+        def fake_run(cmd, **kw):
+            calls.append((cmd, kw.get("cwd")))
+            return Done()
+
+        reply = tw.handle_update(self.tap(f"run|{rid}"), self.cfg, fake_run)
+        self.assertIn("hub task", reply.lower())
+        self.assertEqual(len(calls), 1)
+        cmd, cwd = calls[0]
+        self.assertEqual(Path(cwd), hub)
+        self.assertEqual(cmd[2], "new")
+        self.assertIn("--kind", cmd)
+        self.assertEqual(cmd[cmd.index("--kind") + 1], "investigate")
+        self.assertTrue(str(cmd[1]).endswith("hub.py"))
+        # a Run tap starts hub new only — never a build skill or Autopilot claim
+        self.assertNotIn("build", cmd)
+        self.assertNotIn("autopilot.py", " ".join(cmd))
+        self.assertNotIn("/harness:build", " ".join(cmd))
+
+    def test_linear_new_work_is_notice_only_with_no_run(self):
+        class FakeLinear:
+            def pull(self):
+                return [{"id": "A-9", "title": "Wire the payment form"}]
+
+        seen = tw.Seen(tw.tower_dir() / "seen.log")
+        events = tw.linear_events(FakeLinear(), seen)
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["source"], "linear")
+        self.assertEqual(events[0]["key"], "linear:A-9")
+        self.assertIn("A-9", events[0]["text"])
+        self.assertIn("Wire the payment form", events[0]["text"])
+        self.assertEqual(events[0]["buttons"], [])
+        self.assertFalse(any(label == "Run" for label, _ in events[0]["buttons"]))
+
+        self.set_ledger()
+        tw.run_pass(self.cfg, self.s, shadow=False, linear=FakeLinear())
+        self.assertEqual([t for _, t, buttons in self.s.sent],
+                         ["new work · A-9: Wire the payment form"])
+        self.assertEqual(self.s.sent[0][2], [])
+
+    def test_linear_never_dispatches_a_run(self):
+        class FakeLinear:
+            def pull(self):
+                return [{"id": "A-9", "title": "Wire the payment form"}]
+
+        boom = lambda *a, **k: self.fail("linear must not start hub or build")  # noqa: E731
+        # no Run callback exists for linear notices; a forged tap must not dispatch
+        self.cfg["hub_root"] = str(Path(os.environ["HARNESS_HOME"]) / "hub")
+        self.assertIsNone(tw.handle_update(self.tap("run|missing"), self.cfg, boom))
+        self.set_ledger()
+        tw.run_pass(self.cfg, self.s, shadow=False, linear=FakeLinear())
+        # surviving path is notice text only — never a build/claim command
+        self.assertTrue(all("build" not in t.lower() for _, t, _ in self.s.sent))
 
 
 if __name__ == "__main__":
