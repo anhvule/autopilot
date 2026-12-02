@@ -156,7 +156,7 @@ Core calls stack adapters through fixed hooks ([ADR 0001](adr/0001-shared-core-p
 | Adapter | Path | What it does |
 |---|---|---|
 | **Generic** | `skills/build/scripts/adapters/generic.py` | Detects typecheck / lint / test for node, python, go, rust, swift, make; test counts |
-| **API** | `skills/build/scripts/adapters/api.py` ([api.md](../skills/build/references/api.md)) | Per-run port-ledgered local server; `{port}` in `[api] server`; root secrets copied via `worktree.copy` (never Read); OpenAPI contract-diff |
+| **API** | `skills/build/scripts/adapters/api.py` ([api.md](../skills/build/references/api.md)) | Per-run port-ledgered local server; `{port}` in `[api] server`; root secrets copied via `worktree.copy` (never Read); OpenAPI contract-diff (`--attribute` for prod-vs-main drift) |
 | **iOS** | `skills/build/scripts/adapters/ios.py` (+ `ios_mock.py`, [ios.md](../skills/build/references/ios.md)) | Xcode, one simulator per run, mock backend, tx arming, design-review and PR-media gates |
 
 `harness-init` / bootstrap generate the per-repo half into `.harness/`.
