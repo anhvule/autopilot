@@ -17,8 +17,10 @@ A Claude Code plugin that turns one ticket into one worktree and one proven draf
 | Guard hook: secrets, shell hygiene, draft-only, main-tree edits, iOS tap guard | `hooks/` |
 | Generic adapter: detects typecheck/lint/test commands and test counts (node, python, go, rust, swift, make) | `skills/build/scripts/adapters/generic.py` |
 | iOS adapter: Xcode detection, one simulator per run, mock backend, tx arming, design-review and PR-media gates | `skills/build/scripts/adapters/ios.py`, [references/ios.md](skills/build/references/ios.md) |
+| Autopilot: Owner's-edit → draft-PR loop | `autopilot/`, `skills/autopilot/` |
+| Tower: owner phone channel | `tower/` |
 
-Deferred by design: Linear autopilot and auto-merge chains, break-it critics and lenses, second brain, Codex adapters, simulator slot pool, and a hub-level retro. The core already writes the interfaces they need: `--unattended`, `waiting:` state, clarify files, and scorecards.
+Deferred by design: auto-merge chains, break-it critics and lenses, second brain, Codex adapters, simulator slot pool, and a hub-level retro. The core already writes the interfaces they need: `--unattended`, `waiting:` state, clarify files, and scorecards.
 
 ## Try it in a repo
 
@@ -30,9 +32,13 @@ Deferred by design: Linear autopilot and auto-merge chains, break-it critics and
 3. For a project that spans several repos, make a hub: `/harness:hub init ~/projects/<name>-hub`, then register each repo with `hub.py repo add`. This links each repo's runs to the hub.
 4. Write a contract at `tickets/<T>.md` ([format](skills/build/references/ticket-contract.md)), then run `/harness:build <T>`.
 
-## Tower (owner phone channel)
+## Autopilot and Tower
 
-`tower/tower.py`: `run` [`--once`] [`--shadow`] · `check` · `cost` · `rules`. State under `~/.harness/tower/`. **Shadow is the default** — log would-sends for a week, run `tower.py cost` (quiet Haiku check / Haiku draft / Sonnet reply, compare to Claude usage), then set `shadow = false` and `live_reviewed = true` for real Telegram. Send-gated Slack post is the only outward write ([ADR 0003](docs/adr/0003-tower-first-outward-slack-write.md)). Details: [docs/tower-shadow-and-live.md](docs/tower-shadow-and-live.md).
+Autopilot and Tower are present in-tree (not deferred). Verify local config with `python3 autopilot/autopilot.py check` and `python3 tower/tower.py check` before relying on live Linear, Telegram, or Slack.
+
+**Autopilot** (`autopilot/autopilot.py`): `check` · `run` [`--once`] [`--dry-run`] · `status` · `adopt <T>` · `reset <T>`. State under `~/.harness/autopilot/`. Picks Owner's-edit tickets, claims them in the ledger, and drives builds through tmux. Skill surface: [`/harness:autopilot`](skills/autopilot/SKILL.md).
+
+**Tower** (`tower/tower.py`): `run` [`--once`] [`--shadow`] · `check` · `cost` · `rules`. State under `~/.harness/tower/`. **Shadow is the default** — log would-sends for a week, run `tower.py cost` (quiet Haiku check / Haiku draft / Sonnet reply, compare to Claude usage), then set `shadow = false` and `live_reviewed = true` for real Telegram. Send-gated Slack post is the only outward write ([ADR 0003](docs/adr/0003-tower-first-outward-slack-write.md)). Details: [docs/tower-shadow-and-live.md](docs/tower-shadow-and-live.md).
 
 ## Changing the plugin
 
