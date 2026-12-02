@@ -28,6 +28,8 @@ sys.path.insert(0, str(PLUGIN / "skills" / "build" / "scripts"))
 import harness  # noqa: E402  (parse_clarify only: Tower never writes a run folder)
 
 HUB = PLUGIN / "skills" / "hub" / "scripts" / "hub.py"
+TOWER_AGENT = PLUGIN / "agents" / "tower-answer.md"
+TOWER_SESSION_MARKER = ".tower-session"
 RULE_KINDS = {"mute_repo", "mute_channel", "mute_keyword"}
 SAFE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
 
@@ -153,29 +155,60 @@ def handle_rule_tap(parts: list[str], cfg: dict) -> str | None:
     return None
 
 
-def handle_update(update: dict, cfg: dict, run=subprocess.run) -> str | None:
-    """A tap on a question button writes the owner's answer through `hub.py clarify answer`.
-    Returns a reply, or None when the update is not the owner's or not a button we sent."""
+def free_text_session() -> Path:
+    """Cwd marker so the Tower guard can refuse writes and outbound tools for this agent."""
+    d = tower_dir() / "sessions" / "free-text"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / TOWER_SESSION_MARKER).write_text("readonly\n")
+    return d
+
+
+def ask_sonnet(text: str, cfg: dict, run=subprocess.run) -> str:
+    """One-shot read-only Sonnet answer. HARNESS_TOWER=1 + .tower-session mark the session for the guard."""
+    session = free_text_session()
+    cmd = ((cfg.get("ai") or {}).get("claude") or {}).get("cmd") or "claude"
+    model = ((cfg.get("ai") or {}).get("claude") or {}).get("model") or "claude-sonnet-5-5"
+    agent = TOWER_AGENT.read_text() if TOWER_AGENT.exists() else ""
+    prompt = (f"{agent}\n\n---\n\nOwner question: {text}\n\n"
+              "Reply with a short answer the owner can read on their phone.")
+    env = {**os.environ, "HARNESS_TOWER": "1"}
+    p = run([cmd, "-p", prompt, "--model", model, "--output-format", "text"],
+            cwd=session, env=env, capture_output=True, text=True)
+    out = (p.stdout or "").strip()
+    if p.returncode == 0 and out:
+        return out
+    err = (p.stderr or p.stdout or "").strip() or f"exit {p.returncode}"
+    return f"(no answer: {err})"
+
+
+def handle_update(update: dict, cfg: dict, run=subprocess.run, ask=None) -> str | None:
+    """Button taps write clarify answers; free-text from the owner goes to a read-only Sonnet agent.
+    Returns a reply, or None when the update is not the owner's or not something we handle."""
     if not from_owner(update, cfg["chat_id"]):
         return None
-    data = (update.get("callback_query") or {}).get("data", "")
-    kind, *parts = data.split("|")
-    if kind == "rule":
-        return handle_rule_tap(parts, cfg)
-    if kind != "ans" or len(parts) != 4 or not all(SAFE.match(x) for x in parts):
+    if update.get("callback_query") is not None:
+        data = (update.get("callback_query") or {}).get("data", "")
+        kind, *parts = data.split("|")
+        if kind == "rule":
+            return handle_rule_tap(parts, cfg)
+        if kind != "ans" or len(parts) != 4 or not all(SAFE.match(x) for x in parts):
+            return None
+        slug, ticket, qid, idx = parts
+        hub_root = Path(cfg.get("hub_root", "")).expanduser()
+        path = next((Path(f) for pat in cfg.get("clarify_globs", []) for f in glob.glob(pat)
+                     if Path(f).parent.parent.name == slug and Path(f).stem == ticket), None)
+        qs = harness.parse_clarify(path) if path else []
+        q = next((q for q in qs if q["id"] == qid and q.get("status") == "NEEDS-OWNER"), None)
+        options = split_options(q.get("options", "")) if q else []
+        if not q or not idx.isdigit() or int(idx) >= len(options):
+            return f"{ticket} {qid}: already answered or no longer open"
+        p = run([sys.executable, str(HUB), "clarify", "answer", slug, ticket, qid, "--answer", options[int(idx)],
+                 "--source", "owner via Tower", "--by", "owner"], cwd=hub_root, capture_output=True, text=True)
+        return f"{ticket} {qid}: answered '{options[int(idx)]}'" if p.returncode == 0 else f"{ticket} {qid}: failed: {p.stdout.strip()}"
+    text = ((update.get("message") or {}).get("text") or "").strip()
+    if not text:
         return None
-    slug, ticket, qid, idx = parts
-    hub_root = Path(cfg.get("hub_root", "")).expanduser()
-    path = next((Path(f) for pat in cfg.get("clarify_globs", []) for f in glob.glob(pat)
-                 if Path(f).parent.parent.name == slug and Path(f).stem == ticket), None)
-    qs = harness.parse_clarify(path) if path else []
-    q = next((q for q in qs if q["id"] == qid and q.get("status") == "NEEDS-OWNER"), None)
-    options = split_options(q.get("options", "")) if q else []
-    if not q or not idx.isdigit() or int(idx) >= len(options):
-        return f"{ticket} {qid}: already answered or no longer open"
-    p = run([sys.executable, str(HUB), "clarify", "answer", slug, ticket, qid, "--answer", options[int(idx)],
-             "--source", "owner via Tower", "--by", "owner"], cwd=hub_root, capture_output=True, text=True)
-    return f"{ticket} {qid}: answered '{options[int(idx)]}'" if p.returncode == 0 else f"{ticket} {qid}: failed: {p.stdout.strip()}"
+    return (ask or ask_sonnet)(text, cfg)
 
 
 class Telegram:
@@ -241,7 +274,9 @@ def poll(cfg: dict, tg, offset: int) -> int:
 
 def load_config() -> dict:
     p = tower_dir() / "config.toml"
-    cfg = {"chat_id": 0, "interval": 60, "shadow": True, **(tomllib.loads(p.read_text()) if p.exists() else {})}
+    cfg = {"chat_id": 0, "interval": 60, "shadow": True,
+           "ai": {"claude": {"cmd": "claude", "model": "claude-sonnet-5-5"}},
+           **(tomllib.loads(p.read_text()) if p.exists() else {})}
     return cfg
 
 

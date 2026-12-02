@@ -178,6 +178,24 @@ class Tower(unittest.TestCase):
         with self.assertRaises(ValueError):
             tw.append_rule(tw.tower_dir() / "rules.toml", "add", "mute_everything", "x")
 
+    def msg(self, text, chat=42):
+        return {"update_id": 1, "message": {"chat": {"id": chat}, "text": text}}
+
+    def test_owner_free_text_is_answered_by_the_readonly_agent(self):
+        calls = []
+
+        def fake_ask(text, cfg):
+            calls.append((text, cfg["chat_id"]))
+            return f"answer:{text}"
+
+        reply = tw.handle_update(self.msg("what is blocked?"), self.cfg, ask=fake_ask)
+        self.assertEqual(reply, "answer:what is blocked?")
+        self.assertEqual(calls, [("what is blocked?", 42)])
+
+    def test_free_text_from_other_chats_is_dropped(self):
+        boom = lambda *a, **k: self.fail("must not ask")  # noqa: E731
+        self.assertIsNone(tw.handle_update(self.msg("hi", chat=7), self.cfg, ask=boom))
+
 
 if __name__ == "__main__":
     unittest.main()

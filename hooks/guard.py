@@ -6,11 +6,13 @@
 - tap guard: in a harness repo whose app moves value, a UI tap that reaches a value-moving control (or one the
   guard cannot resolve to a label) is refused unless a [tx] proof is armed. PostToolUse caches elementRef →
   label from every UI-driver response, so the guard reads the most recent live UI tree.
+- Tower free-text: when HARNESS_TOWER=1 or cwd has `.tower-session`, refuse every write and outbound action.
 """
 from __future__ import annotations
 
 import fnmatch
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -47,6 +49,8 @@ DRAFT_RULES = [
 
 REMOTE_TOOL = re.compile(r"^mcp__.*(linear|slack).*$", re.I)
 READ_VERB = re.compile(r"(^|_)(get|list|search|read|fetch|find|query|view|download)(_|$)", re.I)
+TOWER_WRITE_TOOLS = {"Write", "Edit", "MultiEdit", "NotebookEdit"}
+TOWER_SESSION_MARKER = ".tower-session"
 
 
 def remote_write_guard(tool: str, main_dir: Path | None) -> None:
@@ -56,6 +60,25 @@ def remote_write_guard(tool: str, main_dir: Path | None) -> None:
     if harness.active_runs(main_dir):
         block(f"{tool} writes to a tracker or chat: a run never does that. Put it in the handoff's Needs you, "
               "or `harness.py clarify` it.")
+
+
+def is_tower_session(cwd: str) -> bool:
+    """Tower free-text Sonnet sessions are marked by env and/or a cwd marker file."""
+    if os.environ.get("HARNESS_TOWER") == "1":
+        return True
+    return (Path(cwd) / TOWER_SESSION_MARKER).exists()
+
+
+def tower_readonly_guard(tool: str, cwd: str) -> None:
+    """Q16: Tower free-text refuses every write and every outbound action."""
+    if not is_tower_session(cwd):
+        return
+    if tool in TOWER_WRITE_TOOLS:
+        block(f"Tower free-text is read-only: {tool} writes are refused")
+    if tool == "Bash":
+        block("Tower free-text is read-only: shell (writes and outbound) is refused")
+    if tool.startswith("mcp__") and not READ_VERB.search(tool.rsplit("__", 1)[-1]):
+        block(f"Tower free-text is read-only: {tool} is an outbound action")
 
 
 def block(msg: str) -> None:
@@ -182,6 +205,7 @@ def main() -> None:
     if event.get("hook_event_name") == "PostToolUse":
         post_tool(event, main_dir)
         return
+    tower_readonly_guard(tool, cwd)
     tap_guard(tool, inp, main_dir)
     remote_write_guard(tool, main_dir)
     extra = []
