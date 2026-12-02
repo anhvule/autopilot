@@ -298,11 +298,8 @@ class Slack:
         return self._names.get(name.lower())
 
     def _name_for_id(self, cid: str) -> str:
-        """Display name for an id. A failed list does not block history for that id."""
-        try:
-            self._ensure_directory()
-        except RuntimeError:
-            return ""
+        """Display name for an id. A failed list aborts the pull so mute-by-name can still apply."""
+        self._ensure_directory()
         return (getattr(self, "_ids", None) or {}).get(cid, "")
 
     def _history(self, channel: str, oldest: str | None = None) -> list[dict]:

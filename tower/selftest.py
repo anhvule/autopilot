@@ -448,7 +448,8 @@ class Tower(unittest.TestCase):
                     sorter=lambda m: "my_work")
         self.assertEqual(self.s.sent, [])
 
-    def test_id_configured_history_still_pulls_when_the_name_list_fails(self):
+    def test_id_configured_channel_does_not_commit_when_the_name_list_fails(self):
+        """Directory failure must abort like any other pull error: no send, no seen, no stamp."""
         def handler(method, fields):
             if method == "conversations.list":
                 return {"ok": False, "error": "ratelimited"}
@@ -456,12 +457,18 @@ class Tower(unittest.TestCase):
                 return {"ok": True, "messages": [{"ts": "70.3", "text": "from history"}]}
             return {"ok": False, "error": "unexpected"}
 
-        self.cfg.update(slack_channels=["C0123ENG1"])
+        self.set_ledger()
+        self.cfg.update(slack_channels=["C0123ENG1"], slack_interval=900)
+        tw.tower_dir().mkdir(parents=True, exist_ok=True)
+        (tw.tower_dir() / "slack_pulled_at").write_text("1000\n")
         slack = ApiSlack(handler)
-        events = tw.slack_events(self.cfg, slack, lambda m: "my_work",
-                                 tw.Seen(tw.tower_dir() / "seen.log"))
-        self.assertEqual(events[0]["channel_id"], "C0123ENG1")
-        self.assertIn("from history", events[0]["text"])
+        with self.assertRaises(RuntimeError):
+            tw.run_pass(self.cfg, self.s, shadow=False, slack=slack,
+                        sorter=lambda m: "my_work", now=2_000.0)
+        self.assertEqual((tw.tower_dir() / "slack_pulled_at").read_text().strip(), "1000")
+        self.assertEqual(self.s.sent, [])
+        seen = tw.tower_dir() / "seen.log"
+        self.assertFalse(seen.exists())
         self.assertIsNone(getattr(slack, "_names", None))
 
     def test_one_bad_channel_does_not_drop_mentions_or_a_good_channel(self):
