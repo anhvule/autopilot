@@ -187,7 +187,7 @@ class Tower(unittest.TestCase):
 
     def test_silent_slack_is_checked_once_and_kept_nowhere(self):
         class FakeSlack:
-            def pull(self, channels):
+            def pull(self, channels, oldest=None, mention=None):
                 return [
                     {"channel": "eng", "ts": "1.0", "text": "lunch plans?", "mention": False},
                     {"channel": "eng", "ts": "2.0", "text": "please look at the flaky test", "mention": False},
@@ -212,7 +212,7 @@ class Tower(unittest.TestCase):
 
     def test_only_mentions_and_configured_channels_are_watched(self):
         class FakeSlack:
-            def pull(self, channels):
+            def pull(self, channels, oldest=None, mention=None):
                 return [
                     {"channel": "eng", "ts": "1.0", "text": "please look eng", "mention": False},
                     {"channel": "random", "ts": "2.0", "text": "please look random", "mention": False},
@@ -227,7 +227,7 @@ class Tower(unittest.TestCase):
 
     def test_my_work_slack_survives_to_send_and_mute_channel_filters(self):
         class FakeSlack:
-            def pull(self, channels):
+            def pull(self, channels, oldest=None, mention=None):
                 return [
                     {"channel": "eng", "ts": "1.0", "text": "noise", "mention": False},
                     {"channel": "eng", "ts": "2.0", "text": "please look", "mention": False},
@@ -247,7 +247,7 @@ class Tower(unittest.TestCase):
         tw.append_rule(tw.tower_dir() / "rules.toml", "add", "mute_channel", "ops")
         self.s.sent.clear()
         class FakeSlack2:
-            def pull(self, channels):
+            def pull(self, channels, oldest=None, mention=None):
                 return [
                     {"channel": "eng", "ts": "4.0", "text": "please look again", "mention": False},
                     {"channel": "ops", "ts": "5.0", "text": "please look muted", "mention": True},
@@ -257,7 +257,7 @@ class Tower(unittest.TestCase):
         # shadowed path logs instead of sending
         self.s.sent.clear()
         class FakeSlack3:
-            def pull(self, channels):
+            def pull(self, channels, oldest=None, mention=None):
                 return [{"channel": "eng", "ts": "6.0", "text": "please look shadow", "mention": False}]
         out = tw.run_pass(self.cfg, self.s, shadow=True, slack=FakeSlack3(), sorter=sorter)
         self.assertEqual(out, ["slack · #eng: please look shadow"])
@@ -287,7 +287,7 @@ class Tower(unittest.TestCase):
         pulls = []
 
         class FakeSlack:
-            def pull(self, channels):
+            def pull(self, channels, oldest=None, mention=None):
                 pulls.append(list(channels))
                 return [{"channel": "eng", "ts": f"{len(pulls)}.0",
                          "text": "please look", "mention": False}]
@@ -300,6 +300,168 @@ class Tower(unittest.TestCase):
         self.assertEqual(len(pulls), 1)  # still inside the 15-minute window
         tw.run_pass(self.cfg, self.s, shadow=False, slack=FakeSlack(), sorter=sorter, now=1_000.0 + 900)
         self.assertEqual(len(pulls), 2)
+
+    def test_haiku_reply_my_work_with_a_space_counts_as_my_work(self):
+        class Done:
+            returncode, stdout = 0, "my work\n"
+
+        sorter = tw.make_haiku_sorter({}, lambda *a, **k: Done())
+        self.assertEqual(sorter({"text": "please look"}), "my_work")
+
+    def test_mention_and_history_collapse_to_one_channel_id(self):
+        # Configured id + mention payload keyed by name used to double-notify.
+        self.cfg.update(slack_channels=["C0123ENG1"], slack_mention="U012OWNER")
+        events = tw.slack_events(self.cfg, ApiSlack(_eng_api), lambda m: "my_work",
+                                 tw.Seen(tw.tower_dir() / "seen.log"))
+        self.assertEqual([e["key"] for e in events], ["slack:C0123ENG1:100.1"])
+        self.assertEqual(events[0]["channel"], "eng")
+        self.assertIn("#eng:", events[0]["text"])
+
+    def test_a_channel_name_is_resolved_and_the_query_targets_the_mention(self):
+        calls = []
+
+        def handler(method, fields):
+            calls.append((method, dict(fields)))
+            return _eng_api(method, fields)
+
+        (tw.tower_dir()).mkdir(parents=True, exist_ok=True)
+        (tw.tower_dir() / "slack_pulled_at").write_text("1700000000\n")
+        self.cfg.update(slack_channels=["#eng"], slack_mention="U012OWNER")
+        tw.slack_events(self.cfg, ApiSlack(handler), lambda m: "silent",
+                        tw.Seen(tw.tower_dir() / "seen.log"))
+        search = [f for m, f in calls if m == "search.messages"]
+        history = [f for m, f in calls if m == "conversations.history"]
+        self.assertTrue(search)
+        self.assertIn("<@U012OWNER>", search[0].get("query", ""))
+        self.assertNotIn("is:mention", search[0].get("query", ""))
+        self.assertIn("after:2023-11-14", search[0].get("query", ""))
+        self.assertEqual(history[0].get("channel"), "C0123ENG1")
+        self.assertEqual(str(history[0].get("oldest")), "1700000000")
+        self.assertLessEqual(int(history[0].get("limit", "999")), 100)
+
+    def test_one_bad_channel_does_not_drop_mentions_or_a_good_channel(self):
+        def handler(method, fields):
+            if method == "search.messages":
+                return {"ok": True, "messages": {"matches": [{
+                    "ts": "50.1", "text": "ping",
+                    "channel": {"id": "C0123OPS1", "name": "ops"},
+                }]}}
+            if method == "conversations.list":
+                return {"ok": True, "channels": [{"id": "C0123ENG1", "name": "eng"}]}
+            if method == "conversations.history":
+                if fields.get("channel") in {"C0000GONE", "gone", "missing"}:
+                    return {"ok": False, "error": "channel_not_found"}
+                if fields.get("channel") != "C0123ENG1":
+                    return {"ok": False, "error": "channel_not_found"}
+                return {"ok": True, "messages": [{"ts": "60.2", "text": "in eng"}]}
+            return {"ok": False, "error": "unexpected"}
+
+        self.cfg.update(slack_channels=["C0000GONE", "#eng"], slack_mention="U012OWNER")
+        events = tw.slack_events(self.cfg, ApiSlack(handler), lambda m: "my_work",
+                                 tw.Seen(tw.tower_dir() / "seen.log"))
+        self.assertEqual(sorted(e["key"] for e in events),
+                         ["slack:C0123ENG1:60.2", "slack:C0123OPS1:50.1"])
+
+    def test_mute_channel_matches_a_channel_id_on_a_normalized_event(self):
+        self.set_ledger()
+        self.cfg.update(slack_channels=["C0123ENG1"], slack_mention="U012OWNER", slack_interval=0)
+        tw.append_rule(tw.tower_dir() / "rules.toml", "add", "mute_channel", "C0123ENG1")
+        tw.run_pass(self.cfg, self.s, shadow=False, slack=ApiSlack(_eng_api), sorter=lambda m: "my_work")
+        self.assertEqual(self.s.sent, [])
+
+    def test_main_opens_slack_for_a_mention_target_without_channels_or_env_token(self):
+        self._write_tower_config('chat_id = 42\nshadow = true\nslack_mention = "U012OWNER"\n')
+        opened = []
+
+        class Factory:
+            def __init__(self, *a, **k):
+                opened.append("init")
+
+            def pull(self, channels, oldest=None, mention=None):
+                opened.append((list(channels), mention))
+                return []
+
+        self._without_slack_env()
+        tw.main(["run", "--once", "--shadow"], sender=Sender(), slack_factory=Factory,
+                sorter=lambda m: "silent", token_lookup=lambda: "")
+        self.assertEqual(opened[0], "init")
+        self.assertEqual(opened[1], ([], "U012OWNER"))
+
+    def test_main_opens_slack_when_the_keychain_has_a_token(self):
+        self._write_tower_config("chat_id = 42\nshadow = true\n")
+        opened = []
+
+        class Factory:
+            def __init__(self, *a, **k):
+                opened.append("init")
+
+            def pull(self, channels, oldest=None, mention=None):
+                return []
+
+        self._without_slack_env()
+        tw.main(["run", "--once", "--shadow"], sender=Sender(), slack_factory=Factory,
+                sorter=lambda m: "silent", token_lookup=lambda: "xoxp-keychain")
+        self.assertEqual(opened, ["init"])
+
+    def test_main_skips_slack_when_nothing_is_configured(self):
+        self._write_tower_config("chat_id = 42\nshadow = true\n")
+        opened = []
+
+        class Factory:
+            def __init__(self, *a, **k):
+                opened.append("init")
+
+            def pull(self, channels, oldest=None, mention=None):
+                return []
+
+        self._without_slack_env()
+        tw.main(["run", "--once", "--shadow"], sender=Sender(), slack_factory=Factory,
+                sorter=lambda m: "silent", token_lookup=lambda: "")
+        self.assertEqual(opened, [])
+
+    def _write_tower_config(self, body: str) -> None:
+        d = tw.tower_dir()
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "config.toml").write_text(body)
+
+    def _without_slack_env(self) -> None:
+        saved = os.environ.pop("TOWER_SLACK_TOKEN", None)
+
+        def restore():
+            if saved is None:
+                os.environ.pop("TOWER_SLACK_TOKEN", None)
+            else:
+                os.environ["TOWER_SLACK_TOKEN"] = saved
+
+        self.addCleanup(restore)
+
+
+class ApiSlack(tw.Slack):
+    """Real Slack.pull / history / mention query, canned Web API replies. No Keychain."""
+
+    def __init__(self, handler):
+        self.token = "xoxp-test"
+        self.handler = handler
+
+    def call(self, method, **fields):
+        body = self.handler(method, fields)
+        if not body.get("ok"):
+            raise RuntimeError(f"slack {method}: {body.get('error', 'unknown')}")
+        return body
+
+
+def _eng_api(method, fields):
+    if method == "search.messages":
+        return {"ok": True, "messages": {"matches": [{
+            "ts": "100.1", "text": "please look",
+            "channel": {"id": "C0123ENG1", "name": "eng"},
+        }]}}
+    if method == "conversations.list":
+        return {"ok": True, "channels": [{"id": "C0123ENG1", "name": "eng"}],
+                "response_metadata": {"next_cursor": ""}}
+    if method == "conversations.history":
+        return {"ok": True, "messages": [{"ts": "100.1", "text": "please look"}]}
+    return {"ok": False, "error": "unexpected"}
 
 
 if __name__ == "__main__":

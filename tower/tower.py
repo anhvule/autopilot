@@ -5,7 +5,7 @@
 
 State lives in ~/.harness/tower/ ($HARNESS_HOME): config.toml · rules.toml (append-only) · seen.log ·
 shadow.log · slack_pulled_at. It reads the Autopilot's ledger and never writes it, sends nothing outward,
-and starts nothing. Slack mentions + configured channels are pulled on a 15-minute cadence, sorted by
+and starts nothing. Mentions of `slack_mention` plus configured channels are pulled on a 15-minute cadence, sorted by
 Haiku into my_work or silent, checked once and kept nowhere (no inbox). Every survivor goes: Tower rules
 (script) → check against the real state → send or drop → remember in seen.log.
 """
@@ -71,7 +71,8 @@ def muted(event: dict, rules: list[dict]) -> str | None:
         v = r["value"].lower()
         if r["kind"] == "mute_repo" and event.get("repo", "").lower() == v:
             return r["id"]
-        if r["kind"] == "mute_channel" and event.get("channel", "").lower() == v:
+        if r["kind"] == "mute_channel" and v and v in {
+                str(event.get("channel") or "").lower(), str(event.get("channel_id") or "").lower()}:
             return r["id"]
         if r["kind"] == "mute_keyword" and v in event.get("text", "").lower():
             return r["id"]
@@ -152,19 +153,54 @@ def make_haiku_sorter(cfg: dict, run=subprocess.run):
                   "my_work = needs the owner's attention or action. silent = noise.\n\n"
                   f"Message:\n{msg.get('text', '')}")
         p = run([cmd, "--model", model, "-p", prompt], capture_output=True, text=True, timeout=60)
-        token = (p.stdout or "").strip().split()[0].lower().replace("-", "_") if p.returncode == 0 and p.stdout.strip() else ""
-        return "my_work" if token in ("my_work", "mywork") else "silent"
+        raw = (p.stdout or "").strip().lower() if p.returncode == 0 and (p.stdout or "").strip() else ""
+        line = raw.splitlines()[0].strip() if raw else ""
+        parts = [w.strip(".,!:;") for w in line.replace("-", " ").replace("_", " ").split()]
+        return "my_work" if parts[:2] == ["my", "work"] or parts[:1] == ["mywork"] else "silent"
 
     return sorter
 
 
+_CHANNEL_ID = re.compile(r"^[CGD][A-Z0-9]{8,}$")
+_CHANNEL_MISS = ("channel_not_found", "not_in_channel", "is_archived")
+_USER_ID = re.compile(r"[UW][A-Z0-9]+")
+
+
+def keychain_slack_token(service: str = "harness-tower-slack") -> str:
+    return subprocess.run(
+        ["security", "find-generic-password", "-s", service, "-w"],
+        capture_output=True, text=True).stdout.strip()
+
+
+def mention_query(target: str, oldest: str | None = None) -> str:
+    """Slack search query for messages that mention the configured user or bot."""
+    target = (target or "").strip()
+    if not target:
+        return ""
+    if re.fullmatch(r"<@" + _USER_ID.pattern + r">", target):
+        q = target
+    elif _USER_ID.fullmatch(target):
+        q = f"<@{target}>"
+    elif target.startswith("@"):
+        q = target
+    else:
+        q = "@" + target
+    if oldest:
+        try:
+            day = time.strftime("%Y-%m-%d", time.gmtime(float(oldest)))
+        except (TypeError, ValueError, OSError):
+            day = ""
+        if day:
+            q = f"{q} after:{day}"
+    return q
+
+
 class Slack:
-    """Pull-only Slack client: mentions plus configured channel histories."""
+    """Pull-only client: mentions of one user, plus channel history keyed by channel id."""
 
     def __init__(self, token: str | None = None, service: str = "harness-tower-slack"):
-        self.token = token or os.environ.get("TOWER_SLACK_TOKEN") or subprocess.run(
-            ["security", "find-generic-password", "-s", service, "-w"],
-            capture_output=True, text=True).stdout.strip()
+        self.token = token or os.environ.get("TOWER_SLACK_TOKEN") or keychain_slack_token(service)
+        self._names: dict[str, str] | None = None
 
     def call(self, method: str, **fields) -> dict:
         data = urllib.parse.urlencode({k: v for k, v in fields.items() if v is not None}).encode()
@@ -178,39 +214,126 @@ class Slack:
             raise RuntimeError(f"slack {method}: {body.get('error', 'unknown')}")
         return body
 
-    def pull(self, channels: list[str]) -> list[dict]:
+    def pull(self, channels: list[str], oldest: str | None = None, mention: str | None = None) -> list[dict]:
+        """Mentions first, then each channel. A failed channel does not drop the rest."""
         out, seen_keys = [], set()
-        for msg in self._mentions() + [m for ch in channels for m in self._history(ch)]:
-            key = (msg["channel"], msg["ts"])
-            if key in seen_keys:
-                continue
-            seen_keys.add(key)
+
+        def add(msg: dict) -> None:
+            cid, ts = msg.get("channel_id") or msg.get("channel"), msg.get("ts")
+            if not cid or not ts or (cid, ts) in seen_keys:
+                return
+            seen_keys.add((cid, ts))
             out.append(msg)
+
+        if str(mention or "").strip():
+            for msg in self._mentions(str(mention), oldest):
+                add(msg)
+        for ch in channels:
+            try:
+                rows = self._history(ch, oldest)
+            except RuntimeError as err:
+                # a missing or closed channel must not drop mentions; other errors retry next tick
+                if not any(code in str(err) for code in _CHANNEL_MISS):
+                    raise
+                continue
+            for msg in rows:
+                add(msg)
         return out
 
-    def _mentions(self) -> list[dict]:
-        body = self.call("search.messages", query="is:mention", sort="timestamp", sort_dir="desc", count="20")
+    def _mentions(self, target: str, oldest: str | None = None) -> list[dict]:
+        query = mention_query(target, oldest)
+        if not query:
+            return []
+        body = self.call("search.messages", query=query, sort="timestamp", sort_dir="desc", count="20")
         matches = (body.get("messages") or {}).get("matches") or []
-        return [{"channel": (m.get("channel") or {}).get("name") or (m.get("channel") or {}).get("id", ""),
-                 "ts": m["ts"], "text": m.get("text", ""), "mention": True} for m in matches if m.get("ts")]
+        out = []
+        for m in matches:
+            if not m.get("ts"):
+                continue
+            ch = m.get("channel") or {}
+            cid, name = ch.get("id") or "", ch.get("name") or ""
+            if not cid:  # no stable id: skip rather than key the same message two ways
+                continue
+            out.append({"channel": cid, "channel_id": cid, "name": name or cid,
+                        "ts": m["ts"], "text": m.get("text", ""), "mention": True})
+        return out
 
-    def _history(self, channel: str) -> list[dict]:
-        body = self.call("conversations.history", channel=channel, limit="20")
-        return [{"channel": channel, "ts": m["ts"], "text": m.get("text", ""), "mention": False}
+    def resolve_channel(self, spec: str) -> tuple[str | None, str]:
+        """Configured id or name → (channel id, display name). Unknown names resolve to no id."""
+        bare = (spec or "").strip().lstrip("#")
+        if not bare:
+            return None, ""
+        if _CHANNEL_ID.match(bare):
+            return bare, bare
+        cid = self._id_for_name(bare)
+        return (cid, bare) if cid else (None, bare)
+
+    def _id_for_name(self, name: str) -> str | None:
+        if getattr(self, "_names", None) is None:
+            self._names = {}
+            cursor, seen_cursors = "", set()
+            try:
+                while True:
+                    body = self.call("conversations.list", limit="200",
+                                     types="public_channel,private_channel",
+                                     exclude_archived="true", cursor=cursor or None)
+                    for ch in body.get("channels") or []:
+                        if ch.get("name") and ch.get("id"):
+                            self._names[ch["name"].lower()] = ch["id"]
+                    cursor = ((body.get("response_metadata") or {}).get("next_cursor") or "").strip()
+                    if not cursor or cursor in seen_cursors:
+                        break
+                    seen_cursors.add(cursor)
+            except RuntimeError:
+                pass
+        return self._names.get(name.lower())
+
+    def _history(self, channel: str, oldest: str | None = None) -> list[dict]:
+        cid, name = self.resolve_channel(channel)
+        if not cid:
+            return []
+        fields: dict = {"channel": cid, "limit": "20"}
+        if oldest and str(oldest).strip():
+            fields["oldest"] = str(oldest).strip()
+        body = self.call("conversations.history", **fields)
+        return [{"channel": cid, "channel_id": cid, "name": name or cid,
+                 "ts": m["ts"], "text": m.get("text", ""), "mention": False}
                 for m in body.get("messages") or [] if m.get("ts") and not m.get("subtype")]
 
 
 def slack_key(msg: dict) -> str:
-    return f"slack:{msg['channel']}:{msg['ts']}"
+    ident = msg.get("channel_id") or msg["channel"]
+    return f"slack:{ident}:{msg['ts']}"
+
+
+def _slack_in_scope(msg: dict, channels: list[str]) -> bool:
+    if msg.get("mention"):
+        return True
+    wanted = set(channels)
+    names = {c.strip().lstrip("#").lower() for c in channels if str(c).strip()}
+    for v in (msg.get("channel"), msg.get("channel_id"), msg.get("name")):
+        if not v:
+            continue
+        if v in wanted or str(v).strip().lstrip("#").lower() in names:
+            return True
+    return False
+
+
+def last_slack_pull() -> str | None:
+    path = tower_dir() / "slack_pulled_at"
+    if not path.exists():
+        return None
+    text = path.read_text().strip()
+    return text or None
 
 
 def slack_events(cfg: dict, client, sorter, seen) -> list[dict]:
     """Pull mentions + configured channels once; silent marks seen and is kept nowhere."""
     channels = list(cfg.get("slack_channels") or [])
-    watched = set(channels)
+    mention = str(cfg.get("slack_mention") or "").strip()
     out = []
-    for msg in client.pull(channels):
-        if not msg.get("mention") and msg.get("channel") not in watched:
+    for msg in client.pull(channels, oldest=last_slack_pull(), mention=mention or None):
+        if not _slack_in_scope(msg, channels):
             continue  # only mentions and configured channels
         key = slack_key(msg)
         if key in seen.keys:
@@ -218,10 +341,12 @@ def slack_events(cfg: dict, client, sorter, seen) -> list[dict]:
         if sort_slack(msg, sorter) == "silent":
             seen.add(key)
             continue
+        label = msg.get("name") or msg["channel"]
         out.append({
             "key": key, "source": "slack", "urgent": False,
-            "channel": msg["channel"], "ts": msg["ts"],
-            "text": f"slack · #{msg['channel']}: {msg['text']}",
+            "channel": label, "channel_id": msg.get("channel_id") or msg["channel"],
+            "ts": msg["ts"],
+            "text": f"slack · #{label}: {msg['text']}",
             "buttons": [],
         })
     return out
@@ -359,15 +484,29 @@ def poll(cfg: dict, tg, offset: int) -> int:
     return offset
 
 
+def should_open_slack(cfg: dict, token_lookup=None) -> bool:
+    """Open a client for channels, a mention target, an env token, or a Keychain token."""
+    if list(cfg.get("slack_channels") or []):
+        return True
+    if str(cfg.get("slack_mention") or "").strip():
+        return True
+    if os.environ.get("TOWER_SLACK_TOKEN"):
+        return True
+    lookup = keychain_slack_token if token_lookup is None else token_lookup
+    return bool((lookup() or "").strip())
+
+
 def load_config() -> dict:
     p = tower_dir() / "config.toml"
     cfg = {"chat_id": 0, "interval": 60, "shadow": True, "slack_channels": [], "slack_interval": 900,
+           "slack_mention": "",
            "ai": {"haiku": {"cmd": "claude", "model": "haiku"}},
            **(tomllib.loads(p.read_text()) if p.exists() else {})}
     return cfg
 
 
-def main(argv: list[str] | None = None, sender=None, slack=None, sorter=None) -> int:
+def main(argv: list[str] | None = None, sender=None, slack=None, sorter=None,
+         slack_factory=None, token_lookup=None) -> int:
     p = argparse.ArgumentParser(prog="tower.py", description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -401,8 +540,8 @@ def main(argv: list[str] | None = None, sender=None, slack=None, sorter=None) ->
 
     shadow = a.shadow or cfg["shadow"]
     sender = sender or (None if shadow else Telegram())
-    if slack is None and (cfg.get("slack_channels") or os.environ.get("TOWER_SLACK_TOKEN")):
-        slack = Slack()
+    if slack is None and should_open_slack(cfg, token_lookup):
+        slack = (slack_factory or Slack)()
     sorter = sorter or (make_haiku_sorter(cfg) if slack is not None else None)
     offset = 0
     while True:
