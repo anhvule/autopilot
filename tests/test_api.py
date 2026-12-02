@@ -679,7 +679,7 @@ redact_env = ["API_BEARER_TOKEN"]
                 "--base-ref", "origin/main",
             )
             self.assertEqual(code, 2, out)
-            self.assertRegex(out.lower(), r"attribute.*base|--base")
+            self.assertRegex(out.lower(), r"without --generated|requires --base")
         finally:
             r.h("api", "server", "stop", "ABC-1")
 

@@ -567,7 +567,10 @@ def cmd_contract_diff(a, h) -> int:
     attribute = bool(getattr(a, "attribute", False))
     base_ref_arg = getattr(a, "base_ref", "") or ""
     if attribute and generated:
-        raise h.Usage("--attribute requires --base / [api] contract_base (not --generated alone)")
+        raise h.Usage(
+            "--attribute loads the generated base automatically; "
+            "pass --base / [api] contract_base without --generated"
+        )
     if attribute and not base_source:
         raise h.Usage("--attribute requires --base / [api] contract_base")
     if base_ref_arg and not generated and not attribute:
