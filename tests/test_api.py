@@ -1221,6 +1221,125 @@ class SecretsCmpWarn(unittest.TestCase):
         r.h("api", "server", "stop", "ABC-1")
 
 
+class OpenApiHealthWait(unittest.TestCase):
+    """Ticket 11: wait for GET OpenAPI health after boot; abort or reuse accordingly."""
+
+    def _repo(self, server_flags: str = "", *, openapi: str | None = None) -> Repo:
+        r = Repo()
+        self.addCleanup(r.close)
+        server = (
+            f"{shlex.quote(sys.executable)} {shlex.quote(str(FAKE_SERVER))} "
+            f"--port {{port}}{server_flags}"
+        )
+        sets = [f"api.server={server}"]
+        if openapi is not None:
+            sets.append(f"api.openapi={openapi}")
+        code, out = r.h(
+            "bootstrap", "--policy", "solo", "--adapter", "api", "--set", *sets,
+        )
+        self.assertEqual(code, 0, out)
+        cfg = r.main / ".harness" / "config.toml"
+        text = cfg.read_text()
+        if "redact_env" not in text:
+            cfg.write_text(text.replace(
+                "[api]\n",
+                '[api]\nredact_env = ["API_BEARER_TOKEN"]\n',
+                1,
+            ))
+        r.env = {**r.env, "API_BEARER_TOKEN": TOKEN}
+        code, out = r.h("init", "ABC-1")
+        self.assertEqual(code, 0, out)
+        return r
+
+    def test_waits_for_openapi_then_writes_harness_port(self):
+        import time
+        import urllib.request
+
+        r = self._repo(" --ready-after 0.4")
+        root = Path(r.h("state", "ABC-1", "--get", "worktree")[1].strip())
+        t0 = time.monotonic()
+        code, out = r.h("api", "server", "start", "ABC-1")
+        elapsed = time.monotonic() - t0
+        self.assertEqual(code, 0, out)
+        self.assertIn("SERVER up", out)
+        self.assertGreaterEqual(elapsed, 0.35, f"start returned too fast ({elapsed:.3f}s); must wait for OpenAPI")
+        marker = root / ".harness-port"
+        self.assertTrue(marker.is_file(), "`.harness-port` only after healthy OpenAPI")
+        port = int(marker.read_text().split()[0])
+        req = urllib.request.Request(f"http://127.0.0.1:{port}/openapi.json")
+        with urllib.request.urlopen(req, timeout=2) as resp:
+            self.assertEqual(resp.status, 200)
+        r.h("api", "server", "stop", "ABC-1")
+
+    def test_health_failure_aborts_without_server_or_marker(self):
+        r = self._repo(" --openapi-fail")
+        root = Path(r.h("state", "ABC-1", "--get", "worktree")[1].strip())
+        code, out = r.h("api", "server", "start", "ABC-1")
+        self.assertNotEqual(code, 0, out)
+        self.assertTrue(
+            "openapi" in out.lower() or "health" in out.lower(),
+            out,
+        )
+        self.assertIn("SERVER down", r.h("api", "server", "status", "ABC-1")[1])
+        self.assertFalse((root / ".harness-port").exists())
+
+    def test_health_sends_bearer_from_redact_env(self):
+        # require-auth OpenAPI: health must send Bearer or start fails.
+        r = self._repo(" --require-auth")
+        code, out = r.h("api", "server", "start", "ABC-1")
+        self.assertEqual(code, 0, out)
+        self.assertIn("SERVER up", out)
+        r.h("api", "server", "stop", "ABC-1")
+
+    def test_custom_openapi_path(self):
+        r = self._repo(" --openapi-path /v1/spec.json", openapi="/v1/spec.json")
+        code, out = r.h("api", "server", "start", "ABC-1")
+        self.assertEqual(code, 0, out)
+        self.assertIn("SERVER up", out)
+        r.h("api", "server", "stop", "ABC-1")
+
+    def test_already_running_reuses_when_healthy(self):
+        r = self._repo()
+        self.assertEqual(r.h("api", "server", "start", "ABC-1")[0], 0)
+        pid1 = r.h("state", "ABC-1", "--get", "api_pid")[1].strip()
+        code, out = r.h("api", "server", "start", "ABC-1")
+        self.assertEqual(code, 0, out)
+        self.assertIn("already running", out)
+        pid2 = r.h("state", "ABC-1", "--get", "api_pid")[1].strip()
+        self.assertEqual(pid1, pid2)
+        r.h("api", "server", "stop", "ABC-1")
+
+    def test_already_running_unhealthy_restarts(self):
+        # Alive pid that does not serve HTTP → health fails → full restart.
+        import os
+        import signal
+        import time
+
+        r = self._repo()
+        self.assertEqual(r.h("api", "server", "start", "ABC-1")[0], 0)
+        pid1 = r.h("state", "ABC-1", "--get", "api_pid")[1].strip()
+        os.kill(int(pid1), signal.SIGKILL)
+        for _ in range(50):
+            try:
+                os.kill(int(pid1), 0)
+                time.sleep(0.05)
+            except ProcessLookupError:
+                break
+        sleeper = subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(60)"],
+            start_new_session=True,
+        )
+        self.addCleanup(lambda: sleeper.send_signal(signal.SIGKILL))
+        r.h("state", "ABC-1", "--set", f"api_pid={sleeper.pid}")
+        code, out = r.h("api", "server", "start", "ABC-1")
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("already running", out)
+        pid2 = r.h("state", "ABC-1", "--get", "api_pid")[1].strip()
+        self.assertNotEqual(str(sleeper.pid), pid2)
+        self.assertIn("SERVER up", out)
+        r.h("api", "server", "stop", "ABC-1")
+
+
 if __name__ == "__main__":
     unittest.main()
 

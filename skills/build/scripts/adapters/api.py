@@ -6,7 +6,8 @@ Core hooks: detect · count_tests · cleanup · register · redact (prove/checks
 · server shutdown/gc (SessionEnd multi-server GC)
 · server+inspector port pairs (`.harness-port` marker)
 · local DB migrate (`[api] migrate` before boot)
-· secrets-cmp warn (worktree vs main; never auto-resync).
+· secrets-cmp warn (worktree vs main; never auto-resync)
+· OpenAPI health wait after boot (GET [api] openapi).
 """
 from __future__ import annotations
 
@@ -30,6 +31,7 @@ from adapters.generic import count_tests  # noqa: F401  (core calls adapter.coun
 BASE_PORT = 8800
 BASE_INSPECTOR = 9300
 LOCK_TIMEOUT_S = 60
+HEALTH_TIMEOUT_S = 8
 HTTP_OPS = ("get", "put", "post", "delete", "options", "head", "patch", "trace")
 # JSON only in this slice — YAML needs a parser dep the plugin does not carry.
 OPENAPI_REPO_FILES = ("openapi.json", "swagger.json")
@@ -312,6 +314,60 @@ def _pid_alive(pid: str) -> bool:
         return True
     except (ValueError, ProcessLookupError, PermissionError):
         return False
+
+
+def openapi_path(cfg: dict) -> str:
+    path = api_cfg(cfg).get("openapi") or "/openapi.json"
+    return path if str(path).startswith("/") else f"/{path}"
+
+
+def openapi_url(port: int | str, path: str) -> str:
+    return f"http://127.0.0.1:{port}{path if str(path).startswith('/') else '/' + path}"
+
+
+def bearer_headers(r) -> dict[str, str]:
+    """Accept + optional Bearer from the first set [api] redact_env value (script-side)."""
+    headers = {"Accept": "application/json"}
+    for name in api_cfg(r.config).get("redact_env") or []:
+        val = os.environ.get(str(name), "")
+        if val:
+            headers["Authorization"] = f"Bearer {val}"
+            break
+    return headers
+
+
+def probe_openapi(port: int | str, path: str, headers: dict[str, str] | None = None) -> bool:
+    """True when GET openapi returns 2xx (readiness only — not a schema parse)."""
+    req = urllib.request.Request(
+        openapi_url(port, path),
+        headers=headers or {"Accept": "application/json"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=2) as resp:
+            status = getattr(resp, "status", 200)
+            return 200 <= int(status) < 300
+    except urllib.error.HTTPError as e:
+        try:
+            e.close()
+        except Exception:
+            pass
+        return False
+    except (urllib.error.URLError, TimeoutError, OSError):
+        return False
+
+
+def wait_openapi_health(r, port: int | str, h, *, proc=None, timeout_s: float = HEALTH_TIMEOUT_S) -> None:
+    """Poll GET [api] openapi until 2xx or timeout. Raises h.Fail on failure."""
+    path = openapi_path(r.config)
+    headers = bearer_headers(r)
+    deadline = time.time() + timeout_s
+    while time.time() < deadline:
+        if probe_openapi(port, path, headers):
+            return
+        if proc is not None and proc.poll() is not None:
+            break
+        time.sleep(0.1)
+    raise h.Fail(f"api OpenAPI health check failed on {openapi_url(port, path)}")
 
 
 def _port_listening(port: int) -> bool:
@@ -649,16 +705,18 @@ def cmd_server(a, h) -> int:
     if s.get("api_pid") and _pid_alive(s["api_pid"]) and s.get("api_port"):
         # Refresh session ownership when the same process is reused mid-session.
         # Also upgrade a pre-inspector binding so .harness-port never lacks the pair.
+        # Only reuse when OpenAPI health still passes — otherwise fall through and restart.
         port, inspector = claim_port(r.main, r.key, r.root, session=session)
         r.set(api_port=str(port), api_inspector=str(inspector))
-        if session:
-            update_ledger_pid(r.main, r.key, s["api_pid"], session=session)
-        write_harness_port(r.root, port, inspector, s["api_pid"])
-        print(
-            f"SERVER up port={port} inspector={inspector} "
-            f"pid={s['api_pid']} (already running)"
-        )
-        return 0
+        if probe_openapi(port, openapi_path(r.config), bearer_headers(r)):
+            if session:
+                update_ledger_pid(r.main, r.key, s["api_pid"], session=session)
+            write_harness_port(r.root, port, inspector, s["api_pid"])
+            print(
+                f"SERVER up port={port} inspector={inspector} "
+                f"pid={s['api_pid']} (already running)"
+            )
+            return 0
 
     server = api_cfg(r.config)["server"]
     if not server:
@@ -669,7 +727,7 @@ def cmd_server(a, h) -> int:
     if "{port}" not in server:
         raise h.Usage("[api] server must include {port}")
 
-    stop_server(r)  # clear a stale pid without releasing the ledger binding
+    stop_server(r)  # clear a stale / unhealthy pid without releasing the ledger binding
     port, inspector = claim_port(r.main, r.key, r.root, session=session)
     r.set(api_port=str(port), api_inspector=str(inspector))
     # Secrets drift vs main: warn only (cmp -s); never rewrite the worktree copy.
@@ -694,16 +752,27 @@ def cmd_server(a, h) -> int:
     else:
         proc = subprocess.Popen(cmd, shell=True, cwd=str(r.root), stdout=log, stderr=log, start_new_session=True)
     for _ in range(50):
-        if _port_listening(port):
-            break
         if proc.poll() is not None:
             break
+        if _port_listening(port):
+            break
         time.sleep(0.1)
-    if not _port_listening(port):
+    # Require *this* process to still be alive — another occupant of the port is not ours.
+    if proc.poll() is not None or not _port_listening(port):
         if proc.poll() is None:
-            proc.kill()
+            _kill_pid(str(proc.pid))
         clear_harness_port(r.root)
         raise h.Fail(f"api server did not come up on port {port} → {log_path}")
+    try:
+        wait_openapi_health(r, port, h, proc=proc)
+    except h.Fail:
+        if proc.poll() is None:
+            _kill_pid(str(proc.pid))
+        clear_harness_port(r.root)
+        raise h.Fail(
+            f"api OpenAPI health check failed on {openapi_url(port, openapi_path(r.config))} "
+            f"→ {log_path}"
+        )
     r.set(api_pid=str(proc.pid), api_port=str(port), api_inspector=str(inspector))
     update_ledger_pid(r.main, r.key, str(proc.pid), session=session)
     write_harness_port(r.root, port, inspector, proc.pid)
@@ -818,18 +887,9 @@ def fetch_run_openapi(r, h) -> dict:
         raise h.Usage("no api_port on run — start the server with `harness api server start` first")
     if not (s.get("api_pid") and _pid_alive(s["api_pid"])):
         raise h.Fail(f"api server is not up on port {port}")
-    path = api_cfg(r.config).get("openapi") or "/openapi.json"
-    if not str(path).startswith("/"):
-        path = "/" + str(path)
-    url = f"http://127.0.0.1:{port}{path}"
-    headers = {"Accept": "application/json"}
-    # First [api] redact_env entry with a value is sent as Bearer (script-side only).
-    for name in api_cfg(r.config).get("redact_env") or []:
-        val = os.environ.get(str(name), "")
-        if val:
-            headers["Authorization"] = f"Bearer {val}"
-            break
-    req = urllib.request.Request(url, headers=headers)
+    path = openapi_path(r.config)
+    url = openapi_url(port, path)
+    req = urllib.request.Request(url, headers=bearer_headers(r))
     try:
         with urllib.request.urlopen(req, timeout=15) as resp:
             body = resp.read().decode()
