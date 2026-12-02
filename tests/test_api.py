@@ -1367,7 +1367,8 @@ class HarnessDevLog(unittest.TestCase):
         log = root / ".harness-dev.log"
         self.assertTrue(log.is_file(), "boot must log to <ROOT>/.harness-dev.log")
         body = log.read_text()
-        self.assertIn("$ ", body)
+        cmd_line = next((ln for ln in body.splitlines() if ln.startswith("$ ")), "")
+        self.assertIn("fake_api_server", cmd_line, body)
         self.assertIn("ready port=", body, body)
         legacy = r.main / "task" / "ABC-1" / "logs" / "api-server.log"
         self.assertFalse(legacy.exists(), "api-server.log under task/ must not be written")
@@ -1378,6 +1379,27 @@ class HarnessDevLog(unittest.TestCase):
         root = Path(r.h("state", "ABC-1", "--get", "worktree")[1].strip())
         code, out = r.h("api", "server", "start", "ABC-1")
         self.assertNotEqual(code, 0, out)
+        self.assertIn(str(root / ".harness-dev.log"), out)
+        self.assertNotIn("api-server.log", out)
+        self.assertTrue((root / ".harness-dev.log").is_file())
+
+    def test_bind_failure_cites_harness_dev_log(self):
+        r = Repo()
+        self.addCleanup(r.close)
+        boom = (
+            f"{shlex.quote(sys.executable)} -c "
+            f"{shlex.quote('raise SystemExit(1)')} {{port}}"
+        )
+        code, out = r.h(
+            "bootstrap", "--policy", "solo", "--adapter", "api",
+            "--set", f"api.server={boom}",
+        )
+        self.assertEqual(code, 0, out)
+        self.assertEqual(r.h("init", "ABC-1")[0], 0)
+        root = Path(r.h("state", "ABC-1", "--get", "worktree")[1].strip())
+        code, out = r.h("api", "server", "start", "ABC-1")
+        self.assertNotEqual(code, 0, out)
+        self.assertIn("did not come up", out)
         self.assertIn(str(root / ".harness-dev.log"), out)
         self.assertNotIn("api-server.log", out)
         self.assertTrue((root / ".harness-dev.log").is_file())
