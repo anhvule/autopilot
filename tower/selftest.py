@@ -623,6 +623,20 @@ class Tower(unittest.TestCase):
         self.assertNotIn("autopilot.py", " ".join(cmd))
         self.assertNotIn("/harness:build", " ".join(cmd))
 
+    def test_run_tap_ask_with_a_ticket_id_still_starts_a_hub_task(self):
+        # hub new rejects slugs that embed tracker ids (ENG-123); Run must still succeed
+        hub = Path(os.environ["HARNESS_HOME"]) / "hub"
+        (hub / "hub.toml").parent.mkdir(parents=True, exist_ok=True)
+        (hub / "hub.toml").write_text("[hub]\n")
+        self.cfg["hub_root"] = str(hub)
+        rid = tw.store_run_ask({"channel": "eng", "ts": "9.1",
+                                "text": "please fix ENG-123 flaky checkout"})
+        reply = tw.handle_update(self.tap(f"run|{rid}"), self.cfg)
+        self.assertTrue((reply or "").lower().startswith("hub task started:"), reply)
+        tasks = list((hub / "tasks").glob("*/state.yaml"))
+        self.assertEqual(len(tasks), 1)
+        self.assertIn("ENG-123", (tasks[0].parent / "inputs.md").read_text())
+
     def test_linear_new_work_is_notice_only_with_no_run(self):
         linear = MemLinear([{"id": "A-9", "title": "Wire the payment form", "state_type": "unstarted"}])
         seen = tw.Seen(tw.tower_dir() / "seen.log")
