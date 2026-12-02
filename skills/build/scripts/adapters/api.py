@@ -262,13 +262,27 @@ def cleanup(r, h) -> list[str]:
     return stop_server(r, release=True)
 
 
-def doctor_checks(main: Path, cfg: dict, h) -> list[tuple[str, str | None]]:
-    server = api_cfg(cfg)["server"]
-    if not server:
-        return [("api server command", "set [api] server with a {port} placeholder")]
-    if "{port}" not in server:
-        return [("api server command", "[api] server must include {port}")]
-    return [("api server command", None)]
+def doctor_checks(main: Path, cfg: dict, h) -> list:
+    def server_cmd():
+        server = api_cfg(cfg)["server"]
+        if not server:
+            return "set [api] server with a {port} placeholder"
+        if "{port}" not in server:
+            return "[api] server must include {port}"
+        return ""
+
+    def secrets_copy():
+        # Secrets stay out of model context: list them on worktree.copy so init copies by script.
+        listed = list(cfg.get("worktree", {}).get("copy", []))
+        missing = sorted(
+            f for f in os.listdir(main)
+            if (main / f).is_file() and h.is_secret(f) and f not in listed
+        )
+        if missing:
+            return f"add to worktree.copy (script-copied, never Read): {', '.join(missing)}"
+        return ""
+
+    return [("api server command", server_cmd), ("api secrets copy", secrets_copy)]
 
 
 def register(sub, h) -> None:

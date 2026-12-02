@@ -61,7 +61,7 @@ _Avoid_: plugin, integration
 The minimal stack adapter that only wraps a repo's typecheck, lint and test commands.
 
 **API adapter**:
-The stack adapter for HTTP backends. Today: per-run port-ledgered local server. Follow-on slices add secrets-by-script-only, redacted localhost prove, and OpenAPI contract-diff.
+The stack adapter for HTTP backends. Today: per-run port-ledgered local server and secrets-by-script-only (copy via `worktree.copy`; guard deny-list blocks model reads). Follow-on slices add redacted localhost prove and OpenAPI contract-diff.
 _Avoid_: API harness, build-api
 
 **Lane**:

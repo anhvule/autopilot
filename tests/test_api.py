@@ -157,5 +157,71 @@ class GenericUnchanged(unittest.TestCase):
         self.assertIn("go test", out)
 
 
+class SecretsNoRead(unittest.TestCase):
+    """API runs: secrets reach the worktree by script copy; the model never Reads them."""
+
+    def test_bootstrap_api_wires_untracked_secrets_into_copy_and_deny(self):
+        r = Repo()
+        self.addCleanup(r.close)
+        (r.main / ".env").write_text("API_TOKEN=dev-secret-value\n")
+        code, out = r.h("bootstrap", "--policy", "solo", "--adapter", "api")
+        self.assertEqual(code, 0, out)
+        cfg = (r.main / ".harness" / "config.toml").read_text()
+        self.assertIn('name = "api"', cfg)
+        self.assertRegex(cfg, r'copy\s*=\s*\[.*\.env')
+        deny = json.loads((r.main / ".claude" / "settings.json").read_text())["permissions"]["deny"]
+        self.assertIn("Read(**/.env)", deny)
+        self.assertIn("Read(**/.dev.vars)", deny)
+
+    def test_api_init_copies_secrets_without_model_read(self):
+        r = Repo()
+        self.addCleanup(r.close)
+        (r.main / ".env").write_text("API_TOKEN=dev-secret-value\n")
+        self.assertEqual(r.h("bootstrap", "--policy", "solo", "--adapter", "api")[0], 0)
+        # keep the fake server so ApiRepo-style runs stay startable later if needed
+        cfg_path = r.main / ".harness" / "config.toml"
+        text = cfg_path.read_text()
+        if "[api]" not in text:
+            cfg_path.write_text(text.replace(
+                'name = "api"',
+                f'name = "api"\n\n[api]\nserver = "{shlex.quote(sys.executable)} {shlex.quote(str(FAKE_SERVER))} --port {{port}}"',
+            ))
+        code, out = r.h("init", "ABC-1")
+        self.assertEqual(code, 0, out)
+        self.assertIn("COPIED .env", out)
+        self.assertEqual((r.root / ".env").read_text(), "API_TOKEN=dev-secret-value\n")
+
+    def test_guard_still_blocks_secret_reads_on_api_runs(self):
+        r = ApiRepo()
+        self.addCleanup(r.close)
+        (r.main / ".env").write_text("API_TOKEN=dev-secret-value\n")
+        (r.root / ".env").write_text("API_TOKEN=dev-secret-value\n")
+        blocked, err = r.guard("Read", {"file_path": str(r.root / ".env")}, cwd=r.root)
+        self.assertTrue(blocked)
+        self.assertIn("secret", err.lower())
+        blocked, err = r.guard("Bash", {"command": "cat .env"}, cwd=r.root)
+        self.assertTrue(blocked)
+        blocked, err = r.guard("Bash", {"command": "grep TOKEN .env"}, cwd=r.root)
+        self.assertTrue(blocked)
+        # script copy remains allowed — policy stays "copy, never read"
+        blocked, _ = r.guard("Bash", {"command": "cp .env .worktrees/ABC-1/.env"}, cwd=r.main)
+        self.assertFalse(blocked)
+
+    def test_doctor_flags_api_secret_not_on_copy_list(self):
+        r = Repo()
+        self.addCleanup(r.close)
+        (r.main / ".env").write_text("API_TOKEN=dev-secret-value\n")
+        # opt in to api but leave copy empty on purpose
+        code, out = r.h(
+            "bootstrap", "--policy", "solo", "--adapter", "api", "--copy",
+            "--set", f"api.server={sys.executable} {FAKE_SERVER} --port {{port}}",
+        )
+        self.assertEqual(code, 0, out)
+        code, out = r.h("doctor")
+        self.assertEqual(code, 1, out)
+        self.assertIn("worktree.copy", out)
+        self.assertIn(".env", out)
+
+
 if __name__ == "__main__":
     unittest.main()

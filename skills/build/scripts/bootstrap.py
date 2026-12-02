@@ -127,7 +127,19 @@ def cmd_bootstrap(a, h) -> int:
         cfg["repo"]["base"] = a.base
     cfg["adapter"]["name"] = a.adapter
     cfg.setdefault("app", {})["moves_value"] = a.money == "yes"  # turns on the iOS tap guard
-    cfg.setdefault("worktree", {})["copy"] = a.copy or cfg.get("worktree", {}).get("copy", [])
+    if a.copy is not None:
+        copy = list(a.copy)
+    else:
+        copy = list(cfg.get("worktree", {}).get("copy", []))
+        # API repos: wire root secret files into worktree.copy so init copies them by script.
+        if a.adapter == "api" and not copy:
+            copy = sorted(
+                f for f in os.listdir(main)
+                if (main / f).is_file() and h.is_secret(f)
+            )
+            if copy:
+                print(f"WIRED worktree.copy from secret files: {', '.join(copy)}")
+    cfg.setdefault("worktree", {})["copy"] = copy
     for kv in a.set or []:
         if "=" not in kv or "." not in kv.split("=", 1)[0]:
             raise h.Usage(f"--set expects section.key=value, got {kv}")

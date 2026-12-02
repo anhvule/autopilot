@@ -12,4 +12,11 @@ Read this when `.harness/config.toml` says `adapter = "api"`. Below, `harness ap
 ## Detect and bootstrap
 
 - `harness detect --adapter api` sets `stack = "api"` when OpenAPI/swagger files or common HTTP-framework markers are present; otherwise it falls back to the generic command guess.
-- `harness bootstrap --adapter api` is enough to opt in. Secrets stay copy/source-by-script only (see later slices for prove redaction and contract-diff).
+- `harness bootstrap --adapter api` is enough to opt in.
+
+## Secrets (copy/source by script only)
+
+- Put the untracked secrets file (`.env`, `.dev.vars`, …) in the **main** checkout. Never `Read` or `cat` it — the guard deny-list blocks those tools in every repo, including API runs.
+- `harness bootstrap --adapter api` wires root secret files into `worktree.copy` when that list is empty (or pass `--copy .env` yourself). `harness init` then **copies** them into the run worktree by script.
+- `harness doctor` fails an API repo when a root secret file is missing from `worktree.copy`.
+- Scripts that need values source the file internally (or inherit env from the copied file via the server command). Follow-on slices cover redacted localhost prove and OpenAPI contract-diff.
