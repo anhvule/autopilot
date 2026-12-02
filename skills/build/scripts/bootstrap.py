@@ -378,7 +378,7 @@ def register(sub, h) -> None:
     s = sub.add_parser("bootstrap", help="write .harness/ config, excludes and secret deny rules")
     s.add_argument("--policy", required=True, choices=["team", "solo"],
                    help="team: harness files git-excluded and backed up; solo: committed")
-    s.add_argument("--adapter", default="generic", choices=["generic", "ios"])
+    s.add_argument("--adapter", default="generic", choices=["generic", "ios", "api"])
     s.add_argument("--money", choices=["yes", "no"], default="no", help="does the app move money or value")
     s.add_argument("--base")
     s.add_argument("--copy", nargs="*", help="untracked files copied into each worktree (e.g. .env)")

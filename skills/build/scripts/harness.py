@@ -562,10 +562,11 @@ def adapter(r: Run):
 
 
 def expand(cmd: str, r: Run) -> str:
-    """Fill run placeholders: {root}, {sim} (claimed simulator), {mock_port}."""
+    """Fill run placeholders: {root}, {sim}, {mock_port}, {port} (API ledger port)."""
     s = r.state()
     for key, field, how in (("{sim}", "sim_udid", "harness.py ios sim <T> claim"),
-                            ("{mock_port}", "mock_port", "harness.py ios mock <T> start <scenario>")):
+                            ("{mock_port}", "mock_port", "harness.py ios mock <T> start <scenario>"),
+                            ("{port}", "api_port", "harness.py api server <T> start")):
         if key in cmd:
             if not s.get(field):
                 raise Usage(f"{key} needs a value first: run `{how}`")
@@ -1163,9 +1164,10 @@ def parser() -> argparse.ArgumentParser:
     keyed("done", cmd_done, "the done checker: exit 0 only when the run is finished")
 
     import bootstrap
-    from adapters import ios
+    from adapters import api, ios
     import learn
     bootstrap.register(sub, sys.modules[__name__])
+    api.register(sub, sys.modules[__name__])
     ios.register(sub, sys.modules[__name__])
     learn.register(sub, sys.modules[__name__])
 

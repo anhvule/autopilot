@@ -1,0 +1,155 @@
+"""API adapter: opt-in load path, bootstrap accept, port-ledgered per-run server."""
+from __future__ import annotations
+
+import json
+import shlex
+import sys
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+
+from support import HARNESS, Repo
+
+sys.path.insert(0, str(HARNESS.parent))
+from adapters import api  # noqa: E402
+
+FAKE_SERVER = Path(__file__).resolve().parent / "fake_api_server.py"
+API_CONFIG = f"""
+[adapter]
+name = "api"
+
+[api]
+server = "{shlex.quote(sys.executable)} {shlex.quote(str(FAKE_SERVER))} --port {{port}}"
+"""
+
+
+class ApiRepo(Repo):
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        cfg = self.main / ".harness" / "config.toml"
+        cfg.write_text(cfg.read_text().replace("[repo]", API_CONFIG + "\n[repo]"))
+        self.h("init", "ABC-1")
+
+
+class Detect(unittest.TestCase):
+    def test_openapi_marker_sets_api_stack(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "openapi.yaml").write_text("openapi: 3.0.0\n")
+            (root / "package.json").write_text(json.dumps({
+                "scripts": {"test": "vitest run", "dev": "node server.js"}}))
+            (root / "pnpm-lock.yaml").write_text("")
+            found = api.detect(root)
+        self.assertEqual(found["stack"], "api")
+        self.assertEqual(found["test"], "pnpm test")
+        self.assertEqual(found["runner"], "vitest")
+
+    def test_non_api_repo_falls_back_to_generic(self):
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "go.mod").write_text("module x\n")
+            self.assertEqual(api.detect(Path(d))["stack"], "go")
+
+
+class BootstrapAccept(unittest.TestCase):
+    def test_bootstrap_accepts_adapter_api(self):
+        r = Repo()
+        self.addCleanup(r.close)
+        code, out = r.h("bootstrap", "--policy", "solo", "--adapter", "api")
+        self.assertEqual(code, 0, out)
+        cfg = (r.main / ".harness" / "config.toml").read_text()
+        self.assertIn('name = "api"', cfg)
+
+
+class PortLedger(unittest.TestCase):
+    def setUp(self):
+        self.r = ApiRepo()
+        self.addCleanup(self.r.close)
+
+    def ledger(self):
+        path = self.r.main / ".harness" / "ports.ledger"
+        if not path.exists():
+            return []
+        return [line.split("\t") for line in path.read_text().splitlines() if line.strip()]
+
+    def test_start_claims_ledger_port_and_stop_kills_server(self):
+        r = self.r
+        code, out = r.h("api", "server", "start", "ABC-1")
+        self.assertEqual(code, 0, out)
+        self.assertIn("SERVER up", out)
+        rows = self.ledger()
+        self.assertEqual(len(rows), 1)
+        port = rows[0][0]
+        self.assertTrue(port.isdigit())
+        self.assertGreaterEqual(int(port), api.BASE_PORT)
+        code, port_state = r.h("state", "ABC-1", "--get", "api_port")
+        self.assertEqual(code, 0, port_state)
+        self.assertEqual(port_state.strip(), port)
+        status = r.h("api", "server", "status", "ABC-1")[1]
+        self.assertIn("SERVER up", status)
+        self.assertIn(f"port={port}", status)
+        code, out = r.h("api", "server", "stop", "ABC-1")
+        self.assertEqual(code, 0, out)
+        self.assertIn("STOPPED", out)
+        self.assertIn("SERVER down", r.h("api", "server", "status", "ABC-1")[1])
+        # ledger keeps the binding so resume can reclaim
+        self.assertEqual(self.ledger()[0][0], port)
+
+    def test_resume_reclaims_same_port(self):
+        r = self.r
+        self.assertEqual(r.h("api", "server", "start", "ABC-1")[0], 0)
+        port = self.ledger()[0][0]
+        self.assertEqual(r.h("api", "server", "stop", "ABC-1")[0], 0)
+        code, out = r.h("api", "server", "start", "ABC-1")
+        self.assertEqual(code, 0, out)
+        self.assertIn(f"port={port}", out)
+        self.assertEqual(self.ledger()[0][0], port)
+
+    def test_two_runs_claim_different_ports(self):
+        r = self.r
+        (r.main / "tickets" / "ABC-2.md").write_text(
+            "# ABC-2\n## Goal\nx\n## Acceptance\n1. y\n## Open\nnone\n")
+        self.assertEqual(r.h("init", "ABC-2")[0], 0)
+        self.assertEqual(r.h("api", "server", "start", "ABC-1")[0], 0)
+        self.assertEqual(r.h("api", "server", "start", "ABC-2")[0], 0)
+        ports = {row[0] for row in self.ledger()}
+        self.assertEqual(len(ports), 2, self.ledger())
+        r.h("api", "server", "stop", "ABC-1")
+        r.h("api", "server", "stop", "ABC-2")
+
+    def test_concurrent_claims_get_distinct_ports(self):
+        r = self.r
+        (r.main / "tickets" / "ABC-2.md").write_text(
+            "# ABC-2\n## Goal\nx\n## Acceptance\n1. y\n## Open\nnone\n")
+        self.assertEqual(r.h("init", "ABC-2")[0], 0)
+        results = []
+
+        def start(key):
+            results.append(r.h("api", "server", "start", key))
+
+        t1 = threading.Thread(target=start, args=("ABC-1",))
+        t2 = threading.Thread(target=start, args=("ABC-2",))
+        t1.start()
+        t2.start()
+        t1.join(timeout=30)
+        t2.join(timeout=30)
+        self.assertTrue(all(code == 0 for code, _ in results), results)
+        ports = {row[0] for row in self.ledger()}
+        self.assertEqual(len(ports), 2, self.ledger())
+        for code, _ in results:
+            pass
+        r.h("api", "server", "stop", "ABC-1")
+        r.h("api", "server", "stop", "ABC-2")
+
+
+class GenericUnchanged(unittest.TestCase):
+    def test_generic_detect_still_works(self):
+        r = Repo(files={"go.mod": "module x\n"})
+        self.addCleanup(r.close)
+        code, out = r.h("detect")
+        self.assertEqual(code, 0, out)
+        self.assertIn("go test", out)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -60,6 +60,10 @@ _Avoid_: plugin, integration
 **Generic adapter**:
 The minimal stack adapter that only wraps a repo's typecheck, lint and test commands.
 
+**API adapter**:
+The stack adapter for HTTP backends: per-run local server, contract-diff, and live prove hooks.
+_Avoid_: API harness, build-api
+
 **Lane**:
 The depth of a run, quick or full, chosen by a scripted consequence test rather than by the run's judgment.
 _Avoid_: mode, track
