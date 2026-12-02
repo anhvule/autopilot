@@ -12,9 +12,17 @@ Read this when `.harness/config.toml` says `adapter = "api"`. Below, `harness ap
 ## Localhost prove / checks + redacted auth
 
 - Put `{port}` in `[commands] test` / prove `--cmd` so checks and acceptance hits go to `http://127.0.0.1:{port}/…` on this run’s server (not a shared default).
-- Auth material is scrubbed before it lands in `task/<T>/verify/` or check logs: `Authorization` / `Bearer` forms, plus any values from env vars listed in `[api] redact_env` (example: `redact_env = ["API_BEARER_TOKEN"]`). Prefer reading tokens from those env vars (or a script-sourced secrets file) instead of pasting them into the command string.
+- Auth material is scrubbed before it lands in `task/<T>/verify/` or check logs: `Authorization` / `Bearer` forms, plus any values from env vars listed in `[api] redact_env` (example: `redact_env = ["API_BEARER_TOKEN"]`). Prefer reading tokens from those env vars (or the script-copied secrets file) instead of pasting them into the command string.
 
 ## Detect and bootstrap
 
 - `harness detect --adapter api` sets `stack = "api"` when OpenAPI/swagger files or common HTTP-framework markers are present; otherwise it falls back to the generic command guess.
-- `harness bootstrap --adapter api` is enough to opt in. Secrets stay copy/source-by-script only (see the secrets + contract-diff slices).
+- `harness bootstrap --adapter api` is enough to opt in.
+
+## Secrets (copy/source by script only)
+
+- Put the untracked secrets file (`.env`, `.dev.vars`, …) in the **main** checkout. Never `Read` or `cat` it — the guard deny-list blocks those tools in every repo, including API runs. Examples (`.env.example`) are not secrets. Names outside the built-in globs go in `[secrets] patterns`.
+- Commit a `.gitignore` rule for each of those files on the base branch. `harness doctor` fails an API repo until that rule is on the base commit. A local `.git/info/exclude` entry is only a backstop so `git add` from a worktree does not stage the file.
+- `harness bootstrap --adapter api` wires untracked root secret files (built-in globs plus `[secrets] patterns`) into `worktree.copy` when that list is empty, and appends them to `.git/info/exclude`. Pass `--copy .env` yourself to replace the list (`--copy` does not union). `harness init` then **copies** them into the run worktree by script. It does not print values.
+- `harness doctor` fails when a root secret file is missing from `worktree.copy`.
+- Scripts that need values source the copied file internally (or inherit env from the server command). The follow-on slice is OpenAPI contract-diff.

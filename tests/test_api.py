@@ -3,9 +3,11 @@ from __future__ import annotations
 
 import json
 import shlex
+import subprocess
 import sys
 import tempfile
 import threading
+import tomllib
 import unittest
 from pathlib import Path
 
@@ -170,6 +172,138 @@ class PortLedger(unittest.TestCase):
         self.assertEqual(len(ports), 2, self.ledger())
         r.h("api", "server", "stop", "ABC-1")
         r.h("api", "server", "stop", "ABC-2")
+
+
+class SecretsNoRead(unittest.TestCase):
+    """API runs: secrets reach the worktree by script copy; the model never Reads them."""
+
+    def test_bootstrap_wires_only_real_secret_files_into_copy(self):
+        r = Repo()
+        self.addCleanup(r.close)
+        (r.main / ".env").write_text("API_TOKEN=dev-secret-value\n")
+        (r.main / ".env.example").write_text("API_TOKEN=\n")
+        code, out = r.h("bootstrap", "--policy", "solo", "--adapter", "api")
+        self.assertEqual(code, 0, out)
+        cfg = tomllib.loads((r.main / ".harness" / "config.toml").read_text())
+        self.assertEqual(cfg["adapter"]["name"], "api")
+        self.assertEqual(cfg["worktree"]["copy"], [".env"])
+        deny = json.loads((r.main / ".claude" / "settings.json").read_text())["permissions"]["deny"]
+        self.assertIn("Read(**/.env)", deny)
+        self.assertIn("Read(**/.dev.vars)", deny)
+
+    def test_api_init_copies_secrets_without_model_read(self):
+        r = Repo()
+        self.addCleanup(r.close)
+        (r.main / ".env").write_text("API_TOKEN=dev-secret-value\n")
+        self.assertEqual(r.h("bootstrap", "--policy", "solo", "--adapter", "api")[0], 0)
+        code, out = r.h("init", "ABC-1")
+        self.assertEqual(code, 0, out)
+        self.assertIn("COPIED .env", out)
+        self.assertNotIn("dev-secret-value", out)
+        self.assertEqual((r.root / ".env").read_text(), "API_TOKEN=dev-secret-value\n")
+        # info/exclude backstop: the copied file must not be stageable from the worktree
+        add = subprocess.run(
+            ["git", "-C", str(r.root), "add", ".env"],
+            env=r.env, capture_output=True, text=True,
+        )
+        self.assertNotEqual(add.returncode, 0, add.stderr)
+        staged = subprocess.run(
+            ["git", "-C", str(r.root), "diff", "--cached", "--name-only"],
+            env=r.env, capture_output=True, text=True, check=True,
+        )
+        self.assertNotIn(".env", staged.stdout)
+
+    def test_guard_still_blocks_secret_reads_and_edits_on_api_runs(self):
+        r = ApiRepo()
+        self.addCleanup(r.close)
+        (r.main / ".env").write_text("API_TOKEN=dev-secret-value\n")
+        (r.root / ".env").write_text("API_TOKEN=dev-secret-value\n")
+        code, err = r.guard("Read", {"file_path": str(r.root / ".env")}, cwd=r.root)
+        self.assertEqual(code, 2, err)
+        self.assertIn("secret", err.lower())
+        code, err = r.guard(
+            "Edit",
+            {"file_path": str(r.root / ".env"), "old_string": "x", "new_string": "y"},
+            cwd=r.root,
+        )
+        self.assertEqual(code, 2, err)
+        code, err = r.guard("Bash", {"command": "cat .env"}, cwd=r.root)
+        self.assertEqual(code, 2, err)
+        code, err = r.guard("Bash", {"command": "grep TOKEN .env"}, cwd=r.root)
+        self.assertEqual(code, 2, err)
+        # script copy remains allowed — policy stays "copy, never read"
+        code, err = r.guard("Bash", {"command": "cp .env .worktrees/ABC-1/.env"}, cwd=r.main)
+        self.assertEqual(code, 0, err)
+
+    def test_doctor_flags_api_secret_not_on_copy_list(self):
+        r = Repo()
+        self.addCleanup(r.close)
+        (r.main / ".env").write_text("API_TOKEN=dev-secret-value\n")
+        # opt in to api but leave copy empty on purpose
+        code, out = r.h(
+            "bootstrap", "--policy", "solo", "--adapter", "api", "--copy",
+            "--set", f"api.server={sys.executable} {FAKE_SERVER} --port {{port}}",
+        )
+        self.assertEqual(code, 0, out)
+        code, out = r.h("doctor")
+        self.assertEqual(code, 1, out)
+        self.assertIn("worktree.copy", out)
+        self.assertIn(".env", out)
+
+    def test_doctor_reports_missing_port_placeholder(self):
+        r = Repo()
+        self.addCleanup(r.close)
+        code, out = r.h("bootstrap", "--policy", "solo", "--adapter", "api")
+        self.assertEqual(code, 0, out)
+        code, out = r.h("doctor")
+        self.assertEqual(code, 1, out)
+        self.assertIn("{port}", out)
+        self.assertNotIn("not callable", out)
+
+    def test_bootstrap_wires_configured_secret_patterns(self):
+        r = Repo()
+        self.addCleanup(r.close)
+        (r.main / "credentials.json").write_text('{"token":"dev-secret-value"}\n')
+        cfg_path = r.main / ".harness" / "config.toml"
+        cfg_path.write_text(cfg_path.read_text() + '\n[secrets]\npatterns = ["credentials.json"]\n')
+        code, out = r.h("bootstrap", "--policy", "solo", "--adapter", "api")
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("dev-secret-value", out)
+        cfg = tomllib.loads(cfg_path.read_text())
+        self.assertEqual(cfg["worktree"]["copy"], ["credentials.json"])
+
+    def test_bootstrap_skips_tracked_secret_files(self):
+        r = Repo()
+        self.addCleanup(r.close)
+        (r.main / "public.pem").write_text("not-a-real-key\n")
+        r.sh("git", "add", "public.pem")
+        r.sh("git", "commit", "-q", "-m", "track pem")
+        r.sh("git", "push", "-q", "origin", "main")
+        code, out = r.h("bootstrap", "--policy", "solo", "--adapter", "api")
+        self.assertEqual(code, 0, out)
+        cfg = tomllib.loads((r.main / ".harness" / "config.toml").read_text())
+        self.assertEqual(cfg["worktree"]["copy"], [])
+
+    def test_doctor_flags_unignored_secret_and_passes_once_base_ignores_it(self):
+        r = Repo()
+        self.addCleanup(r.close)
+        (r.main / ".env").write_text("API_TOKEN=dev-secret-value\n")
+        server = f"api.server={sys.executable} {FAKE_SERVER} --port {{port}}"
+        code, out = r.h("bootstrap", "--policy", "solo", "--adapter", "api", "--set", server)
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("dev-secret-value", out)
+        code, out = r.h("doctor")
+        self.assertEqual(code, 1, out)
+        self.assertIn("gitignore", out.lower())
+        self.assertNotIn("dev-secret-value", out)
+        (r.main / ".gitignore").write_text(".env\n")
+        r.sh("git", "add", ".gitignore")
+        r.sh("git", "commit", "-q", "-m", "ignore env")
+        r.sh("git", "push", "-q", "origin", "main")
+        code, out = r.h("doctor")
+        self.assertEqual(code, 0, out)
+        self.assertIn("PASS api secrets copy", out)
+        self.assertNotIn("dev-secret-value", out)
 
 
 class GenericUnchanged(unittest.TestCase):
