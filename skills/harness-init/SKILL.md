@@ -12,7 +12,7 @@ disable-model-invocation: true
 
 1. **Gather facts.** Run `harness inspect`, then read the guides it lists and every CI workflow file. CI is the truth about which commands the team actually runs. The detected commands are only a first guess.
 2. **Settle everything a file can settle.** Your goal is the most specific correct value for each of these, decided without asking:
-   - **adapter:** `ios` when `ios_markers` lists an Xcode project or workspace; otherwise `generic`. For iOS, run `harness detect --adapter ios`: it reads the schemes, the test plan, SwiftLint/SwiftFormat and the package setup.
+   - **adapter:** `ios` when `ios_markers` lists an Xcode project or workspace; `api` when `api_markers` is non-empty and the repo is not iOS; otherwise `generic`. For iOS, run `harness detect --adapter ios`: it reads the schemes, the test plan, SwiftLint/SwiftFormat and the package setup. For API, run `harness detect --adapter api`, then set `[api] server` to the per-run dev command with a `{port}` placeholder.
    - **base:** from `inspect`.
    - **commands:**
      - `setup` installs dependencies in a fresh worktree, from the lockfile (`pnpm install --frozen-lockfile`, `uv sync`, `bundle install`…).

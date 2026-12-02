@@ -16,6 +16,7 @@ A Claude Code plugin that turns one ticket into one worktree and one proven draf
 | Agents: plan, code and design reviewers and repo-reader (Opus); fresh-eyes reviewer, ui-probe, lookup, cold-reader, sweeper and figma-cataloger (Sonnet) | `agents/` |
 | Guard hook: secrets, shell hygiene, draft-only, main-tree edits, iOS tap guard | `hooks/` |
 | Generic adapter: detects typecheck/lint/test commands and test counts (node, python, go, rust, swift, make) | `skills/build/scripts/adapters/generic.py` |
+| API adapter: per-run port-ledgered local server (`harness api server …`) | `skills/build/scripts/adapters/api.py`, [references/api.md](skills/build/references/api.md) |
 | iOS adapter: Xcode detection, one simulator per run, mock backend, tx arming, design-review and PR-media gates | `skills/build/scripts/adapters/ios.py`, [references/ios.md](skills/build/references/ios.md) |
 | Autopilot: Owner's-edit → draft-PR loop | `autopilot/`, `skills/autopilot/` |
 | Tower: owner phone channel | `tower/` |
