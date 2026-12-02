@@ -1615,6 +1615,8 @@ class CoverageMap(unittest.TestCase):
         self.assertEqual(code, 0, out)
         tags_line = next(line for line in out.splitlines() if line.startswith("TAGS"))
         self.assertNotIn("scan", tags_line.split()[1:])
+        # Mapped by an upstream area → not unmapped (and must not be generated).
+        self.assertNotIn("UNMAPPED", out)
         code2, out2 = r.h(
             "api", "coverage-map", "ABC-1",
             "--path", "src/clients/ScanClient.ts",
@@ -1630,6 +1632,21 @@ class CoverageMap(unittest.TestCase):
         code, out = r.h("api", "coverage-map", "ABC-1", "--path", "src/x.ts")
         self.assertEqual(code, 0, out)
         self.assertIn("skipped", out.lower())
+
+    def test_missing_map_generate_creates_map(self):
+        r = ApiRepo()
+        self.addCleanup(r.close)
+        root = Path(r.h("state", "ABC-1", "--get", "worktree")[1].strip())
+        code, out = r.h(
+            "api", "coverage-map", "ABC-1",
+            "--path", "src/brand/new.ts",
+            "--generate",
+        )
+        self.assertEqual(code, 0, out)
+        self.assertIn("GENERATED", out)
+        map_path = root / "e2e" / "coverage-map.yaml"
+        self.assertTrue(map_path.is_file(), out)
+        self.assertIn("src/brand/new.ts", map_path.read_text())
 
     def test_changed_since_uses_git_diff(self):
         r = self._repo_with_map()

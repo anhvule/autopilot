@@ -715,17 +715,22 @@ def select_coverage_tags(
     *,
     include_upstream: bool = False,
 ) -> tuple[list[str], list[str]]:
-    """Return (sorted tags, unmapped candidate paths). `smoke` is always included."""
+    """Return (sorted tags, unmapped candidate paths). `smoke` is always included.
+
+    Upstream areas always count for mapped-vs-unmapped. Their tags are included
+    only when ``include_upstream`` is true.
+    """
     tags: set[str] = {"smoke"}
     matched: set[str] = set()
     for path in paths:
         norm = path.replace("\\", "/")
         for area in areas:
+            if not any(_path_matches(norm, pat) for pat in (area.get("match") or [])):
+                continue
+            matched.add(norm)
             if area.get("upstream") and not include_upstream:
                 continue
-            if any(_path_matches(norm, pat) for pat in (area.get("match") or [])):
-                tags.update(area.get("tags") or [])
-                matched.add(norm)
+            tags.update(area.get("tags") or [])
     unmapped = sorted(
         {
             p.replace("\\", "/")
@@ -804,21 +809,31 @@ def cmd_coverage_map(a, h) -> int:
     include_upstream = bool(getattr(a, "include_upstream", False))
     do_generate = bool(getattr(a, "generate", False))
 
-    if not map_path.is_file():
-        print(f"COVERAGE-MAP skipped (no map at {rel})")
-        return 0
+    map_exists = map_path.is_file()
+    areas = load_coverage_map(map_path.read_text()) if map_exists else []
+    if map_exists:
+        tags, unmapped = select_coverage_tags(
+            areas, paths, include_upstream=include_upstream,
+        )
+    else:
+        candidates = sorted(
+            {p.replace("\\", "/") for p in paths if _is_coverage_candidate(p)}
+        )
+        if not do_generate or not candidates:
+            print(f"COVERAGE-MAP skipped (no map at {rel})")
+            return 0
+        unmapped = candidates
+        tags = ["smoke"]
 
-    areas = load_coverage_map(map_path.read_text())
-    tags, unmapped = select_coverage_tags(
-        areas, paths, include_upstream=include_upstream,
-    )
     gen_lines: list[str] = []
     if do_generate and unmapped:
         gen_lines = generate_coverage_unmapped(areas, unmapped)
+        map_path.parent.mkdir(parents=True, exist_ok=True)
         map_path.write_text(dump_coverage_map(areas))
         tags, unmapped = select_coverage_tags(
             areas, paths, include_upstream=include_upstream,
         )
+
     lines = [f"TAGS {' '.join(tags)}"]
     if unmapped:
         lines.append("UNMAPPED " + " ".join(unmapped))
