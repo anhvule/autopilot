@@ -346,7 +346,13 @@ def probe_openapi(port: int | str, path: str, headers: dict[str, str] | None = N
         with urllib.request.urlopen(req, timeout=2) as resp:
             status = getattr(resp, "status", 200)
             return 200 <= int(status) < 300
-    except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, OSError):
+    except urllib.error.HTTPError as e:
+        try:
+            e.close()
+        except Exception:
+            pass
+        return False
+    except (urllib.error.URLError, TimeoutError, OSError):
         return False
 
 

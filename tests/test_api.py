@@ -1252,13 +1252,17 @@ class OpenApiHealthWait(unittest.TestCase):
         return r
 
     def test_waits_for_openapi_then_writes_harness_port(self):
+        import time
         import urllib.request
 
         r = self._repo(" --ready-after 0.4")
         root = Path(r.h("state", "ABC-1", "--get", "worktree")[1].strip())
+        t0 = time.monotonic()
         code, out = r.h("api", "server", "start", "ABC-1")
+        elapsed = time.monotonic() - t0
         self.assertEqual(code, 0, out)
         self.assertIn("SERVER up", out)
+        self.assertGreaterEqual(elapsed, 0.35, f"start returned too fast ({elapsed:.3f}s); must wait for OpenAPI")
         marker = root / ".harness-port"
         self.assertTrue(marker.is_file(), "`.harness-port` only after healthy OpenAPI")
         port = int(marker.read_text().split()[0])
