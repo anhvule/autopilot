@@ -32,7 +32,7 @@ Deferred by design: Linear autopilot and auto-merge chains, break-it critics and
 
 ## Tower (owner phone channel)
 
-`tower/tower.py`: `run` [`--once`] [`--shadow`] · `check` · `cost` · `rules`. State under `~/.harness/tower/`. **Shadow is the default** — log would-sends for a week, run `tower.py cost` against the write-up (~$0.004 quiet Slack check, ~$0.05 reply), then set `shadow = false` and `live_reviewed = true` for real Telegram. Details: [docs/tower-shadow-and-live.md](docs/tower-shadow-and-live.md).
+`tower/tower.py`: `run` [`--once`] [`--shadow`] · `check` · `cost` · `rules`. State under `~/.harness/tower/`. **Shadow is the default** — log would-sends for a week, run `tower.py cost` (quiet Haiku check / Haiku draft / Sonnet reply, compare to Claude usage), then set `shadow = false` and `live_reviewed = true` for real Telegram. Send-gated Slack post is the only outward write ([ADR 0003](docs/adr/0003-tower-first-outward-slack-write.md)). Details: [docs/tower-shadow-and-live.md](docs/tower-shadow-and-live.md).
 
 ## Changing the plugin
 

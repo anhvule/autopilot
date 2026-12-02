@@ -18,9 +18,12 @@ import re
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills" / "build" / "scripts"))
+_PLUGIN = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(_PLUGIN / "skills" / "build" / "scripts"))
+sys.path.insert(0, str(_PLUGIN / "tower"))
 import harness  # noqa: E402
 from adapters import ios  # noqa: E402
+from markers import TOWER_SESSION_MARKER, TOWER_SLACK_SEND_MARKER  # noqa: E402
 
 TAP_TOOLS = re.compile(r"^mcp__.+__(tap|long_press|touch|batch)$")
 UI_TOOLS = re.compile(r"^mcp__.+__\w+$")
@@ -52,8 +55,6 @@ REMOTE_TOOL = re.compile(r"^mcp__.*(linear|slack).*$", re.I)
 SLACK_TOOL = re.compile(r"^mcp__.*slack.*$", re.I)
 READ_VERB = re.compile(r"(^|_)(get|list|search|read|fetch|find|query|view|download)(_|$)", re.I)
 TOWER_WRITE_TOOLS = {"Write", "Edit", "MultiEdit", "NotebookEdit"}
-TOWER_SESSION_MARKER = ".tower-session"
-TOWER_SLACK_SEND_MARKER = ".tower-slack-send"
 
 
 def remote_write_guard(tool: str, main_dir: Path | None) -> None:

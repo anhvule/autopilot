@@ -93,7 +93,7 @@ tower/selftest.py   rule filter, dedupe and routing on fakes
 
 Done when: the selftest covers the rule filter, dedupe across restarts and the chat-id guard. Then run a week in shadow mode, logging what it *would* have sent, before turning on real sends. Compare the cost against the write-up's numbers (~$0.004 per quiet Slack check, ~$0.05 per reply).
 
-**Shadow → live (ops):** `shadow = true` is the default. Run `tower.py run` for ≥1 week; survivors append to `~/.harness/tower/shadow.log`, and Haiku/Sonnet paths append estimates to `cost.log`. Review with `tower.py cost` (exit 0 only when the span is a full week and unit costs match the write-up). Then set both `shadow = false` and `live_reviewed = true` in `~/.harness/tower/config.toml`. Live sends are refused unless that review stamp is present. See [docs/tower-shadow-and-live.md](../tower-shadow-and-live.md).
+**Shadow → live (ops):** `shadow = true` is the default. Run `tower.py run` for ≥1 week; survivors append to `~/.harness/tower/shadow.log`, and Haiku/Sonnet paths append kind-separated estimates to `cost.log` (`quiet_slack_check` / `slack_draft` / Sonnet `reply`). Review with `tower.py cost` (exit 0 when the span is a full week, quiet checks are logged, and drafts are not billed as Sonnet reply); compare printed totals to Claude usage. Then set both `shadow = false` and `live_reviewed = true` in `~/.harness/tower/config.toml`. Live sends are refused unless that review stamp is present. See [docs/tower-shadow-and-live.md](../tower-shadow-and-live.md).
 
 ## M4: Slack reply drafts
 

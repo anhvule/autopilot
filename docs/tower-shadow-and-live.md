@@ -24,7 +24,15 @@ Live Telegram requires **both** `shadow = false` and `live_reviewed = true`. Set
    python3 tower/tower.py run --once
    ```
 
-   Survivors append ISO timestamps to `shadow.log`. Each Haiku Slack sort appends a `quiet_slack_check` estimate to `cost.log` (~$0.004). Each successful free-text Sonnet reply appends `reply` (~$0.05).
+   Survivors append ISO timestamps to `shadow.log`. `cost.log` lines are kind-separated:
+
+   | kind | path | write-up rate |
+   |---|---|---|
+   | `quiet_slack_check` | Haiku my_work/silent sort | ~$0.004 |
+   | `slack_draft` | Haiku Slack reply draft | ~$0.004 |
+   | `reply` | Sonnet free-text only | ~$0.05 |
+
+   Haiku drafts are **not** billed as Sonnet `reply`.
 
 2. **Cost check** — after real traffic has spanned at least seven days:
 
@@ -32,7 +40,10 @@ Live Telegram requires **both** `shadow = false` and `live_reviewed = true`. Set
    python3 tower/tower.py cost
    ```
 
-   Exit 0 only when the shadow span is ≥7 days, there is at least one quiet Slack check, and unit costs match the write-up (~$0.004 / quiet check, ~$0.05 / reply). Compare the printed estimates to your Claude usage for the week.
+   Exit 0 when the shadow span is ≥7 days, at least one quiet Slack check is logged, and
+   `reply` lines (if any) are Sonnet-scale — not Haiku draft rates mislabeled as reply.
+   The command prints logged totals next to the write-up budget; **compare both to your
+   Claude usage for the week** (the gate is not a constants==constants proof).
 
 3. **Enable live** — only after that review:
 
@@ -54,4 +65,7 @@ Live Telegram requires **both** `shadow = false` and `live_reviewed = true`. Set
 From [2026-11-autopilot-and-tower.md](plans/2026-11-autopilot-and-tower.md) M3 Done when:
 
 - ~$0.004 per quiet Slack check (Haiku sort)
+- ~$0.004 per Slack reply draft (Haiku; separate from Sonnet)
 - ~$0.05 per reply (read-only Sonnet free-text)
+
+M4 Send-gated Slack post: [ADR 0003](adr/0003-tower-first-outward-slack-write.md).

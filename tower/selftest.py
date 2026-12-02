@@ -1,6 +1,7 @@
 """Rule filter, dedupe and the chat-id guard on fakes. Run via `python3 selftest.py` at the plugin root."""
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -9,11 +10,50 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import tower as tw  # noqa: E402
 
+GUARD = Path(__file__).resolve().parents[1] / "hooks" / "guard.py"
+
 
 class Sender:
     def __init__(self): self.sent = []
     def send(self, chat, text, buttons=None): self.sent.append((chat, text, buttons or []))
     def updates(self, offset): return []  # live poll path; tests never hit the network
+
+
+class MemSlack:
+    """In-memory Slack: pull + still_true re-fetch + optional post."""
+
+    def __init__(self, msgs=None):
+        self.msgs = list(msgs or [])
+        self.posts = []
+
+    def pull(self, channels):
+        return list(self.msgs)
+
+    def message(self, channel, ts):
+        for m in self.msgs:
+            if m["channel"] == channel and str(m["ts"]) == str(ts):
+                return dict(m)
+        return None
+
+    def post(self, channel, text, thread_ts=None):
+        self.posts.append({"channel": channel, "text": text, "thread_ts": thread_ts})
+        return {"ok": True}
+
+
+class MemLinear:
+    """In-memory Linear: pull + still_true re-fetch."""
+
+    def __init__(self, issues=None):
+        self.issues = list(issues or [])
+
+    def pull(self):
+        return [{"id": i["id"], "title": i.get("title", "")} for i in self.issues]
+
+    def issue(self, tid):
+        for i in self.issues:
+            if i["id"] == tid:
+                return dict(i)
+        return None
 
 
 class Tower(unittest.TestCase):
@@ -137,28 +177,37 @@ class Tower(unittest.TestCase):
     def test_cost_review_compares_to_writeup_after_a_shadow_week(self):
         d = tw.tower_dir()
         d.mkdir(parents=True, exist_ok=True)
-        week = tw.SHADOW_WEEK_SECONDS
         (d / "shadow.log").write_text(
             "2026-01-01T00:00:00 would send: needs you · x\n"
             "2026-01-08T00:00:00 would send: slack · #eng: please look\n")
-        tw.record_cost("quiet_slack_check", tw.WRITEUP_QUIET_SLACK_USD)
-        tw.record_cost("quiet_slack_check", tw.WRITEUP_QUIET_SLACK_USD)
-        tw.record_cost("reply", tw.WRITEUP_REPLY_USD)
+        tw.record_cost("quiet_slack_check")
+        tw.record_cost("quiet_slack_check")
+        tw.record_cost("slack_draft")
+        tw.record_cost("reply")
         review = tw.shadow_cost_review()
         self.assertGreaterEqual(review["shadow_days"], 7.0)
         self.assertEqual(review["would_send_count"], 2)
         self.assertEqual(review["quiet_checks"], 2)
+        self.assertEqual(review["slack_drafts"], 1)
         self.assertEqual(review["replies"], 1)
         self.assertAlmostEqual(review["est_quiet_usd"], 2 * tw.WRITEUP_QUIET_SLACK_USD)
+        self.assertAlmostEqual(review["est_draft_usd"], tw.WRITEUP_SLACK_DRAFT_USD)
         self.assertAlmostEqual(review["est_reply_usd"], tw.WRITEUP_REPLY_USD)
-        self.assertAlmostEqual(review["writeup_quiet_usd"], 0.004)
-        self.assertAlmostEqual(review["writeup_reply_usd"], 0.05)
+        self.assertAlmostEqual(review["writeup_budget_usd"],
+                               2 * 0.004 + 0.004 + 0.05)
         self.assertTrue(review["week_ok"])
         self.assertTrue(review["cost_ok"])
         self.assertTrue(review["ready"])
+        # Haiku draft rate mislabeled as reply fails cost_ok
+        (d / "cost.log").write_text(
+            "2026-01-01T00:00:00 quiet_slack_check 0.004000\n"
+            "2026-01-01T00:00:00 reply 0.004000\n")
+        misbill = tw.shadow_cost_review()
+        self.assertFalse(misbill["cost_ok"])
         (d / "shadow.log").write_text(
             "2026-01-01T00:00:00 would send: a\n"
             "2026-01-02T00:00:00 would send: b\n")
+        (d / "cost.log").write_text("2026-01-01T00:00:00 quiet_slack_check 0.004000\n")
         short = tw.shadow_cost_review()
         self.assertFalse(short["week_ok"])
         self.assertFalse(short["ready"])
@@ -173,14 +222,24 @@ class Tower(unittest.TestCase):
         self.assertIn("quiet_slack_check", costs)
         self.assertIn("0.004", costs)
 
+        class Drafted:
+            returncode, stdout = 0, "I'll look.\n"
+
+        draft = tw.draft_slack_reply({"text": "hi"}, tw.make_reply_drafter({}, lambda *a, **k: Drafted()))
+        self.assertEqual(draft, "I'll look.")
+        costs = (tw.tower_dir() / "cost.log").read_text()
+        self.assertIn("slack_draft", costs)
+        self.assertNotIn(" reply ", f" {costs} ")
+
         class Ans:
             returncode, stdout, stderr = 0, "forty-two", ""
 
         reply = tw.ask_sonnet("why?", {}, run=lambda *a, **k: Ans())
         self.assertEqual(reply, "forty-two")
         costs = (tw.tower_dir() / "cost.log").read_text()
-        self.assertIn("reply", costs)
+        self.assertRegex(costs, r"\breply\b")
         self.assertIn("0.05", costs)
+        self.assertIn("slack_draft", costs)
 
     def test_chat_id_guard_drops_other_chats(self):
         mine = {"message": {"chat": {"id": 42}, "text": "hi"}}
@@ -335,19 +394,16 @@ class Tower(unittest.TestCase):
         self.assertEqual(sorted(e["key"] for e in events), ["slack:eng:1.0", "slack:ops:3.0"])
 
     def test_my_work_slack_survives_to_send_and_mute_channel_filters(self):
-        class FakeSlack:
-            def pull(self, channels):
-                return [
-                    {"channel": "eng", "ts": "1.0", "text": "noise", "mention": False},
-                    {"channel": "eng", "ts": "2.0", "text": "please look", "mention": False},
-                    {"channel": "ops", "ts": "3.0", "text": "please look ops", "mention": True},
-                ]
-
         sorter = lambda msg: "my_work" if "please look" in msg["text"] else "silent"
         drafter = lambda msg: "draft"
         self.set_ledger()
         self.cfg.update(slack_channels=["eng", "ops"], slack_interval=0)
-        tw.run_pass(self.cfg, self.s, shadow=False, slack=FakeSlack(), sorter=sorter, drafter=drafter)
+        tw.run_pass(self.cfg, self.s, shadow=False, sorter=sorter, drafter=drafter,
+                    slack=MemSlack([
+                        {"channel": "eng", "ts": "1.0", "text": "noise", "mention": False},
+                        {"channel": "eng", "ts": "2.0", "text": "please look", "mention": False},
+                        {"channel": "ops", "ts": "3.0", "text": "please look ops", "mention": True},
+                    ]))
         self.assertEqual(sorted(t for _, t, *_ in self.s.sent),
                          ["slack · #eng: please look\n---\ndraft: draft",
                           "slack · #ops: please look ops\n---\ndraft: draft"])
@@ -357,21 +413,18 @@ class Tower(unittest.TestCase):
         # mute ops; a fresh eng my_work still sends, muted channel does not
         tw.append_rule(tw.tower_dir() / "rules.toml", "add", "mute_channel", "ops")
         self.s.sent.clear()
-        class FakeSlack2:
-            def pull(self, channels):
-                return [
-                    {"channel": "eng", "ts": "4.0", "text": "please look again", "mention": False},
-                    {"channel": "ops", "ts": "5.0", "text": "please look muted", "mention": True},
-                ]
-        tw.run_pass(self.cfg, self.s, shadow=False, slack=FakeSlack2(), sorter=sorter, drafter=drafter)
+        tw.run_pass(self.cfg, self.s, shadow=False, sorter=sorter, drafter=drafter,
+                    slack=MemSlack([
+                        {"channel": "eng", "ts": "4.0", "text": "please look again", "mention": False},
+                        {"channel": "ops", "ts": "5.0", "text": "please look muted", "mention": True},
+                    ]))
         self.assertEqual([t for _, t, *_ in self.s.sent],
                          ["slack · #eng: please look again\n---\ndraft: draft"])
         # shadowed path logs instead of sending
         self.s.sent.clear()
-        class FakeSlack3:
-            def pull(self, channels):
-                return [{"channel": "eng", "ts": "6.0", "text": "please look shadow", "mention": False}]
-        out = tw.run_pass(self.cfg, self.s, shadow=True, slack=FakeSlack3(), sorter=sorter, drafter=drafter)
+        out = tw.run_pass(self.cfg, self.s, shadow=True, sorter=sorter, drafter=drafter,
+                          slack=MemSlack([{"channel": "eng", "ts": "6.0",
+                                           "text": "please look shadow", "mention": False}]))
         self.assertEqual(out, ["slack · #eng: please look shadow\n---\ndraft: draft"])
         self.assertEqual(self.s.sent, [])
         self.assertIn("please look shadow", (tw.tower_dir() / "shadow.log").read_text())
@@ -398,22 +451,24 @@ class Tower(unittest.TestCase):
     def test_slack_pull_waits_for_its_own_cadence(self):
         pulls = []
 
-        class FakeSlack:
+        class CadenceSlack(MemSlack):
             def pull(self, channels):
                 pulls.append(list(channels))
-                return [{"channel": "eng", "ts": f"{len(pulls)}.0",
-                         "text": "please look", "mention": False}]
+                self.msgs = [{"channel": "eng", "ts": f"{len(pulls)}.0",
+                              "text": "please look", "mention": False}]
+                return list(self.msgs)
 
         sorter = lambda msg: "my_work"
         drafter = lambda msg: "draft"
         self.set_ledger()
         self.cfg.update(slack_channels=["eng"], slack_interval=900)
-        tw.run_pass(self.cfg, self.s, shadow=False, slack=FakeSlack(), sorter=sorter,
+        slack = CadenceSlack()
+        tw.run_pass(self.cfg, self.s, shadow=False, slack=slack, sorter=sorter,
                     drafter=drafter, now=1_000.0)
-        tw.run_pass(self.cfg, self.s, shadow=False, slack=FakeSlack(), sorter=sorter,
+        tw.run_pass(self.cfg, self.s, shadow=False, slack=slack, sorter=sorter,
                     drafter=drafter, now=1_100.0)
         self.assertEqual(len(pulls), 1)  # still inside the 15-minute window
-        tw.run_pass(self.cfg, self.s, shadow=False, slack=FakeSlack(), sorter=sorter,
+        tw.run_pass(self.cfg, self.s, shadow=False, slack=slack, sorter=sorter,
                     drafter=drafter, now=1_000.0 + 900)
         self.assertEqual(len(pulls), 2)
     def msg(self, text, chat=42):
@@ -430,9 +485,70 @@ class Tower(unittest.TestCase):
         self.assertEqual(reply, "answer:what is blocked?")
         self.assertEqual(calls, [("what is blocked?", 42)])
 
+    def test_ask_sonnet_is_a_readonly_agent_session(self):
+        calls = []
+
+        class Ans:
+            returncode, stdout, stderr = 0, "ok", ""
+
+        def fake_run(cmd, **kw):
+            calls.append((cmd, kw))
+            return Ans()
+
+        self.assertEqual(tw.ask_sonnet("why?", {}, run=fake_run), "ok")
+        cmd, kw = calls[0]
+        self.assertIn("--agent", cmd)
+        self.assertEqual(cmd[cmd.index("--agent") + 1], "tower-answer")
+        self.assertIn("--agents", cmd)
+        self.assertIn("--tools", cmd)
+        self.assertEqual(cmd[cmd.index("--tools") + 1], "Read,Grep,Glob")
+        self.assertEqual(kw["env"].get("HARNESS_TOWER"), "1")
+        self.assertTrue((Path(kw["cwd"]) / tw.TOWER_SESSION_MARKER).exists())
+
+    def test_free_text_write_refusal_end_to_end_via_tower_session(self):
+        """Ticket 02: Tower selftest proves write refusal through the free-text session path."""
+        session = tw.free_text_session()
+        event = {"tool_name": "Write", "tool_input": {"file_path": str(session / "x.txt")},
+                 "cwd": str(session)}
+        env = {**os.environ, "HARNESS_TOWER": "1"}
+        p = subprocess.run([sys.executable, "-I", str(GUARD)], input=json.dumps(event),
+                           env=env, capture_output=True, text=True)
+        self.assertEqual(p.returncode, 2, p.stderr)
+        self.assertIn("Tower", p.stderr)
+        p2 = subprocess.run([sys.executable, "-I", str(GUARD)],
+                            input=json.dumps({"tool_name": "Bash",
+                                              "tool_input": {"command": "echo hi"},
+                                              "cwd": str(session)}),
+                            env=env, capture_output=True, text=True)
+        self.assertEqual(p2.returncode, 2)
+        p3 = subprocess.run([sys.executable, "-I", str(GUARD)],
+                            input=json.dumps({"tool_name": "Read",
+                                              "tool_input": {"file_path": str(session / "x.txt")},
+                                              "cwd": str(session)}),
+                            env=env, capture_output=True, text=True)
+        self.assertEqual(p3.returncode, 0)
+
     def test_free_text_from_other_chats_is_dropped(self):
         boom = lambda *a, **k: self.fail("must not ask")  # noqa: E731
         self.assertIsNone(tw.handle_update(self.msg("hi", chat=7), self.cfg, ask=boom))
+
+    def test_slack_and_linear_still_true_rechecks_live_state(self):
+        slack = MemSlack([{"channel": "eng", "ts": "1.0", "text": "please look", "mention": False}])
+        ev = {"source": "slack", "channel": "eng", "ts": "1.0", "msg_text": "please look"}
+        self.assertTrue(tw.still_true(ev, self.ledger, slack=slack))
+        slack.msgs[0]["text"] = "edited away"
+        self.assertFalse(tw.still_true(ev, self.ledger, slack=slack))
+        slack.msgs.clear()
+        self.assertFalse(tw.still_true(ev, self.ledger, slack=slack))
+        self.assertFalse(tw.still_true(ev, self.ledger, slack=None))
+
+        linear = MemLinear([{"id": "A-9", "title": "Wire it", "state_type": "unstarted"}])
+        lev = {"source": "linear", "ticket": "A-9"}
+        self.assertTrue(tw.still_true(lev, self.ledger, linear=linear))
+        linear.issues[0]["state_type"] = "started"
+        self.assertFalse(tw.still_true(lev, self.ledger, linear=linear))
+        linear.issues.clear()
+        self.assertFalse(tw.still_true(lev, self.ledger, linear=linear))
 
     def test_my_work_slack_offers_a_run_button(self):
         class FakeSlack:
@@ -488,12 +604,9 @@ class Tower(unittest.TestCase):
         self.assertNotIn("/harness:build", " ".join(cmd))
 
     def test_linear_new_work_is_notice_only_with_no_run(self):
-        class FakeLinear:
-            def pull(self):
-                return [{"id": "A-9", "title": "Wire the payment form"}]
-
+        linear = MemLinear([{"id": "A-9", "title": "Wire the payment form", "state_type": "unstarted"}])
         seen = tw.Seen(tw.tower_dir() / "seen.log")
-        events = tw.linear_events(FakeLinear(), seen)
+        events = tw.linear_events(linear, seen)
         self.assertEqual(len(events), 1)
         self.assertEqual(events[0]["source"], "linear")
         self.assertEqual(events[0]["key"], "linear:A-9")
@@ -503,42 +616,29 @@ class Tower(unittest.TestCase):
         self.assertFalse(any(label == "Run" for label, _ in events[0]["buttons"]))
 
         self.set_ledger()
-        tw.run_pass(self.cfg, self.s, shadow=False, linear=FakeLinear())
+        tw.run_pass(self.cfg, self.s, shadow=False, linear=linear)
         self.assertEqual([t for _, t, buttons in self.s.sent],
                          ["new work · A-9: Wire the payment form"])
         self.assertEqual(self.s.sent[0][2], [])
 
     def test_linear_never_dispatches_a_run(self):
-        class FakeLinear:
-            def pull(self):
-                return [{"id": "A-9", "title": "Wire the payment form"}]
-
+        linear = MemLinear([{"id": "A-9", "title": "Wire the payment form", "state_type": "unstarted"}])
         boom = lambda *a, **k: self.fail("linear must not start hub or build")  # noqa: E731
         # no Run callback exists for linear notices; a forged tap must not dispatch
         self.cfg["hub_root"] = str(Path(os.environ["HARNESS_HOME"]) / "hub")
         self.assertIsNone(tw.handle_update(self.tap("run|missing"), self.cfg, boom))
         self.set_ledger()
-        tw.run_pass(self.cfg, self.s, shadow=False, linear=FakeLinear())
+        tw.run_pass(self.cfg, self.s, shadow=False, linear=linear)
         # surviving path is notice text only — never a build/claim command
         self.assertTrue(all("build" not in t.lower() for _, t, _ in self.s.sent))
 
     def test_my_work_slack_reaches_phone_with_draft_send_buttons(self):
-        class FakeSlack:
-            def __init__(self):
-                self.posts = []
-
-            def pull(self, channels):
-                return [{"channel": "eng", "ts": "11.0", "text": "please look at flaky checkout",
-                         "mention": False}]
-
-            def post(self, channel, text, thread_ts=None):
-                self.posts.append({"channel": channel, "text": text, "thread_ts": thread_ts})
-
         sorter = lambda msg: "my_work"
         drafter = lambda msg: "I'll look at the flaky checkout."
         self.cfg.update(slack_channels=["eng"], slack_interval=0)
         self.set_ledger()
-        slack = FakeSlack()
+        slack = MemSlack([{"channel": "eng", "ts": "11.0",
+                           "text": "please look at flaky checkout", "mention": False}])
         tw.run_pass(self.cfg, self.s, shadow=False, slack=slack, sorter=sorter, drafter=drafter)
         self.assertEqual(len(self.s.sent), 1)
         chat, text, buttons = self.s.sent[0]
@@ -555,15 +655,7 @@ class Tower(unittest.TestCase):
         self.assertEqual(slack.posts, [])  # draft alone never posts
 
     def test_send_tap_posts_draft_once_and_dont_send_drops(self):
-        class FakeSlack:
-            def __init__(self):
-                self.posts = []
-
-            def post(self, channel, text, thread_ts=None):
-                self.posts.append({"channel": channel, "text": text, "thread_ts": thread_ts})
-                return {"ok": True}
-
-        slack = FakeSlack()
+        slack = MemSlack()
         did = tw.store_draft({"channel": "eng", "ts": "11.0",
                               "draft": "I'll look at the flaky checkout."})
         # without a Send tap, nothing posts
@@ -589,13 +681,7 @@ class Tower(unittest.TestCase):
         self.assertEqual(len(slack.posts), 1)  # Don't send never posts
 
     def test_nothing_sends_to_slack_without_a_send_tap(self):
-        class FakeSlack:
-            def __init__(self):
-                self.posts = []
-
-            def pull(self, channels):
-                return [{"channel": "eng", "ts": "13.0", "text": "please look", "mention": False}]
-
+        class NoPostSlack(MemSlack):
             def post(self, channel, text, thread_ts=None):
                 self.fail("Slack post must not run without a Send tap")
 
@@ -603,7 +689,7 @@ class Tower(unittest.TestCase):
         drafter = lambda msg: "draft body"
         self.cfg.update(slack_channels=["eng"], slack_interval=0)
         self.set_ledger()
-        slack = FakeSlack()
+        slack = NoPostSlack([{"channel": "eng", "ts": "13.0", "text": "please look", "mention": False}])
         tw.run_pass(self.cfg, self.s, shadow=False, slack=slack, sorter=sorter, drafter=drafter)
         # free-text and foreign taps must not post either
         tw.handle_update(self.msg("hi"), self.cfg, ask=lambda *a, **k: "x", slack=slack)

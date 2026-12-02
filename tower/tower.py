@@ -1,19 +1,20 @@
 #!/usr/bin/env python3
-"""Tower: carries what needs the owner to their phone, and nothing else.
+"""Tower: carries what needs the owner to their phone; Send-gated Slack is the only outward write.
 
   tower.py run [--once] [--shadow] | check | cost | rules [list | add <kind> <value> | remove <id>]
 
 State lives in ~/.harness/tower/ ($HARNESS_HOME): config.toml · rules.toml (append-only) · seen.log ·
 shadow.log · cost.log · slack_pulled_at · run_asks/ · drafts/. It reads the Autopilot's ledger and never
 writes it, and starts nothing without a tap. Slack my_work notices carry a drafted reply with Send /
-Don't send (first outward write: only a Send tap posts) plus a Run button that starts a hub task;
-Linear new-work is notice-only (builds still need an Owner's edit). Slack mentions + configured
-channels are pulled on a 15-minute cadence, sorted by Haiku into my_work or silent, checked once and
-kept nowhere (no inbox). Every survivor goes: Tower rules (script) → check against the real state →
-send or drop → remember in seen.log.
+Don't send (first outward write per ADR 0003: only a Send tap posts) plus a Run button that starts a
+hub task; Linear new-work is notice-only (builds still need an Owner's edit). Slack mentions +
+configured channels are pulled on a 15-minute cadence, sorted by Haiku into my_work or silent,
+checked once and kept nowhere (no inbox). Every survivor goes: Tower rules (script) → check against
+the real state → send or drop → remember in seen.log.
 
-Shadow is the default. After ≥1 week of shadow.log traffic, run `tower.py cost` to compare estimates to
-the write-up (~$0.004 quiet Slack check, ~$0.05 per reply), then set shadow = false and
+Shadow is the default. After ≥1 week of shadow.log traffic, run `tower.py cost` to review logged
+estimates vs the write-up rates (~$0.004 quiet Haiku Slack check, ~$0.004 Haiku Slack draft,
+~$0.05 Sonnet free-text reply), compare printed totals to Claude usage, then set shadow = false and
 live_reviewed = true in config.toml for real Telegram sends.
 """
 from __future__ import annotations
@@ -34,18 +35,29 @@ from datetime import datetime
 from pathlib import Path
 
 PLUGIN = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(PLUGIN / "skills" / "build" / "scripts"))
 import harness  # noqa: E402  (parse_clarify only: Tower never writes a run folder)
+from markers import (  # noqa: E402
+    TOWER_READONLY_TOOLS,
+    TOWER_SESSION_MARKER,
+    TOWER_SLACK_SEND_MARKER,
+)
 
 HUB = PLUGIN / "skills" / "hub" / "scripts" / "hub.py"
 TOWER_AGENT = PLUGIN / "agents" / "tower-answer.md"
-TOWER_SESSION_MARKER = ".tower-session"
-TOWER_SLACK_SEND_MARKER = ".tower-slack-send"
 RULE_KINDS = {"mute_repo", "mute_channel", "mute_keyword"}
 SAFE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
 # Write-up unit costs (docs/plans/2026-11-autopilot-and-tower.md M3 Done when).
+# Haiku Slack draft is NOT Sonnet reply — keep draft on its own Haiku-scale line.
 WRITEUP_QUIET_SLACK_USD = 0.004
-WRITEUP_REPLY_USD = 0.05
+WRITEUP_SLACK_DRAFT_USD = 0.004
+WRITEUP_REPLY_USD = 0.05  # Sonnet free-text only
+COST_KIND_RATE = {
+    "quiet_slack_check": WRITEUP_QUIET_SLACK_USD,
+    "slack_draft": WRITEUP_SLACK_DRAFT_USD,
+    "reply": WRITEUP_REPLY_USD,
+}
 SHADOW_WEEK_SECONDS = 7 * 24 * 3600
 SHADOW_TS = re.compile(r"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})")
 
@@ -173,21 +185,66 @@ def clarify_events(patterns: list[str]) -> list[dict]:
     return out
 
 
-def still_true(event: dict, ledger_path: Path) -> bool:
+def still_true(event: dict, ledger_path: Path, *, slack=None, linear=None) -> bool:
     """Check against the real state just before sending: a stale event is dropped."""
     if event["source"] == "clarify":
         return any(q["id"] == event["qid"] and q.get("status") == "NEEDS-OWNER"
                    for q in harness.parse_clarify(Path(event["path"])))
-    if event["source"] != "ledger":
-        return True
-    rec = json.loads(ledger_path.read_text()).get("tickets", {}).get(event["ticket"], {})
-    return rec.get("status") == event["status"]
+    if event["source"] == "ledger":
+        rec = json.loads(ledger_path.read_text()).get("tickets", {}).get(event["ticket"], {})
+        return rec.get("status") == event["status"]
+    if event["source"] == "slack":
+        return _slack_still_true(event, slack)
+    if event["source"] == "linear":
+        return _linear_still_true(event, linear)
+    return True
+
+
+def _slack_still_true(event: dict, slack) -> bool:
+    """Re-fetch: message still exists, not deleted, and text still matches the pull."""
+    if slack is None:
+        return False
+    try:
+        msg = slack.message(event["channel"], event["ts"])
+    except Exception:
+        return False
+    if not msg:
+        return False
+    if msg.get("subtype") in ("message_deleted", "tombstone") or msg.get("hidden"):
+        return False
+    want = event.get("msg_text")
+    if want is not None and (msg.get("text") or "") != want:
+        return False
+    return True
+
+
+def _linear_still_true(event: dict, linear) -> bool:
+    """Re-fetch: issue still exists and is still unstarted/backlog notice fodder."""
+    if linear is None:
+        return False
+    try:
+        issue = linear.issue(event["ticket"])
+    except Exception:
+        return False
+    if not issue:
+        return False
+    st = issue.get("state_type")
+    if st is not None and st not in ("unstarted", "backlog"):
+        return False
+    return True
 
 
 # ---------------------------------------------------------------- Slack check-once ingest
 
-def record_cost(kind: str, usd: float, note: str = "") -> None:
-    """Append one estimated cost line for the shadow-week review (cost.log)."""
+def record_cost(kind: str, usd: float | None = None, note: str = "") -> None:
+    """Append one estimated cost line for the shadow-week review (cost.log).
+
+    Prefer kind-only calls so rates stay single-sourced in COST_KIND_RATE.
+    """
+    if usd is None:
+        if kind not in COST_KIND_RATE:
+            raise ValueError(f"unknown cost kind {kind!r}")
+        usd = COST_KIND_RATE[kind]
     d = tower_dir()
     d.mkdir(parents=True, exist_ok=True)
     extra = f" {note}" if note else ""
@@ -217,12 +274,11 @@ def _parse_shadow_span(path: Path) -> tuple[float, int]:
     return max(stamps) - min(stamps), count
 
 
-def _read_cost_counts(path: Path) -> tuple[int, int, float, float]:
-    """quiet_checks, replies, sum quiet usd, sum reply usd from cost.log."""
-    quiet_n = reply_n = 0
-    quiet_usd = reply_usd = 0.0
+def _read_cost_counts(path: Path) -> dict[str, tuple[int, float]]:
+    """Per-kind (count, sum_usd) from cost.log."""
+    out: dict[str, tuple[int, float]] = {k: (0, 0.0) for k in COST_KIND_RATE}
     if not path.exists():
-        return quiet_n, reply_n, quiet_usd, reply_usd
+        return out
     for line in path.read_text().splitlines():
         parts = line.split()
         if len(parts) < 3:
@@ -232,38 +288,52 @@ def _read_cost_counts(path: Path) -> tuple[int, int, float, float]:
             usd = float(raw)
         except ValueError:
             continue
-        if kind == "quiet_slack_check":
-            quiet_n += 1
-            quiet_usd += usd
-        elif kind == "reply":
-            reply_n += 1
-            reply_usd += usd
-    return quiet_n, reply_n, quiet_usd, reply_usd
+        n, total = out.get(kind, (0, 0.0))
+        out[kind] = (n + 1, total + usd)
+    return out
 
 
 def shadow_cost_review() -> dict:
-    """Compare shadow-week span and recorded costs to the write-up unit prices."""
+    """Shadow-week gate + cost accounting review (not a tautological unit==constant check).
+
+    Automated ready requires ≥7d shadow.log span with would-sends, at least one quiet Slack
+    check logged, and Haiku drafts not billed as Sonnet `reply`. Printed totals are for the
+    owner to compare against Claude usage; write-up rates are the reference budget, not a
+    proof that recorded constants match themselves.
+    """
     d = tower_dir()
     span, would = _parse_shadow_span(d / "shadow.log")
-    quiet_n, reply_n, quiet_usd, reply_usd = _read_cost_counts(d / "cost.log")
+    counts = _read_cost_counts(d / "cost.log")
+    quiet_n, quiet_usd = counts["quiet_slack_check"]
+    draft_n, draft_usd = counts["slack_draft"]
+    reply_n, reply_usd = counts["reply"]
     week_ok = span >= SHADOW_WEEK_SECONDS and would > 0
-    # Need at least one quiet Slack check logged; reply unit checked when any replies exist.
-    quiet_unit = (quiet_usd / quiet_n) if quiet_n else None
-    reply_unit = (reply_usd / reply_n) if reply_n else None
-    cost_ok = (
-        quiet_n >= 1
-        and quiet_unit is not None
-        and abs(quiet_unit - WRITEUP_QUIET_SLACK_USD) <= 0.0005
-        and (reply_n == 0 or abs(reply_unit - WRITEUP_REPLY_USD) <= 0.005)
+    writeup_budget = (
+        quiet_n * WRITEUP_QUIET_SLACK_USD
+        + draft_n * WRITEUP_SLACK_DRAFT_USD
+        + reply_n * WRITEUP_REPLY_USD
     )
+    logged_total = quiet_usd + draft_usd + reply_usd
+    # Hygiene: quiet traffic logged; reply lines must be Sonnet-scale (not Haiku draft rates).
+    reply_misbill = False
+    if reply_n:
+        reply_unit = reply_usd / reply_n
+        if abs(reply_unit - WRITEUP_REPLY_USD) > 0.01:
+            reply_misbill = True
+    cost_ok = quiet_n >= 1 and not reply_misbill
     return {
         "shadow_days": span / 86400.0,
         "would_send_count": would,
         "quiet_checks": quiet_n,
+        "slack_drafts": draft_n,
         "replies": reply_n,
         "est_quiet_usd": quiet_usd,
+        "est_draft_usd": draft_usd,
         "est_reply_usd": reply_usd,
+        "logged_total_usd": logged_total,
+        "writeup_budget_usd": writeup_budget,
         "writeup_quiet_usd": WRITEUP_QUIET_SLACK_USD,
+        "writeup_draft_usd": WRITEUP_SLACK_DRAFT_USD,
         "writeup_reply_usd": WRITEUP_REPLY_USD,
         "week_ok": week_ok,
         "cost_ok": cost_ok,
@@ -275,13 +345,20 @@ def format_cost_review(review: dict) -> str:
     lines = [
         f"shadow span: {review['shadow_days']:.1f} days "
         f"({review['would_send_count']} would-send lines)",
-        f"quiet Slack checks: {review['quiet_checks']} · "
+        f"quiet Slack checks (Haiku sort): {review['quiet_checks']} · "
         f"est ${review['est_quiet_usd']:.4f} "
         f"(write-up ${review['writeup_quiet_usd']:.3f}/check)",
-        f"replies: {review['replies']} · "
+        f"Slack drafts (Haiku): {review['slack_drafts']} · "
+        f"est ${review['est_draft_usd']:.4f} "
+        f"(write-up ${review['writeup_draft_usd']:.3f}/draft)",
+        f"free-text replies (Sonnet): {review['replies']} · "
         f"est ${review['est_reply_usd']:.4f} "
         f"(write-up ${review['writeup_reply_usd']:.2f}/reply)",
+        f"logged total ${review['logged_total_usd']:.4f} · "
+        f"write-up budget ${review['writeup_budget_usd']:.4f} "
+        f"(compare both to Claude usage for the week)",
         f"week_ok={review['week_ok']} cost_ok={review['cost_ok']} ready={review['ready']}",
+        "gate: ≥7d shadow + quiet checks logged + drafts not billed as Sonnet reply",
     ]
     if review["ready"]:
         lines.append(
@@ -298,22 +375,28 @@ def sort_slack(msg: dict, sorter) -> str:
     label = sorter(msg)
     if label not in ("my_work", "silent"):
         raise ValueError(f"slack sort must be my_work or silent, got {label!r}")
-    record_cost("quiet_slack_check", WRITEUP_QUIET_SLACK_USD)
+    record_cost("quiet_slack_check")
     return label
+
+
+def _haiku_cli(cfg: dict, prompt: str, run=subprocess.run) -> str:
+    """Shared Haiku one-shot invoke for sorter and Slack reply drafter."""
+    ai = ((cfg.get("ai") or {}).get("haiku") or {})
+    cmd, model = ai.get("cmd", "claude"), ai.get("model", "haiku")
+    p = run([cmd, "--model", model, "-p", prompt], capture_output=True, text=True, timeout=60)
+    return (p.stdout or "").strip() if p.returncode == 0 else ""
 
 
 def make_haiku_sorter(cfg: dict, run=subprocess.run):
     """Shell out to the configured Haiku CLI; reply must be my_work or silent."""
-    ai = ((cfg.get("ai") or {}).get("haiku") or {})
-    cmd, model = ai.get("cmd", "claude"), ai.get("model", "haiku")
 
     def sorter(msg: dict) -> str:
         prompt = ("Classify this Slack message for the owner. "
                   "Reply with exactly one token: my_work or silent.\n"
                   "my_work = needs the owner's attention or action. silent = noise.\n\n"
                   f"Message:\n{msg.get('text', '')}")
-        p = run([cmd, "--model", model, "-p", prompt], capture_output=True, text=True, timeout=60)
-        token = (p.stdout or "").strip().split()[0].lower().replace("-", "_") if p.returncode == 0 and p.stdout.strip() else ""
+        out = _haiku_cli(cfg, prompt, run)
+        token = out.split()[0].lower().replace("-", "_") if out else ""
         return "my_work" if token in ("my_work", "mywork") else "silent"
 
     return sorter
@@ -353,6 +436,13 @@ class Slack:
         """Outward write — callers must only invoke this after an owner Send tap."""
         return self.call("chat.postMessage", channel=channel, text=text, thread_ts=thread_ts)
 
+    def message(self, channel: str, ts: str) -> dict | None:
+        """Re-fetch one message for still_true (exists / not deleted / text match)."""
+        body = self.call("conversations.history", channel=channel, latest=ts, oldest=ts,
+                         inclusive="true", limit="1")
+        msgs = body.get("messages") or []
+        return msgs[0] if msgs else None
+
     def _mentions(self) -> list[dict]:
         body = self.call("search.messages", query="is:mention", sort="timestamp", sort_dir="desc", count="20")
         matches = (body.get("messages") or {}).get("matches") or []
@@ -369,40 +459,40 @@ def slack_key(msg: dict) -> str:
     return f"slack:{msg['channel']}:{msg['ts']}"
 
 
-def store_run_ask(payload: dict) -> str:
-    """Persist Slack ask text under a short SAFE id (Telegram callback_data is tiny)."""
+def _store_json(subdir: str, payload: dict) -> str:
+    """Persist a small JSON blob under tower/<subdir>/<id>.json; id is SAFE for Telegram."""
     rid = hashlib.sha1(json.dumps(payload, sort_keys=True).encode()).hexdigest()[:8]
-    d = tower_dir() / "run_asks"
+    d = tower_dir() / subdir
     d.mkdir(parents=True, exist_ok=True)
     (d / f"{rid}.json").write_text(json.dumps(payload))
     return rid
 
 
-def load_run_ask(rid: str) -> dict | None:
+def _load_json(subdir: str, rid: str) -> dict | None:
     if not SAFE.match(rid):
         return None
-    path = tower_dir() / "run_asks" / f"{rid}.json"
+    path = tower_dir() / subdir / f"{rid}.json"
     if not path.exists():
         return None
     return json.loads(path.read_text())
+
+
+def store_run_ask(payload: dict) -> str:
+    """Persist Slack ask text under a short SAFE id (Telegram callback_data is tiny)."""
+    return _store_json("run_asks", payload)
+
+
+def load_run_ask(rid: str) -> dict | None:
+    return _load_json("run_asks", rid)
 
 
 def store_draft(payload: dict) -> str:
     """Persist a drafted Slack reply under a short SAFE id until Send / Don't send."""
-    did = hashlib.sha1(json.dumps(payload, sort_keys=True).encode()).hexdigest()[:8]
-    d = tower_dir() / "drafts"
-    d.mkdir(parents=True, exist_ok=True)
-    (d / f"{did}.json").write_text(json.dumps(payload))
-    return did
+    return _store_json("drafts", payload)
 
 
 def load_draft(did: str) -> dict | None:
-    if not SAFE.match(did):
-        return None
-    path = tower_dir() / "drafts" / f"{did}.json"
-    if not path.exists():
-        return None
-    return json.loads(path.read_text())
+    return _load_json("drafts", did)
 
 
 def drop_draft(did: str) -> None:
@@ -434,25 +524,22 @@ def slug_from_ask(text: str) -> str:
 
 
 def draft_slack_reply(msg: dict, drafter) -> str:
-    """Produce a short reply draft for a my_work Slack message; records reply unit cost."""
+    """Produce a short reply draft for a my_work Slack message; records Haiku draft cost."""
     text = (drafter(msg) or "").strip()
     if not text:
         text = "Thanks — looking into this."
-    record_cost("reply", WRITEUP_REPLY_USD)
+    record_cost("slack_draft")
     return text
 
 
 def make_reply_drafter(cfg: dict, run=subprocess.run):
     """Shell out to Haiku for a short Slack reply draft the owner can Send or drop."""
-    ai = ((cfg.get("ai") or {}).get("haiku") or {})
-    cmd, model = ai.get("cmd", "claude"), ai.get("model", "haiku")
 
     def drafter(msg: dict) -> str:
         prompt = ("Draft a short Slack reply the owner can send. "
                   "Plain text only, under 500 characters, no greeting padding.\n\n"
                   f"Message:\n{msg.get('text', '')}")
-        p = run([cmd, "--model", model, "-p", prompt], capture_output=True, text=True, timeout=60)
-        return (p.stdout or "").strip() if p.returncode == 0 else ""
+        return _haiku_cli(cfg, prompt, run)
 
     return drafter
 
@@ -481,6 +568,7 @@ def slack_events(cfg: dict, client, sorter, seen, drafter=None) -> list[dict]:
         out.append({
             "key": key, "source": "slack", "urgent": False,
             "channel": msg["channel"], "ts": msg["ts"],
+            "msg_text": msg.get("text", ""),
             "text": f"slack · #{msg['channel']}: {msg['text']}\n---\ndraft: {draft}",
             "buttons": [
                 ("Send", f"send|{did}"),
@@ -538,9 +626,22 @@ class LinearNotice:
         data = self.q(
             """query($o:ID!){ issues(filter:{assignee:{id:{eq:$o}},
                state:{type:{in:["unstarted","backlog"]}}}){
-               nodes{ identifier title } } }""", {"o": owner})
-        return [{"id": n["identifier"], "title": n.get("title") or ""}
+               nodes{ identifier title state{type} } } }""", {"o": owner})
+        return [{"id": n["identifier"], "title": n.get("title") or "",
+                 "state_type": (n.get("state") or {}).get("type")}
                 for n in (data.get("issues") or {}).get("nodes") or []]
+
+    def issue(self, tid: str) -> dict | None:
+        """Re-fetch one issue for still_true (exists + still unstarted/backlog)."""
+        data = self.q(
+            """query($id:String!){ issues(filter:{identifier:{eq:$id}}, first:1){
+               nodes{ identifier title state{type} } } }""", {"id": tid})
+        nodes = (data.get("issues") or {}).get("nodes") or []
+        if not nodes:
+            return None
+        n = nodes[0]
+        return {"id": n["identifier"], "title": n.get("title") or "",
+                "state_type": (n.get("state") or {}).get("type")}
 
 
 # ---------------------------------------------------------------- the owner's chat only
@@ -575,20 +676,52 @@ def free_text_session() -> Path:
     return d
 
 
+def _tower_agent_prompt() -> str:
+    """Body of agents/tower-answer.md (frontmatter stripped) for --agents."""
+    if not TOWER_AGENT.exists():
+        return ("You answer one free-text question from the owner's phone. "
+                "Keep the reply short. You are read-only.")
+    raw = TOWER_AGENT.read_text()
+    if raw.startswith("---"):
+        parts = raw.split("---", 2)
+        if len(parts) >= 3:
+            return parts[2].strip()
+    return raw.strip()
+
+
 def ask_sonnet(text: str, cfg: dict, run=subprocess.run) -> str:
-    """One-shot read-only Sonnet answer. HARNESS_TOWER=1 + .tower-session mark the session for the guard."""
+    """One-shot read-only Sonnet *agent* session (tools: Read/Grep/Glob only).
+
+    Uses --agent/--agents/--tools so this is a real tool-using session, not a bare
+    `claude -p` paste of the prompt. HARNESS_TOWER=1 + .tower-session mark the cwd so
+    the Tower guard still refuses every write and outbound action.
+    """
     session = free_text_session()
     cmd = ((cfg.get("ai") or {}).get("claude") or {}).get("cmd") or "claude"
     model = ((cfg.get("ai") or {}).get("claude") or {}).get("model") or "claude-sonnet-5-5"
-    agent = TOWER_AGENT.read_text() if TOWER_AGENT.exists() else ""
-    prompt = (f"{agent}\n\n---\n\nOwner question: {text}\n\n"
+    prompt = (f"Owner question: {text}\n\n"
               "Reply with a short answer the owner can read on their phone.")
+    agents = {
+        "tower-answer": {
+            "description": "Read-only Tower free-text answers for the owner's phone",
+            "prompt": _tower_agent_prompt(),
+            "tools": list(TOWER_READONLY_TOOLS),
+        }
+    }
     env = {**os.environ, "HARNESS_TOWER": "1"}
-    p = run([cmd, "-p", prompt, "--model", model, "--output-format", "text"],
-            cwd=session, env=env, capture_output=True, text=True)
+    argv = [
+        cmd, "-p", prompt, "--model", model,
+        "--agents", json.dumps(agents),
+        "--agent", "tower-answer",
+        "--tools", ",".join(TOWER_READONLY_TOOLS),
+        "--add-dir", str(PLUGIN),
+        "--add-dir", str(home()),
+        "--output-format", "text",
+    ]
+    p = run(argv, cwd=session, env=env, capture_output=True, text=True)
     out = (p.stdout or "").strip()
     if p.returncode == 0 and out:
-        record_cost("reply", WRITEUP_REPLY_USD)
+        record_cost("reply")
         return out
     err = (p.stderr or p.stdout or "").strip() or f"exit {p.returncode}"
     return f"(no answer: {err})"
@@ -752,7 +885,8 @@ def run_pass(cfg: dict, sender, shadow: bool = True, slack=None, sorter=None,
     if linear is not None:
         events = events + linear_events(linear, seen)
     for ev in events:
-        if ev["key"] in seen.keys or muted(ev, rules) or not still_true(ev, ledger):
+        if ev["key"] in seen.keys or muted(ev, rules) or not still_true(
+                ev, ledger, slack=slack, linear=linear):
             continue
         if shadow:
             d.mkdir(parents=True, exist_ok=True)
