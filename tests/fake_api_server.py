@@ -6,7 +6,6 @@ import argparse
 import signal
 import sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
-from pathlib import Path
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -22,11 +21,8 @@ class _Handler(BaseHTTPRequestHandler):
 def main() -> int:
     p = argparse.ArgumentParser()
     p.add_argument("--port", type=int, required=True)
-    p.add_argument("--ready", type=str, default="")
     args = p.parse_args()
     server = HTTPServer(("127.0.0.1", args.port), _Handler)
-    if args.ready:
-        Path(args.ready).write_text(f"{args.port}\n")
     print(f"ready port={args.port}", flush=True)
     stop = False
 

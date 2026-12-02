@@ -11,6 +11,7 @@ import signal
 import socket
 import subprocess
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 from adapters.generic import count_tests  # noqa: F401  (core calls adapter.count_tests)
@@ -29,32 +30,34 @@ def api_cfg(cfg: dict) -> dict:
 
 # ---------------------------------------------------------------- detect
 
-def _has_api_markers(root: Path) -> bool:
-    if any((root / name).exists() for name in API_MARKERS):
-        return True
+def api_markers(root: Path) -> list[str]:
+    """Concrete cues that suggest adapter = "api" (empty → not an HTTP-backend guess)."""
+    found: list[str] = [name for name in API_MARKERS if (root / name).exists()]
     pkg = root / "package.json"
     if pkg.exists():
         try:
             blob = json.dumps(json.loads(pkg.read_text())).lower()
         except (OSError, json.JSONDecodeError):
             blob = ""
-        if any(k in blob for k in ("express", "fastify", "nestjs", "koa", "hono")):
-            return True
+        for k in ("express", "fastify", "nestjs", "koa", "hono"):
+            if k in blob:
+                found.append(f"package.json:{k}")
     py = root / "pyproject.toml"
     if py.exists():
         try:
             text = py.read_text().lower()
         except OSError:
             text = ""
-        if any(k in text for k in ("fastapi", "flask", "django", "starlette")):
-            return True
-    return False
+        for k in ("fastapi", "flask", "django", "starlette"):
+            if k in text:
+                found.append(f"pyproject.toml:{k}")
+    return found
 
 
 def detect(root: Path) -> dict:
     from adapters import generic
     found = generic.detect(root)
-    if _has_api_markers(root):
+    if api_markers(root):
         found = {**found, "stack": "api"}
     return found
 
@@ -69,8 +72,9 @@ def _lock_dir(main: Path) -> Path:
     return main / ".harness" / "ports.ledger.lock"
 
 
-def _with_ledger_lock(main: Path):
-    """mkdir-based lock; yields nothing. Caller holds until __exit__."""
+@contextmanager
+def _ledger_lock(main: Path):
+    """mkdir-based exclusive lock around port-ledger reads/writes."""
     lock = _lock_dir(main)
     lock.parent.mkdir(parents=True, exist_ok=True)
     deadline = time.time() + LOCK_TIMEOUT_S
@@ -82,7 +86,10 @@ def _with_ledger_lock(main: Path):
             if time.time() >= deadline:
                 raise RuntimeError(f"timed out waiting for port ledger lock at {lock}")
             time.sleep(0.05)
-    return lock
+    try:
+        yield
+    finally:
+        lock.rmdir()
 
 
 def _read_ledger(path: Path) -> list[dict]:
@@ -125,8 +132,7 @@ def _port_listening(port: int) -> bool:
 
 def claim_port(main: Path, key: str, root: Path) -> int:
     """Reserve a port for this run. Resume reclaims the same binding when present."""
-    lock = _with_ledger_lock(main)
-    try:
+    with _ledger_lock(main):
         path = ledger_path(main)
         rows = _read_ledger(path)
         root_s = str(root.resolve())
@@ -142,31 +148,23 @@ def claim_port(main: Path, key: str, root: Path) -> int:
         rows.append({"port": str(port), "root": root_s, "key": key, "pid": ""})
         _write_ledger(path, rows)
         return port
-    finally:
-        lock.rmdir()
 
 
 def update_ledger_pid(main: Path, key: str, pid: str) -> None:
-    lock = _with_ledger_lock(main)
-    try:
+    with _ledger_lock(main):
         path = ledger_path(main)
         rows = _read_ledger(path)
         for row in rows:
             if row["key"] == key:
                 row["pid"] = pid
         _write_ledger(path, rows)
-    finally:
-        lock.rmdir()
 
 
 def release_port(main: Path, key: str) -> None:
-    lock = _with_ledger_lock(main)
-    try:
+    with _ledger_lock(main):
         path = ledger_path(main)
         rows = [r for r in _read_ledger(path) if r["key"] != key]
         _write_ledger(path, rows)
-    finally:
-        lock.rmdir()
 
 
 # ---------------------------------------------------------------- server lifecycle

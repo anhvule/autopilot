@@ -36,7 +36,7 @@ Plugin metadata: [`.claude-plugin/plugin.json`](../.claude-plugin/plugin.json) (
 | `.claude-plugin/plugin.json` | Plugin manifest and skill list |
 | `skills/build/` | Goal-first build skill + `scripts/harness.py` checkers |
 | `skills/build/scripts/` | `harness.py`, `bootstrap.py`, `learn.py`, `trigger.py`, adapters |
-| `skills/build/scripts/adapters/` | `generic.py`, `ios.py`, `ios_mock.py` |
+| `skills/build/scripts/adapters/` | `generic.py`, `api.py`, `ios.py`, `ios_mock.py` |
 | `skills/build/references/` | Ticket contract, run files, iOS rules |
 | `skills/build-cleanup/` | Post-merge cleanup |
 | `skills/harness-init/` | Bootstrap `.harness/` in a target repo |
@@ -91,6 +91,7 @@ All build checkers live on one CLI (`skills/build/scripts/harness.py`). Exit cod
 | `cleanup` | Post-merge worktree/branch removal |
 | `inspect` / `bootstrap` / `doctor` / `backup` / `restore` | Per-repo harness setup (`harness-init`) |
 | `owner` / `scorecard` / `scoreboard` / `retro` | Learning loop (`learn.py`) |
+| `api …` | Per-run port-ledgered dev server (`adapters/api.py`) |
 | `ios …` | Simulator, mock backend, tx arming, design/media gates (`adapters/ios.py`) |
 
 ### 4.2 Hub CLI (`hub.py`)
@@ -155,6 +156,7 @@ Core calls stack adapters through fixed hooks ([ADR 0001](adr/0001-shared-core-p
 | Adapter | Path | What it does |
 |---|---|---|
 | **Generic** | `skills/build/scripts/adapters/generic.py` | Detects typecheck / lint / test for node, python, go, rust, swift, make; test counts |
+| **API** | `skills/build/scripts/adapters/api.py` ([api.md](../skills/build/references/api.md)) | Per-run port-ledgered local server; `{port}` in `[api] server` |
 | **iOS** | `skills/build/scripts/adapters/ios.py` (+ `ios_mock.py`, [ios.md](../skills/build/references/ios.md)) | Xcode, one simulator per run, mock backend, tx arming, design-review and PR-media gates |
 
 `harness-init` / bootstrap generate the per-repo half into `.harness/`.

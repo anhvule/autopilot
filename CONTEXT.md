@@ -61,7 +61,7 @@ _Avoid_: plugin, integration
 The minimal stack adapter that only wraps a repo's typecheck, lint and test commands.
 
 **API adapter**:
-The stack adapter for HTTP backends: per-run local server, contract-diff, and live prove hooks.
+The stack adapter for HTTP backends. Today: per-run port-ledgered local server. Follow-on slices add secrets-by-script-only, redacted localhost prove, and OpenAPI contract-diff.
 _Avoid_: API harness, build-api
 
 **Lane**:
@@ -144,6 +144,10 @@ _Avoid_: flag, label
 **Ledger**:
 The autopilot's own record of every ticket it knows about, claimed before any terminal opens, so a ticket never has two runs. A run the owner started by hand is adopted into it, never started again.
 _Avoid_: queue, state file
+
+**Port ledger**:
+The API adapter's on-disk table (`.harness/ports.ledger`) that assigns a localhost port per run so parallel API runs never share a default. Not the Autopilot ticket ledger.
+_Avoid_: ports file, port map
 
 **Run status**:
 A ticket's place in the ledger: claimed → dispatched → running ⇄ blocked → delivered → cleaning → cleaned. Blocked means the run is waiting on the owner or a step failed.

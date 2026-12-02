@@ -60,6 +60,14 @@ class BootstrapAccept(unittest.TestCase):
         cfg = (r.main / ".harness" / "config.toml").read_text()
         self.assertIn('name = "api"', cfg)
 
+    def test_inspect_lists_api_markers(self):
+        r = Repo(files={"openapi.yaml": "openapi: 3.0.0\n"})
+        self.addCleanup(r.close)
+        code, out = r.h("inspect")
+        self.assertEqual(code, 0, out)
+        facts = json.loads(out)
+        self.assertIn("openapi.yaml", facts["api_markers"])
+
 
 class PortLedger(unittest.TestCase):
     def setUp(self):
@@ -136,8 +144,6 @@ class PortLedger(unittest.TestCase):
         self.assertTrue(all(code == 0 for code, _ in results), results)
         ports = {row[0] for row in self.ledger()}
         self.assertEqual(len(ports), 2, self.ledger())
-        for code, _ in results:
-            pass
         r.h("api", "server", "stop", "ABC-1")
         r.h("api", "server", "stop", "ABC-2")
 

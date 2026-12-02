@@ -87,6 +87,7 @@ def cmd_inspect(a, h) -> int:
     found = generic.detect(main)
     ios = sorted({"/".join(f.split("/")[:i + 1]) for f in files for i, part in enumerate(f.split("/"))
                   if any(fnmatch.fnmatch(part, m) for m in IOS_MARKERS)})
+    api_markers = importlib.import_module("adapters.api").api_markers(main)
     authors = subprocess.run(["git", "-C", str(main), "shortlog", "-sne", "HEAD"], capture_output=True, text=True)
     remote = subprocess.run(["git", "-C", str(main), "remote", "get-url", "origin"], capture_output=True, text=True)
     head_ref = subprocess.run(["git", "-C", str(main), "symbolic-ref", "--short", "refs/remotes/origin/HEAD"],
@@ -105,7 +106,8 @@ def cmd_inspect(a, h) -> int:
     facts = {
         "main": str(main), "base": base or "main", "remote": remote.stdout.strip(),
         "authors": len([l for l in authors.stdout.splitlines() if l.strip()]),
-        "detected": found, "ios_markers": ios, "money_files": money[:15], "money_count": len(money),
+        "detected": found, "ios_markers": ios, "api_markers": api_markers,
+        "money_files": money[:15], "money_count": len(money),
         "guides": [g for g in GUIDES if (main / g).exists()],
         "ci": [f for f in files if f.startswith(".github/workflows/")],
         "untracked_secret_files": secrets,
