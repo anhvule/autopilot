@@ -414,11 +414,14 @@ def secrets_drift_warnings(r, h) -> list[str]:
             continue
         main_path = r.main / rel
         wt_path = r.root / rel
-        main_ok = main_path.is_file()
-        wt_ok = wt_path.is_file()
-        if not main_ok and not wt_ok:
-            continue
-        same = main_ok and wt_ok and filecmp.cmp(main_path, wt_path, shallow=False)
+        try:
+            main_ok = main_path.is_file()
+            wt_ok = wt_path.is_file()
+            if not main_ok and not wt_ok:
+                continue
+            same = main_ok and wt_ok and filecmp.cmp(main_path, wt_path, shallow=False)
+        except OSError:
+            same = False
         if not same:
             lines.append(f"WARN secrets differ from main: {rel} (not auto-synced)")
     return lines

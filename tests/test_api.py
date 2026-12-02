@@ -1151,7 +1151,7 @@ class SecretsCmpWarn(unittest.TestCase):
         r = self._repo_with_secret(secret, "TOKEN=stale-worktree\n")
         code, out = r.h("api", "server", "start", "ABC-1")
         self.assertEqual(code, 0, out)
-        self.assertIn("WARN secrets differ from main: .env", out)
+        self.assertIn("WARN secrets differ from main: .env (not auto-synced)", out)
         self.assertNotIn("main-only-secret-value", out)
         self.assertNotIn("stale-worktree", out)
         self.assertEqual((r.root / ".env").read_text(), "TOKEN=stale-worktree\n")
@@ -1164,8 +1164,18 @@ class SecretsCmpWarn(unittest.TestCase):
         (r.root / ".env").unlink()
         code, out = r.h("api", "server", "start", "ABC-1")
         self.assertEqual(code, 0, out)
-        self.assertIn("WARN secrets differ from main: .env", out)
+        self.assertIn("WARN secrets differ from main: .env (not auto-synced)", out)
         self.assertFalse((r.root / ".env").exists(), "must not auto-copy on drift")
+        r.h("api", "server", "stop", "ABC-1")
+
+    def test_missing_main_secret_warns(self):
+        r = self._repo_with_secret("TOKEN=main\n", "TOKEN=worktree-only\n")
+        (r.main / ".env").unlink()
+        code, out = r.h("api", "server", "start", "ABC-1")
+        self.assertEqual(code, 0, out)
+        self.assertIn("WARN secrets differ from main: .env (not auto-synced)", out)
+        self.assertEqual((r.root / ".env").read_text(), "TOKEN=worktree-only\n")
+        self.assertFalse((r.main / ".env").exists(), "must not copy worktree back to main")
         r.h("api", "server", "stop", "ABC-1")
 
     def test_no_secrets_is_noop(self):
@@ -1202,7 +1212,7 @@ class SecretsCmpWarn(unittest.TestCase):
         root = r.root
         code, out = r.h("api", "server", "start", "ABC-1")
         self.assertEqual(code, 0, out)
-        warn_at = out.find("WARN secrets differ from main: .env")
+        warn_at = out.find("WARN secrets differ from main: .env (not auto-synced)")
         migrated_at = out.find("MIGRATED")
         self.assertNotEqual(warn_at, -1, out)
         self.assertNotEqual(migrated_at, -1, out)

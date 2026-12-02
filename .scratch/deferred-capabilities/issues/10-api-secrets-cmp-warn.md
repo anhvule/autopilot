@@ -12,5 +12,5 @@
 - [x] Matching secrets and empty copy list are silent; start still exits 0
 - [x] Already-running `server start` skips secrets-cmp (same short-circuit as migrate)
 - [x] Warn runs after port claim and before migrate/boot
-- [x] Selftests cover match, drift, missing worktree file, noop, already-running, order vs migrate
+- [x] Selftests cover match, drift, missing worktree/main file, noop, already-running, order vs migrate
 - [x] `python3 selftest.py` passes
