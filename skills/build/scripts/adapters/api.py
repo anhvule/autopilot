@@ -7,7 +7,8 @@ Core hooks: detect · count_tests · cleanup · register · redact (prove/checks
 · server+inspector port pairs (`.harness-port` marker)
 · local DB migrate (`[api] migrate` before boot)
 · secrets-cmp warn (worktree vs main; never auto-resync)
-· OpenAPI health wait after boot (GET [api] openapi).
+· OpenAPI health wait after boot (GET [api] openapi)
+· boot log at worktree `.harness-dev.log`.
 """
 from __future__ import annotations
 
@@ -737,8 +738,8 @@ def cmd_server(a, h) -> int:
     for line in run_migrate(r, h):
         print(line)
     cmd = h.expand(server, r)
-    log_path = r.dir / "logs" / "api-server.log"
-    log_path.parent.mkdir(parents=True, exist_ok=True)
+    # Operators look next to `.harness-port`; keep the log at the worktree root.
+    log_path = Path(r.root) / ".harness-dev.log"
     log = open(log_path, "a")
     log.write(f"$ {cmd}\n")
     log.flush()

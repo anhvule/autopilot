@@ -1340,6 +1340,89 @@ class OpenApiHealthWait(unittest.TestCase):
         r.h("api", "server", "stop", "ABC-1")
 
 
+class HarnessDevLog(unittest.TestCase):
+    """Ticket 12: server stdout/stderr lives at worktree `.harness-dev.log`."""
+
+    def _repo(self, server_flags: str = "") -> Repo:
+        r = Repo()
+        self.addCleanup(r.close)
+        server = (
+            f"{shlex.quote(sys.executable)} {shlex.quote(str(FAKE_SERVER))} "
+            f"--port {{port}}{server_flags}"
+        )
+        code, out = r.h(
+            "bootstrap", "--policy", "solo", "--adapter", "api",
+            "--set", f"api.server={server}",
+        )
+        self.assertEqual(code, 0, out)
+        code, out = r.h("init", "ABC-1")
+        self.assertEqual(code, 0, out)
+        return r
+
+    def test_server_start_logs_to_worktree_harness_dev_log(self):
+        r = self._repo()
+        root = Path(r.h("state", "ABC-1", "--get", "worktree")[1].strip())
+        code, out = r.h("api", "server", "start", "ABC-1")
+        self.assertEqual(code, 0, out)
+        log = root / ".harness-dev.log"
+        self.assertTrue(log.is_file(), "boot must log to <ROOT>/.harness-dev.log")
+        body = log.read_text()
+        cmd_line = next((ln for ln in body.splitlines() if ln.startswith("$ ")), "")
+        self.assertIn("fake_api_server", cmd_line, body)
+        self.assertIn("ready port=", body, body)
+        legacy = r.main / "task" / "ABC-1" / "logs" / "api-server.log"
+        self.assertFalse(legacy.exists(), "api-server.log under task/ must not be written")
+        r.h("api", "server", "stop", "ABC-1")
+
+    def test_health_failure_cites_harness_dev_log(self):
+        r = self._repo(" --openapi-fail")
+        root = Path(r.h("state", "ABC-1", "--get", "worktree")[1].strip())
+        code, out = r.h("api", "server", "start", "ABC-1")
+        self.assertNotEqual(code, 0, out)
+        self.assertIn(str(root / ".harness-dev.log"), out)
+        self.assertNotIn("api-server.log", out)
+        self.assertTrue((root / ".harness-dev.log").is_file())
+
+    def test_bind_failure_cites_harness_dev_log(self):
+        r = Repo()
+        self.addCleanup(r.close)
+        boom = (
+            f"{shlex.quote(sys.executable)} -c "
+            f"{shlex.quote('raise SystemExit(1)')} {{port}}"
+        )
+        code, out = r.h(
+            "bootstrap", "--policy", "solo", "--adapter", "api",
+            "--set", f"api.server={boom}",
+        )
+        self.assertEqual(code, 0, out)
+        self.assertEqual(r.h("init", "ABC-1")[0], 0)
+        root = Path(r.h("state", "ABC-1", "--get", "worktree")[1].strip())
+        code, out = r.h("api", "server", "start", "ABC-1")
+        self.assertNotEqual(code, 0, out)
+        self.assertIn("did not come up", out)
+        self.assertIn(str(root / ".harness-dev.log"), out)
+        self.assertNotIn("api-server.log", out)
+        self.assertTrue((root / ".harness-dev.log").is_file())
+
+    def test_restart_appends_to_harness_dev_log(self):
+        r = self._repo()
+        root = Path(r.h("state", "ABC-1", "--get", "worktree")[1].strip())
+        self.assertEqual(r.h("api", "server", "start", "ABC-1")[0], 0)
+        self.assertEqual(r.h("api", "server", "stop", "ABC-1")[0], 0)
+        self.assertEqual(r.h("api", "server", "start", "ABC-1")[0], 0)
+        body = (root / ".harness-dev.log").read_text()
+        self.assertEqual(body.count("$ "), 2, body)
+        r.h("api", "server", "stop", "ABC-1")
+
+    def test_bootstrap_excludes_harness_dev_log(self):
+        r = Repo()
+        self.addCleanup(r.close)
+        code, out = r.h("bootstrap", "--policy", "solo", "--adapter", "api")
+        self.assertEqual(code, 0, out)
+        exclude = (r.main / ".git" / "info" / "exclude").read_text().splitlines()
+        self.assertIn(".harness-dev.log", exclude)
+
+
 if __name__ == "__main__":
     unittest.main()
 

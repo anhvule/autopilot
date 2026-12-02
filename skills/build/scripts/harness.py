@@ -35,7 +35,7 @@ SEVERITIES = ("P1", "P2", "P3")
 NEEDS_TAGS = ("[device]", "[product]", "[approval]", "[risk]")
 NOTHING_LINE = "Nothing needs you. Good to ship."
 ACTIVE_STATUSES = {"intake", "work"}
-EXCLUDES = ("task/", ".worktrees/")
+EXCLUDES = ("task/", ".worktrees/", ".harness-dev.log")
 SECRET_GLOBS = [".env", ".env.*", ".dev.vars", ".dev.vars.*", "*.pem", "*.key", "*.p12", "*.pfx",
                 "*.keystore", "*.jks", "id_rsa*", "id_ed25519*", "*.secrets", "secrets.*"]
 SECRET_OK = {".env.example", ".env.sample", ".env.template", ".dev.vars.example"}
