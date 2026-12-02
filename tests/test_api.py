@@ -1663,5 +1663,136 @@ class CoverageMap(unittest.TestCase):
         self.assertIn("app-config", tags)
 
 
+FAKE_VITEST = Path(__file__).resolve().parent / "fake_vitest.py"
+
+
+class E2eRunner(unittest.TestCase):
+    """Ticket 15: harness api e2e — select tags, ensure-dev, seed, vitest (deep-dive §8.3)."""
+
+    def _repo(self, *, seed: str | None = None, map_text: str = SAMPLE_COVERAGE_MAP) -> Repo:
+        r = ApiRepo()
+        self.addCleanup(r.close)
+        root = Path(r.h("state", "ABC-1", "--get", "worktree")[1].strip())
+        (root / "e2e").mkdir(parents=True, exist_ok=True)
+        (root / "e2e" / "vitest.config.ts").write_text("export default {}\n")
+        (root / "e2e" / "coverage-map.yaml").write_text(map_text)
+        cfg = r.main / ".harness" / "config.toml"
+        e2e_cmd = f"{shlex.quote(sys.executable)} {shlex.quote(str(FAKE_VITEST))}"
+        insert = f"e2e = {json.dumps(e2e_cmd)}\n"
+        if seed is not None:
+            insert += f"seed = {json.dumps(seed)}\n"
+        cfg.write_text(cfg.read_text().replace("[api]\n", f"[api]\n{insert}", 1))
+        return r
+
+    def test_refuses_remote(self):
+        r = self._repo()
+        code, out = r.h("api", "e2e", "ABC-1", "--remote")
+        self.assertNotEqual(code, 0, out)
+        self.assertIn("remote", out.lower())
+
+    def test_missing_config_is_skip(self):
+        r = ApiRepo()
+        self.addCleanup(r.close)
+        code, out = r.h("api", "e2e", "ABC-1", "--path", "src/index.ts")
+        self.assertEqual(code, 0, out)
+        self.assertIn("skipped", out.lower())
+
+    def test_runs_server_seed_and_vitest_with_tags_and_junit(self):
+        marker_name = "e2e-seed.flag"
+        seed_body = (
+            f"from pathlib import Path; Path({marker_name!r}).write_text('seeded'); print('seeded')"
+        )
+        seed_cmd = f"{shlex.quote(sys.executable)} -c {shlex.quote(seed_body)}"
+        r = self._repo(seed=seed_cmd)
+        root = Path(r.h("state", "ABC-1", "--get", "worktree")[1].strip())
+        marker = root / "fake-vitest.json"
+        r.env = {**r.env, "FAKE_VITEST_MARKER": str(marker)}
+        code, out = r.h(
+            "api", "e2e", "ABC-1",
+            "--path", "src/lib/requireFeature.ts",
+        )
+        self.assertEqual(code, 0, out)
+        self.assertIn("SERVER up", out)
+        self.assertIn("SEEDED", out)
+        self.assertIn("E2E", out)
+        self.assertTrue((root / marker_name).is_file(), out)
+        self.assertTrue(marker.is_file(), out)
+        payload = json.loads(marker.read_text())
+        argv = payload["argv"]
+        self.assertIn("run", argv)
+        self.assertIn("--retry=1", argv)
+        self.assertIn("--config", argv)
+        self.assertIn("e2e/vitest.config.ts", argv)
+        self.assertIn("--outputFile", argv)
+        out_idx = argv.index("--outputFile")
+        junit = Path(argv[out_idx + 1])
+        self.assertEqual(junit, r.run_dir / "verify" / "e2e" / "junit.xml")
+        self.assertTrue(junit.is_file(), out)
+        self.assertIn("-t", argv)
+        t_idx = argv.index("-t")
+        tag_re = argv[t_idx + 1]
+        self.assertIn("smoke", tag_re)
+        # re.escape may turn '-' into '\-'; either form is fine
+        self.assertTrue("app-config" in tag_re or r"app\-config" in tag_re, tag_re)
+        self.assertIn("lend", tag_re)
+        self.assertNotIn("scan", tag_re)
+        port = r.h("state", "ABC-1", "--get", "api_port")[1].strip()
+        self.assertEqual(payload["BASE_URL"], f"http://127.0.0.1:{port}")
+        log = (r.run_dir / "logs" / "api-e2e.log").read_text()
+        self.assertNotIn(TOKEN, log)
+        r.h("api", "server", "stop", "ABC-1")
+
+    def test_include_upstream_and_include_tags(self):
+        r = self._repo()
+        root = Path(r.h("state", "ABC-1", "--get", "worktree")[1].strip())
+        marker = root / "fake-vitest.json"
+        r.env = {**r.env, "FAKE_VITEST_MARKER": str(marker)}
+        code, out = r.h(
+            "api", "e2e", "ABC-1",
+            "--path", "src/clients/ScanClient.ts",
+            "--include-upstream",
+            "--include-tags", "extra",
+        )
+        self.assertEqual(code, 0, out)
+        tag_re = json.loads(marker.read_text())["argv"]
+        t = tag_re[tag_re.index("-t") + 1]
+        self.assertIn("scan", t)
+        self.assertIn("extra", t)
+        self.assertIn("smoke", t)
+        r.h("api", "server", "stop", "ABC-1")
+
+    def test_spec_limits_files(self):
+        r = self._repo()
+        root = Path(r.h("state", "ABC-1", "--get", "worktree")[1].strip())
+        marker = root / "fake-vitest.json"
+        r.env = {**r.env, "FAKE_VITEST_MARKER": str(marker)}
+        code, out = r.h(
+            "api", "e2e", "ABC-1",
+            "--path", "src/index.ts",
+            "--spec", "e2e/specs/smoke.e2e.ts",
+        )
+        self.assertEqual(code, 0, out)
+        argv = json.loads(marker.read_text())["argv"]
+        self.assertIn("e2e/specs/smoke.e2e.ts", argv)
+        r.h("api", "server", "stop", "ABC-1")
+
+    def test_flake_pass_on_retry(self):
+        r = self._repo()
+        r.env = {**r.env, "FAKE_VITEST_FLAKE": "1"}
+        code, out = r.h("api", "e2e", "ABC-1", "--path", "src/index.ts")
+        self.assertEqual(code, 0, out)
+        self.assertIn("FLAKE-PASS", out)
+        r.h("api", "server", "stop", "ABC-1")
+
+    def test_vitest_failure_exits_nonzero(self):
+        r = self._repo()
+        r.env = {**r.env, "FAKE_VITEST_EXIT": "7"}
+        code, out = r.h("api", "e2e", "ABC-1", "--path", "src/index.ts")
+        self.assertNotEqual(code, 0, out)
+        self.assertIn("api-e2e.log", out)
+        # Server may still be up after e2e fail — stop for cleanup.
+        r.h("api", "server", "stop", "ABC-1")
+
+
 if __name__ == "__main__":
     unittest.main()
