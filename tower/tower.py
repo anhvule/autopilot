@@ -656,8 +656,12 @@ def disarm_slack_send(session: Path) -> None:
 
 
 def slug_from_ask(text: str) -> str:
-    """Kebab slug ≤4 words for hub new; falls back when the ask has no usable words."""
-    words = re.findall(r"[a-z0-9]+", text.lower())[:4]
+    """Kebab slug ≤4 words for hub new; falls back when the ask has no usable words.
+
+    Hub rejects slugs that embed tracker ids (ENG-123). Digit-only tokens are dropped so
+    "please fix ENG-123 flaky" becomes please-fix-eng-flaky, not please-fix-eng-123.
+    """
+    words = [w for w in re.findall(r"[a-z0-9]+", text.lower()) if not w.isdigit()][:4]
     return "-".join(words) or "slack-ask"
 
 
