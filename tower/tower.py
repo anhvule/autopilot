@@ -79,18 +79,55 @@ def muted(event: dict, rules: list[dict]) -> str | None:
 # ---------------------------------------------------------------- events from the ledger
 
 NOTICE = {"blocked": "needs you", "delivered": "PR ready", "failed": "failed", "lost": "lost"}
+URL_RE = re.compile(r"https?://\S+")
 
 
-def ledger_events(ledger_path: Path) -> list[dict]:
+def autopilot_repos() -> dict:
+    """Repo name → checkout path from Autopilot's machine config. Empty when unset."""
+    path = home() / "autopilot" / "config.toml"
+    if not path.exists():
+        return {}
+    return tomllib.loads(path.read_text()).get("repos") or {}
+
+
+def handoff_verdict(repo_path: Path, tid: str) -> str:
+    """Needs-you snippet from task/<T>/handoff.md. Empty when missing — never invents a verdict."""
+    path = Path(repo_path) / "task" / tid / "handoff.md"
+    if not path.exists():
+        return ""
+    needs = harness.sections(path.read_text()).get("needs you", "").strip()
+    if not needs:
+        return ""
+    return " ".join(line.strip() for line in needs.splitlines() if line.strip())
+
+
+def delivered_text(tid: str, rec: dict, repos: dict | None = None) -> str:
+    """PR-ready notice: title, handoff verdict, and link — omitting any piece that is missing."""
+    detail = rec.get("detail", "")
+    title = (rec.get("title") or "").strip()
+    link = (m.group(0) if (m := URL_RE.search(detail)) else "")
+    verdict = ""
+    repo = rec.get("repo", "")
+    repo_cfg = (repos if repos is not None else autopilot_repos()).get(repo) or {}
+    if repo_cfg.get("path"):
+        verdict = handoff_verdict(Path(repo_cfg["path"]).expanduser(), tid)
+    parts = [p for p in (title, verdict, link) if p]
+    return f"{NOTICE['delivered']} · {' · '.join(parts if parts else [detail or tid])}"
+
+
+def ledger_events(ledger_path: Path, repos: dict | None = None) -> list[dict]:
     if not ledger_path.exists():
         return []
+    repos = autopilot_repos() if repos is None else repos
     out = []
     for tid, rec in json.loads(ledger_path.read_text()).get("tickets", {}).items():
         if rec["status"] in NOTICE:
             detail = rec.get("detail", "")
+            text = (delivered_text(tid, rec, repos) if rec["status"] == "delivered"
+                    else f"{NOTICE[rec['status']]} · {detail or tid}")
             out.append({"key": f"ledger:{tid}:{rec['status']}:{hashlib.sha1(detail.encode()).hexdigest()[:8]}",
                         "source": "ledger", "urgent": rec["status"] == "blocked", "ticket": tid, "status": rec["status"], "repo": rec.get("repo", ""),
-                        "text": f"{NOTICE[rec['status']]} · {detail or tid}",
+                        "text": text,
                         # a needs-you notice never carries a mute button; the quieter kinds propose one
                         "buttons": [] if rec["status"] == "blocked" or not rec.get("repo") else
                                    [(f"Mute {rec['repo']}", f"rule|add|mute_repo|{rec['repo']}")]})
