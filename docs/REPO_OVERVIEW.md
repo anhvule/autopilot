@@ -174,10 +174,10 @@ Present in-tree (not only vocabulary). Machine config defaults under `~/.harness
 ### Tower
 
 - [`tower/tower.py`](../tower/tower.py): `run` [`--once`] [`--shadow`] · `check` · `cost` · `rules list|add|remove`.
-- State: `~/.harness/tower/` — `config.toml`, append-only `rules.toml`, `seen.log`, `shadow.log`, `cost.log`.
+- State: `~/.harness/tower/` — `config.toml`, append-only `rules.toml`, `seen.log`, `shadow.log`, `cost.log`, `drafts/`, `run_asks/`, `slack_pulled_at`.
 - Reads the Autopilot ledger (never writes it); applies **Tower rules** (`mute_repo`, `mute_channel`, `mute_keyword`) before notifying. Needs-you events are never muted.
 - **Shadow is the default.** Survivors append to `shadow.log`; Haiku/Sonnet paths append kind-separated estimates to `cost.log`. After ≥1 week, `tower.py cost` reviews span + write-up rates (~$0.004 quiet Slack check / Haiku draft, ~$0.05 Sonnet reply). Live Telegram needs both `shadow = false` and `live_reviewed = true`. Ops: [docs/tower-shadow-and-live.md](tower-shadow-and-live.md).
-- Send-gated Slack post is the only outward write ([ADR 0003](adr/0003-tower-first-outward-slack-write.md)); builds still need an Owner's edit.
+- Slack `"my work"` notices carry a drafted reply with **Send** / **Don't send** (plus Run). Only a Send tap posts to Slack — the only outward write ([ADR 0003](adr/0003-tower-first-outward-slack-write.md)); Don't send drops the draft. Builds still need an Owner's edit.
 
 README still lists “Linear autopilot and auto-merge chains” among **deferred productization** items; the in-tree Autopilot/Tower packages implement the Owner’s-edit → draft-PR loop and phone channel — verify against `autopilot check` and local config before relying on external integrations (e.g. live Linear, Telegram after the shadow-week review).
 
