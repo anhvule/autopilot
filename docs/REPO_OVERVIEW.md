@@ -1,0 +1,216 @@
+# Autopilot / harness — repository overview
+
+Comprehensive map of this repository as of v0.7. Vocabulary lives in [CONTEXT.md](../CONTEXT.md). Architecture decisions live in [docs/adr/](adr/). Source blueprints: [agent-harness-blueprint.md](../agent-harness-blueprint.md), [api-harness-deep-dive.md](../api-harness-deep-dive.md), [ios-harness-deep-dive.md](../ios-harness-deep-dive.md).
+
+## 1. Purpose and goals
+
+**What it is.** A Claude Code plugin named `harness` that turns **one ticket** into **one git worktree** and **one proven draft PR**. The run is **goal-first**: finished only when a machine checker (`harness done`) exits 0. Rules that matter are scripts that exit non-zero when broken — not prose the model can ignore.
+
+**What it is not.** It is not a zero-human company, not a multi-agent orchestrator for its own sake, and not a merge bot. Delivery stops at a **draft** PR. Marking ready, merging, and choosing reviewers stay with the owner. Hooks refuse those actions.
+
+**Design bets (ADRs).**
+
+- [ADR 0001](adr/0001-shared-core-plus-generated-stack-adapter.md): shared core skills in the plugin + a **generated stack adapter** per repo (build/test/proof hooks), not a per-repo copy of the whole harness.
+- [ADR 0002](adr/0002-goal-first-runs-over-staged-pipeline.md): goal-first runs (north-style) over a staged PLAN→BATCH→REVIEW→VERIFY→SHIP router; stage guarantees move into checkers and hooks.
+
+## 2. How to install and try it
+
+1. Load the plugin for a Claude Code session:
+
+   ```bash
+   claude --plugin-dir /path/to/autopilot
+   ```
+
+2. In the **target repo’s main checkout**, run `/harness:harness-init`. It detects commands, asks team vs solo, whether the repo moves money, and past bugs; then writes `.harness/` and must pass `doctor --full`.
+
+3. Multi-repo projects: `/harness:hub init ~/projects/<name>-hub`, then `hub.py repo add` for each repo so runs can link to the hub.
+
+4. Write a ticket contract at `tickets/<T>.md` ([format](../skills/build/references/ticket-contract.md)), then run `/harness:build <T>`.
+
+Plugin metadata: [`.claude-plugin/plugin.json`](../.claude-plugin/plugin.json) (name `harness`, version `0.7.0`).
+
+## 3. Directory map
+
+| Path | Role |
+|---|---|
+| `.claude-plugin/plugin.json` | Plugin manifest and skill list |
+| `skills/build/` | Goal-first build skill + `scripts/harness.py` checkers |
+| `skills/build/scripts/` | `harness.py`, `bootstrap.py`, `learn.py`, `trigger.py`, adapters |
+| `skills/build/scripts/adapters/` | `generic.py`, `ios.py`, `ios_mock.py` |
+| `skills/build/references/` | Ticket contract, run files, iOS rules |
+| `skills/build-cleanup/` | Post-merge cleanup |
+| `skills/harness-init/` | Bootstrap `.harness/` in a target repo |
+| `skills/hub/` | Optional planning hub: `hub.py` (tasks, registry, clarify), `spec.py` (spec pipeline) |
+| `skills/retro/` | Scorecards → escapes → fix ladder |
+| `skills/autopilot/` | Skill surface for the Autopilot loop |
+| `agents/` | Subagents (reviewers, probes, hub helpers) |
+| `hooks/` | `guard.py` + `hooks.json` Pre/PostToolUse |
+| `autopilot/` | Autopilot loop (`autopilot.py`, `terminal.py`, `selftest.py`) |
+| `tower/` | Owner channel (`tower.py`, `selftest.py`) |
+| `tests/` | Plugin unit/integration tests; `fixtures/linear/` for Owner's-edit checks |
+| `docs/adr/` | Architecture decision records |
+| `docs/plans/` | Longer plans (e.g. autopilot and tower) |
+| `templates/` | Env helpers (e.g. `dev-env.sh`) |
+| `selftest.py` | Plugin selftest entrypoint |
+| `CONTEXT.md` | Canonical vocabulary |
+| `*.md` at root | Blueprint / deep-dive source docs |
+
+## 4. Core run flow
+
+Skill: [`/harness:build`](../skills/build/SKILL.md). `harness` means `python3 …/skills/build/scripts/harness.py`.
+
+1. **Start** — `harness init <T>` → own worktree (`ROOT`), run folder, `NEW` or `RESUME`.
+2. **Read** — contract, repo guides, `.harness/review-checks.md`, iOS rules when `adapter = "ios"`.
+3. **Lane** — `harness lane` picks **quick** vs **full** from consequence categories (auth, value-transfer, etc.), not model judgment.
+4. **Intent** — `task/<T>/intent.md`: one acceptance item → one proof method. Full lane: plan-reviewer before code.
+5. **Questions** — blocking forks → `harness clarify` (or ask owner when attended). Unattended never opens a dialog.
+6. **Build** — edit only under `ROOT`; small commits; `harness tripwire` before commit.
+7. **Review** — cold reviewers (author never reviews itself); record via `harness review`.
+8. **Verify** — `harness checks`, per-item `harness prove`, `harness verify-index`. Known-red on base must be disclosed.
+9. **Deliver** — draft PR via `harness pr`, `handoff.md`, then `harness done` until exit 0.
+
+After merge: `/harness:build-cleanup <T>`. Owner feedback and post-PR fixes: `harness owner <T> …` (see learning commands below) and the `/harness:build --fix` path in the build skill.
+
+### 4.1 `harness.py` commands (single entrypoint)
+
+All build checkers live on one CLI (`skills/build/scripts/harness.py`). Exit codes: **0** ok · **1** rule failed · **2** usage · **3** waiting (clarify / owner).
+
+| Command | Role |
+|---|---|
+| `init` | Create or resume worktree + run folder (`--unattended`, `--hub`, `--contract`, `--adhoc`) |
+| `state` / `note` | Read/write `state.yaml`; `state --json` for watchers |
+| `wait` | Park on owner, clarify, or clear waiting (exit 3 while blocked) |
+| `lane` | Quick vs full from consequence categories |
+| `clarify` | Park or list blocking hub/build questions |
+| `tripwire` | Snapshot/check main checkout for stray edits |
+| `checks` / `detect` | Run adapter typecheck/lint/test; suggest commands from manifests |
+| `prove` / `verify-index` | Record per-item proofs; render verify index |
+| `review` | Record, resolve, or check reviewer findings |
+| `handoff-check` | Validate `handoff.md` |
+| `pr` / `done` | Draft PR + final done gate |
+| `cleanup` | Post-merge worktree/branch removal |
+| `inspect` / `bootstrap` / `doctor` / `backup` / `restore` | Per-repo harness setup (`harness-init`) |
+| `owner` / `scorecard` / `scoreboard` / `retro` | Learning loop (`learn.py`) |
+| `ios …` | Simulator, mock backend, tx arming, design/media gates (`adapters/ios.py`) |
+
+### 4.2 Hub CLI (`hub.py`)
+
+When a project uses a planning hub: `init`, `repo` (registry), `find` / `new` / `state` / `journal`, `pull`, `clarify`, `decision`, `check`. Spec work goes through `spec.py` per [`skills/hub/references/spec.md`](../skills/hub/references/spec.md).
+
+### 4.3 Owner's edit gate (`trigger.py`)
+
+Autopilot and tests use `skills/build/scripts/trigger.py check`: exit 0 only when the ticket is assigned to the owner, carries the ready marker (`- agent: ready` in the Owner's notes block), and the owner made the last description edit. Fixtures under `tests/fixtures/linear/` exercise this without live Linear.
+
+## 5. Key concepts
+
+See [CONTEXT.md](../CONTEXT.md) for the full glossary. Short map:
+
+| Concept | Meaning here |
+|---|---|
+| **Ticket / contract** | One deliverable for one run/PR; contract holds goal, acceptance items, verify methods, scope |
+| **Run / worktree** | One execution in its own worktree and run folder; disk is memory across sessions |
+| **Lane** | Quick or full depth, scripted |
+| **Proof** | Evidence for one acceptance item; missing → `not-verified`, never relabeled |
+| **Checker / done** | Scripts exit non-zero on rule break; done = `harness done` exits 0 |
+| **Hub** | Optional planning repo (specs, decisions, contracts); never builds tickets |
+| **Clarify file** | Only place a run may write in the hub; parks questions |
+| **Cold read** | Agent reads a contract as the builder would and lists questions only |
+| **Scorecard / escape / retro** | Grade runs; turn owner-caught escapes into code → review check → prose |
+| **Tap guard** | Refuses UI taps on value-moving controls unless a `tx` proof is armed |
+| **Autopilot / ledger** | Loop that picks Owner’s-edit tickets; ledger claims so no double runs |
+| **Tower** | Owner channel for Needs-you / clarify / PR-ready; starts nothing without a tap |
+
+## 6. Agents and roles
+
+Under [`agents/`](../agents/):
+
+| Agent | Model (in `agents/*.md`) | Role |
+|---|---|---|
+| `plan-reviewer` | `claude-opus-5-5` | Reviews `intent.md` before implementation (full lane) |
+| `code-reviewer` | `claude-opus-5-5` | Checklist review vs contract, intent, review-checks |
+| `design-reviewer` | `claude-opus-5-5` | Figma vs built screens; MATCH/MISMATCH gates PR |
+| `repo-reader` | `claude-opus-5-5` | Hub: answer from one repo at a pinned sha |
+| `fresh-eyes-reviewer` | `claude-sonnet-5-5` | Adversarial cold review, no checklist |
+| `ui-probe` | `claude-sonnet-5-5` | Drive one simulator state; leave evidence on disk |
+| `lookup` | `claude-sonnet-5-5` | Settle one parked question from settled sources |
+| `cold-reader` | `claude-sonnet-5-5` | Hub spec: questions a builder would ask |
+| `sweeper` | `claude-sonnet-5-5` | Gather linked threads/docs/PRs into facts |
+| `figma-cataloger` | `claude-sonnet-5-5` | Catalog one Figma shard for specs |
+
+## 7. Hooks and safety
+
+[`hooks/hooks.json`](../hooks/hooks.json) runs [`hooks/guard.py`](../hooks/guard.py) on PreToolUse (and PostToolUse for MCP). Enforced ideas from the build skill and README:
+
+- Secrets: do not open `.env*`, keys, certs; scripts copy/source them.
+- Draft-only: no mark-ready / merge / reviewer picking via the agent.
+- Main-tree edits refused while a run is active; work only in `ROOT`.
+- Shell hygiene and iOS **tap guard** for value-moving controls.
+- No remote deploys, migrations, or tracker/chat writes from the run.
+- Stage explicit paths; no tool attribution on commits/PRs.
+
+## 8. Adapters
+
+Core calls stack adapters through fixed hooks ([ADR 0001](adr/0001-shared-core-plus-generated-stack-adapter.md)).
+
+| Adapter | Path | What it does |
+|---|---|---|
+| **Generic** | `skills/build/scripts/adapters/generic.py` | Detects typecheck / lint / test for node, python, go, rust, swift, make; test counts |
+| **iOS** | `skills/build/scripts/adapters/ios.py` (+ `ios_mock.py`, [ios.md](../skills/build/references/ios.md)) | Xcode, one simulator per run, mock backend, tx arming, design-review and PR-media gates |
+
+`harness-init` / bootstrap generate the per-repo half into `.harness/`.
+
+## 9. Autopilot and Tower
+
+Present in-tree (not only vocabulary). Machine config defaults under `~/.harness/` (override with `HARNESS_HOME`). Milestone detail: [docs/plans/2026-11-autopilot-and-tower.md](plans/2026-11-autopilot-and-tower.md).
+
+### Autopilot
+
+- Skill: [`/harness:autopilot`](../skills/autopilot/SKILL.md) → [`autopilot/autopilot.py`](../autopilot/autopilot.py).
+- State: `~/.harness/autopilot/` — `config.toml`, `ledger.json`, `events.log`, `autopilot.lock`, optional `PAUSE`.
+- CLI: `check` (config valid) · `run` [`--once`] [`--dry-run`] · `status` · `adopt <T>` · `reset <T>`.
+- Picks tickets only after `trigger.check` passes; claims in the ledger before opening a terminal (`claimed` → `dispatched` → `running` ⇄ `blocked` → `delivered` → `cleaning` → `cleaned`; hand-started runs become `adopted`).
+- Drives builds through [`autopilot/terminal.py`](../autopilot/terminal.py) (tmux first: one window per ticket id). Never writes into a run folder or decides product questions; one Linear write per ticket (move to “started”).
+
+### Tower
+
+- [`tower/tower.py`](../tower/tower.py): `run` [`--once`] [`--shadow`] · `check` · `rules list|add|remove`.
+- State: `~/.harness/tower/` — `config.toml`, append-only `rules.toml`, `seen.log`, `shadow.log`.
+- Reads the Autopilot ledger (never writes it); applies **Tower rules** (`mute_repo`, `mute_channel`, `mute_keyword`) before notifying. Needs-you events are never muted.
+
+README still lists “Linear autopilot and auto-merge chains” among **deferred productization** items; the in-tree Autopilot/Tower packages implement the Owner’s-edit → draft-PR loop and phone channel — verify against `autopilot check` and local config before relying on external integrations (e.g. live Linear, Telegram in later milestones).
+
+## 10. Changing the plugin
+
+After every change:
+
+```bash
+python3 selftest.py
+```
+
+[`selftest.py`](../selftest.py) discovers `tests/` (harness, hub, iOS adapter, guard, bootstrap, spec, learn, trigger fixtures, etc.) and loads `autopilot/selftest.py` and `tower/selftest.py` by path so names do not collide. Run the full suite after plugin edits; component-only checks can target individual modules under `tests/`.
+
+## 11. Deferred by design
+
+From the README (core already exposes interfaces via `--unattended`, `waiting:` state, clarify files, scorecards):
+
+- Linear autopilot and auto-merge **chains** (full productization)
+- Break-it critics and lenses
+- Second brain
+- Codex adapters
+- Simulator slot pool
+- Hub-level retro
+
+## 12. Related reading
+
+| Doc | Use when |
+|---|---|
+| [README.md](../README.md) | Short “what’s here” and try steps |
+| [CONTEXT.md](../CONTEXT.md) | Exact term meanings |
+| [docs/adr/](adr/) | Why core + adapter, why goal-first |
+| [skills/build/SKILL.md](../skills/build/SKILL.md) | Full build route and hard limits |
+| [skills/hub/SKILL.md](../skills/hub/SKILL.md) | Multi-repo planning |
+| [skills/retro/SKILL.md](../skills/retro/SKILL.md) | Learning loop |
+| [docs/plans/2026-11-autopilot-and-tower.md](plans/2026-11-autopilot-and-tower.md) | Autopilot/Tower milestones and settled decisions |
+| [docs/tmux-agent-environment-test-guide.md](tmux-agent-environment-test-guide.md) | Manual checks for tmux-backed agent terminals |
+| [skills/hub/references/spec.md](../skills/hub/references/spec.md) | Hub spec → cold-read ticket contracts |
+| Root blueprint / deep-dive markdown | Historical source designs this plugin distills |

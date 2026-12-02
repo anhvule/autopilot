@@ -30,6 +30,10 @@ Deferred by design: Linear autopilot and auto-merge chains, break-it critics and
 3. For a project that spans several repos, make a hub: `/harness:hub init ~/projects/<name>-hub`, then register each repo with `hub.py repo add`. This links each repo's runs to the hub.
 4. Write a contract at `tickets/<T>.md` ([format](skills/build/references/ticket-contract.md)), then run `/harness:build <T>`.
 
+## Tower (owner phone channel)
+
+`tower/tower.py`: `run` [`--once`] [`--shadow`] · `check` · `cost` · `rules`. State under `~/.harness/tower/`. **Shadow is the default** — log would-sends for a week, run `tower.py cost` (quiet Haiku check / Haiku draft / Sonnet reply, compare to Claude usage), then set `shadow = false` and `live_reviewed = true` for real Telegram. Send-gated Slack post is the only outward write ([ADR 0003](docs/adr/0003-tower-first-outward-slack-write.md)). Details: [docs/tower-shadow-and-live.md](docs/tower-shadow-and-live.md).
+
 ## Changing the plugin
 
 Run the selftest after every change:
