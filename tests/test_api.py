@@ -1058,12 +1058,50 @@ class LocalDbMigrations(unittest.TestCase):
         self.assertTrue((root / marker).is_file())
         self.assertIn("SERVER down", r.h("api", "server", "status", "ABC-1")[1])
 
-    def test_migrate_expands_port_placeholder(self):
+    def test_migrate_expands_port_and_inspector_placeholders(self):
         body = (
             "import pathlib,sys;"
-            "pathlib.Path('port.txt').write_text(sys.argv[1])"
+            "pathlib.Path('ports.txt').write_text(sys.argv[1]+' '+sys.argv[2])"
         )
-        # Rebuild migrate cmd with {port} as argv after -c script.
+        r = ApiRepo()
+        self.addCleanup(r.close)
+        cfg = r.main / ".harness" / "config.toml"
+        migrate_cmd = (
+            f"{shlex.quote(sys.executable)} -c {shlex.quote(body)} "
+            f"{{port}} {{inspector}}"
+        )
+        cfg.write_text(cfg.read_text().replace(
+            "[api]\n",
+            f"[api]\nmigrate = {json.dumps(migrate_cmd)}\n",
+            1,
+        ))
+        root = Path(r.h("state", "ABC-1", "--get", "worktree")[1].strip())
+        code, out = r.h("api", "migrate", "ABC-1")
+        self.assertEqual(code, 0, out)
+        row = (r.main / ".harness" / "ports.ledger").read_text().split("\t")
+        port, inspector = row[0], row[1]
+        self.assertEqual((root / "ports.txt").read_text(), f"{port} {inspector}")
+
+    def test_migrate_log_redacts_auth(self):
+        # Print only the secret value; redact() must scrub it from the durable log.
+        body = "import os; print('token=' + os.environ['API_BEARER_TOKEN'])"
+        r = self._repo_with_migrate(body)
+        code, out = r.h("api", "migrate", "ABC-1")
+        self.assertEqual(code, 0, out)
+        log = (r.run_dir / "logs" / "api-migrate.log").read_text()
+        self.assertNotIn(TOKEN, log)
+        self.assertIn("token=***", log)
+
+    def test_migrate_runs_before_server_listens(self):
+        # Migrate must see the claimed port not listening yet (ordering vs boot).
+        body = (
+            "import pathlib,socket,sys;"
+            "port=int(sys.argv[1]);"
+            "s=socket.socket();"
+            "listening=(s.connect_ex(('127.0.0.1',port))==0);"
+            "s.close();"
+            "pathlib.Path('before-boot.txt').write_text('up' if listening else 'down')"
+        )
         r = ApiRepo()
         self.addCleanup(r.close)
         cfg = r.main / ".harness" / "config.toml"
@@ -1076,10 +1114,11 @@ class LocalDbMigrations(unittest.TestCase):
             1,
         ))
         root = Path(r.h("state", "ABC-1", "--get", "worktree")[1].strip())
-        code, out = r.h("api", "migrate", "ABC-1")
+        code, out = r.h("api", "server", "start", "ABC-1")
         self.assertEqual(code, 0, out)
-        port = (r.main / ".harness" / "ports.ledger").read_text().split("\t", 1)[0]
-        self.assertEqual((root / "port.txt").read_text(), port)
+        self.assertEqual((root / "before-boot.txt").read_text(), "down")
+        self.assertIn("SERVER up", out)
+        r.h("api", "server", "stop", "ABC-1")
 
 
 if __name__ == "__main__":
