@@ -13,6 +13,7 @@ import tower as tw  # noqa: E402
 class Sender:
     def __init__(self): self.sent = []
     def send(self, chat, text, buttons=None): self.sent.append((chat, text, buttons or []))
+    def updates(self, offset): return []  # live poll path; tests never hit the network
 
 
 class Tower(unittest.TestCase):
@@ -108,6 +109,78 @@ class Tower(unittest.TestCase):
         self.assertEqual(len(self.passed(shadow=True)), 1)
         self.assertEqual(self.s.sent, [])
         self.assertIn("would send", (tw.tower_dir() / "shadow.log").read_text())
+
+    def test_shadow_is_the_default_safe_config(self):
+        cfg = tw.load_config()
+        self.assertTrue(cfg["shadow"])
+        self.assertFalse(cfg.get("live_reviewed", False))
+
+    def test_live_sends_require_review_gate(self):
+        # shadow=false alone must not open the live Telegram path
+        self.assertFalse(tw.live_sends_allowed({"shadow": False, "live_reviewed": False}))
+        self.assertFalse(tw.live_sends_allowed({"shadow": False}))
+        self.assertTrue(tw.live_sends_allowed({"shadow": False, "live_reviewed": True}))
+        self.assertFalse(tw.live_sends_allowed({"shadow": True, "live_reviewed": True}))
+
+    def test_main_refuses_live_without_review_and_keeps_fake_sender_on_live(self):
+        self.set_ledger(**{"A-1": {"status": "blocked", "repo": "ios", "detail": "x"}})
+        cfg_path = tw.tower_dir() / "config.toml"
+        cfg_path.parent.mkdir(parents=True, exist_ok=True)
+        cfg_path.write_text("chat_id = 42\nshadow = false\n")
+        self.assertEqual(tw.main(["run", "--once"], sender=self.s), 1)
+        self.assertEqual(self.s.sent, [])
+        cfg_path.write_text("chat_id = 42\nshadow = false\nlive_reviewed = true\n")
+        self.assertEqual(tw.main(["run", "--once"], sender=self.s), 0)
+        self.assertEqual(len(self.s.sent), 1)
+        self.assertEqual(self.s.sent[0][0], 42)
+
+    def test_cost_review_compares_to_writeup_after_a_shadow_week(self):
+        d = tw.tower_dir()
+        d.mkdir(parents=True, exist_ok=True)
+        week = tw.SHADOW_WEEK_SECONDS
+        (d / "shadow.log").write_text(
+            "2026-01-01T00:00:00 would send: needs you · x\n"
+            "2026-01-08T00:00:00 would send: slack · #eng: please look\n")
+        tw.record_cost("quiet_slack_check", tw.WRITEUP_QUIET_SLACK_USD)
+        tw.record_cost("quiet_slack_check", tw.WRITEUP_QUIET_SLACK_USD)
+        tw.record_cost("reply", tw.WRITEUP_REPLY_USD)
+        review = tw.shadow_cost_review()
+        self.assertGreaterEqual(review["shadow_days"], 7.0)
+        self.assertEqual(review["would_send_count"], 2)
+        self.assertEqual(review["quiet_checks"], 2)
+        self.assertEqual(review["replies"], 1)
+        self.assertAlmostEqual(review["est_quiet_usd"], 2 * tw.WRITEUP_QUIET_SLACK_USD)
+        self.assertAlmostEqual(review["est_reply_usd"], tw.WRITEUP_REPLY_USD)
+        self.assertAlmostEqual(review["writeup_quiet_usd"], 0.004)
+        self.assertAlmostEqual(review["writeup_reply_usd"], 0.05)
+        self.assertTrue(review["week_ok"])
+        self.assertTrue(review["cost_ok"])
+        self.assertTrue(review["ready"])
+        (d / "shadow.log").write_text(
+            "2026-01-01T00:00:00 would send: a\n"
+            "2026-01-02T00:00:00 would send: b\n")
+        short = tw.shadow_cost_review()
+        self.assertFalse(short["week_ok"])
+        self.assertFalse(short["ready"])
+
+    def test_haiku_and_reply_paths_record_writeup_costs(self):
+        class Done:
+            returncode, stdout = 0, "silent\n"
+
+        sorter = tw.make_haiku_sorter({}, lambda *a, **k: Done())
+        self.assertEqual(tw.sort_slack({"text": "noise"}, sorter), "silent")
+        costs = (tw.tower_dir() / "cost.log").read_text()
+        self.assertIn("quiet_slack_check", costs)
+        self.assertIn("0.004", costs)
+
+        class Ans:
+            returncode, stdout, stderr = 0, "forty-two", ""
+
+        reply = tw.ask_sonnet("why?", {}, run=lambda *a, **k: Ans())
+        self.assertEqual(reply, "forty-two")
+        costs = (tw.tower_dir() / "cost.log").read_text()
+        self.assertIn("reply", costs)
+        self.assertIn("0.05", costs)
 
     def test_chat_id_guard_drops_other_chats(self):
         mine = {"message": {"chat": {"id": 42}, "text": "hi"}}

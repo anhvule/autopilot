@@ -1,15 +1,19 @@
 #!/usr/bin/env python3
 """Tower: carries what needs the owner to their phone, and nothing else.
 
-  tower.py run [--once] [--shadow] | check | rules [list | add <kind> <value> | remove <id>]
+  tower.py run [--once] [--shadow] | check | cost | rules [list | add <kind> <value> | remove <id>]
 
 State lives in ~/.harness/tower/ ($HARNESS_HOME): config.toml · rules.toml (append-only) · seen.log ·
-shadow.log · slack_pulled_at · run_asks/. It reads the Autopilot's ledger and never writes it, sends
-nothing outward, and starts nothing without a tap. Slack my_work notices carry a Run button that starts
-a hub task; Linear new-work is notice-only (builds still need an Owner's edit). Slack mentions +
+shadow.log · cost.log · slack_pulled_at · run_asks/. It reads the Autopilot's ledger and never writes it,
+sends nothing outward, and starts nothing without a tap. Slack my_work notices carry a Run button that
+starts a hub task; Linear new-work is notice-only (builds still need an Owner's edit). Slack mentions +
 configured channels are pulled on a 15-minute cadence, sorted by Haiku into my_work or silent, checked
 once and kept nowhere (no inbox). Every survivor goes: Tower rules (script) → check against the real
 state → send or drop → remember in seen.log.
+
+Shadow is the default. After ≥1 week of shadow.log traffic, run `tower.py cost` to compare estimates to
+the write-up (~$0.004 quiet Slack check, ~$0.05 per reply), then set shadow = false and
+live_reviewed = true in config.toml for real Telegram sends.
 """
 from __future__ import annotations
 
@@ -25,6 +29,7 @@ import time
 import tomllib
 import urllib.parse
 import urllib.request
+from datetime import datetime
 from pathlib import Path
 
 PLUGIN = Path(__file__).resolve().parents[1]
@@ -36,6 +41,11 @@ TOWER_AGENT = PLUGIN / "agents" / "tower-answer.md"
 TOWER_SESSION_MARKER = ".tower-session"
 RULE_KINDS = {"mute_repo", "mute_channel", "mute_keyword"}
 SAFE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
+# Write-up unit costs (docs/plans/2026-11-autopilot-and-tower.md M3 Done when).
+WRITEUP_QUIET_SLACK_USD = 0.004
+WRITEUP_REPLY_USD = 0.05
+SHADOW_WEEK_SECONDS = 7 * 24 * 3600
+SHADOW_TS = re.compile(r"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})")
 
 
 def home() -> Path:
@@ -174,11 +184,119 @@ def still_true(event: dict, ledger_path: Path) -> bool:
 
 # ---------------------------------------------------------------- Slack check-once ingest
 
+def record_cost(kind: str, usd: float, note: str = "") -> None:
+    """Append one estimated cost line for the shadow-week review (cost.log)."""
+    d = tower_dir()
+    d.mkdir(parents=True, exist_ok=True)
+    extra = f" {note}" if note else ""
+    with (d / "cost.log").open("a") as f:
+        f.write(f"{time.strftime('%Y-%m-%dT%H:%M:%S')} {kind} {usd:.6f}{extra}\n")
+
+
+def live_sends_allowed(cfg: dict) -> bool:
+    """Real Telegram sends only when shadow is off and the shadow-week review stamped live_reviewed."""
+    return (not cfg.get("shadow", True)) and bool(cfg.get("live_reviewed"))
+
+
+def _parse_shadow_span(path: Path) -> tuple[float, int]:
+    """Return (span_seconds, would_send_count) from shadow.log timestamps."""
+    if not path.exists():
+        return 0.0, 0
+    stamps, count = [], 0
+    for line in path.read_text().splitlines():
+        if "would send:" not in line:
+            continue
+        count += 1
+        m = SHADOW_TS.match(line)
+        if m:
+            stamps.append(datetime.strptime(m.group(1), "%Y-%m-%dT%H:%M:%S").timestamp())
+    if len(stamps) < 2:
+        return 0.0, count
+    return max(stamps) - min(stamps), count
+
+
+def _read_cost_counts(path: Path) -> tuple[int, int, float, float]:
+    """quiet_checks, replies, sum quiet usd, sum reply usd from cost.log."""
+    quiet_n = reply_n = 0
+    quiet_usd = reply_usd = 0.0
+    if not path.exists():
+        return quiet_n, reply_n, quiet_usd, reply_usd
+    for line in path.read_text().splitlines():
+        parts = line.split()
+        if len(parts) < 3:
+            continue
+        kind, raw = parts[1], parts[2]
+        try:
+            usd = float(raw)
+        except ValueError:
+            continue
+        if kind == "quiet_slack_check":
+            quiet_n += 1
+            quiet_usd += usd
+        elif kind == "reply":
+            reply_n += 1
+            reply_usd += usd
+    return quiet_n, reply_n, quiet_usd, reply_usd
+
+
+def shadow_cost_review() -> dict:
+    """Compare shadow-week span and recorded costs to the write-up unit prices."""
+    d = tower_dir()
+    span, would = _parse_shadow_span(d / "shadow.log")
+    quiet_n, reply_n, quiet_usd, reply_usd = _read_cost_counts(d / "cost.log")
+    week_ok = span >= SHADOW_WEEK_SECONDS and would > 0
+    # Need at least one quiet Slack check logged; reply unit checked when any replies exist.
+    quiet_unit = (quiet_usd / quiet_n) if quiet_n else None
+    reply_unit = (reply_usd / reply_n) if reply_n else None
+    cost_ok = (
+        quiet_n >= 1
+        and quiet_unit is not None
+        and abs(quiet_unit - WRITEUP_QUIET_SLACK_USD) <= 0.0005
+        and (reply_n == 0 or abs(reply_unit - WRITEUP_REPLY_USD) <= 0.005)
+    )
+    return {
+        "shadow_days": span / 86400.0,
+        "would_send_count": would,
+        "quiet_checks": quiet_n,
+        "replies": reply_n,
+        "est_quiet_usd": quiet_usd,
+        "est_reply_usd": reply_usd,
+        "writeup_quiet_usd": WRITEUP_QUIET_SLACK_USD,
+        "writeup_reply_usd": WRITEUP_REPLY_USD,
+        "week_ok": week_ok,
+        "cost_ok": cost_ok,
+        "ready": week_ok and cost_ok,
+    }
+
+
+def format_cost_review(review: dict) -> str:
+    lines = [
+        f"shadow span: {review['shadow_days']:.1f} days "
+        f"({review['would_send_count']} would-send lines)",
+        f"quiet Slack checks: {review['quiet_checks']} · "
+        f"est ${review['est_quiet_usd']:.4f} "
+        f"(write-up ${review['writeup_quiet_usd']:.3f}/check)",
+        f"replies: {review['replies']} · "
+        f"est ${review['est_reply_usd']:.4f} "
+        f"(write-up ${review['writeup_reply_usd']:.2f}/reply)",
+        f"week_ok={review['week_ok']} cost_ok={review['cost_ok']} ready={review['ready']}",
+    ]
+    if review["ready"]:
+        lines.append(
+            "ready for live: set shadow = false and live_reviewed = true in "
+            "~/.harness/tower/config.toml")
+    else:
+        lines.append(
+            "not ready: keep shadow = true until a full week of shadow.log and a cost check pass")
+    return "\n".join(lines)
+
+
 def sort_slack(msg: dict, sorter) -> str:
     """Haiku sorts each Slack message into 'my_work' or 'silent' before any send path."""
     label = sorter(msg)
     if label not in ("my_work", "silent"):
         raise ValueError(f"slack sort must be my_work or silent, got {label!r}")
+    record_cost("quiet_slack_check", WRITEUP_QUIET_SLACK_USD)
     return label
 
 
@@ -390,6 +508,7 @@ def ask_sonnet(text: str, cfg: dict, run=subprocess.run) -> str:
             cwd=session, env=env, capture_output=True, text=True)
     out = (p.stdout or "").strip()
     if p.returncode == 0 and out:
+        record_cost("reply", WRITEUP_REPLY_USD)
         return out
     err = (p.stderr or p.stdout or "").strip() or f"exit {p.returncode}"
     return f"(no answer: {err})"
@@ -537,7 +656,8 @@ def poll(cfg: dict, tg, offset: int) -> int:
 
 def load_config() -> dict:
     p = tower_dir() / "config.toml"
-    cfg = {"chat_id": 0, "interval": 60, "shadow": True, "slack_channels": [], "slack_interval": 900,
+    cfg = {"chat_id": 0, "interval": 60, "shadow": True, "live_reviewed": False,
+           "slack_channels": [], "slack_interval": 900,
            "ai": {"haiku": {"cmd": "claude", "model": "haiku"},
                   "claude": {"cmd": "claude", "model": "claude-sonnet-5-5"}},
            **(tomllib.loads(p.read_text()) if p.exists() else {})}
@@ -552,6 +672,7 @@ def main(argv: list[str] | None = None, sender=None, slack=None, sorter=None, li
     s.add_argument("--once", action="store_true")
     s.add_argument("--shadow", action="store_true", help="log what would be sent; send nothing")
     sub.add_parser("check")
+    sub.add_parser("cost", help="shadow-week span + cost vs write-up; gate for live sends")
     s = sub.add_parser("rules")
     s.add_argument("action", nargs="?", default="list", choices=["list", "add", "remove"])
     s.add_argument("arg", nargs="*")
@@ -561,8 +682,20 @@ def main(argv: list[str] | None = None, sender=None, slack=None, sorter=None, li
     if a.cmd == "check":
         problems = [] if cfg["chat_id"] else ["config: chat_id (the owner's Telegram chat) is empty"]
         problems += [] if os.environ.get("TOWER_BOT_TOKEN") or Telegram().token else ["no bot token in the Keychain"]
+        if cfg.get("shadow", True):
+            problems.append("mode: shadow (default) — Telegram sends are logged to shadow.log only")
+        elif not cfg.get("live_reviewed"):
+            problems.append("mode: shadow=false but live_reviewed is not set — run stays shadowed until review")
+        else:
+            problems.append("mode: live (shadow=false, live_reviewed=true)")
+        # mode lines are informational; only chat_id/token count as failures
+        hard = [x for x in problems if not x.startswith("mode:")]
         print("\n".join(problems) or "OK")
-        return 1 if problems else 0
+        return 1 if hard else 0
+    if a.cmd == "cost":
+        review = shadow_cost_review()
+        print(format_cost_review(review))
+        return 0 if review["ready"] else 1
     if a.cmd == "rules":
         path = tower_dir() / "rules.toml"
         if a.action == "add" and len(a.arg) == 2:
@@ -576,7 +709,18 @@ def main(argv: list[str] | None = None, sender=None, slack=None, sorter=None, li
             p.error("rules add <kind> <value> | rules remove <id> | rules list")
         return 0
 
-    shadow = a.shadow or cfg["shadow"]
+    # --shadow forces shadow. Live needs shadow=false AND live_reviewed=true (post cost review).
+    if a.shadow:
+        shadow = True
+    elif cfg.get("shadow", True):
+        shadow = True
+    elif live_sends_allowed({**cfg, "shadow": False}):
+        shadow = False
+    else:
+        print("refusing live sends: run a shadow week, then `tower.py cost`, then set "
+              "shadow = false and live_reviewed = true in ~/.harness/tower/config.toml",
+              file=sys.stderr)
+        return 1
     sender = sender or (None if shadow else Telegram())
     if slack is None and (cfg.get("slack_channels") or os.environ.get("TOWER_SLACK_TOKEN")):
         slack = Slack()

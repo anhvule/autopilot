@@ -73,9 +73,9 @@ Done when: `autopilot/selftest.py` covers claim, adopt, caps, each refusal reaso
 Goal: everything that needs you reaches your phone, and nothing else does.
 
 ```
-tower/tower.py      run | check | rules
+tower/tower.py      run | check | cost | rules
 tower/selftest.py   rule filter, dedupe and routing on fakes
-~/.harness/tower/   config.toml · rules.toml (append-only) · seen.log
+~/.harness/tower/   config.toml · rules.toml (append-only) · seen.log · shadow.log · cost.log
 ```
 
 1. **Bot:** a private Telegram bot. The token comes from the Keychain (`security find-generic-password`), and messages from any other chat id are dropped.
@@ -92,6 +92,8 @@ tower/selftest.py   rule filter, dedupe and routing on fakes
 7. **New work:** a Slack thread gets a "Run" button that starts a hub task. A Linear ticket gets a notice only.
 
 Done when: the selftest covers the rule filter, dedupe across restarts and the chat-id guard. Then run a week in shadow mode, logging what it *would* have sent, before turning on real sends. Compare the cost against the write-up's numbers (~$0.004 per quiet Slack check, ~$0.05 per reply).
+
+**Shadow → live (ops):** `shadow = true` is the default. Run `tower.py run` for ≥1 week; survivors append to `~/.harness/tower/shadow.log`, and Haiku/Sonnet paths append estimates to `cost.log`. Review with `tower.py cost` (exit 0 only when the span is a full week and unit costs match the write-up). Then set both `shadow = false` and `live_reviewed = true` in `~/.harness/tower/config.toml`. Live sends are refused unless that review stamp is present. See [docs/tower-shadow-and-live.md](../tower-shadow-and-live.md).
 
 ## M4: Slack reply drafts
 
