@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import signal
 import sys
+import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
@@ -14,6 +15,9 @@ class _Handler(BaseHTTPRequestHandler):
     require_auth = False
     openapi_body = b""
     openapi_path = "/openapi.json"
+    openapi_fail = False
+    ready_after = 0.0
+    started_at = 0.0
 
     def do_GET(self):  # noqa: N802
         auth = self.headers.get("Authorization", "")
@@ -22,11 +26,22 @@ class _Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(b"unauthorized")
             return
-        if self.path.split("?", 1)[0] == self.openapi_path and self.openapi_body:
+        path = self.path.split("?", 1)[0]
+        if path == self.openapi_path:
+            if self.openapi_fail or (time.time() - self.started_at) < self.ready_after:
+                self.send_response(503)
+                self.end_headers()
+                self.wfile.write(b"not ready")
+                return
+            if self.openapi_body:
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(self.openapi_body)
+                return
             self.send_response(200)
-            self.send_header("Content-Type", "application/json")
             self.end_headers()
-            self.wfile.write(self.openapi_body)
+            self.wfile.write(b"ok")
             return
         self.send_response(200)
         self.end_headers()
@@ -49,10 +64,17 @@ def main() -> int:
     p.add_argument("--openapi-file", default="",
                    help="serve this file at --openapi-path (selftests)")
     p.add_argument("--openapi-path", default="/openapi.json")
+    p.add_argument("--openapi-fail", action="store_true",
+                   help="always 503 on the OpenAPI path (selftests)")
+    p.add_argument("--ready-after", type=float, default=0.0,
+                   help="seconds after start before OpenAPI returns 200 (selftests)")
     args = p.parse_args()
     _Handler.echo_auth = args.echo_auth
     _Handler.require_auth = args.require_auth
     _Handler.openapi_path = args.openapi_path
+    _Handler.openapi_fail = args.openapi_fail
+    _Handler.ready_after = args.ready_after
+    _Handler.started_at = time.time()
     if args.openapi_file:
         _Handler.openapi_body = Path(args.openapi_file).read_bytes()
     server = HTTPServer(("127.0.0.1", args.port), _Handler)
