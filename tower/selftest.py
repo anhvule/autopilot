@@ -115,6 +115,19 @@ class Tower(unittest.TestCase):
         self.assertNotIn("Nothing needs you", text)
         self.assertNotIn("Good to ship", text)
 
+    def test_delivered_with_empty_needs_you_omits_verdict_without_inventing(self):
+        repo = Path(os.environ["HARNESS_HOME"]) / "repos" / "ios"
+        self.write_handoff(repo, "A-3", "")
+        self.write_autopilot_repo("ios", repo)
+        self.set_ledger(**{"A-3": {"status": "delivered", "repo": "ios", "title": "Add a greeting screen",
+                                   "detail": "A-3 delivered https://x/3"}})
+        self.passed()
+        text = self.s.sent[0][1]
+        self.assertEqual(text, "PR ready · Add a greeting screen · https://x/3")
+        self.assertNotIn("Nothing needs you", text)
+        self.assertNotIn("Good to ship", text)
+        self.assertNotIn("Decided for you", text)
+
     def test_dedupe_survives_a_restart_and_a_new_episode_is_sent_again(self):
         self.set_ledger(**{"A-1": {"status": "blocked", "repo": "ios", "detail": "one"}})
         self.passed()
