@@ -1,0 +1,211 @@
+=== Task 03 review package (gap review; no new code commits) ===
+BASE_NOTE: original tip 1adcc21; branch HEAD f09c1dd
+Implementer made no code commits — package is existing PR-ready/handoff surface for spec review.
+
+=== commits touching ticket-03 surfaces (1adcc21^..HEAD -- tower/tower.py tower/selftest.py) ===
+b46f6e3 Tower: port Slack ingest review fixes onto integrate
+bf87ab4 Tower: fix M3/M4 review findings (agent, still-true, costs, markers)
+2803614 Tower: Slack reply drafts with Send / Don't send (first outward write)
+6b09d93 Tower: shadow-week cost review gates live Telegram sends
+258f3cf Tower: Slack Run starts a hub task; Linear is notice-only
+6019a1a Merge integrate/tower-m3-m4 into ticket/01-tower-slack-check-once-ingest
+f7cc8f0 Tower: Slack check-once ingest with Haiku sort
+3f6c55f Merge ticket/02-tower-free-text-readonly-sonnet into integrate/tower-m3-m4
+17ef459 Tower: answer owner free-text with a read-only Sonnet agent
+1adcc21 Tower: PR-ready notices carry title, handoff verdict, and link
+
+=== stat: 1adcc21 (original ticket commit) ===
+1adcc21 Tower: PR-ready notices carry title, handoff verdict, and link
+
+ tower/selftest.py | 36 +++++++++++++++++++++++++++++++++++-
+ tower/tower.py    | 45 +++++++++++++++++++++++++++++++++++++++++----
+ 2 files changed, 76 insertions(+), 5 deletions(-)
+
+=== full: 1adcc21 ===
+commit 1adcc211367bdd3de791f6362f7a9139ff6e3b10
+Author: Jack Le <jackle@Jacks-MacBook-Pro.local>
+Date:   Wed Dec 2 13:38:11 2026 +0800
+
+    Tower: PR-ready notices carry title, handoff verdict, and link
+    
+    Enrich delivered ledger events from ledger title, handoff Needs-you, and the PR URL; omit a missing verdict instead of inventing one.
+    
+    Co-authored-by: Cursor <cursoragent@cursor.com>
+
+diff --git a/tower/selftest.py b/tower/selftest.py
+index 7f693dd..ce940e5 100644
+--- a/tower/selftest.py
++++ b/tower/selftest.py
+@@ -31,15 +31,49 @@ class Tower(unittest.TestCase):
+     def passed(self, shadow=False):
+         return tw.run_pass(self.cfg, self.s, shadow)
+ 
++    def write_autopilot_repo(self, name, path):
++        cfg = Path(os.environ["HARNESS_HOME"]) / "autopilot" / "config.toml"
++        cfg.parent.mkdir(parents=True, exist_ok=True)
++        existing = cfg.read_text() if cfg.exists() else ""
++        cfg.write_text(existing + f'\n[repos.{name}]\npath = "{path}"\n')
++
++    def write_handoff(self, repo_path, tid, needs_you):
++        path = Path(repo_path) / "task" / tid / "handoff.md"
++        path.parent.mkdir(parents=True)
++        path.write_text(f"# {tid} handoff\n\n## Needs you\n{needs_you}\n\n## Decided for you\n- shipped as drafted.\n")
++        return path
++
+     def test_blocked_and_delivered_are_sent_to_the_owner_chat_only(self):
+         self.set_ledger(**{"A-1": {"status": "blocked", "repo": "ios", "detail": "A-1 needs you: pick a colour"},
+                            "A-2": {"status": "running", "repo": "ios"},
+                            "A-3": {"status": "delivered", "repo": "ios", "detail": "A-3 delivered https://x/3"}})
+         self.passed()
+         self.assertEqual(sorted(t for _, t in self.s.sent),
+-                         ["PR ready · A-3 delivered https://x/3", "needs you · A-1 needs you: pick a colour"])
++                         ["PR ready · https://x/3", "needs you · A-1 needs you: pick a colour"])
+         self.assertEqual({c for c, _ in self.s.sent}, {42})
+ 
++    def test_delivered_pr_ready_includes_title_handoff_verdict_and_link(self):
++        repo = Path(os.environ["HARNESS_HOME"]) / "repos" / "ios"
++        self.write_handoff(repo, "A-3", "Nothing needs you. Good to ship.")
++        self.write_autopilot_repo("ios", repo)
++        self.set_ledger(**{"A-3": {"status": "delivered", "repo": "ios", "title": "Add a greeting screen",
++                                   "detail": "A-3 delivered https://x/3"}})
++        self.passed()
++        self.assertEqual([t for _, t in self.s.sent],
++                         ["PR ready · Add a greeting screen · Nothing needs you. Good to ship. · https://x/3"])
++
++    def test_delivered_without_handoff_omits_verdict_without_inventing(self):
++        repo = Path(os.environ["HARNESS_HOME"]) / "repos" / "ios"
++        repo.mkdir(parents=True)
++        self.write_autopilot_repo("ios", repo)
++        self.set_ledger(**{"A-3": {"status": "delivered", "repo": "ios", "title": "Add a greeting screen",
++                                   "detail": "A-3 delivered https://x/3"}})
++        self.passed()
++        text = self.s.sent[0][1]
++        self.assertEqual(text, "PR ready · Add a greeting screen · https://x/3")
++        self.assertNotIn("Nothing needs you", text)
++        self.assertNotIn("Good to ship", text)
++
+     def test_dedupe_survives_a_restart_and_a_new_episode_is_sent_again(self):
+         self.set_ledger(**{"A-1": {"status": "blocked", "repo": "ios", "detail": "one"}})
+         self.passed()
+diff --git a/tower/tower.py b/tower/tower.py
+index a89b7f5..1975c30 100644
+--- a/tower/tower.py
++++ b/tower/tower.py
+@@ -79,18 +79,55 @@ def muted(event: dict, rules: list[dict]) -> str | None:
+ # ---------------------------------------------------------------- events from the ledger
+ 
+ NOTICE = {"blocked": "needs you", "delivered": "PR ready", "failed": "failed", "lost": "lost"}
+-
+-
+-def ledger_events(ledger_path: Path) -> list[dict]:
++URL_RE = re.compile(r"https?://\S+")
++
++
++def autopilot_repos() -> dict:
++    """Repo name → checkout path from Autopilot's machine config. Empty when unset."""
++    path = home() / "autopilot" / "config.toml"
++    if not path.exists():
++        return {}
++    return tomllib.loads(path.read_text()).get("repos") or {}
++
++
++def handoff_verdict(repo_path: Path, tid: str) -> str:
++    """Needs-you snippet from task/<T>/handoff.md. Empty when missing — never invents a verdict."""
++    path = Path(repo_path) / "task" / tid / "handoff.md"
++    if not path.exists():
++        return ""
++    needs = harness.sections(path.read_text()).get("needs you", "").strip()
++    if not needs:
++        return ""
++    return " ".join(line.strip() for line in needs.splitlines() if line.strip())
++
++
++def delivered_text(tid: str, rec: dict, repos: dict | None = None) -> str:
++    """PR-ready notice: title, handoff verdict, and link — omitting any piece that is missing."""
++    detail = rec.get("detail", "")
++    title = (rec.get("title") or "").strip()
++    link = (m.group(0) if (m := URL_RE.search(detail)) else "")
++    verdict = ""
++    repo = rec.get("repo", "")
++    repo_cfg = (repos if repos is not None else autopilot_repos()).get(repo) or {}
++    if repo_cfg.get("path"):
++        verdict = handoff_verdict(Path(repo_cfg["path"]).expanduser(), tid)
++    parts = [p for p in (title, verdict, link) if p]
++    return f"{NOTICE['delivered']} · {' · '.join(parts if parts else [detail or tid])}"
++
++
++def ledger_events(ledger_path: Path, repos: dict | None = None) -> list[dict]:
+     if not ledger_path.exists():
+         return []
++    repos = autopilot_repos() if repos is None else repos
+     out = []
+     for tid, rec in json.loads(ledger_path.read_text()).get("tickets", {}).items():
+         if rec["status"] in NOTICE:
+             detail = rec.get("detail", "")
++            text = (delivered_text(tid, rec, repos) if rec["status"] == "delivered"
++                    else f"{NOTICE[rec['status']]} · {detail or tid}")
+             out.append({"key": f"ledger:{tid}:{rec['status']}:{hashlib.sha1(detail.encode()).hexdigest()[:8]}",
+                         "source": "ledger", "urgent": rec["status"] == "blocked", "ticket": tid, "status": rec["status"], "repo": rec.get("repo", ""),
+-                        "text": f"{NOTICE[rec['status']]} · {detail or tid}",
++                        "text": text,
+                         # a needs-you notice never carries a mute button; the quieter kinds propose one
+                         "buttons": [] if rec["status"] == "blocked" or not rec.get("repo") else
+                                    [(f"Mute {rec['repo']}", f"rule|add|mute_repo|{rec['repo']}")]})
+
+=== current delivered_text / handoff_verdict / ledger_events on HEAD ===
+# ---------------------------------------------------------------- events from the ledger
+
+NOTICE = {"blocked": "needs you", "delivered": "PR ready", "failed": "failed", "lost": "lost"}
+URL_RE = re.compile(r"https?://\S+")
+
+
+def autopilot_repos() -> dict:
+    """Repo name → checkout path from Autopilot's machine config. Empty when unset."""
+    path = home() / "autopilot" / "config.toml"
+    if not path.exists():
+        return {}
+    return tomllib.loads(path.read_text()).get("repos") or {}
+
+
+def handoff_verdict(repo_path: Path, tid: str) -> str:
+    """Needs-you snippet from task/<T>/handoff.md. Empty when missing — never invents a verdict."""
+    path = Path(repo_path) / "task" / tid / "handoff.md"
+    if not path.exists():
+        return ""
+    needs = harness.sections(path.read_text()).get("needs you", "").strip()
+    if not needs:
+        return ""
+    return " ".join(line.strip() for line in needs.splitlines() if line.strip())
+
+
+def delivered_text(tid: str, rec: dict, repos: dict | None = None) -> str:
+    """PR-ready notice: title, handoff verdict, and link — omitting any piece that is missing."""
+    detail = rec.get("detail", "")
+    title = (rec.get("title") or "").strip()
+    link = (m.group(0) if (m := URL_RE.search(detail)) else "")
+    verdict = ""
+    repo = rec.get("repo", "")
+    repo_cfg = (repos if repos is not None else autopilot_repos()).get(repo) or {}
+    if repo_cfg.get("path"):
+        verdict = handoff_verdict(Path(repo_cfg["path"]).expanduser(), tid)
+    parts = [p for p in (title, verdict, link) if p]
+    return f"{NOTICE['delivered']} · {' · '.join(parts if parts else [detail or tid])}"
+
+
+def ledger_events(ledger_path: Path, repos: dict | None = None) -> list[dict]:
+    if not ledger_path.exists():
+        return []
+    repos = autopilot_repos() if repos is None else repos
+    out = []
+    for tid, rec in json.loads(ledger_path.read_text()).get("tickets", {}).items():
+        if rec["status"] in NOTICE:
+            detail = rec.get("detail", "")
+            text = (delivered_text(tid, rec, repos) if rec["status"] == "delivered"
+                    else f"{NOTICE[rec['status']]} · {detail or tid}")
+            out.append({"key": f"ledger:{tid}:{rec['status']}:{hashlib.sha1(detail.encode()).hexdigest()[:8]}",
+                        "source": "ledger", "urgent": rec["status"] == "blocked", "ticket": tid, "status": rec["status"], "repo": rec.get("repo", ""),
+                        "text": text,
+                        # a needs-you notice never carries a mute button; the quieter kinds propose one
+                        "buttons": [] if rec["status"] == "blocked" or not rec.get("repo") else
+                                   [(f"Mute {rec['repo']}", f"rule|add|mute_repo|{rec['repo']}")]})
+    return out
