@@ -968,7 +968,122 @@ class InspectorPortPairs(unittest.TestCase):
         self.r.h("api", "server", "stop", "ABC-1")
 
 
+class LocalDbMigrations(unittest.TestCase):
+    """Ticket 09: optional [api] migrate runs before boot; local only."""
+
+    def _repo_with_migrate(self, migrate_body: str) -> Repo:
+        """ApiRepo whose [api] migrate writes/runs migrate_body (python -c)."""
+        r = ApiRepo()
+        self.addCleanup(r.close)
+        cfg = r.main / ".harness" / "config.toml"
+        migrate_cmd = (
+            f"{shlex.quote(sys.executable)} -c {shlex.quote(migrate_body)}"
+        )
+        text = cfg.read_text()
+        if "migrate =" in text:
+            raise AssertionError("migrate already set")
+        cfg.write_text(text.replace(
+            "[api]\n",
+            f"[api]\nmigrate = {json.dumps(migrate_cmd)}\n",
+            1,
+        ))
+        return r
+
+    def test_server_start_runs_migrate_before_boot(self):
+        marker = "migrate-ran.flag"
+        body = (
+            "from pathlib import Path;"
+            f"Path({marker!r}).write_text('ok');"
+            "print('migrated')"
+        )
+        r = self._repo_with_migrate(body)
+        root = Path(r.h("state", "ABC-1", "--get", "worktree")[1].strip())
+        self.assertFalse((root / marker).exists())
+        code, out = r.h("api", "server", "start", "ABC-1")
+        self.assertEqual(code, 0, out)
+        self.assertIn("MIGRATED", out)
+        self.assertTrue((root / marker).is_file(), "migrate must run in the worktree")
+        self.assertIn("SERVER up", out)
+        migrate_log = (r.run_dir / "logs" / "api-migrate.log").read_text()
+        self.assertIn("migrated", migrate_log)
+        r.h("api", "server", "stop", "ABC-1")
+
+    def test_empty_migrate_is_noop(self):
+        r = ApiRepo()
+        self.addCleanup(r.close)
+        code, out = r.h("api", "server", "start", "ABC-1")
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("MIGRATED", out)
+        self.assertFalse((r.run_dir / "logs" / "api-migrate.log").exists())
+        r.h("api", "server", "stop", "ABC-1")
+
+    def test_already_running_skips_migrate(self):
+        marker = "migrate-count.txt"
+        body = (
+            "from pathlib import Path;"
+            f"p=Path({marker!r});"
+            "p.write_text(str(int(p.read_text())+1) if p.exists() else '1')"
+        )
+        r = self._repo_with_migrate(body)
+        root = Path(r.h("state", "ABC-1", "--get", "worktree")[1].strip())
+        self.assertEqual(r.h("api", "server", "start", "ABC-1")[0], 0)
+        self.assertEqual((root / marker).read_text(), "1")
+        code, out = r.h("api", "server", "start", "ABC-1")
+        self.assertEqual(code, 0, out)
+        self.assertIn("already running", out)
+        self.assertNotIn("MIGRATED", out)
+        self.assertEqual((root / marker).read_text(), "1", "second start must not re-migrate")
+        r.h("api", "server", "stop", "ABC-1")
+
+    def test_migrate_failure_aborts_start(self):
+        body = "import sys; print('boom', file=sys.stderr); sys.exit(7)"
+        r = self._repo_with_migrate(body)
+        code, out = r.h("api", "server", "start", "ABC-1")
+        self.assertNotEqual(code, 0, out)
+        self.assertIn("migrate", out.lower())
+        status = r.h("api", "server", "status", "ABC-1")[1]
+        self.assertIn("SERVER down", status)
+        self.assertFalse(
+            (Path(r.h("state", "ABC-1", "--get", "worktree")[1].strip()) / ".harness-port").exists()
+        )
+
+    def test_standalone_migrate_command(self):
+        marker = "standalone-migrate.flag"
+        body = f"from pathlib import Path; Path({marker!r}).write_text('solo')"
+        r = self._repo_with_migrate(body)
+        root = Path(r.h("state", "ABC-1", "--get", "worktree")[1].strip())
+        code, out = r.h("api", "migrate", "ABC-1")
+        self.assertEqual(code, 0, out)
+        self.assertIn("MIGRATED", out)
+        self.assertTrue((root / marker).is_file())
+        self.assertIn("SERVER down", r.h("api", "server", "status", "ABC-1")[1])
+
+    def test_migrate_expands_port_placeholder(self):
+        body = (
+            "import pathlib,sys;"
+            "pathlib.Path('port.txt').write_text(sys.argv[1])"
+        )
+        # Rebuild migrate cmd with {port} as argv after -c script.
+        r = ApiRepo()
+        self.addCleanup(r.close)
+        cfg = r.main / ".harness" / "config.toml"
+        migrate_cmd = (
+            f"{shlex.quote(sys.executable)} -c {shlex.quote(body)} {{port}}"
+        )
+        cfg.write_text(cfg.read_text().replace(
+            "[api]\n",
+            f"[api]\nmigrate = {json.dumps(migrate_cmd)}\n",
+            1,
+        ))
+        root = Path(r.h("state", "ABC-1", "--get", "worktree")[1].strip())
+        code, out = r.h("api", "migrate", "ABC-1")
+        self.assertEqual(code, 0, out)
+        port = (r.main / ".harness" / "ports.ledger").read_text().split("\t", 1)[0]
+        self.assertEqual((root / "port.txt").read_text(), port)
+
+
 if __name__ == "__main__":
     unittest.main()
+
 
 

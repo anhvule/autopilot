@@ -4,7 +4,8 @@ Core hooks: detect · count_tests · cleanup · register · redact (prove/checks
 · doctor_checks · bootstrap_worktree_copy (script-copied secrets, never Read)
 · contract-diff (OpenAPI vs base / generated)
 · server shutdown/gc (SessionEnd multi-server GC)
-· server+inspector port pairs (`.harness-port` marker).
+· server+inspector port pairs (`.harness-port` marker)
+· local DB migrate (`[api] migrate` before boot).
 """
 from __future__ import annotations
 
@@ -45,6 +46,7 @@ _AUTH_PATTERNS = (
 def api_cfg(cfg: dict) -> dict:
     return {
         "server": "",
+        "migrate": "",
         "redact_env": [],
         "openapi": "/openapi.json",
         "contract_base": "",
@@ -390,6 +392,57 @@ def release_port(main: Path, key: str) -> None:
         _write_ledger(path, rows)
 
 
+# ---------------------------------------------------------------- local DB migrate
+
+def run_migrate(r, h) -> list[str]:
+    """Run `[api] migrate` in the worktree. Empty/missing is a no-op.
+
+    Callers claim the port pair first so `{port}` / `{inspector}` can expand.
+    Local only — never a remote migrate/deploy.
+    """
+    migrate = (api_cfg(r.config).get("migrate") or "").strip()
+    if not migrate:
+        return []
+    cmd = h.expand(migrate, r)
+    log_path = r.dir / "logs" / "api-migrate.log"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    # Prefer argv form so a broken shell line fails loudly; fall back to shell for redirects.
+    try:
+        argv = shlex.split(cmd)
+    except ValueError:
+        argv = None
+    if argv:
+        proc = subprocess.run(argv, cwd=str(r.root), capture_output=True, text=True)
+    else:
+        proc = subprocess.run(cmd, shell=True, cwd=str(r.root), capture_output=True, text=True)
+    blob = f"$ {cmd}\n{proc.stdout}{proc.stderr}"
+    log_path.write_text(redact(blob, r))
+    if proc.returncode != 0:
+        raise h.Fail(
+            f"api migrate exited {proc.returncode} → {log_path}"
+        )
+    return [f"MIGRATED → {log_path}"]
+
+
+def ensure_ports_for_migrate(r, session: str = "") -> tuple[int, int]:
+    """Claim (or reclaim) the run's port pair so migrate placeholders resolve."""
+    port, inspector = claim_port(r.main, r.key, r.root, session=session)
+    r.set(api_port=str(port), api_inspector=str(inspector))
+    return port, inspector
+
+
+def cmd_migrate(a, h) -> int:
+    r = h.Run(a.key).require()
+    if not (api_cfg(r.config).get("migrate") or "").strip():
+        print("MIGRATE skipped (no [api] migrate)")
+        return 0
+    session = owner_session(getattr(a, "session", "") or "")
+    ensure_ports_for_migrate(r, session=session)
+    lines = run_migrate(r, h)
+    print("\n".join(lines) or "MIGRATE ok")
+    return 0
+
+
 # ---------------------------------------------------------------- server lifecycle
 
 def _kill_pid(pid: str) -> bool:
@@ -584,6 +637,9 @@ def cmd_server(a, h) -> int:
     stop_server(r)  # clear a stale pid without releasing the ledger binding
     port, inspector = claim_port(r.main, r.key, r.root, session=session)
     r.set(api_port=str(port), api_inspector=str(inspector))
+    # Local DB migrations (optional) after the pair is reserved, before boot.
+    for line in run_migrate(r, h):
+        print(line)
     cmd = h.expand(server, r)
     log_path = r.dir / "logs" / "api-server.log"
     log_path.parent.mkdir(parents=True, exist_ok=True)
@@ -904,6 +960,17 @@ def register(sub, h) -> None:
         help="owner session id (default: HARNESS_API_SESSION or CLAUDE_SESSION_ID)",
     )
     s.set_defaults(fn=bind(cmd_server))
+
+    m = asub.add_parser(
+        "migrate",
+        help="run [api] migrate in the worktree (local DB only; also runs on server start)",
+    )
+    m.add_argument("key")
+    m.add_argument(
+        "--session", default="",
+        help="owner session id when claiming ports for {port}/{inspector} (default: env)",
+    )
+    m.set_defaults(fn=bind(cmd_migrate))
 
     c = asub.add_parser(
         "contract-diff",
