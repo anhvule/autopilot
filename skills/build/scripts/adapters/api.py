@@ -1,11 +1,12 @@
 """API stack adapter: HTTP backend detection, per-run port-ledgered server.
 
-Core hooks: detect · count_tests · cleanup · register (the `harness.py api …` commands).
+Core hooks: detect · count_tests · cleanup · register · redact (prove/checks logs).
 """
 from __future__ import annotations
 
 import json
 import os
+import re
 import shlex
 import signal
 import socket
@@ -22,10 +23,39 @@ API_MARKERS = (
     "openapi.yaml", "openapi.yml", "openapi.json",
     "swagger.yaml", "swagger.yml", "swagger.json",
 )
+# Scrub auth material from verify logs/evidence before it hits disk.
+_AUTH_PATTERNS = (
+    (re.compile(r"(?i)(Authorization:\s*Bearer\s+)\S+"), r"\1***"),
+    (re.compile(r"(?i)(Authorization:\s+)\S+"), r"\1***"),
+    (re.compile(r"(?i)\b(Bearer\s+)[^\s'\"\\]+"), r"\1***"),
+)
 
 
 def api_cfg(cfg: dict) -> dict:
-    return {"server": "", **cfg.get("api", {})}
+    return {"server": "", "redact_env": [], **cfg.get("api", {})}
+
+
+def secret_values(r) -> list[str]:
+    """Values of [api] redact_env vars — script-side only; never printed unredacted."""
+    names = api_cfg(r.config).get("redact_env") or []
+    if isinstance(names, str):
+        names = [names]
+    return [v for name in names if (v := os.environ.get(str(name), ""))]
+
+
+def redact_auth(text: str, secrets: list[str] | tuple[str, ...] = ()) -> str:
+    """Replace bearer/Authorization material and configured secret values with ***."""
+    for pat, repl in _AUTH_PATTERNS:
+        text = pat.sub(repl, text)
+    for secret in secrets:
+        if len(secret) >= 4 and secret in text:
+            text = text.replace(secret, "***")
+    return text
+
+
+def redact(text: str, r=None) -> str:
+    """Adapter hook: scrub auth from prove/checks command text and captured output."""
+    return redact_auth(text, secret_values(r) if r is not None else ())
 
 
 # ---------------------------------------------------------------- detect

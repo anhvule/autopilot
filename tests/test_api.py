@@ -15,20 +15,44 @@ sys.path.insert(0, str(HARNESS.parent))
 from adapters import api  # noqa: E402
 
 FAKE_SERVER = Path(__file__).resolve().parent / "fake_api_server.py"
+TOKEN = "super-secret-token-xyz-do-not-leak"
 API_CONFIG = f"""
 [adapter]
 name = "api"
 
 [api]
-server = "{shlex.quote(sys.executable)} {shlex.quote(str(FAKE_SERVER))} --port {{port}}"
+server = "{shlex.quote(sys.executable)} {shlex.quote(str(FAKE_SERVER))} --port {{port}} --echo-auth --require-auth"
+redact_env = ["API_BEARER_TOKEN"]
 """
+
+INTENT_API = """\
+# ABC-1 intent
+
+## Acceptance
+- A1 [api] GET / returns ok with auth
+"""
+
+
+def _localhost_cmd() -> str:
+    """Prove/check command: hit the run's {port} with a bearer token (expanded by harness)."""
+    # Double braces survive f-string for the harness {port} placeholder.
+    return (
+        f"{shlex.quote(sys.executable)} -c "
+        f"\"import os,urllib.request;"
+        f"t=os.environ['API_BEARER_TOKEN'];"
+        f"r=urllib.request.Request('http://127.0.0.1:{{port}}/',headers={{'Authorization':'Bearer '+t}});"
+        f"print(urllib.request.urlopen(r).read().decode());"
+        f"print('Ran 1 tests')\""
+    )
 
 
 class ApiRepo(Repo):
     def __init__(self, **kwargs):
+        kwargs.setdefault("test_cmd", _localhost_cmd())
         super().__init__(**kwargs)
         cfg = self.main / ".harness" / "config.toml"
         cfg.write_text(cfg.read_text().replace("[repo]", API_CONFIG + "\n[repo]"))
+        self.env = {**self.env, "API_BEARER_TOKEN": TOKEN}
         self.h("init", "ABC-1")
 
 
@@ -155,6 +179,61 @@ class GenericUnchanged(unittest.TestCase):
         code, out = r.h("detect")
         self.assertEqual(code, 0, out)
         self.assertIn("go test", out)
+
+
+class LocalhostProveRedacted(unittest.TestCase):
+    """Ticket 04: prove/checks hit the run server; auth never lands in verify artifacts."""
+
+    def setUp(self):
+        self.r = ApiRepo()
+        self.addCleanup(self.r.close)
+        (self.r.run_dir / "intent.md").write_text(INTENT_API)
+        code, out = self.r.h("api", "server", "start", "ABC-1")
+        self.assertEqual(code, 0, out)
+
+    def tearDown(self):
+        self.r.h("api", "server", "stop", "ABC-1")
+
+    def test_prove_hits_localhost_and_redacts_auth_in_evidence(self):
+        r = self.r
+        code, out = r.h("prove", "ABC-1", "A1", "--method", "api", "--cmd", _localhost_cmd())
+        self.assertEqual(code, 0, out)
+        self.assertIn("PROOF A1 pass", out)
+        self.assertNotIn(TOKEN, out)
+        rows = [json.loads(l) for l in (r.run_dir / "verify" / "proofs.jsonl").read_text().splitlines()]
+        row = rows[-1]
+        self.assertEqual(row["result"], "pass")
+        evidence = Path(row["evidence"]).read_text()
+        self.assertNotIn(TOKEN, evidence)
+        self.assertNotIn(TOKEN, row.get("cmd", ""))
+        self.assertIn("***", evidence)
+        blob = (r.run_dir / "verify" / "proofs.jsonl").read_text()
+        self.assertNotIn(TOKEN, blob)
+
+    def test_prove_note_is_redacted_in_artifacts_and_transcript(self):
+        r = self.r
+        note = f"blocked on Bearer {TOKEN}"
+        code, out = r.h("prove", "ABC-1", "A1", "--method", "api",
+                        "--result", "not-verified", "--note", note)
+        self.assertEqual(code, 0, out)
+        self.assertNotIn(TOKEN, out)
+        self.assertIn("Bearer ***", out)
+        row = [json.loads(l) for l in (r.run_dir / "verify" / "proofs.jsonl").read_text().splitlines()][-1]
+        self.assertNotIn(TOKEN, row["note"])
+        self.assertIn("***", row["note"])
+
+    def test_checks_hit_localhost_and_redact_auth_in_logs(self):
+        r = self.r
+        code, out = r.h("checks", "ABC-1")
+        self.assertEqual(code, 0, out)
+        self.assertIn("PASS test", out)
+        self.assertNotIn(TOKEN, out)
+        log = (r.run_dir / "logs" / "check-test.log").read_text()
+        self.assertNotIn(TOKEN, log)
+        self.assertIn("***", log)
+        checks = json.loads((r.run_dir / "verify" / "checks.json").read_text())
+        dumped = json.dumps(checks)
+        self.assertNotIn(TOKEN, dumped)
 
 
 if __name__ == "__main__":
