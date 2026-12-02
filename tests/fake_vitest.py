@@ -34,6 +34,10 @@ def main(argv: list[str] | None = None) -> int:
         out_file.write_text(
             '<?xml version="1.0"?>\n<testsuites><testsuite name="e2e" tests="1"/></testsuites>\n'
         )
+    # Echo bearer when present so selftests can assert harness redaction in api-e2e.log.
+    token = os.environ.get("API_BEARER_TOKEN", "")
+    if token:
+        print(f"Authorization: Bearer {token}")
     if os.environ.get("FAKE_VITEST_FLAKE") == "1":
         print("✓ smoke path works (retry x1)")
         print("Tests 1 passed")

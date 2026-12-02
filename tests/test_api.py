@@ -1740,6 +1740,8 @@ class E2eRunner(unittest.TestCase):
         self.assertEqual(payload["BASE_URL"], f"http://127.0.0.1:{port}")
         log = (r.run_dir / "logs" / "api-e2e.log").read_text()
         self.assertNotIn(TOKEN, log)
+        # redact_auth collapses "Authorization: Bearer <token>" (Bearer + value scrubbed)
+        self.assertRegex(log, r"Authorization:\s+\*+")
         r.h("api", "server", "stop", "ABC-1")
 
     def test_include_upstream_and_include_tags(self):
@@ -1790,6 +1792,9 @@ class E2eRunner(unittest.TestCase):
         code, out = r.h("api", "e2e", "ABC-1", "--path", "src/index.ts")
         self.assertNotEqual(code, 0, out)
         self.assertIn("api-e2e.log", out)
+        # Progress from earlier steps must still be visible on failure.
+        self.assertIn("TAGS", out)
+        self.assertIn("SERVER up", out)
         # Server may still be up after e2e fail — stop for cleanup.
         r.h("api", "server", "stop", "ABC-1")
 

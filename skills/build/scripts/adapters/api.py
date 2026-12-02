@@ -932,14 +932,18 @@ def run_e2e_vitest(r, h, *, tags: list[str], spec: str | None = None,
     out_dir = output_dir or (r.dir / "verify" / "e2e")
     out_dir.mkdir(parents=True, exist_ok=True)
     argv = build_vitest_argv(r, h, tags=tags, output_dir=out_dir, spec=spec)
-    port = r.state().get("api_port") or ""
+    port = (r.state().get("api_port") or "").strip()
+    if not port:
+        raise h.Fail("api e2e needs api_port after server start")
     env = os.environ.copy()
-    if port:
-        env["BASE_URL"] = f"http://127.0.0.1:{port}"
+    env["BASE_URL"] = f"http://127.0.0.1:{port}"
     log_path = r.dir / "logs" / "api-e2e.log"
     log_path.parent.mkdir(parents=True, exist_ok=True)
     cmd_display = " ".join(shlex.quote(a) for a in argv)
-    proc = subprocess.run(argv, cwd=str(r.root), capture_output=True, text=True, env=env)
+    try:
+        proc = subprocess.run(argv, cwd=str(r.root), capture_output=True, text=True, env=env)
+    except FileNotFoundError as e:
+        raise h.Fail(f"api e2e runner not found: {argv[0]}") from e
     blob = f"$ {cmd_display}\n{proc.stdout}{proc.stderr}"
     log_path.write_text(redact(blob, r))
     lines = [f"E2E tags={' '.join(tags)} → {log_path}"]
@@ -949,6 +953,14 @@ def run_e2e_vitest(r, h, *, tags: list[str], spec: str | None = None,
         raise h.Fail(f"api e2e exited {proc.returncode} → {log_path}")
     lines.append(f"E2E ok junit={out_dir / 'junit.xml'}")
     return lines
+
+
+def _emit(lines: list[str], *more: str) -> None:
+    """Print step lines immediately so failures still show prior progress."""
+    for line in more:
+        if line:
+            print(line)
+            lines.append(line)
 
 
 def cmd_e2e(a, h) -> int:
@@ -963,14 +975,17 @@ def cmd_e2e(a, h) -> int:
 
     tags = select_e2e_tags_for_run(r, a, h)
     session = owner_session(getattr(a, "session", "") or "")
-    lines: list[str] = [f"TAGS {' '.join(tags)}"]
+    lines: list[str] = []
+    _emit(lines, f"TAGS {' '.join(tags)}")
+    # start_server prints its own lines immediately (visible on later Fail).
     lines.extend(start_server(r, h, session=session))
-    lines.extend(run_seed(r, h))
+    for line in run_seed(r, h):
+        _emit(lines, line)
     spec = (getattr(a, "spec", None) or "").strip() or None
     out = getattr(a, "output_dir", None) or ""
     output_dir = Path(out) if out else (r.dir / "verify" / "e2e")
-    lines.extend(run_e2e_vitest(r, h, tags=tags, spec=spec, output_dir=output_dir))
-    print("\n".join(lines))
+    for line in run_e2e_vitest(r, h, tags=tags, spec=spec, output_dir=output_dir):
+        _emit(lines, line)
     return 0
 
 
@@ -1141,13 +1156,21 @@ def cmd_server(a, h) -> int:
         return 0
 
     session = owner_session(getattr(a, "session", "") or "")
-    print("\n".join(start_server(r, h, session=session)))
+    start_server(r, h, session=session)
     return 0
 
 
 def start_server(r, h, session: str = "") -> list[str]:
-    """Ensure the run's localhost server is up. Returns status / warn lines."""
+    """Ensure the run's localhost server is up. Prints status / warn lines as they happen.
+
+    Printing immediately keeps migrate / secrets-cmp visible if a later Fail aborts boot.
+    """
     lines: list[str] = []
+
+    def note(line: str) -> None:
+        lines.append(line)
+        print(line)
+
     s = r.state()
     if s.get("api_pid") and _pid_alive(s["api_pid"]) and s.get("api_port"):
         # Refresh session ownership when the same process is reused mid-session.
@@ -1159,7 +1182,7 @@ def start_server(r, h, session: str = "") -> list[str]:
             if session:
                 update_ledger_pid(r.main, r.key, s["api_pid"], session=session)
             write_harness_port(r.root, port, inspector, s["api_pid"])
-            lines.append(
+            note(
                 f"SERVER up port={port} inspector={inspector} "
                 f"pid={s['api_pid']} (already running)"
             )
@@ -1178,9 +1201,11 @@ def start_server(r, h, session: str = "") -> list[str]:
     port, inspector = claim_port(r.main, r.key, r.root, session=session)
     r.set(api_port=str(port), api_inspector=str(inspector))
     # Secrets drift vs main: warn only (cmp -s); never rewrite the worktree copy.
-    lines.extend(secrets_drift_warnings(r, h))
+    for line in secrets_drift_warnings(r, h):
+        note(line)
     # Local DB migrations (optional) after the pair is reserved, before boot.
-    lines.extend(run_migrate(r, h))
+    for line in run_migrate(r, h):
+        note(line)
     cmd = h.expand(server, r)
     # Operators look next to `.harness-port`; keep the log at the worktree root.
     log_path = Path(r.root) / ".harness-dev.log"
@@ -1222,9 +1247,9 @@ def start_server(r, h, session: str = "") -> list[str]:
     update_ledger_pid(r.main, r.key, str(proc.pid), session=session)
     write_harness_port(r.root, port, inspector, proc.pid)
     r.journal("decided", f"api server on port {port} inspector {inspector}")
-    lines.append(f"SERVER up port={port} inspector={inspector} pid={proc.pid}")
+    note(f"SERVER up port={port} inspector={inspector} pid={proc.pid}")
     if not session:
-        lines.append(
+        note(
             "WARN no owner session (set HARNESS_API_SESSION / CLAUDE_SESSION_ID "
             "or --session) — SessionEnd shutdown will not stop this server"
         )
