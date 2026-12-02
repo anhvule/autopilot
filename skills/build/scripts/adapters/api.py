@@ -1,7 +1,8 @@
 """API stack adapter: HTTP backend detection, per-run port-ledgered server.
 
 Core hooks: detect · count_tests · cleanup · register · redact (prove/checks logs)
-· doctor_checks · bootstrap_worktree_copy (script-copied secrets, never Read).
+· doctor_checks · bootstrap_worktree_copy (script-copied secrets, never Read)
+· contract-diff (OpenAPI vs base / generated).
 """
 from __future__ import annotations
 
@@ -14,6 +15,8 @@ import socket
 import subprocess
 import tempfile
 import time
+import urllib.error
+import urllib.request
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -21,6 +24,11 @@ from adapters.generic import count_tests  # noqa: F401  (core calls adapter.coun
 
 BASE_PORT = 8800
 LOCK_TIMEOUT_S = 60
+HTTP_OPS = ("get", "put", "post", "delete", "options", "head", "patch", "trace")
+OPENAPI_REPO_FILES = (
+    "openapi.json", "openapi.yaml", "openapi.yml",
+    "swagger.json", "swagger.yaml", "swagger.yml",
+)
 API_MARKERS = (
     "openapi.yaml", "openapi.yml", "openapi.json",
     "swagger.yaml", "swagger.yml", "swagger.json",
@@ -34,7 +42,13 @@ _AUTH_PATTERNS = (
 
 
 def api_cfg(cfg: dict) -> dict:
-    return {"server": "", "redact_env": [], **cfg.get("api", {})}
+    return {
+        "server": "",
+        "redact_env": [],
+        "openapi": "/openapi.json",
+        "contract_base": "",
+        **cfg.get("api", {}),
+    }
 
 
 def _pattern_list(value) -> list[str]:
@@ -387,6 +401,172 @@ def cleanup(r, h) -> list[str]:
     return stop_server(r, release=True)
 
 
+# ---------------------------------------------------------------- OpenAPI contract-diff
+
+def _ops(path_item: dict) -> dict[str, dict]:
+    if not isinstance(path_item, dict):
+        return {}
+    return {k.lower(): v for k, v in path_item.items() if k.lower() in HTTP_OPS and isinstance(v, dict)}
+
+
+def diff_openapi(base: dict, head: dict) -> dict:
+    """Compare two OpenAPI docs. Returns breaking + changelog line lists."""
+    breaking: list[str] = []
+    changelog: list[str] = []
+    base_paths = base.get("paths") or {}
+    head_paths = head.get("paths") or {}
+    if not isinstance(base_paths, dict):
+        base_paths = {}
+    if not isinstance(head_paths, dict):
+        head_paths = {}
+
+    for path in sorted(set(base_paths) - set(head_paths)):
+        breaking.append(f"removed path {path}")
+    for path in sorted(set(head_paths) - set(base_paths)):
+        changelog.append(f"added path {path}")
+
+    for path in sorted(set(base_paths) & set(head_paths)):
+        b_ops, h_ops = _ops(base_paths[path]), _ops(head_paths[path])
+        for method in sorted(set(b_ops) - set(h_ops)):
+            breaking.append(f"removed {method.upper()} {path}")
+        for method in sorted(set(h_ops) - set(b_ops)):
+            changelog.append(f"added {method.upper()} {path}")
+        for method in sorted(set(b_ops) & set(h_ops)):
+            b_codes = set((b_ops[method].get("responses") or {}))
+            h_codes = set((h_ops[method].get("responses") or {}))
+            for code in sorted(b_codes - h_codes, key=str):
+                breaking.append(f"removed response {code} on {method.upper()} {path}")
+            for code in sorted(h_codes - b_codes, key=str):
+                changelog.append(f"added response {code} on {method.upper()} {path}")
+    return {"breaking": breaking, "changelog": changelog}
+
+
+def _parse_spec_text(text: str, label: str) -> dict:
+    text = text.lstrip("\ufeff")
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        # Minimal YAML: only support JSON-compatible OpenAPI files in-tree for now.
+        raise ValueError(f"OpenAPI at {label} is not JSON (YAML parse is out of this slice)")
+    if not isinstance(data, dict):
+        raise ValueError(f"OpenAPI at {label} must be an object")
+    return data
+
+
+def load_openapi_source(source: str, *, main: Path | None = None) -> dict:
+    """Load an OpenAPI doc from a local path or http(s) URL."""
+    if source.startswith(("http://", "https://")):
+        req = urllib.request.Request(source, headers={"Accept": "application/json"})
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            body = resp.read().decode()
+        return _parse_spec_text(body, source)
+    path = Path(source)
+    if not path.is_absolute() and main is not None:
+        path = main / path
+    if not path.exists():
+        raise FileNotFoundError(f"OpenAPI source not found: {source}")
+    return _parse_spec_text(path.read_text(), str(path))
+
+
+def fetch_run_openapi(r, h) -> dict:
+    """GET the run's OpenAPI document from its ledger-assigned localhost server."""
+    s = r.state()
+    port = s.get("api_port") or ""
+    if not port:
+        raise h.Usage("no api_port on run — start the server with `harness api server start` first")
+    if not (s.get("api_pid") and _pid_alive(s["api_pid"])):
+        raise h.Fail(f"api server is not up on port {port}")
+    path = api_cfg(r.config).get("openapi") or "/openapi.json"
+    if not str(path).startswith("/"):
+        path = "/" + str(path)
+    url = f"http://127.0.0.1:{port}{path}"
+    headers = {"Accept": "application/json"}
+    # Prefer script-side env tokens; never echo them (redact hook covers artifacts).
+    for name in api_cfg(r.config).get("redact_env") or []:
+        val = os.environ.get(str(name), "")
+        if val:
+            headers["Authorization"] = f"Bearer {val}"
+            break
+    req = urllib.request.Request(url, headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            body = resp.read().decode()
+    except urllib.error.URLError as e:
+        raise h.Fail(f"failed to fetch OpenAPI from {url}: {e}") from e
+    return _parse_spec_text(body, url)
+
+
+def load_generated_base(main: Path, base_ref: str, h) -> dict:
+    """Read an OpenAPI file from the base git revision (not a live prod dump)."""
+    rev = base_ref
+    if subprocess.run(
+        ["git", "-C", str(main), "rev-parse", "--verify", "--quiet", rev],
+        capture_output=True,
+    ).returncode != 0:
+        raise h.Fail(f"base ref not found: {base_ref}")
+    for name in OPENAPI_REPO_FILES:
+        show = subprocess.run(
+            ["git", "-C", str(main), "show", f"{rev}:{name}"],
+            capture_output=True, text=True,
+        )
+        if show.returncode == 0 and show.stdout.strip():
+            return _parse_spec_text(show.stdout, f"{rev}:{name}")
+    raise h.Fail(
+        f"no OpenAPI file ({', '.join(OPENAPI_REPO_FILES)}) at {base_ref}; "
+        "pass --base <url-or-path> or commit one on the base branch"
+    )
+
+
+def write_contract_artifacts(out_dir: Path, base: dict, head: dict, result: dict) -> None:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / "base.json").write_text(json.dumps(base, indent=2) + "\n")
+    (out_dir / "head.json").write_text(json.dumps(head, indent=2) + "\n")
+    (out_dir / "breaking.txt").write_text(
+        ("\n".join(result["breaking"]) + "\n") if result["breaking"] else ""
+    )
+    (out_dir / "changelog.txt").write_text(
+        ("\n".join(result["changelog"]) + "\n") if result["changelog"] else ""
+    )
+
+
+def cmd_contract_diff(a, h) -> int:
+    r = h.Run(a.key).require()
+    head = fetch_run_openapi(r, h)
+
+    base_source = getattr(a, "base", None) or api_cfg(r.config).get("contract_base") or ""
+    generated = bool(getattr(a, "generated", False))
+    if base_source and generated:
+        raise h.Usage("pass either --base / [api] contract_base or --generated, not both")
+    if not base_source and not generated:
+        raise h.Usage(
+            "pass --base <url-or-path>, set [api] contract_base, or use --generated "
+            "to load OpenAPI from the base git ref"
+        )
+
+    if generated:
+        repo = r.config.get("repo", {})
+        default_ref = f"{repo.get('remote', 'origin')}/{repo.get('base', 'main')}"
+        base_ref = getattr(a, "base_ref", None) or default_ref
+        base = load_generated_base(r.main, base_ref, h)
+    else:
+        base = load_openapi_source(str(base_source), main=r.main)
+
+    result = diff_openapi(base, head)
+    out_dir = r.dir / "verify" / "contract"
+    write_contract_artifacts(out_dir, base, head, result)
+    r.journal(
+        "decided",
+        f"contract-diff breaking={len(result['breaking'])} changelog={len(result['changelog'])}",
+    )
+    if result["breaking"]:
+        print(f"CONTRACT breaking ({len(result['breaking'])}) → {out_dir / 'breaking.txt'}")
+        for line in result["breaking"]:
+            print(f"  - {line}")
+        return 1
+    print(f"CONTRACT ok → {out_dir}")
+    return 0
+
+
 def doctor_checks(main: Path, cfg: dict, h) -> list:
     def server_cmd():
         server = api_cfg(cfg)["server"]
@@ -429,3 +609,19 @@ def register(sub, h) -> None:
     s.add_argument("action", choices=["start", "stop", "status"])
     s.add_argument("key")
     s.set_defaults(fn=bind(cmd_server))
+
+    c = asub.add_parser(
+        "contract-diff",
+        help="diff the run's localhost OpenAPI against a base spec or generated base-ref file",
+    )
+    c.add_argument("key")
+    c.add_argument("--base", default="", help="base OpenAPI URL or file path")
+    c.add_argument(
+        "--generated", action="store_true",
+        help="load base OpenAPI from the base git ref (openapi.json / yaml in the repo)",
+    )
+    c.add_argument(
+        "--base-ref", default="",
+        help="git ref for --generated (default: origin/<repo.base>)",
+    )
+    c.set_defaults(fn=bind(cmd_contract_diff))

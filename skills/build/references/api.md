@@ -25,4 +25,11 @@ Read this when `.harness/config.toml` says `adapter = "api"`. Below, `harness ap
 - Commit a `.gitignore` rule for each of those files on the base branch. `harness doctor` fails an API repo until that rule is on the base commit. A local `.git/info/exclude` entry is only a backstop so `git add` from a worktree does not stage the file.
 - `harness bootstrap --adapter api` wires untracked root secret files (built-in globs plus `[secrets] patterns`) into `worktree.copy` when that list is empty, and appends them to `.git/info/exclude`. Pass `--copy .env` yourself to replace the list (`--copy` does not union). `harness init` then **copies** them into the run worktree by script. It does not print values.
 - `harness doctor` fails when a root secret file is missing from `worktree.copy`.
-- Scripts that need values source the copied file internally (or inherit env from the server command). The follow-on slice is OpenAPI contract-diff.
+- Scripts that need values source the copied file internally (or inherit env from the server command).
+
+## OpenAPI contract-diff
+
+- Start the run’s server, then run `harness api contract-diff <T> --base <url-or-path>` (or set `[api] contract_base`). Head is fetched from `http://127.0.0.1:{port}{openapi}` (default path `/openapi.json`; override with `[api] openapi`).
+- `--generated` loads the base OpenAPI file (`openapi.json` / `openapi.yaml` / swagger variants) from `--base-ref` (default `origin/<repo.base>`) instead of a live URL. Do not pass `--base` and `--generated` together.
+- Writes `task/<T>/verify/contract/{base,head}.json`, `breaking.txt`, and `changelog.txt`. Exit `1` when anything is breaking (removed path/method/response). Compatible additions exit `0`.
+- This slice does not run the full prod-vs-main attribution loop from staged `contract-diff.sh`.

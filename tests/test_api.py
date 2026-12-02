@@ -370,5 +370,149 @@ class LocalhostProveRedacted(unittest.TestCase):
         self.assertNotIn(TOKEN, dumped)
 
 
+BASE_OPENAPI = {
+    "openapi": "3.0.0",
+    "info": {"title": "demo", "version": "1.0.0"},
+    "paths": {
+        "/items": {
+            "get": {
+                "responses": {"200": {"description": "ok"}},
+            },
+            "post": {
+                "responses": {"201": {"description": "created"}},
+            },
+        },
+    },
+}
+
+HEAD_COMPATIBLE = {
+    "openapi": "3.0.0",
+    "info": {"title": "demo", "version": "1.1.0"},
+    "paths": {
+        "/items": {
+            "get": {
+                "responses": {"200": {"description": "ok"}},
+            },
+            "post": {
+                "responses": {"201": {"description": "created"}},
+            },
+        },
+        "/health": {
+            "get": {
+                "responses": {"200": {"description": "ok"}},
+            },
+        },
+    },
+}
+
+HEAD_BREAKING = {
+    "openapi": "3.0.0",
+    "info": {"title": "demo", "version": "2.0.0"},
+    "paths": {
+        "/items": {
+            "get": {
+                "responses": {"200": {"description": "ok"}},
+            },
+            # post removed → breaking
+        },
+    },
+}
+
+
+class OpenApiDiff(unittest.TestCase):
+    """Pure OpenAPI breaking/changelog detection (ticket 05)."""
+
+    def test_compatible_addition_is_changelog_only(self):
+        result = api.diff_openapi(BASE_OPENAPI, HEAD_COMPATIBLE)
+        self.assertEqual(result["breaking"], [])
+        self.assertTrue(any("/health" in line for line in result["changelog"]))
+
+    def test_removed_method_is_breaking(self):
+        result = api.diff_openapi(BASE_OPENAPI, HEAD_BREAKING)
+        self.assertTrue(any("POST /items" in line for line in result["breaking"]))
+
+
+class ContractDiffCli(unittest.TestCase):
+    """Ticket 05: fetch head from localhost, diff vs base file, write verify/contract/."""
+
+    def _api_repo_with_openapi(self, head_spec: dict) -> ApiRepo:
+        openapi_path = Path(tempfile.mkdtemp()) / "head-openapi.json"
+        openapi_path.write_text(json.dumps(head_spec))
+        server = (
+            f"{shlex.quote(sys.executable)} {shlex.quote(str(FAKE_SERVER))} "
+            f"--port {{port}} --openapi-file {shlex.quote(str(openapi_path))}"
+        )
+        r = Repo(test_cmd=_localhost_cmd())
+        self.addCleanup(r.close)
+        cfg = r.main / ".harness" / "config.toml"
+        api_block = f"""
+[adapter]
+name = "api"
+
+[api]
+server = {json.dumps(server)}
+openapi = "/openapi.json"
+redact_env = ["API_BEARER_TOKEN"]
+"""
+        cfg.write_text(cfg.read_text().replace("[repo]", api_block + "\n[repo]"))
+        r.env = {**r.env, "API_BEARER_TOKEN": TOKEN}
+        self.assertEqual(r.h("init", "ABC-1")[0], 0)
+        return r  # type: ignore[return-value]
+
+    def test_compatible_diff_writes_artifacts_and_exits_0(self):
+        r = self._api_repo_with_openapi(HEAD_COMPATIBLE)
+        base_file = r.main / "base-openapi.json"
+        base_file.write_text(json.dumps(BASE_OPENAPI))
+        code, out = r.h("api", "server", "start", "ABC-1")
+        self.assertEqual(code, 0, out)
+        try:
+            code, out = r.h("api", "contract-diff", "ABC-1", "--base", str(base_file))
+            self.assertEqual(code, 0, out)
+            self.assertIn("CONTRACT ok", out)
+            out_dir = r.run_dir / "verify" / "contract"
+            self.assertTrue((out_dir / "base.json").exists())
+            self.assertTrue((out_dir / "head.json").exists())
+            self.assertEqual((out_dir / "breaking.txt").read_text().strip(), "")
+            self.assertIn("/health", (out_dir / "changelog.txt").read_text())
+            head = json.loads((out_dir / "head.json").read_text())
+            self.assertIn("/health", head["paths"])
+        finally:
+            r.h("api", "server", "stop", "ABC-1")
+
+    def test_breaking_diff_exits_nonzero(self):
+        r = self._api_repo_with_openapi(HEAD_BREAKING)
+        base_file = r.main / "base-openapi.json"
+        base_file.write_text(json.dumps(BASE_OPENAPI))
+        code, out = r.h("api", "server", "start", "ABC-1")
+        self.assertEqual(code, 0, out)
+        try:
+            code, out = r.h("api", "contract-diff", "ABC-1", "--base", str(base_file))
+            self.assertEqual(code, 1, out)
+            self.assertIn("CONTRACT breaking", out)
+            breaking = (r.run_dir / "verify" / "contract" / "breaking.txt").read_text()
+            self.assertIn("POST /items", breaking)
+        finally:
+            r.h("api", "server", "stop", "ABC-1")
+
+    def test_generated_base_from_git_ref(self):
+        r = self._api_repo_with_openapi(HEAD_COMPATIBLE)
+        (r.main / "openapi.json").write_text(json.dumps(BASE_OPENAPI))
+        r.sh("git", "add", "openapi.json")
+        r.sh("git", "commit", "-q", "-m", "base openapi")
+        r.sh("git", "push", "-q", "origin", "main")
+        code, out = r.h("api", "server", "start", "ABC-1")
+        self.assertEqual(code, 0, out)
+        try:
+            code, out = r.h(
+                "api", "contract-diff", "ABC-1", "--generated", "--base-ref", "origin/main",
+            )
+            self.assertEqual(code, 0, out)
+            self.assertIn("CONTRACT ok", out)
+            base = json.loads((r.run_dir / "verify" / "contract" / "base.json").read_text())
+            self.assertEqual(base["info"]["version"], "1.0.0")
+        finally:
+            r.h("api", "server", "stop", "ABC-1")
+
+
 if __name__ == "__main__":
     unittest.main()
