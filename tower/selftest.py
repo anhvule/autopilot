@@ -31,14 +31,48 @@ class Tower(unittest.TestCase):
     def passed(self, shadow=False):
         return tw.run_pass(self.cfg, self.s, shadow)
 
+    def write_autopilot_repo(self, name, path):
+        cfg = Path(os.environ["HARNESS_HOME"]) / "autopilot" / "config.toml"
+        cfg.parent.mkdir(parents=True, exist_ok=True)
+        existing = cfg.read_text() if cfg.exists() else ""
+        cfg.write_text(existing + f'\n[repos.{name}]\npath = "{path}"\n')
+
+    def write_handoff(self, repo_path, tid, needs_you):
+        path = Path(repo_path) / "task" / tid / "handoff.md"
+        path.parent.mkdir(parents=True)
+        path.write_text(f"# {tid} handoff\n\n## Needs you\n{needs_you}\n\n## Decided for you\n- shipped as drafted.\n")
+        return path
+
     def test_blocked_and_delivered_are_sent_to_the_owner_chat_only(self):
         self.set_ledger(**{"A-1": {"status": "blocked", "repo": "ios", "detail": "A-1 needs you: pick a colour"},
                            "A-2": {"status": "running", "repo": "ios"},
                            "A-3": {"status": "delivered", "repo": "ios", "detail": "A-3 delivered https://x/3"}})
         self.passed()
         self.assertEqual(sorted(t for _, t in self.s.sent),
-                         ["PR ready · A-3 delivered https://x/3", "needs you · A-1 needs you: pick a colour"])
+                         ["PR ready · https://x/3", "needs you · A-1 needs you: pick a colour"])
         self.assertEqual({c for c, _ in self.s.sent}, {42})
+
+    def test_delivered_pr_ready_includes_title_handoff_verdict_and_link(self):
+        repo = Path(os.environ["HARNESS_HOME"]) / "repos" / "ios"
+        self.write_handoff(repo, "A-3", "Nothing needs you. Good to ship.")
+        self.write_autopilot_repo("ios", repo)
+        self.set_ledger(**{"A-3": {"status": "delivered", "repo": "ios", "title": "Add a greeting screen",
+                                   "detail": "A-3 delivered https://x/3"}})
+        self.passed()
+        self.assertEqual([t for _, t in self.s.sent],
+                         ["PR ready · Add a greeting screen · Nothing needs you. Good to ship. · https://x/3"])
+
+    def test_delivered_without_handoff_omits_verdict_without_inventing(self):
+        repo = Path(os.environ["HARNESS_HOME"]) / "repos" / "ios"
+        repo.mkdir(parents=True)
+        self.write_autopilot_repo("ios", repo)
+        self.set_ledger(**{"A-3": {"status": "delivered", "repo": "ios", "title": "Add a greeting screen",
+                                   "detail": "A-3 delivered https://x/3"}})
+        self.passed()
+        text = self.s.sent[0][1]
+        self.assertEqual(text, "PR ready · Add a greeting screen · https://x/3")
+        self.assertNotIn("Nothing needs you", text)
+        self.assertNotIn("Good to ship", text)
 
     def test_dedupe_survives_a_restart_and_a_new_episode_is_sent_again(self):
         self.set_ledger(**{"A-1": {"status": "blocked", "repo": "ios", "detail": "one"}})
@@ -300,6 +334,23 @@ class Tower(unittest.TestCase):
         self.assertEqual(len(pulls), 1)  # still inside the 15-minute window
         tw.run_pass(self.cfg, self.s, shadow=False, slack=FakeSlack(), sorter=sorter, now=1_000.0 + 900)
         self.assertEqual(len(pulls), 2)
+    def msg(self, text, chat=42):
+        return {"update_id": 1, "message": {"chat": {"id": chat}, "text": text}}
+
+    def test_owner_free_text_is_answered_by_the_readonly_agent(self):
+        calls = []
+
+        def fake_ask(text, cfg):
+            calls.append((text, cfg["chat_id"]))
+            return f"answer:{text}"
+
+        reply = tw.handle_update(self.msg("what is blocked?"), self.cfg, ask=fake_ask)
+        self.assertEqual(reply, "answer:what is blocked?")
+        self.assertEqual(calls, [("what is blocked?", 42)])
+
+    def test_free_text_from_other_chats_is_dropped(self):
+        boom = lambda *a, **k: self.fail("must not ask")  # noqa: E731
+        self.assertIsNone(tw.handle_update(self.msg("hi", chat=7), self.cfg, ask=boom))
 
 
 if __name__ == "__main__":
