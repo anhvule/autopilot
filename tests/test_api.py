@@ -199,6 +199,8 @@ class SecretsNoRead(unittest.TestCase):
         blocked, err = r.guard("Read", {"file_path": str(r.root / ".env")}, cwd=r.root)
         self.assertTrue(blocked)
         self.assertIn("secret", err.lower())
+        blocked, err = r.guard("Edit", {"file_path": str(r.root / ".env"), "old_string": "x", "new_string": "y"}, cwd=r.root)
+        self.assertTrue(blocked)
         blocked, err = r.guard("Bash", {"command": "cat .env"}, cwd=r.root)
         self.assertTrue(blocked)
         blocked, err = r.guard("Bash", {"command": "grep TOKEN .env"}, cwd=r.root)

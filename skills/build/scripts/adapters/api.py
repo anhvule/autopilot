@@ -28,6 +28,19 @@ def api_cfg(cfg: dict) -> dict:
     return {"server": "", **cfg.get("api", {})}
 
 
+def root_secret_files(main: Path, h) -> list[str]:
+    """Untracked-at-root secret filenames (for worktree.copy / doctor)."""
+    return sorted(
+        f for f in os.listdir(main)
+        if (main / f).is_file() and h.is_secret(f)
+    )
+
+
+def bootstrap_worktree_copy(main: Path, h) -> list[str]:
+    """Wire root secrets into worktree.copy so init copies them by script (never Read)."""
+    return root_secret_files(main, h)
+
+
 # ---------------------------------------------------------------- detect
 
 def api_markers(root: Path) -> list[str]:
@@ -274,10 +287,7 @@ def doctor_checks(main: Path, cfg: dict, h) -> list:
     def secrets_copy():
         # Secrets stay out of model context: list them on worktree.copy so init copies by script.
         listed = list(cfg.get("worktree", {}).get("copy", []))
-        missing = sorted(
-            f for f in os.listdir(main)
-            if (main / f).is_file() and h.is_secret(f) and f not in listed
-        )
+        missing = [f for f in root_secret_files(main, h) if f not in listed]
         if missing:
             return f"add to worktree.copy (script-copied, never Read): {', '.join(missing)}"
         return ""
