@@ -6,7 +6,7 @@ M3's rule was that Tower writes nowhere outward (Q18): it carries Needs-you item
 
 - Tower may post to Slack **only** through the owner Send tap path (`send|<draft-id>` → `Slack.post`).
 - Draft generation and the Telegram notice never post. Don't send drops the draft and posts nothing.
-- A guard hook refuses Slack write tools in a Tower session unless the Send gate is armed (`.tower-slack-send` / `HARNESS_TOWER_SLACK_SEND=1`) for that one-shot post.
+- `Slack.post` itself refuses unless the Send gate is armed (`.tower-slack-send` under the Tower sessions dir, or `HARNESS_TOWER_SLACK_SEND=1`). A guard hook applies the same gate to Slack write tools in a Tower session.
 - Selftests prove nothing sends without a Send tap.
 
 ## Considered options

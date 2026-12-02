@@ -36,6 +36,7 @@ class MemSlack:
         return None
 
     def post(self, channel, text, thread_ts=None):
+        tw.require_slack_send_armed()
         self.posts.append({"channel": channel, "text": text, "thread_ts": thread_ts})
         return {"ok": True}
 
@@ -734,6 +735,19 @@ class Tower(unittest.TestCase):
         tw.handle_update(self.tap("nosend|" + tw.store_draft(
             {"channel": "eng", "ts": "13.0", "draft": "x"})), self.cfg, slack=slack)
         self.assertEqual(slack.posts, [])
+
+    def test_slack_post_refuses_without_an_owner_send_arm(self):
+        """Direct Slack.post is the real outward write — it must share the Send gate."""
+        slack = MemSlack()
+        with self.assertRaisesRegex(RuntimeError, "Send"):
+            slack.post("eng", "nope")
+        self.assertEqual(slack.posts, [])
+        session = tw.arm_slack_send()
+        try:
+            slack.post("eng", "armed body", thread_ts="1.0")
+        finally:
+            tw.disarm_slack_send(session)
+        self.assertEqual(slack.posts, [{"channel": "eng", "text": "armed body", "thread_ts": "1.0"}])
 
     def test_mention_and_history_collapse_to_one_channel_id(self):
         # Configured id + mention payload keyed by name used to double-notify.

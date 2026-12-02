@@ -489,7 +489,8 @@ class Slack:
         return out
 
     def post(self, channel: str, text: str, thread_ts: str | None = None) -> dict:
-        """Outward write — callers must only invoke this after an owner Send tap."""
+        """Outward write — refused unless an owner Send tap has armed the gate."""
+        require_slack_send_armed()
         return self.call("chat.postMessage", channel=channel, text=text, thread_ts=thread_ts)
 
     def message(self, channel: str, ts: str) -> dict | None:
@@ -642,7 +643,7 @@ def drop_draft(did: str) -> None:
 
 
 def arm_slack_send() -> Path:
-    """Arm the guard's one-shot Slack write gate for the duration of an owner Send."""
+    """Arm the one-shot Slack write gate for the duration of an owner Send."""
     d = tower_dir() / "sessions" / "slack-send"
     d.mkdir(parents=True, exist_ok=True)
     (d / TOWER_SLACK_SEND_MARKER).write_text("armed\n")
@@ -653,6 +654,19 @@ def disarm_slack_send(session: Path) -> None:
     marker = session / TOWER_SLACK_SEND_MARKER
     if marker.exists():
         marker.unlink()
+
+
+def slack_send_armed() -> bool:
+    """True while an owner Send tap has armed the outward Slack write gate."""
+    if os.environ.get("HARNESS_TOWER_SLACK_SEND") == "1":
+        return True
+    return (tower_dir() / "sessions" / "slack-send" / TOWER_SLACK_SEND_MARKER).exists()
+
+
+def require_slack_send_armed() -> None:
+    """Refuse any Slack post unless the owner Send gate is armed (ADR 0003)."""
+    if not slack_send_armed():
+        raise RuntimeError("Slack post refused without an owner Send tap")
 
 
 def slug_from_ask(text: str) -> str:
