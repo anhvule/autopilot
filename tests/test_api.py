@@ -210,6 +210,18 @@ class LocalhostProveRedacted(unittest.TestCase):
         blob = (r.run_dir / "verify" / "proofs.jsonl").read_text()
         self.assertNotIn(TOKEN, blob)
 
+    def test_prove_note_is_redacted_in_artifacts_and_transcript(self):
+        r = self.r
+        note = f"blocked on Bearer {TOKEN}"
+        code, out = r.h("prove", "ABC-1", "A1", "--method", "api",
+                        "--result", "not-verified", "--note", note)
+        self.assertEqual(code, 0, out)
+        self.assertNotIn(TOKEN, out)
+        self.assertIn("Bearer ***", out)
+        row = [json.loads(l) for l in (r.run_dir / "verify" / "proofs.jsonl").read_text().splitlines()][-1]
+        self.assertNotIn(TOKEN, row["note"])
+        self.assertIn("***", row["note"])
+
     def test_checks_hit_localhost_and_redact_auth_in_logs(self):
         r = self.r
         code, out = r.h("checks", "ABC-1")
