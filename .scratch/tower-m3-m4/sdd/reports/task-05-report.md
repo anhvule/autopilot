@@ -35,7 +35,7 @@ Acceptance:
 ## Tests
 
 - `python3.12 tower/selftest.py` on shadow/cost/live-gate cases → 6 tests, OK
-- `python3.12 selftest.py` → see commit message / final run
+- `python3.12 selftest.py` → Ran 177 tests, OK (49.3s)
 
 ## Files changed
 
