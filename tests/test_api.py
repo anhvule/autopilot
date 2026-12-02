@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import shlex
+import subprocess
 import sys
 import tempfile
 import threading
@@ -198,7 +199,19 @@ class SecretsNoRead(unittest.TestCase):
         code, out = r.h("init", "ABC-1")
         self.assertEqual(code, 0, out)
         self.assertIn("COPIED .env", out)
+        self.assertNotIn("dev-secret-value", out)
         self.assertEqual((r.root / ".env").read_text(), "API_TOKEN=dev-secret-value\n")
+        # info/exclude backstop: the copied file must not be stageable from the worktree
+        add = subprocess.run(
+            ["git", "-C", str(r.root), "add", ".env"],
+            env=r.env, capture_output=True, text=True,
+        )
+        self.assertNotEqual(add.returncode, 0, add.stderr)
+        staged = subprocess.run(
+            ["git", "-C", str(r.root), "diff", "--cached", "--name-only"],
+            env=r.env, capture_output=True, text=True, check=True,
+        )
+        self.assertNotIn(".env", staged.stdout)
 
     def test_guard_still_blocks_secret_reads_and_edits_on_api_runs(self):
         r = ApiRepo()
@@ -246,6 +259,51 @@ class SecretsNoRead(unittest.TestCase):
         self.assertEqual(code, 1, out)
         self.assertIn("{port}", out)
         self.assertNotIn("not callable", out)
+
+    def test_bootstrap_wires_configured_secret_patterns(self):
+        r = Repo()
+        self.addCleanup(r.close)
+        (r.main / "credentials.json").write_text('{"token":"dev-secret-value"}\n')
+        cfg_path = r.main / ".harness" / "config.toml"
+        cfg_path.write_text(cfg_path.read_text() + '\n[secrets]\npatterns = ["credentials.json"]\n')
+        code, out = r.h("bootstrap", "--policy", "solo", "--adapter", "api")
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("dev-secret-value", out)
+        cfg = tomllib.loads(cfg_path.read_text())
+        self.assertEqual(cfg["worktree"]["copy"], ["credentials.json"])
+
+    def test_bootstrap_skips_tracked_secret_files(self):
+        r = Repo()
+        self.addCleanup(r.close)
+        (r.main / "public.pem").write_text("not-a-real-key\n")
+        r.sh("git", "add", "public.pem")
+        r.sh("git", "commit", "-q", "-m", "track pem")
+        r.sh("git", "push", "-q", "origin", "main")
+        code, out = r.h("bootstrap", "--policy", "solo", "--adapter", "api")
+        self.assertEqual(code, 0, out)
+        cfg = tomllib.loads((r.main / ".harness" / "config.toml").read_text())
+        self.assertEqual(cfg["worktree"]["copy"], [])
+
+    def test_doctor_flags_unignored_secret_and_passes_once_base_ignores_it(self):
+        r = Repo()
+        self.addCleanup(r.close)
+        (r.main / ".env").write_text("API_TOKEN=dev-secret-value\n")
+        server = f"api.server={sys.executable} {FAKE_SERVER} --port {{port}}"
+        code, out = r.h("bootstrap", "--policy", "solo", "--adapter", "api", "--set", server)
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("dev-secret-value", out)
+        code, out = r.h("doctor")
+        self.assertEqual(code, 1, out)
+        self.assertIn("gitignore", out.lower())
+        self.assertNotIn("dev-secret-value", out)
+        (r.main / ".gitignore").write_text(".env\n")
+        r.sh("git", "add", ".gitignore")
+        r.sh("git", "commit", "-q", "-m", "ignore env")
+        r.sh("git", "push", "-q", "origin", "main")
+        code, out = r.h("doctor")
+        self.assertEqual(code, 0, out)
+        self.assertIn("PASS api secrets copy", out)
+        self.assertNotIn("dev-secret-value", out)
 
 
 class GenericUnchanged(unittest.TestCase):

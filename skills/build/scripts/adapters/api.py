@@ -12,6 +12,7 @@ import shlex
 import signal
 import socket
 import subprocess
+import tempfile
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -36,17 +37,97 @@ def api_cfg(cfg: dict) -> dict:
     return {"server": "", "redact_env": [], **cfg.get("api", {})}
 
 
+def _pattern_list(value) -> list[str]:
+    if not value:
+        return []
+    if isinstance(value, str):
+        return [value]
+    return [str(v) for v in value]
+
+
+def _secret_patterns(main: Path, h) -> list[str]:
+    """Same extra globs the guard passes to is_secret."""
+    return _pattern_list(h.load_config(main).get("secrets", {}).get("patterns"))
+
+
+def _tracked_root(main: Path) -> set[str]:
+    p = subprocess.run(["git", "-C", str(main), "ls-files"], capture_output=True, text=True)
+    if p.returncode != 0:
+        return set()
+    return {line.strip() for line in p.stdout.splitlines() if line.strip() and "/" not in line}
+
+
 def root_secret_files(main: Path, h) -> list[str]:
-    """Untracked-at-root secret filenames (for worktree.copy / doctor)."""
+    """Untracked root secret filenames, including [secrets] patterns (for worktree.copy / doctor)."""
+    extra = _secret_patterns(main, h)
+    tracked = _tracked_root(main)
     return sorted(
         f for f in os.listdir(main)
-        if (main / f).is_file() and h.is_secret(f)
+        if (main / f).is_file() and f not in tracked and h.is_secret(f, extra)
     )
 
 
 def bootstrap_worktree_copy(main: Path, h) -> list[str]:
     """Wire root secrets into worktree.copy so init copies them by script (never Read)."""
     return root_secret_files(main, h)
+
+
+def _base_rev(main: Path, h) -> str:
+    repo = h.load_config(main).get("repo", {})
+    remote, base = repo.get("remote", "origin"), repo.get("base", "main")
+    for rev in (f"{remote}/{base}", base, "HEAD"):
+        if subprocess.run(
+            ["git", "-C", str(main), "rev-parse", "--verify", "--quiet", rev],
+            capture_output=True,
+        ).returncode == 0:
+            return rev
+    return "HEAD"
+
+
+def missing_committed_ignore(main: Path, h, names: list[str]) -> list[str]:
+    """Root secrets the base commit's .gitignore would not ignore.
+
+    info/exclude is local and is not enough: a worktree is created from the base commit.
+    """
+    if not names:
+        return []
+    rev = _base_rev(main, h)
+    show = subprocess.run(
+        ["git", "-C", str(main), "show", f"{rev}:.gitignore"],
+        capture_output=True, text=True,
+    )
+    gitignore = show.stdout if show.returncode == 0 else ""
+    missing = []
+    with tempfile.TemporaryDirectory() as d:
+        subprocess.run(["git", "-C", d, "init", "-q"], check=True, capture_output=True)
+        (Path(d) / ".gitignore").write_text(gitignore)
+        for name in names:
+            if subprocess.run(
+                ["git", "-C", d, "check-ignore", "-q", "--", name],
+                capture_output=True,
+            ).returncode != 0:
+                missing.append(name)
+    return missing
+
+
+def seal_secret_excludes(main: Path, h) -> None:
+    """Keep root secrets un-addable in every worktree. Not a substitute for a committed .gitignore."""
+    names = root_secret_files(main, h)
+    if not names:
+        return
+    exclude = Path(h.git(main, "rev-parse", "--path-format=absolute", "--git-path", "info/exclude"))
+    exclude.parent.mkdir(parents=True, exist_ok=True)
+    lines = exclude.read_text().splitlines() if exclude.exists() else []
+    added = []
+    for name in names:
+        entry = f"/{name}"
+        if entry not in lines and name not in lines:
+            lines.append(entry)
+            added.append(entry)
+    if not added:
+        return
+    exclude.write_text("\n".join(lines) + "\n")
+    print(f"EXCLUDED secret file(s) via .git/info/exclude: {', '.join(added)}")
 
 
 def secret_values(r) -> list[str]:
@@ -316,12 +397,23 @@ def doctor_checks(main: Path, cfg: dict, h) -> list:
         return ""
 
     def secrets_copy():
-        # Secrets stay out of model context: list them on worktree.copy so init copies by script.
+        # Secrets stay out of model context: copy by script, and keep them off the base commit.
+        names = root_secret_files(main, h)
         listed = list(cfg.get("worktree", {}).get("copy", []))
-        missing = [f for f in root_secret_files(main, h) if f not in listed]
+        missing = [f for f in names if f not in listed]
+        unignored = missing_committed_ignore(main, h, names)
+        parts = []
         if missing:
-            return f"add to worktree.copy (script-copied, never Read): {', '.join(missing)}"
-        return ""
+            parts.append(
+                "add to worktree.copy (script-copied, never Read; --copy replaces the whole list): "
+                + ", ".join(missing)
+            )
+        if unignored:
+            parts.append(
+                "commit a .gitignore rule on the base branch so the worktree cannot add: "
+                + ", ".join(unignored)
+            )
+        return "; ".join(parts)
 
     return [("api server command", server_cmd), ("api secrets copy", secrets_copy)]
 
