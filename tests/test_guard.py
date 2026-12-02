@@ -1,4 +1,3 @@
-import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -96,8 +95,9 @@ class Guard(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         session = Path(tmp.name)
         # Tower context without Send arm → refuse Slack writes
-        os.environ["HARNESS_TOWER"] = "1"
-        self.addCleanup(os.environ.pop, "HARNESS_TOWER", None)
+        # Repo.guard runs in a subprocess with a frozen env snapshot — set the flag there.
+        self.r.env["HARNESS_TOWER"] = "1"
+        self.addCleanup(self.r.env.pop, "HARNESS_TOWER", None)
         blocked, err = self.blocked("mcp__slack__post_message", {}, cwd=session)
         self.assertTrue(blocked)
         self.assertIn("Send", err)
