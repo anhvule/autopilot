@@ -178,6 +178,129 @@ class Tower(unittest.TestCase):
         with self.assertRaises(ValueError):
             tw.append_rule(tw.tower_dir() / "rules.toml", "add", "mute_everything", "x")
 
+    def test_haiku_sorts_slack_into_my_work_or_silent(self):
+        def sorter(msg):
+            return "my_work" if "please look" in msg["text"] else "silent"
+
+        self.assertEqual(tw.sort_slack({"text": "please look at this"}, sorter), "my_work")
+        self.assertEqual(tw.sort_slack({"text": "lunch plans?"}, sorter), "silent")
+
+    def test_silent_slack_is_checked_once_and_kept_nowhere(self):
+        class FakeSlack:
+            def pull(self, channels):
+                return [
+                    {"channel": "eng", "ts": "1.0", "text": "lunch plans?", "mention": False},
+                    {"channel": "eng", "ts": "2.0", "text": "please look at the flaky test", "mention": False},
+                ]
+
+        def sorter(msg):
+            return "my_work" if "please look" in msg["text"] else "silent"
+
+        self.cfg.update(slack_channels=["eng"], slack_interval=0)
+        seen = tw.Seen(tw.tower_dir() / "seen.log")
+        events = tw.slack_events(self.cfg, FakeSlack(), sorter, seen)
+        self.assertEqual([e["key"] for e in events], ["slack:eng:2.0"])
+        self.assertIn("slack:eng:1.0", seen.keys)
+        self.assertNotIn("slack:eng:2.0", seen.keys)  # my_work waits for the send path
+        tower = tw.tower_dir()
+        self.assertFalse((tower / "slack_inbox").exists())
+        self.assertFalse(any(p.name.startswith("slack") and p.suffix in {".json", ".toml", ".md"}
+                             for p in tower.iterdir() if p.is_file()))
+        # second pull: silent stays checked; my_work still offered until seen after send
+        events2 = tw.slack_events(self.cfg, FakeSlack(), sorter, seen)
+        self.assertEqual([e["key"] for e in events2], ["slack:eng:2.0"])
+
+    def test_only_mentions_and_configured_channels_are_watched(self):
+        class FakeSlack:
+            def pull(self, channels):
+                return [
+                    {"channel": "eng", "ts": "1.0", "text": "please look eng", "mention": False},
+                    {"channel": "random", "ts": "2.0", "text": "please look random", "mention": False},
+                    {"channel": "ops", "ts": "3.0", "text": "please look ops mention", "mention": True},
+                ]
+
+        sorter = lambda msg: "my_work"
+        self.cfg.update(slack_channels=["eng"])
+        seen = tw.Seen(tw.tower_dir() / "seen.log")
+        events = tw.slack_events(self.cfg, FakeSlack(), sorter, seen)
+        self.assertEqual(sorted(e["key"] for e in events), ["slack:eng:1.0", "slack:ops:3.0"])
+
+    def test_my_work_slack_survives_to_send_and_mute_channel_filters(self):
+        class FakeSlack:
+            def pull(self, channels):
+                return [
+                    {"channel": "eng", "ts": "1.0", "text": "noise", "mention": False},
+                    {"channel": "eng", "ts": "2.0", "text": "please look", "mention": False},
+                    {"channel": "ops", "ts": "3.0", "text": "please look ops", "mention": True},
+                ]
+
+        sorter = lambda msg: "my_work" if "please look" in msg["text"] else "silent"
+        self.set_ledger()
+        self.cfg.update(slack_channels=["eng", "ops"], slack_interval=0)
+        tw.run_pass(self.cfg, self.s, shadow=False, slack=FakeSlack(), sorter=sorter)
+        self.assertEqual(sorted(t for _, t in self.s.sent),
+                         ["slack · #eng: please look", "slack · #ops: please look ops"])
+        seen = (tw.tower_dir() / "seen.log").read_text()
+        self.assertIn("slack:eng:1.0", seen)  # silent checked
+        self.assertIn("slack:eng:2.0", seen)  # sent → seen
+        # mute ops; a fresh eng my_work still sends, muted channel does not
+        tw.append_rule(tw.tower_dir() / "rules.toml", "add", "mute_channel", "ops")
+        self.s.sent.clear()
+        class FakeSlack2:
+            def pull(self, channels):
+                return [
+                    {"channel": "eng", "ts": "4.0", "text": "please look again", "mention": False},
+                    {"channel": "ops", "ts": "5.0", "text": "please look muted", "mention": True},
+                ]
+        tw.run_pass(self.cfg, self.s, shadow=False, slack=FakeSlack2(), sorter=sorter)
+        self.assertEqual([t for _, t in self.s.sent], ["slack · #eng: please look again"])
+        # shadowed path logs instead of sending
+        self.s.sent.clear()
+        class FakeSlack3:
+            def pull(self, channels):
+                return [{"channel": "eng", "ts": "6.0", "text": "please look shadow", "mention": False}]
+        out = tw.run_pass(self.cfg, self.s, shadow=True, slack=FakeSlack3(), sorter=sorter)
+        self.assertEqual(out, ["slack · #eng: please look shadow"])
+        self.assertEqual(self.s.sent, [])
+        self.assertIn("please look shadow", (tw.tower_dir() / "shadow.log").read_text())
+
+    def test_haiku_sorter_reads_cli_token(self):
+        calls = []
+
+        class Done:
+            returncode, stdout = 0, "my_work\n"
+
+        def fake_run(cmd, **kw):
+            calls.append(cmd)
+            return Done()
+
+        sorter = tw.make_haiku_sorter({"ai": {"haiku": {"cmd": "claude", "model": "haiku"}}}, fake_run)
+        self.assertEqual(sorter({"text": "please look"}), "my_work")
+        self.assertEqual(calls[0][:4], ["claude", "--model", "haiku", "-p"])
+
+        class Silent:
+            returncode, stdout = 0, "silent"
+
+        self.assertEqual(tw.make_haiku_sorter({}, lambda *a, **k: Silent())({"text": "hi"}), "silent")
+
+    def test_slack_pull_waits_for_its_own_cadence(self):
+        pulls = []
+
+        class FakeSlack:
+            def pull(self, channels):
+                pulls.append(list(channels))
+                return [{"channel": "eng", "ts": f"{len(pulls)}.0",
+                         "text": "please look", "mention": False}]
+
+        sorter = lambda msg: "my_work"
+        self.set_ledger()
+        self.cfg.update(slack_channels=["eng"], slack_interval=900)
+        tw.run_pass(self.cfg, self.s, shadow=False, slack=FakeSlack(), sorter=sorter, now=1_000.0)
+        tw.run_pass(self.cfg, self.s, shadow=False, slack=FakeSlack(), sorter=sorter, now=1_100.0)
+        self.assertEqual(len(pulls), 1)  # still inside the 15-minute window
+        tw.run_pass(self.cfg, self.s, shadow=False, slack=FakeSlack(), sorter=sorter, now=1_000.0 + 900)
+        self.assertEqual(len(pulls), 2)
+
 
 if __name__ == "__main__":
     unittest.main()
