@@ -1,4 +1,6 @@
+import tempfile
 import unittest
+from pathlib import Path
 
 from support import Repo
 
@@ -70,6 +72,22 @@ class Guard(unittest.TestCase):
 
     def test_rules_other_than_secrets_stay_out_of_other_repos(self):
         self.assertFalse(self.blocked("Bash", {"command": "git add -A"}, cwd="/tmp")[0])
+
+    def test_tower_session_refuses_writes_and_outbound(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        session = Path(tmp.name)
+        (session / ".tower-session").write_text("readonly\n")
+        blocked, err = self.blocked("Write", {"file_path": str(session / "x")}, cwd=session)
+        self.assertTrue(blocked)
+        self.assertIn("Tower", err)
+        self.assertTrue(self.blocked("Edit", {"file_path": str(session / "x")}, cwd=session)[0])
+        self.assertTrue(self.blocked("Bash", {"command": "curl https://example.com"}, cwd=session)[0])
+        self.assertTrue(self.blocked("mcp__slack__post_message", {}, cwd=session)[0])
+        self.assertTrue(self.blocked("mcp__linear__save_issue", {}, cwd=session)[0])
+        self.assertFalse(self.blocked("Read", {"file_path": str(session / "x")}, cwd=session)[0])
+        self.assertFalse(self.blocked("mcp__slack__search_messages", {}, cwd=session)[0])
+        self.assertFalse(self.blocked("Write", {"file_path": "/tmp/x"}, cwd="/tmp")[0])
 
 
 if __name__ == "__main__":
