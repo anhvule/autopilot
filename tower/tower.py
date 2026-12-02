@@ -8,7 +8,8 @@ shadow.log · cost.log · slack_pulled_at · run_asks/ · drafts/. It reads the 
 writes it, and starts nothing without a tap. Slack my_work notices carry a drafted reply with Send /
 Don't send (first outward write per ADR 0003: only a Send tap posts) plus a Run button that starts a
 hub task; Linear new-work is notice-only (builds still need an Owner's edit). Slack mentions +
-configured channels are pulled on a 15-minute cadence, sorted by Haiku into my_work or silent,
+configured channels are pulled on a 15-minute cadence (keys are channel ids; search uses
+`slack_mention`, not is:mention; history `oldest` is slack_pulled_at), sorted by Haiku into my_work or silent,
 checked once and kept nowhere (no inbox). Every survivor goes: Tower rules (script) → check against
 the real state → send or drop → remember in seen.log.
 
@@ -99,7 +100,8 @@ def muted(event: dict, rules: list[dict]) -> str | None:
         v = r["value"].lower()
         if r["kind"] == "mute_repo" and event.get("repo", "").lower() == v:
             return r["id"]
-        if r["kind"] == "mute_channel" and event.get("channel", "").lower() == v:
+        if r["kind"] == "mute_channel" and v and v in {
+                str(event.get("channel") or "").lower(), str(event.get("channel_id") or "").lower()}:
             return r["id"]
         if r["kind"] == "mute_keyword" and v in event.get("text", "").lower():
             return r["id"]
@@ -204,8 +206,9 @@ def _slack_still_true(event: dict, slack) -> bool:
     """Re-fetch: message still exists, not deleted, and text still matches the pull."""
     if slack is None:
         return False
+    channel = event.get("channel_id") or event.get("channel") or ""
     try:
-        msg = slack.message(event["channel"], event["ts"])
+        msg = slack.message(channel, event["ts"])
     except Exception:
         return False
     if not msg:
@@ -395,20 +398,57 @@ def make_haiku_sorter(cfg: dict, run=subprocess.run):
                   "Reply with exactly one token: my_work or silent.\n"
                   "my_work = needs the owner's attention or action. silent = noise.\n\n"
                   f"Message:\n{msg.get('text', '')}")
-        out = _haiku_cli(cfg, prompt, run)
-        token = out.split()[0].lower().replace("-", "_") if out else ""
-        return "my_work" if token in ("my_work", "mywork") else "silent"
+        out = _haiku_cli(cfg, prompt, run).lower()
+        line = out.splitlines()[0].strip() if out else ""
+        parts = [w.strip(".,!:;") for w in line.replace("-", " ").replace("_", " ").split()]
+        return "my_work" if parts[:2] == ["my", "work"] or parts[:1] == ["mywork"] else "silent"
 
     return sorter
 
 
+_CHANNEL_ID = re.compile(r"^[CGD][A-Z0-9]{8,}$")
+_CHANNEL_MISS = ("channel_not_found", "not_in_channel", "is_archived")
+_USER_ID = re.compile(r"[UW][A-Z0-9]+")
+
+
+def keychain_slack_token(service: str = "harness-tower-slack") -> str:
+    return subprocess.run(
+        ["security", "find-generic-password", "-s", service, "-w"],
+        capture_output=True, text=True).stdout.strip()
+
+
+def mention_query(target: str, oldest: str | None = None) -> str:
+    """Slack search query for messages that mention the configured user or bot."""
+    target = (target or "").strip()
+    if not target:
+        return ""
+    if re.fullmatch(r"<@" + _USER_ID.pattern + r">", target):
+        q = target
+    elif _USER_ID.fullmatch(target):
+        q = f"<@{target}>"
+    elif target.startswith("@"):
+        q = target
+    else:
+        q = "@" + target
+    if oldest:
+        try:
+            # Slack after:YYYY-MM-DD excludes that date, and search uses the
+            # token user's timezone. Two UTC days before the cursor keeps the
+            # cursor day inside the window.
+            day = time.strftime("%Y-%m-%d", time.gmtime(float(oldest) - 2 * 86400))
+        except (TypeError, ValueError, OSError, OverflowError):
+            day = ""
+        if day:
+            q = f"{q} after:{day}"
+    return q
+
+
 class Slack:
-    """Slack client: pull mentions + channel history; post only after an owner Send tap."""
+    """Slack client: pull mentions + channel history keyed by channel id; post only after Send."""
 
     def __init__(self, token: str | None = None, service: str = "harness-tower-slack"):
-        self.token = token or os.environ.get("TOWER_SLACK_TOKEN") or subprocess.run(
-            ["security", "find-generic-password", "-s", service, "-w"],
-            capture_output=True, text=True).stdout.strip()
+        self.token = token or os.environ.get("TOWER_SLACK_TOKEN") or keychain_slack_token(service)
+        self._names: dict[str, str] | None = None
 
     def call(self, method: str, **fields) -> dict:
         data = urllib.parse.urlencode({k: v for k, v in fields.items() if v is not None}).encode()
@@ -422,14 +462,30 @@ class Slack:
             raise RuntimeError(f"slack {method}: {body.get('error', 'unknown')}")
         return body
 
-    def pull(self, channels: list[str]) -> list[dict]:
+    def pull(self, channels: list[str], oldest: str | None = None, mention: str | None = None) -> list[dict]:
+        """Mentions first, then each channel. A failed channel does not drop the rest."""
         out, seen_keys = [], set()
-        for msg in self._mentions() + [m for ch in channels for m in self._history(ch)]:
-            key = (msg["channel"], msg["ts"])
-            if key in seen_keys:
-                continue
-            seen_keys.add(key)
+
+        def add(msg: dict) -> None:
+            cid, ts = msg.get("channel_id") or msg.get("channel"), msg.get("ts")
+            if not cid or not ts or (cid, ts) in seen_keys:
+                return
+            seen_keys.add((cid, ts))
             out.append(msg)
+
+        if str(mention or "").strip():
+            for msg in self._mentions(str(mention), oldest):
+                add(msg)
+        for ch in channels:
+            try:
+                rows = self._history(ch, oldest)
+            except RuntimeError as err:
+                # a missing or closed channel must not drop mentions; other errors retry next tick
+                if not any(code in str(err) for code in _CHANNEL_MISS):
+                    raise
+                continue
+            for msg in rows:
+                add(msg)
         return out
 
     def post(self, channel: str, text: str, thread_ts: str | None = None) -> dict:
@@ -443,20 +499,102 @@ class Slack:
         msgs = body.get("messages") or []
         return msgs[0] if msgs else None
 
-    def _mentions(self) -> list[dict]:
-        body = self.call("search.messages", query="is:mention", sort="timestamp", sort_dir="desc", count="20")
+    def _mentions(self, target: str, oldest: str | None = None) -> list[dict]:
+        query = mention_query(target, oldest)
+        if not query:
+            return []
+        body = self.call("search.messages", query=query, sort="timestamp", sort_dir="desc", count="20")
         matches = (body.get("messages") or {}).get("matches") or []
-        return [{"channel": (m.get("channel") or {}).get("name") or (m.get("channel") or {}).get("id", ""),
-                 "ts": m["ts"], "text": m.get("text", ""), "mention": True} for m in matches if m.get("ts")]
+        out = []
+        for m in matches:
+            if not m.get("ts"):
+                continue
+            ch = m.get("channel") or {}
+            cid, name = ch.get("id") or "", ch.get("name") or ""
+            if not cid:  # no stable id: skip rather than key the same message two ways
+                continue
+            out.append({"channel": cid, "channel_id": cid, "name": name or cid,
+                        "ts": m["ts"], "text": m.get("text", ""), "mention": True})
+        return out
 
-    def _history(self, channel: str) -> list[dict]:
-        body = self.call("conversations.history", channel=channel, limit="20")
-        return [{"channel": channel, "ts": m["ts"], "text": m.get("text", ""), "mention": False}
+    def resolve_channel(self, spec: str) -> tuple[str | None, str]:
+        """Configured id or name → (channel id, display name). Unknown names resolve to no id."""
+        bare = (spec or "").strip().lstrip("#")
+        if not bare:
+            return None, ""
+        if _CHANNEL_ID.match(bare):
+            return bare, self._name_for_id(bare) or bare
+        cid = self._id_for_name(bare)
+        return (cid, bare) if cid else (None, bare)
+
+    def _ensure_directory(self) -> None:
+        """Load channel names once. A failed list leaves the cache unset and raises."""
+        if getattr(self, "_names", None) is not None:
+            return
+        names: dict[str, str] = {}
+        ids: dict[str, str] = {}
+        cursor, seen_cursors = "", set()
+        while True:
+            body = self.call("conversations.list", limit="200",
+                             types="public_channel,private_channel",
+                             exclude_archived="true", cursor=cursor or None)
+            for ch in body.get("channels") or []:
+                if ch.get("name") and ch.get("id"):
+                    names[ch["name"].lower()] = ch["id"]
+                    ids[ch["id"]] = ch["name"]
+            cursor = ((body.get("response_metadata") or {}).get("next_cursor") or "").strip()
+            if not cursor or cursor in seen_cursors:
+                break
+            seen_cursors.add(cursor)
+        self._names = names
+        self._ids = ids
+
+    def _id_for_name(self, name: str) -> str | None:
+        self._ensure_directory()
+        return self._names.get(name.lower())
+
+    def _name_for_id(self, cid: str) -> str:
+        """Display name for an id. A failed list aborts the pull so mute-by-name can still apply."""
+        self._ensure_directory()
+        return (getattr(self, "_ids", None) or {}).get(cid, "")
+
+    def _history(self, channel: str, oldest: str | None = None) -> list[dict]:
+        cid, name = self.resolve_channel(channel)
+        if not cid:
+            return []
+        fields: dict = {"channel": cid, "limit": "20"}
+        if oldest and str(oldest).strip():
+            fields["oldest"] = str(oldest).strip()
+        body = self.call("conversations.history", **fields)
+        return [{"channel": cid, "channel_id": cid, "name": name or cid,
+                 "ts": m["ts"], "text": m.get("text", ""), "mention": False}
                 for m in body.get("messages") or [] if m.get("ts") and not m.get("subtype")]
 
 
 def slack_key(msg: dict) -> str:
-    return f"slack:{msg['channel']}:{msg['ts']}"
+    ident = msg.get("channel_id") or msg["channel"]
+    return f"slack:{ident}:{msg['ts']}"
+
+
+def _slack_in_scope(msg: dict, channels: list[str]) -> bool:
+    if msg.get("mention"):
+        return True
+    wanted = set(channels)
+    names = {c.strip().lstrip("#").lower() for c in channels if str(c).strip()}
+    for v in (msg.get("channel"), msg.get("channel_id"), msg.get("name")):
+        if not v:
+            continue
+        if v in wanted or str(v).strip().lstrip("#").lower() in names:
+            return True
+    return False
+
+
+def last_slack_pull() -> str | None:
+    path = tower_dir() / "slack_pulled_at"
+    if not path.exists():
+        return None
+    text = path.read_text().strip()
+    return text or None
 
 
 def _store_json(subdir: str, payload: dict) -> str:
@@ -550,11 +688,11 @@ def slack_events(cfg: dict, client, sorter, seen, drafter=None) -> list[dict]:
     my_work events carry a drafted reply with Send / Don't send, plus Run for a hub task.
     """
     channels = list(cfg.get("slack_channels") or [])
-    watched = set(channels)
+    mention = str(cfg.get("slack_mention") or "").strip()
     draft_fn = drafter or make_reply_drafter(cfg)
     out = []
-    for msg in client.pull(channels):
-        if not msg.get("mention") and msg.get("channel") not in watched:
+    for msg in client.pull(channels, oldest=last_slack_pull(), mention=mention or None):
+        if not _slack_in_scope(msg, channels):
             continue  # only mentions and configured channels
         key = slack_key(msg)
         if key in seen.keys:
@@ -562,14 +700,16 @@ def slack_events(cfg: dict, client, sorter, seen, drafter=None) -> list[dict]:
         if sort_slack(msg, sorter) == "silent":
             seen.add(key)
             continue
-        rid = store_run_ask({"channel": msg["channel"], "ts": msg["ts"], "text": msg.get("text", "")})
+        ident = msg.get("channel_id") or msg["channel"]
+        label = msg.get("name") or msg["channel"]
+        rid = store_run_ask({"channel": ident, "ts": msg["ts"], "text": msg.get("text", "")})
         draft = draft_slack_reply(msg, draft_fn)
-        did = store_draft({"channel": msg["channel"], "ts": msg["ts"], "draft": draft})
+        did = store_draft({"channel": ident, "ts": msg["ts"], "draft": draft})
         out.append({
             "key": key, "source": "slack", "urgent": False,
-            "channel": msg["channel"], "ts": msg["ts"],
+            "channel": label, "channel_id": ident, "ts": msg["ts"],
             "msg_text": msg.get("text", ""),
-            "text": f"slack · #{msg['channel']}: {msg['text']}\n---\ndraft: {draft}",
+            "text": f"slack · #{label}: {msg['text']}\n---\ndraft: {draft}",
             "buttons": [
                 ("Send", f"send|{did}"),
                 ("Don't send", f"nosend|{did}"),
@@ -909,10 +1049,22 @@ def poll(cfg: dict, tg, offset: int, slack=None) -> int:
     return offset
 
 
+def should_open_slack(cfg: dict, token_lookup=None) -> bool:
+    """Open a client for channels, a mention target, an env token, or a Keychain token."""
+    if list(cfg.get("slack_channels") or []):
+        return True
+    if str(cfg.get("slack_mention") or "").strip():
+        return True
+    if os.environ.get("TOWER_SLACK_TOKEN"):
+        return True
+    lookup = keychain_slack_token if token_lookup is None else token_lookup
+    return bool((lookup() or "").strip())
+
+
 def load_config() -> dict:
     p = tower_dir() / "config.toml"
     cfg = {"chat_id": 0, "interval": 60, "shadow": True, "live_reviewed": False,
-           "slack_channels": [], "slack_interval": 900,
+           "slack_channels": [], "slack_interval": 900, "slack_mention": "",
            "ai": {"haiku": {"cmd": "claude", "model": "haiku"},
                   "claude": {"cmd": "claude", "model": "claude-sonnet-5-5"}},
            **(tomllib.loads(p.read_text()) if p.exists() else {})}
@@ -920,7 +1072,7 @@ def load_config() -> dict:
 
 
 def main(argv: list[str] | None = None, sender=None, slack=None, sorter=None,
-         linear=None, drafter=None) -> int:
+         linear=None, drafter=None, slack_factory=None, token_lookup=None) -> int:
     p = argparse.ArgumentParser(prog="tower.py", description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -978,8 +1130,8 @@ def main(argv: list[str] | None = None, sender=None, slack=None, sorter=None,
               file=sys.stderr)
         return 1
     sender = sender or (None if shadow else Telegram())
-    if slack is None and (cfg.get("slack_channels") or os.environ.get("TOWER_SLACK_TOKEN")):
-        slack = Slack()
+    if slack is None and should_open_slack(cfg, token_lookup):
+        slack = (slack_factory or Slack)()
     if linear is None and (cfg.get("linear_notices") or os.environ.get("TOWER_LINEAR_OWNER")):
         linear = LinearNotice()
     sorter = sorter or (make_haiku_sorter(cfg) if slack is not None else None)
