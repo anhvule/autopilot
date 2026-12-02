@@ -562,11 +562,12 @@ def adapter(r: Run):
 
 
 def expand(cmd: str, r: Run) -> str:
-    """Fill run placeholders: {root}, {sim}, {mock_port}, {port} (API ledger port)."""
+    """Fill run placeholders: {root}, {sim}, {mock_port}, {port}/{inspector} (API ledger)."""
     s = r.state()
     for key, field, how in (("{sim}", "sim_udid", "harness.py ios sim <T> claim"),
                             ("{mock_port}", "mock_port", "harness.py ios mock <T> start <scenario>"),
-                            ("{port}", "api_port", "harness.py api server <T> start")):
+                            ("{port}", "api_port", "harness.py api server <T> start"),
+                            ("{inspector}", "api_inspector", "harness.py api server <T> start")):
         if key in cmd:
             if not s.get(field):
                 raise Usage(f"{key} needs a value first: run `{how}`")

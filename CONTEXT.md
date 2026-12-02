@@ -61,7 +61,7 @@ _Avoid_: plugin, integration
 The minimal stack adapter that only wraps a repo's typecheck, lint and test commands.
 
 **API adapter**:
-The stack adapter for HTTP backends. Today: per-run port-ledgered local server (SessionEnd `shutdown` stops only that session's servers; `gc` reaps gone roots), prove/checks against that localhost with auth redacted in verify artifacts, secrets-by-script-only (copy via `worktree.copy`; the guard deny-list blocks model reads), and OpenAPI contract-diff (`harness api contract-diff`, including `--attribute` for prod-vs-main drift notes).
+The stack adapter for HTTP backends. Today: per-run port-ledgered local server (server+inspector port pair; SessionEnd `shutdown` stops only that session's servers; `gc` reaps gone roots), prove/checks against that localhost with auth redacted in verify artifacts, secrets-by-script-only (copy via `worktree.copy`; the guard deny-list blocks model reads), and OpenAPI contract-diff (`harness api contract-diff`, including `--attribute` for prod-vs-main drift notes).
 _Avoid_: API harness, build-api
 
 **Lane**:
@@ -146,7 +146,7 @@ The autopilot's own record of every ticket it knows about, claimed before any te
 _Avoid_: queue, state file
 
 **Port ledger**:
-The API adapter's on-disk table (`.harness/ports.ledger`) that assigns a localhost port per run so parallel API runs never share a default. Each row also records the owner session id used by SessionEnd shutdown. Not the Autopilot ticket ledger.
+The API adapter's on-disk table (`.harness/ports.ledger`) that assigns a localhost **port pair** per run (server from 8800, inspector from 9300) so parallel API runs never share a default. Each row also records the owner session id used by SessionEnd shutdown. Not the Autopilot ticket ledger.
 _Avoid_: ports file, port map
 
 **Run status**:
