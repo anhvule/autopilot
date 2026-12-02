@@ -1423,8 +1423,100 @@ class HarnessDevLog(unittest.TestCase):
         self.assertIn(".harness-dev.log", exclude)
 
 
+class E2eDbSeed(unittest.TestCase):
+    """Ticket 13: optional [api] seed for idempotent local fixture seed (e2e path)."""
+
+    def _repo_with_seed(self, seed_body: str) -> Repo:
+        r = ApiRepo()
+        self.addCleanup(r.close)
+        cfg = r.main / ".harness" / "config.toml"
+        seed_cmd = f"{shlex.quote(sys.executable)} -c {shlex.quote(seed_body)}"
+        text = cfg.read_text()
+        if "seed =" in text:
+            raise AssertionError("seed already set")
+        cfg.write_text(text.replace(
+            "[api]\n",
+            f"[api]\nseed = {json.dumps(seed_cmd)}\n",
+            1,
+        ))
+        return r
+
+    def test_standalone_seed_runs_in_worktree(self):
+        marker = "standalone-seed.flag"
+        body = f"from pathlib import Path; Path({marker!r}).write_text('seeded'); print('seeded')"
+        r = self._repo_with_seed(body)
+        root = Path(r.h("state", "ABC-1", "--get", "worktree")[1].strip())
+        code, out = r.h("api", "seed", "ABC-1")
+        self.assertEqual(code, 0, out)
+        self.assertIn("SEEDED", out)
+        self.assertTrue((root / marker).is_file())
+        seed_log = (r.run_dir / "logs" / "api-seed.log").read_text()
+        self.assertIn("seeded", seed_log)
+
+    def test_empty_seed_is_noop(self):
+        r = ApiRepo()
+        self.addCleanup(r.close)
+        code, out = r.h("api", "seed", "ABC-1")
+        self.assertEqual(code, 0, out)
+        self.assertIn("skipped", out.lower())
+        self.assertFalse((r.run_dir / "logs" / "api-seed.log").exists())
+
+    def test_seed_failure_exits_nonzero(self):
+        body = "import sys; print('boom', file=sys.stderr); sys.exit(9)"
+        r = self._repo_with_seed(body)
+        code, out = r.h("api", "seed", "ABC-1")
+        self.assertNotEqual(code, 0, out)
+        self.assertIn("api-seed.log", out)
+
+    def test_seed_expands_port_and_inspector_placeholders(self):
+        body = (
+            "import pathlib,sys;"
+            "pathlib.Path('seed-ports.txt').write_text(sys.argv[1]+' '+sys.argv[2])"
+        )
+        r = ApiRepo()
+        self.addCleanup(r.close)
+        cfg = r.main / ".harness" / "config.toml"
+        seed_cmd = (
+            f"{shlex.quote(sys.executable)} -c {shlex.quote(body)} "
+            f"{{port}} {{inspector}}"
+        )
+        cfg.write_text(cfg.read_text().replace(
+            "[api]\n",
+            f"[api]\nseed = {json.dumps(seed_cmd)}\n",
+            1,
+        ))
+        root = Path(r.h("state", "ABC-1", "--get", "worktree")[1].strip())
+        code, out = r.h("api", "seed", "ABC-1")
+        self.assertEqual(code, 0, out)
+        row = (r.main / ".harness" / "ports.ledger").read_text().split("\t")
+        port, inspector = row[0], row[1]
+        self.assertEqual((root / "seed-ports.txt").read_text(), f"{port} {inspector}")
+
+    def test_seed_log_redacts_auth(self):
+        body = "import os; print('token=' + os.environ['API_BEARER_TOKEN'])"
+        r = self._repo_with_seed(body)
+        code, out = r.h("api", "seed", "ABC-1")
+        self.assertEqual(code, 0, out)
+        log = (r.run_dir / "logs" / "api-seed.log").read_text()
+        self.assertNotIn(TOKEN, log)
+        self.assertIn("token=***", log)
+
+    def test_server_start_does_not_run_seed(self):
+        marker = "seed-on-start.flag"
+        body = f"from pathlib import Path; Path({marker!r}).write_text('nope')"
+        r = self._repo_with_seed(body)
+        root = Path(r.h("state", "ABC-1", "--get", "worktree")[1].strip())
+        code, out = r.h("api", "server", "start", "ABC-1")
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("SEEDED", out)
+        self.assertFalse((root / marker).exists())
+        self.assertFalse((r.run_dir / "logs" / "api-seed.log").exists())
+        r.h("api", "server", "stop", "ABC-1")
+
+
 if __name__ == "__main__":
     unittest.main()
+
 
 
 

@@ -6,6 +6,7 @@ Core hooks: detect · count_tests · cleanup · register · redact (prove/checks
 · server shutdown/gc (SessionEnd multi-server GC)
 · server+inspector port pairs (`.harness-port` marker)
 · local DB migrate (`[api] migrate` before boot)
+· e2e DB seed (`[api] seed` via `harness api seed`; not on server start)
 · secrets-cmp warn (worktree vs main; never auto-resync)
 · OpenAPI health wait after boot (GET [api] openapi)
 · boot log at worktree `.harness-dev.log`.
@@ -52,6 +53,7 @@ def api_cfg(cfg: dict) -> dict:
     return {
         "server": "",
         "migrate": "",
+        "seed": "",
         "redact_env": [],
         "openapi": "/openapi.json",
         "contract_base": "",
@@ -532,6 +534,50 @@ def cmd_migrate(a, h) -> int:
     ensure_ports_for_migrate(r, session=session)
     lines = run_migrate(r, h)
     print("\n".join(lines) or "MIGRATE ok")
+    return 0
+
+
+# ---------------------------------------------------------------- e2e DB seed (not on server start)
+
+def run_seed(r, h) -> list[str]:
+    """Run `[api] seed` in the worktree. Empty/missing is a no-op.
+
+    Callers claim the port pair first so `{port}` / `{inspector}` can expand.
+    Local fixture seed only — never a remote seed/deploy. Not invoked from
+    `server start` (deep-dive §8.3 e2e path after ensure-dev).
+    """
+    seed = (api_cfg(r.config).get("seed") or "").strip()
+    if not seed:
+        return []
+    cmd = h.expand(seed, r)
+    log_path = r.dir / "logs" / "api-seed.log"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        argv = shlex.split(cmd)
+    except ValueError:
+        argv = None
+    if argv:
+        proc = subprocess.run(argv, cwd=str(r.root), capture_output=True, text=True)
+    else:
+        proc = subprocess.run(cmd, shell=True, cwd=str(r.root), capture_output=True, text=True)
+    blob = f"$ {cmd}\n{proc.stdout}{proc.stderr}"
+    log_path.write_text(redact(blob, r))
+    if proc.returncode != 0:
+        raise h.Fail(
+            f"api seed exited {proc.returncode} → {log_path}"
+        )
+    return [f"SEEDED → {log_path}"]
+
+
+def cmd_seed(a, h) -> int:
+    r = h.Run(a.key).require()
+    if not (api_cfg(r.config).get("seed") or "").strip():
+        print("SEED skipped (no [api] seed)")
+        return 0
+    session = owner_session(getattr(a, "session", "") or "")
+    ensure_ports_for_migrate(r, session=session)
+    lines = run_seed(r, h)
+    print("\n".join(lines) or "SEED ok")
     return 0
 
 
@@ -1070,6 +1116,17 @@ def register(sub, h) -> None:
         help="owner session id when claiming ports for {port}/{inspector} (default: env)",
     )
     m.set_defaults(fn=bind(cmd_migrate))
+
+    sd = asub.add_parser(
+        "seed",
+        help="run [api] seed in the worktree (local fixture DB only; e2e path, not on server start)",
+    )
+    sd.add_argument("key")
+    sd.add_argument(
+        "--session", default="",
+        help="owner session id when claiming ports for {port}/{inspector} (default: env)",
+    )
+    sd.set_defaults(fn=bind(cmd_seed))
 
     c = asub.add_parser(
         "contract-diff",
