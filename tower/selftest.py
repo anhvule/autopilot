@@ -1,6 +1,7 @@
 """Rule filter, dedupe and the chat-id guard on fakes. Run via `python3 selftest.py` at the plugin root."""
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -9,10 +10,50 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import tower as tw  # noqa: E402
 
+GUARD = Path(__file__).resolve().parents[1] / "hooks" / "guard.py"
+
 
 class Sender:
     def __init__(self): self.sent = []
-    def send(self, chat, text, buttons=None): self.sent.append((chat, text))
+    def send(self, chat, text, buttons=None): self.sent.append((chat, text, buttons or []))
+    def updates(self, offset): return []  # live poll path; tests never hit the network
+
+
+class MemSlack:
+    """In-memory Slack: pull + still_true re-fetch + optional post."""
+
+    def __init__(self, msgs=None):
+        self.msgs = list(msgs or [])
+        self.posts = []
+
+    def pull(self, channels, oldest=None, mention=None):
+        return list(self.msgs)
+
+    def message(self, channel, ts):
+        for m in self.msgs:
+            if m["channel"] == channel and str(m["ts"]) == str(ts):
+                return dict(m)
+        return None
+
+    def post(self, channel, text, thread_ts=None):
+        self.posts.append({"channel": channel, "text": text, "thread_ts": thread_ts})
+        return {"ok": True}
+
+
+class MemLinear:
+    """In-memory Linear: pull + still_true re-fetch."""
+
+    def __init__(self, issues=None):
+        self.issues = list(issues or [])
+
+    def pull(self):
+        return [{"id": i["id"], "title": i.get("title", "")} for i in self.issues]
+
+    def issue(self, tid):
+        for i in self.issues:
+            if i["id"] == tid:
+                return dict(i)
+        return None
 
 
 class Tower(unittest.TestCase):
@@ -31,14 +72,48 @@ class Tower(unittest.TestCase):
     def passed(self, shadow=False):
         return tw.run_pass(self.cfg, self.s, shadow)
 
+    def write_autopilot_repo(self, name, path):
+        cfg = Path(os.environ["HARNESS_HOME"]) / "autopilot" / "config.toml"
+        cfg.parent.mkdir(parents=True, exist_ok=True)
+        existing = cfg.read_text() if cfg.exists() else ""
+        cfg.write_text(existing + f'\n[repos.{name}]\npath = "{path}"\n')
+
+    def write_handoff(self, repo_path, tid, needs_you):
+        path = Path(repo_path) / "task" / tid / "handoff.md"
+        path.parent.mkdir(parents=True)
+        path.write_text(f"# {tid} handoff\n\n## Needs you\n{needs_you}\n\n## Decided for you\n- shipped as drafted.\n")
+        return path
+
     def test_blocked_and_delivered_are_sent_to_the_owner_chat_only(self):
         self.set_ledger(**{"A-1": {"status": "blocked", "repo": "ios", "detail": "A-1 needs you: pick a colour"},
                            "A-2": {"status": "running", "repo": "ios"},
                            "A-3": {"status": "delivered", "repo": "ios", "detail": "A-3 delivered https://x/3"}})
         self.passed()
-        self.assertEqual(sorted(t for _, t in self.s.sent),
-                         ["PR ready · A-3 delivered https://x/3", "needs you · A-1 needs you: pick a colour"])
-        self.assertEqual({c for c, _ in self.s.sent}, {42})
+        self.assertEqual(sorted(t for _, t, *_ in self.s.sent),
+                         ["PR ready · https://x/3", "needs you · A-1 needs you: pick a colour"])
+        self.assertEqual({c for c, *_ in self.s.sent}, {42})
+
+    def test_delivered_pr_ready_includes_title_handoff_verdict_and_link(self):
+        repo = Path(os.environ["HARNESS_HOME"]) / "repos" / "ios"
+        self.write_handoff(repo, "A-3", "Nothing needs you. Good to ship.")
+        self.write_autopilot_repo("ios", repo)
+        self.set_ledger(**{"A-3": {"status": "delivered", "repo": "ios", "title": "Add a greeting screen",
+                                   "detail": "A-3 delivered https://x/3"}})
+        self.passed()
+        self.assertEqual([t for _, t, *_ in self.s.sent],
+                         ["PR ready · Add a greeting screen · Nothing needs you. Good to ship. · https://x/3"])
+
+    def test_delivered_without_handoff_omits_verdict_without_inventing(self):
+        repo = Path(os.environ["HARNESS_HOME"]) / "repos" / "ios"
+        repo.mkdir(parents=True)
+        self.write_autopilot_repo("ios", repo)
+        self.set_ledger(**{"A-3": {"status": "delivered", "repo": "ios", "title": "Add a greeting screen",
+                                   "detail": "A-3 delivered https://x/3"}})
+        self.passed()
+        text = self.s.sent[0][1]
+        self.assertEqual(text, "PR ready · Add a greeting screen · https://x/3")
+        self.assertNotIn("Nothing needs you", text)
+        self.assertNotIn("Good to ship", text)
 
     def test_dedupe_survives_a_restart_and_a_new_episode_is_sent_again(self):
         self.set_ledger(**{"A-1": {"status": "blocked", "repo": "ios", "detail": "one"}})
@@ -57,7 +132,7 @@ class Tower(unittest.TestCase):
                            "A-2": {"status": "delivered", "repo": "api", "detail": "pick a colour"},
                            "A-3": {"status": "delivered", "repo": "api", "detail": "other"}})
         self.passed()
-        self.assertEqual([t for _, t in self.s.sent], ["PR ready · other"])
+        self.assertEqual([t for _, t, *_ in self.s.sent], ["PR ready · other"])
         before = path.read_text()
         tw.append_rule(path, "cancel", cancels=rid)
         self.assertTrue(path.read_text().startswith(before))  # appended, never edited in place
@@ -74,6 +149,97 @@ class Tower(unittest.TestCase):
         self.assertEqual(len(self.passed(shadow=True)), 1)
         self.assertEqual(self.s.sent, [])
         self.assertIn("would send", (tw.tower_dir() / "shadow.log").read_text())
+
+    def test_shadow_is_the_default_safe_config(self):
+        cfg = tw.load_config()
+        self.assertTrue(cfg["shadow"])
+        self.assertFalse(cfg.get("live_reviewed", False))
+
+    def test_live_sends_require_review_gate(self):
+        # shadow=false alone must not open the live Telegram path
+        self.assertFalse(tw.live_sends_allowed({"shadow": False, "live_reviewed": False}))
+        self.assertFalse(tw.live_sends_allowed({"shadow": False}))
+        self.assertTrue(tw.live_sends_allowed({"shadow": False, "live_reviewed": True}))
+        self.assertFalse(tw.live_sends_allowed({"shadow": True, "live_reviewed": True}))
+
+    def test_main_refuses_live_without_review_and_keeps_fake_sender_on_live(self):
+        self.set_ledger(**{"A-1": {"status": "blocked", "repo": "ios", "detail": "x"}})
+        cfg_path = tw.tower_dir() / "config.toml"
+        cfg_path.parent.mkdir(parents=True, exist_ok=True)
+        cfg_path.write_text("chat_id = 42\nshadow = false\n")
+        self.assertEqual(tw.main(["run", "--once"], sender=self.s), 1)
+        self.assertEqual(self.s.sent, [])
+        cfg_path.write_text("chat_id = 42\nshadow = false\nlive_reviewed = true\n")
+        self.assertEqual(tw.main(["run", "--once"], sender=self.s), 0)
+        self.assertEqual(len(self.s.sent), 1)
+        self.assertEqual(self.s.sent[0][0], 42)
+
+    def test_cost_review_compares_to_writeup_after_a_shadow_week(self):
+        d = tw.tower_dir()
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "shadow.log").write_text(
+            "2026-01-01T00:00:00 would send: needs you · x\n"
+            "2026-01-08T00:00:00 would send: slack · #eng: please look\n")
+        tw.record_cost("quiet_slack_check")
+        tw.record_cost("quiet_slack_check")
+        tw.record_cost("slack_draft")
+        tw.record_cost("reply")
+        review = tw.shadow_cost_review()
+        self.assertGreaterEqual(review["shadow_days"], 7.0)
+        self.assertEqual(review["would_send_count"], 2)
+        self.assertEqual(review["quiet_checks"], 2)
+        self.assertEqual(review["slack_drafts"], 1)
+        self.assertEqual(review["replies"], 1)
+        self.assertAlmostEqual(review["est_quiet_usd"], 2 * tw.WRITEUP_QUIET_SLACK_USD)
+        self.assertAlmostEqual(review["est_draft_usd"], tw.WRITEUP_SLACK_DRAFT_USD)
+        self.assertAlmostEqual(review["est_reply_usd"], tw.WRITEUP_REPLY_USD)
+        self.assertAlmostEqual(review["writeup_budget_usd"],
+                               2 * 0.004 + 0.004 + 0.05)
+        self.assertTrue(review["week_ok"])
+        self.assertTrue(review["cost_ok"])
+        self.assertTrue(review["ready"])
+        # Haiku draft rate mislabeled as reply fails cost_ok
+        (d / "cost.log").write_text(
+            "2026-01-01T00:00:00 quiet_slack_check 0.004000\n"
+            "2026-01-01T00:00:00 reply 0.004000\n")
+        misbill = tw.shadow_cost_review()
+        self.assertFalse(misbill["cost_ok"])
+        (d / "shadow.log").write_text(
+            "2026-01-01T00:00:00 would send: a\n"
+            "2026-01-02T00:00:00 would send: b\n")
+        (d / "cost.log").write_text("2026-01-01T00:00:00 quiet_slack_check 0.004000\n")
+        short = tw.shadow_cost_review()
+        self.assertFalse(short["week_ok"])
+        self.assertFalse(short["ready"])
+
+    def test_haiku_and_reply_paths_record_writeup_costs(self):
+        class Done:
+            returncode, stdout = 0, "silent\n"
+
+        sorter = tw.make_haiku_sorter({}, lambda *a, **k: Done())
+        self.assertEqual(tw.sort_slack({"text": "noise"}, sorter), "silent")
+        costs = (tw.tower_dir() / "cost.log").read_text()
+        self.assertIn("quiet_slack_check", costs)
+        self.assertIn("0.004", costs)
+
+        class Drafted:
+            returncode, stdout = 0, "I'll look.\n"
+
+        draft = tw.draft_slack_reply({"text": "hi"}, tw.make_reply_drafter({}, lambda *a, **k: Drafted()))
+        self.assertEqual(draft, "I'll look.")
+        costs = (tw.tower_dir() / "cost.log").read_text()
+        self.assertIn("slack_draft", costs)
+        self.assertNotIn(" reply ", f" {costs} ")
+
+        class Ans:
+            returncode, stdout, stderr = 0, "forty-two", ""
+
+        reply = tw.ask_sonnet("why?", {}, run=lambda *a, **k: Ans())
+        self.assertEqual(reply, "forty-two")
+        costs = (tw.tower_dir() / "cost.log").read_text()
+        self.assertRegex(costs, r"\breply\b")
+        self.assertIn("0.05", costs)
+        self.assertIn("slack_draft", costs)
 
     def test_chat_id_guard_drops_other_chats(self):
         mine = {"message": {"chat": {"id": 42}, "text": "hi"}}
@@ -148,7 +314,7 @@ class Tower(unittest.TestCase):
         self.set_ledger(**{"A-1": {"status": "blocked", "repo": "ios", "detail": "x"},
                            "A-2": {"status": "delivered", "repo": "ios", "detail": "y"}})
         self.passed()
-        self.assertEqual([t for _, t in self.s.sent], ["needs you · x"])
+        self.assertEqual([t for _, t, *_ in self.s.sent], ["needs you · x"])
 
     def test_quiet_notices_offer_a_mute_button_and_needs_you_never_does(self):
         self.set_ledger(**{"A-1": {"status": "blocked", "repo": "ios", "detail": "x"},
@@ -177,6 +343,655 @@ class Tower(unittest.TestCase):
     def test_invalid_rule_kind_is_refused(self):
         with self.assertRaises(ValueError):
             tw.append_rule(tw.tower_dir() / "rules.toml", "add", "mute_everything", "x")
+
+    def test_haiku_sorts_slack_into_my_work_or_silent(self):
+        def sorter(msg):
+            return "my_work" if "please look" in msg["text"] else "silent"
+
+        self.assertEqual(tw.sort_slack({"text": "please look at this"}, sorter), "my_work")
+        self.assertEqual(tw.sort_slack({"text": "lunch plans?"}, sorter), "silent")
+
+    def test_silent_slack_is_checked_once_and_kept_nowhere(self):
+        class FakeSlack:
+            def pull(self, channels, oldest=None, mention=None):
+                return [
+                    {"channel": "eng", "ts": "1.0", "text": "lunch plans?", "mention": False},
+                    {"channel": "eng", "ts": "2.0", "text": "please look at the flaky test", "mention": False},
+                ]
+
+        def sorter(msg):
+            return "my_work" if "please look" in msg["text"] else "silent"
+
+        drafter = lambda msg: "draft"
+        self.cfg.update(slack_channels=["eng"], slack_interval=0)
+        seen = tw.Seen(tw.tower_dir() / "seen.log")
+        events = tw.slack_events(self.cfg, FakeSlack(), sorter, seen, drafter=drafter)
+        self.assertEqual([e["key"] for e in events], ["slack:eng:2.0"])
+        self.assertIn("slack:eng:1.0", seen.keys)
+        self.assertNotIn("slack:eng:2.0", seen.keys)  # my_work waits for the send path
+        tower = tw.tower_dir()
+        self.assertFalse((tower / "slack_inbox").exists())
+        self.assertFalse(any(p.name.startswith("slack") and p.suffix in {".json", ".toml", ".md"}
+                             for p in tower.iterdir() if p.is_file()))
+        # second pull: silent stays checked; my_work still offered until seen after send
+        events2 = tw.slack_events(self.cfg, FakeSlack(), sorter, seen, drafter=drafter)
+        self.assertEqual([e["key"] for e in events2], ["slack:eng:2.0"])
+
+    def test_only_mentions_and_configured_channels_are_watched(self):
+        class FakeSlack:
+            def pull(self, channels, oldest=None, mention=None):
+                return [
+                    {"channel": "eng", "ts": "1.0", "text": "please look eng", "mention": False},
+                    {"channel": "random", "ts": "2.0", "text": "please look random", "mention": False},
+                    {"channel": "ops", "ts": "3.0", "text": "please look ops mention", "mention": True},
+                ]
+
+        sorter = lambda msg: "my_work"
+        drafter = lambda msg: "draft"
+        self.cfg.update(slack_channels=["eng"])
+        seen = tw.Seen(tw.tower_dir() / "seen.log")
+        events = tw.slack_events(self.cfg, FakeSlack(), sorter, seen, drafter=drafter)
+        self.assertEqual(sorted(e["key"] for e in events), ["slack:eng:1.0", "slack:ops:3.0"])
+
+    def test_my_work_slack_survives_to_send_and_mute_channel_filters(self):
+        sorter = lambda msg: "my_work" if "please look" in msg["text"] else "silent"
+        drafter = lambda msg: "draft"
+        self.set_ledger()
+        self.cfg.update(slack_channels=["eng", "ops"], slack_interval=0)
+        tw.run_pass(self.cfg, self.s, shadow=False, sorter=sorter, drafter=drafter,
+                    slack=MemSlack([
+                        {"channel": "eng", "ts": "1.0", "text": "noise", "mention": False},
+                        {"channel": "eng", "ts": "2.0", "text": "please look", "mention": False},
+                        {"channel": "ops", "ts": "3.0", "text": "please look ops", "mention": True},
+                    ]))
+        self.assertEqual(sorted(t for _, t, *_ in self.s.sent),
+                         ["slack · #eng: please look\n---\ndraft: draft",
+                          "slack · #ops: please look ops\n---\ndraft: draft"])
+        seen = (tw.tower_dir() / "seen.log").read_text()
+        self.assertIn("slack:eng:1.0", seen)  # silent checked
+        self.assertIn("slack:eng:2.0", seen)  # sent → seen
+        # mute ops; a fresh eng my_work still sends, muted channel does not
+        tw.append_rule(tw.tower_dir() / "rules.toml", "add", "mute_channel", "ops")
+        self.s.sent.clear()
+        tw.run_pass(self.cfg, self.s, shadow=False, sorter=sorter, drafter=drafter,
+                    slack=MemSlack([
+                        {"channel": "eng", "ts": "4.0", "text": "please look again", "mention": False},
+                        {"channel": "ops", "ts": "5.0", "text": "please look muted", "mention": True},
+                    ]))
+        self.assertEqual([t for _, t, *_ in self.s.sent],
+                         ["slack · #eng: please look again\n---\ndraft: draft"])
+        # shadowed path logs instead of sending
+        self.s.sent.clear()
+        out = tw.run_pass(self.cfg, self.s, shadow=True, sorter=sorter, drafter=drafter,
+                          slack=MemSlack([{"channel": "eng", "ts": "6.0",
+                                           "text": "please look shadow", "mention": False}]))
+        self.assertEqual(out, ["slack · #eng: please look shadow\n---\ndraft: draft"])
+        self.assertEqual(self.s.sent, [])
+        self.assertIn("please look shadow", (tw.tower_dir() / "shadow.log").read_text())
+
+    def test_haiku_sorter_reads_cli_token(self):
+        calls = []
+
+        class Done:
+            returncode, stdout = 0, "my_work\n"
+
+        def fake_run(cmd, **kw):
+            calls.append(cmd)
+            return Done()
+
+        sorter = tw.make_haiku_sorter({"ai": {"haiku": {"cmd": "claude", "model": "haiku"}}}, fake_run)
+        self.assertEqual(sorter({"text": "please look"}), "my_work")
+        self.assertEqual(calls[0][:4], ["claude", "--model", "haiku", "-p"])
+
+        class Silent:
+            returncode, stdout = 0, "silent"
+
+        self.assertEqual(tw.make_haiku_sorter({}, lambda *a, **k: Silent())({"text": "hi"}), "silent")
+
+    def test_haiku_reply_my_work_with_a_space_counts_as_my_work(self):
+        class Done:
+            returncode, stdout = 0, "my work\n"
+
+        sorter = tw.make_haiku_sorter({}, lambda *a, **k: Done())
+        self.assertEqual(sorter({"text": "please look"}), "my_work")
+
+    def test_slack_pull_waits_for_its_own_cadence(self):
+        pulls = []
+
+        class CadenceSlack(MemSlack):
+            def pull(self, channels, oldest=None, mention=None):
+                pulls.append(list(channels))
+                self.msgs = [{"channel": "eng", "ts": f"{len(pulls)}.0",
+                              "text": "please look", "mention": False}]
+                return list(self.msgs)
+
+        sorter = lambda msg: "my_work"
+        drafter = lambda msg: "draft"
+        self.set_ledger()
+        self.cfg.update(slack_channels=["eng"], slack_interval=900)
+        slack = CadenceSlack()
+        tw.run_pass(self.cfg, self.s, shadow=False, slack=slack, sorter=sorter,
+                    drafter=drafter, now=1_000.0)
+        tw.run_pass(self.cfg, self.s, shadow=False, slack=slack, sorter=sorter,
+                    drafter=drafter, now=1_100.0)
+        self.assertEqual(len(pulls), 1)  # still inside the 15-minute window
+        tw.run_pass(self.cfg, self.s, shadow=False, slack=slack, sorter=sorter,
+                    drafter=drafter, now=1_000.0 + 900)
+        self.assertEqual(len(pulls), 2)
+    def msg(self, text, chat=42):
+        return {"update_id": 1, "message": {"chat": {"id": chat}, "text": text}}
+
+    def test_owner_free_text_is_answered_by_the_readonly_agent(self):
+        calls = []
+
+        def fake_ask(text, cfg):
+            calls.append((text, cfg["chat_id"]))
+            return f"answer:{text}"
+
+        reply = tw.handle_update(self.msg("what is blocked?"), self.cfg, ask=fake_ask)
+        self.assertEqual(reply, "answer:what is blocked?")
+        self.assertEqual(calls, [("what is blocked?", 42)])
+
+    def test_ask_sonnet_is_a_readonly_agent_session(self):
+        calls = []
+
+        class Ans:
+            returncode, stdout, stderr = 0, "ok", ""
+
+        def fake_run(cmd, **kw):
+            calls.append((cmd, kw))
+            return Ans()
+
+        self.assertEqual(tw.ask_sonnet("why?", {}, run=fake_run), "ok")
+        cmd, kw = calls[0]
+        self.assertIn("--agent", cmd)
+        self.assertEqual(cmd[cmd.index("--agent") + 1], "tower-answer")
+        self.assertIn("--agents", cmd)
+        self.assertIn("--tools", cmd)
+        self.assertEqual(cmd[cmd.index("--tools") + 1], "Read,Grep,Glob")
+        self.assertEqual(kw["env"].get("HARNESS_TOWER"), "1")
+        self.assertTrue((Path(kw["cwd"]) / tw.TOWER_SESSION_MARKER).exists())
+
+    def test_free_text_write_refusal_end_to_end_via_tower_session(self):
+        """Ticket 02: Tower selftest proves write refusal through the free-text session path."""
+        session = tw.free_text_session()
+        event = {"tool_name": "Write", "tool_input": {"file_path": str(session / "x.txt")},
+                 "cwd": str(session)}
+        env = {**os.environ, "HARNESS_TOWER": "1"}
+        p = subprocess.run([sys.executable, "-I", str(GUARD)], input=json.dumps(event),
+                           env=env, capture_output=True, text=True)
+        self.assertEqual(p.returncode, 2, p.stderr)
+        self.assertIn("Tower", p.stderr)
+        p2 = subprocess.run([sys.executable, "-I", str(GUARD)],
+                            input=json.dumps({"tool_name": "Bash",
+                                              "tool_input": {"command": "echo hi"},
+                                              "cwd": str(session)}),
+                            env=env, capture_output=True, text=True)
+        self.assertEqual(p2.returncode, 2)
+        p3 = subprocess.run([sys.executable, "-I", str(GUARD)],
+                            input=json.dumps({"tool_name": "Read",
+                                              "tool_input": {"file_path": str(session / "x.txt")},
+                                              "cwd": str(session)}),
+                            env=env, capture_output=True, text=True)
+        self.assertEqual(p3.returncode, 0)
+
+    def test_free_text_from_other_chats_is_dropped(self):
+        boom = lambda *a, **k: self.fail("must not ask")  # noqa: E731
+        self.assertIsNone(tw.handle_update(self.msg("hi", chat=7), self.cfg, ask=boom))
+
+    def test_slack_and_linear_still_true_rechecks_live_state(self):
+        slack = MemSlack([{"channel": "eng", "ts": "1.0", "text": "please look", "mention": False}])
+        ev = {"source": "slack", "channel": "eng", "ts": "1.0", "msg_text": "please look"}
+        self.assertTrue(tw.still_true(ev, self.ledger, slack=slack))
+        slack.msgs[0]["text"] = "edited away"
+        self.assertFalse(tw.still_true(ev, self.ledger, slack=slack))
+        slack.msgs.clear()
+        self.assertFalse(tw.still_true(ev, self.ledger, slack=slack))
+        self.assertFalse(tw.still_true(ev, self.ledger, slack=None))
+
+        linear = MemLinear([{"id": "A-9", "title": "Wire it", "state_type": "unstarted"}])
+        lev = {"source": "linear", "ticket": "A-9"}
+        self.assertTrue(tw.still_true(lev, self.ledger, linear=linear))
+        linear.issues[0]["state_type"] = "started"
+        self.assertFalse(tw.still_true(lev, self.ledger, linear=linear))
+        linear.issues.clear()
+        self.assertFalse(tw.still_true(lev, self.ledger, linear=linear))
+
+    def test_my_work_slack_offers_a_run_button(self):
+        class FakeSlack:
+            def pull(self, channels, oldest=None, mention=None):
+                return [{"channel": "eng", "ts": "9.0", "text": "please look at flaky checkout",
+                         "mention": False}]
+
+        sorter = lambda msg: "my_work"
+        drafter = lambda msg: "I'll look."
+        self.cfg.update(slack_channels=["eng"])
+        seen = tw.Seen(tw.tower_dir() / "seen.log")
+        events = tw.slack_events(self.cfg, FakeSlack(), sorter, seen, drafter=drafter)
+        self.assertEqual(len(events), 1)
+        labels = [b[0] for b in events[0]["buttons"]]
+        self.assertEqual(labels[:2], ["Send", "Don't send"])
+        self.assertIn("Run", labels)
+        run = next(b for b in events[0]["buttons"] if b[0] == "Run")
+        self.assertTrue(run[1].startswith("run|"))
+        rid = run[1].split("|", 1)[1]
+        self.assertTrue(tw.SAFE.match(rid))
+        ask = tw.load_run_ask(rid)
+        self.assertEqual(ask["text"], "please look at flaky checkout")
+        self.assertEqual(ask["channel"], "eng")
+
+    def test_run_tap_starts_a_hub_task_not_a_build(self):
+        hub = Path(os.environ["HARNESS_HOME"]) / "hub"
+        (hub / "hub.toml").parent.mkdir(parents=True, exist_ok=True)
+        (hub / "hub.toml").write_text("[hub]\n")
+        self.cfg["hub_root"] = str(hub)
+        rid = tw.store_run_ask({"channel": "eng", "ts": "9.0",
+                                "text": "please look at flaky checkout"})
+        calls = []
+
+        class Done:
+            returncode, stdout = 0, "NEW"
+
+        def fake_run(cmd, **kw):
+            calls.append((cmd, kw.get("cwd")))
+            return Done()
+
+        reply = tw.handle_update(self.tap(f"run|{rid}"), self.cfg, fake_run)
+        self.assertIn("hub task", reply.lower())
+        self.assertEqual(len(calls), 1)
+        cmd, cwd = calls[0]
+        self.assertEqual(Path(cwd), hub)
+        self.assertEqual(cmd[2], "new")
+        self.assertIn("--kind", cmd)
+        self.assertEqual(cmd[cmd.index("--kind") + 1], "investigate")
+        self.assertTrue(str(cmd[1]).endswith("hub.py"))
+        # a Run tap starts hub new only — never a build skill or Autopilot claim
+        self.assertNotIn("build", cmd)
+        self.assertNotIn("autopilot.py", " ".join(cmd))
+        self.assertNotIn("/harness:build", " ".join(cmd))
+
+    def test_linear_new_work_is_notice_only_with_no_run(self):
+        linear = MemLinear([{"id": "A-9", "title": "Wire the payment form", "state_type": "unstarted"}])
+        seen = tw.Seen(tw.tower_dir() / "seen.log")
+        events = tw.linear_events(linear, seen)
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["source"], "linear")
+        self.assertEqual(events[0]["key"], "linear:A-9")
+        self.assertIn("A-9", events[0]["text"])
+        self.assertIn("Wire the payment form", events[0]["text"])
+        self.assertEqual(events[0]["buttons"], [])
+        self.assertFalse(any(label == "Run" for label, _ in events[0]["buttons"]))
+
+        self.set_ledger()
+        tw.run_pass(self.cfg, self.s, shadow=False, linear=linear)
+        self.assertEqual([t for _, t, buttons in self.s.sent],
+                         ["new work · A-9: Wire the payment form"])
+        self.assertEqual(self.s.sent[0][2], [])
+
+    def test_linear_never_dispatches_a_run(self):
+        linear = MemLinear([{"id": "A-9", "title": "Wire the payment form", "state_type": "unstarted"}])
+        boom = lambda *a, **k: self.fail("linear must not start hub or build")  # noqa: E731
+        # no Run callback exists for linear notices; a forged tap must not dispatch
+        self.cfg["hub_root"] = str(Path(os.environ["HARNESS_HOME"]) / "hub")
+        self.assertIsNone(tw.handle_update(self.tap("run|missing"), self.cfg, boom))
+        self.set_ledger()
+        tw.run_pass(self.cfg, self.s, shadow=False, linear=linear)
+        # surviving path is notice text only — never a build/claim command
+        self.assertTrue(all("build" not in t.lower() for _, t, _ in self.s.sent))
+
+    def test_my_work_slack_reaches_phone_with_draft_send_buttons(self):
+        sorter = lambda msg: "my_work"
+        drafter = lambda msg: "I'll look at the flaky checkout."
+        self.cfg.update(slack_channels=["eng"], slack_interval=0)
+        self.set_ledger()
+        slack = MemSlack([{"channel": "eng", "ts": "11.0",
+                           "text": "please look at flaky checkout", "mention": False}])
+        tw.run_pass(self.cfg, self.s, shadow=False, slack=slack, sorter=sorter, drafter=drafter)
+        self.assertEqual(len(self.s.sent), 1)
+        chat, text, buttons = self.s.sent[0]
+        self.assertEqual(chat, 42)
+        self.assertIn("please look at flaky checkout", text)
+        self.assertIn("I'll look at the flaky checkout.", text)
+        labels = [b[0] for b in buttons]
+        self.assertEqual(labels[:2], ["Send", "Don't send"])
+        self.assertIn("Run", labels)
+        send = next(b for b in buttons if b[0] == "Send")
+        nosend = next(b for b in buttons if b[0] == "Don't send")
+        self.assertTrue(send[1].startswith("send|"))
+        self.assertTrue(nosend[1].startswith("nosend|"))
+        self.assertEqual(slack.posts, [])  # draft alone never posts
+
+    def test_send_tap_posts_draft_once_and_dont_send_drops(self):
+        slack = MemSlack()
+        did = tw.store_draft({"channel": "eng", "ts": "11.0",
+                              "draft": "I'll look at the flaky checkout."})
+        # without a Send tap, nothing posts
+        self.assertEqual(slack.posts, [])
+        self.assertIsNotNone(tw.load_draft(did))
+
+        reply = tw.handle_update(self.tap(f"send|{did}"), self.cfg, slack=slack)
+        self.assertIn("sent", reply.lower())
+        self.assertEqual(slack.posts, [{"channel": "eng",
+                                        "text": "I'll look at the flaky checkout.",
+                                        "thread_ts": "11.0"}])
+        self.assertIsNone(tw.load_draft(did))  # consumed after send
+
+        # a second Send does not post again
+        again = tw.handle_update(self.tap(f"send|{did}"), self.cfg, slack=slack)
+        self.assertIn("gone", again.lower())
+        self.assertEqual(len(slack.posts), 1)
+
+        did2 = tw.store_draft({"channel": "eng", "ts": "12.0", "draft": "skip this one"})
+        dropped = tw.handle_update(self.tap(f"nosend|{did2}"), self.cfg, slack=slack)
+        self.assertIn("dropped", dropped.lower())
+        self.assertIsNone(tw.load_draft(did2))
+        self.assertEqual(len(slack.posts), 1)  # Don't send never posts
+
+    def test_nothing_sends_to_slack_without_a_send_tap(self):
+        class NoPostSlack(MemSlack):
+            def post(self, channel, text, thread_ts=None):
+                self.fail("Slack post must not run without a Send tap")
+
+        sorter = lambda msg: "my_work"
+        drafter = lambda msg: "draft body"
+        self.cfg.update(slack_channels=["eng"], slack_interval=0)
+        self.set_ledger()
+        slack = NoPostSlack([{"channel": "eng", "ts": "13.0", "text": "please look", "mention": False}])
+        tw.run_pass(self.cfg, self.s, shadow=False, slack=slack, sorter=sorter, drafter=drafter)
+        # free-text and foreign taps must not post either
+        tw.handle_update(self.msg("hi"), self.cfg, ask=lambda *a, **k: "x", slack=slack)
+        tw.handle_update(self.tap("send|deadbeef", chat=7), self.cfg, slack=slack)
+        tw.handle_update(self.tap("nosend|" + tw.store_draft(
+            {"channel": "eng", "ts": "13.0", "draft": "x"})), self.cfg, slack=slack)
+        self.assertEqual(slack.posts, [])
+
+    def test_mention_and_history_collapse_to_one_channel_id(self):
+        # Configured id + mention payload keyed by name used to double-notify.
+        self.cfg.update(slack_channels=["C0123ENG1"], slack_mention="U012OWNER")
+        events = tw.slack_events(self.cfg, ApiSlack(_eng_api), lambda m: "my_work",
+                                 tw.Seen(tw.tower_dir() / "seen.log"), drafter=lambda m: "draft")
+        self.assertEqual([e["key"] for e in events], ["slack:C0123ENG1:100.1"])
+        self.assertEqual(events[0]["channel"], "eng")
+        self.assertIn("#eng:", events[0]["text"])
+
+    def test_a_channel_name_is_resolved_and_the_query_targets_the_mention(self):
+        calls = []
+
+        def handler(method, fields):
+            calls.append((method, dict(fields)))
+            return _eng_api(method, fields)
+
+        tw.tower_dir().mkdir(parents=True, exist_ok=True)
+        (tw.tower_dir() / "slack_pulled_at").write_text("1700000000\n")
+        self.cfg.update(slack_channels=["#eng"], slack_mention="U012OWNER")
+        tw.slack_events(self.cfg, ApiSlack(handler), lambda m: "silent",
+                        tw.Seen(tw.tower_dir() / "seen.log"))
+        search = [f for m, f in calls if m == "search.messages"]
+        history = [f for m, f in calls if m == "conversations.history"]
+        self.assertTrue(search)
+        self.assertIn("<@U012OWNER>", search[0].get("query", ""))
+        self.assertNotIn("is:mention", search[0].get("query", ""))
+        # 1700000000 is 2023-11-14 22:13:20 UTC. Slack after: excludes that date,
+        # so the query must start two UTC days earlier (timezone margin).
+        self.assertIn("after:2023-11-12", search[0].get("query", ""))
+        self.assertNotIn("after:2023-11-14", search[0].get("query", ""))
+        self.assertEqual(history[0].get("channel"), "C0123ENG1")
+        self.assertEqual(str(history[0].get("oldest")), "1700000000")
+        self.assertLessEqual(int(history[0].get("limit", "999")), 100)
+
+    def test_mention_search_after_is_two_utc_days_before_the_cursor(self):
+        # Slack after:YYYY-MM-DD excludes that calendar day. The cursor day
+        # itself must still match, plus one extra day for the token timezone.
+        q = tw.mention_query("U012OWNER", "1700000000")
+        self.assertIn("<@U012OWNER>", q)
+        self.assertIn("after:2023-11-12", q)
+        self.assertNotIn("after:2023-11-13", q)
+        self.assertNotIn("after:2023-11-14", q)
+        self.assertNotIn("after:", tw.mention_query("U012OWNER", None))
+
+    def test_a_failed_channel_list_is_not_cached_and_does_not_advance_the_stamp(self):
+        lists = []
+
+        def handler(method, fields):
+            if method == "conversations.list":
+                lists.append(fields.get("cursor") or "")
+                return {"ok": False, "error": "ratelimited"}
+            if method == "search.messages":
+                return {"ok": True, "messages": {"matches": []}}
+            if method == "conversations.history":
+                return {"ok": True, "messages": [{"ts": "80.1", "text": "should wait"}]}
+            return {"ok": False, "error": "unexpected"}
+
+        slack = ApiSlack(handler)
+        self.set_ledger()
+        self.cfg.update(slack_channels=["#eng"], slack_mention="U012OWNER", slack_interval=900)
+        with self.assertRaises(RuntimeError):
+            tw.run_pass(self.cfg, self.s, shadow=False, slack=slack,
+                        sorter=lambda m: "my_work", now=2_000.0)
+        self.assertFalse((tw.tower_dir() / "slack_pulled_at").exists())
+        self.assertEqual(self.s.sent, [])
+        self.assertIsNone(getattr(slack, "_names", None))
+        with self.assertRaises(RuntimeError):
+            slack.resolve_channel("#eng")
+        self.assertGreaterEqual(len(lists), 2)  # empty failure was not kept
+        self.assertIsNone(getattr(slack, "_names", None))
+
+    def test_a_failed_later_list_page_is_not_cached(self):
+        lists = []
+
+        def handler(method, fields):
+            if method == "conversations.list":
+                lists.append(fields.get("cursor") or "")
+                if fields.get("cursor") != "page-2":
+                    return {"ok": True, "channels": [{"id": "C0123ENG1", "name": "eng"}],
+                            "response_metadata": {"next_cursor": "page-2"}}
+                return {"ok": False, "error": "ratelimited"}
+            return {"ok": False, "error": "unexpected"}
+
+        slack = ApiSlack(handler)
+        with self.assertRaises(RuntimeError):
+            slack.resolve_channel("#eng")
+        self.assertIsNone(getattr(slack, "_names", None))
+        with self.assertRaises(RuntimeError):
+            slack.resolve_channel("#eng")
+        self.assertGreaterEqual(len(lists), 3)  # page 1 was not kept
+        self.assertIsNone(getattr(slack, "_names", None))
+
+    def test_an_unknown_name_after_a_complete_list_resolves_to_no_id(self):
+        calls = []
+
+        def handler(method, fields):
+            calls.append(method)
+            if method == "conversations.list":
+                return {"ok": True, "channels": [{"id": "C0123ENG1", "name": "eng"}],
+                        "response_metadata": {"next_cursor": ""}}
+            return {"ok": False, "error": "unexpected"}
+
+        slack = ApiSlack(handler)
+        self.assertEqual(slack.resolve_channel("#nope"), (None, "nope"))
+        self.assertEqual(slack._history("#nope"), [])
+        self.assertEqual(slack.resolve_channel("eng"), ("C0123ENG1", "eng"))
+        self.assertEqual(calls.count("conversations.list"), 1)
+
+    def test_an_id_configured_channel_shows_the_listed_name(self):
+        def handler(method, fields):
+            if method == "conversations.list":
+                return {"ok": True, "channels": [{"id": "C0123ENG1", "name": "eng"}],
+                        "response_metadata": {"next_cursor": ""}}
+            if method == "conversations.history":
+                return {"ok": True, "messages": [{"ts": "70.1", "text": "from history"}]}
+            return {"ok": False, "error": "unexpected"}
+
+        self.cfg.update(slack_channels=["C0123ENG1"])
+        events = tw.slack_events(self.cfg, ApiSlack(handler), lambda m: "my_work",
+                                 tw.Seen(tw.tower_dir() / "seen.log"), drafter=lambda m: "draft")
+        self.assertEqual(events[0]["channel"], "eng")
+        self.assertEqual(events[0]["channel_id"], "C0123ENG1")
+        self.assertIn("slack · #eng:", events[0]["text"])
+
+    def test_mute_by_channel_name_matches_an_id_configured_channel(self):
+        def handler(method, fields):
+            if method == "conversations.list":
+                return {"ok": True, "channels": [{"id": "C0123ENG1", "name": "eng"}],
+                        "response_metadata": {"next_cursor": ""}}
+            if method == "conversations.history":
+                return {"ok": True, "messages": [{"ts": "70.2", "text": "from history"}]}
+            return {"ok": False, "error": "unexpected"}
+
+        self.set_ledger()
+        self.cfg.update(slack_channels=["C0123ENG1"], slack_interval=0)
+        tw.append_rule(tw.tower_dir() / "rules.toml", "add", "mute_channel", "eng")
+        tw.run_pass(self.cfg, self.s, shadow=False, slack=ApiSlack(handler),
+                    sorter=lambda m: "my_work", drafter=lambda m: "draft")
+        self.assertEqual(self.s.sent, [])
+
+    def test_id_configured_channel_does_not_commit_when_the_name_list_fails(self):
+        """Directory failure must abort like any other pull error: no send, no seen, no stamp."""
+        def handler(method, fields):
+            if method == "conversations.list":
+                return {"ok": False, "error": "ratelimited"}
+            if method == "conversations.history":
+                return {"ok": True, "messages": [{"ts": "70.3", "text": "from history"}]}
+            return {"ok": False, "error": "unexpected"}
+
+        self.set_ledger()
+        self.cfg.update(slack_channels=["C0123ENG1"], slack_interval=900)
+        tw.tower_dir().mkdir(parents=True, exist_ok=True)
+        (tw.tower_dir() / "slack_pulled_at").write_text("1000\n")
+        slack = ApiSlack(handler)
+        with self.assertRaises(RuntimeError):
+            tw.run_pass(self.cfg, self.s, shadow=False, slack=slack,
+                        sorter=lambda m: "my_work", now=2_000.0)
+        self.assertEqual((tw.tower_dir() / "slack_pulled_at").read_text().strip(), "1000")
+        self.assertEqual(self.s.sent, [])
+        seen = tw.tower_dir() / "seen.log"
+        self.assertFalse(seen.exists())
+        self.assertIsNone(getattr(slack, "_names", None))
+
+    def test_one_bad_channel_does_not_drop_mentions_or_a_good_channel(self):
+        def handler(method, fields):
+            if method == "search.messages":
+                return {"ok": True, "messages": {"matches": [{
+                    "ts": "50.1", "text": "ping",
+                    "channel": {"id": "C0123OPS1", "name": "ops"},
+                }]}}
+            if method == "conversations.list":
+                return {"ok": True, "channels": [{"id": "C0123ENG1", "name": "eng"}]}
+            if method == "conversations.history":
+                if fields.get("channel") in {"C0000GONE", "gone", "missing"}:
+                    return {"ok": False, "error": "channel_not_found"}
+                if fields.get("channel") != "C0123ENG1":
+                    return {"ok": False, "error": "channel_not_found"}
+                return {"ok": True, "messages": [{"ts": "60.2", "text": "in eng"}]}
+            return {"ok": False, "error": "unexpected"}
+
+        self.cfg.update(slack_channels=["C0000GONE", "#eng"], slack_mention="U012OWNER")
+        events = tw.slack_events(self.cfg, ApiSlack(handler), lambda m: "my_work",
+                                 tw.Seen(tw.tower_dir() / "seen.log"), drafter=lambda m: "draft")
+        self.assertEqual(sorted(e["key"] for e in events),
+                         ["slack:C0123ENG1:60.2", "slack:C0123OPS1:50.1"])
+
+    def test_mute_channel_matches_a_channel_id_on_a_normalized_event(self):
+        self.set_ledger()
+        self.cfg.update(slack_channels=["C0123ENG1"], slack_mention="U012OWNER", slack_interval=0)
+        tw.append_rule(tw.tower_dir() / "rules.toml", "add", "mute_channel", "C0123ENG1")
+        tw.run_pass(self.cfg, self.s, shadow=False, slack=ApiSlack(_eng_api),
+                    sorter=lambda m: "my_work", drafter=lambda m: "draft")
+        self.assertEqual(self.s.sent, [])
+
+    def test_main_opens_slack_for_a_mention_target_without_channels_or_env_token(self):
+        self._write_tower_config('chat_id = 42\nshadow = true\nslack_mention = "U012OWNER"\n')
+        opened = []
+
+        class Factory:
+            def __init__(self, *a, **k):
+                opened.append("init")
+
+            def pull(self, channels, oldest=None, mention=None):
+                opened.append((list(channels), mention))
+                return []
+
+        self._without_slack_env()
+        tw.main(["run", "--once", "--shadow"], sender=Sender(), slack_factory=Factory,
+                sorter=lambda m: "silent", token_lookup=lambda: "")
+        self.assertEqual(opened[0], "init")
+        self.assertEqual(opened[1], ([], "U012OWNER"))
+
+    def test_main_opens_slack_when_the_keychain_has_a_token(self):
+        self._write_tower_config("chat_id = 42\nshadow = true\n")
+        opened = []
+
+        class Factory:
+            def __init__(self, *a, **k):
+                opened.append("init")
+
+            def pull(self, channels, oldest=None, mention=None):
+                return []
+
+        self._without_slack_env()
+        tw.main(["run", "--once", "--shadow"], sender=Sender(), slack_factory=Factory,
+                sorter=lambda m: "silent", token_lookup=lambda: "xoxp-keychain")
+        self.assertEqual(opened, ["init"])
+
+    def test_main_skips_slack_when_nothing_is_configured(self):
+        self._write_tower_config("chat_id = 42\nshadow = true\n")
+        opened = []
+
+        class Factory:
+            def __init__(self, *a, **k):
+                opened.append("init")
+
+            def pull(self, channels, oldest=None, mention=None):
+                return []
+
+        self._without_slack_env()
+        tw.main(["run", "--once", "--shadow"], sender=Sender(), slack_factory=Factory,
+                sorter=lambda m: "silent", token_lookup=lambda: "")
+        self.assertEqual(opened, [])
+
+    def _write_tower_config(self, body: str) -> None:
+        d = tw.tower_dir()
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "config.toml").write_text(body)
+
+    def _without_slack_env(self) -> None:
+        saved = os.environ.pop("TOWER_SLACK_TOKEN", None)
+
+        def restore():
+            if saved is None:
+                os.environ.pop("TOWER_SLACK_TOKEN", None)
+            else:
+                os.environ["TOWER_SLACK_TOKEN"] = saved
+
+        self.addCleanup(restore)
+
+
+class ApiSlack(tw.Slack):
+    """Real Slack.pull / history / mention query, canned Web API replies. No Keychain."""
+
+    def __init__(self, handler):
+        self.token = "xoxp-test"
+        self.handler = handler
+
+    def call(self, method, **fields):
+        body = self.handler(method, fields)
+        if not body.get("ok"):
+            raise RuntimeError(f"slack {method}: {body.get('error', 'unknown')}")
+        return body
+
+
+def _eng_api(method, fields):
+    if method == "search.messages":
+        return {"ok": True, "messages": {"matches": [{
+            "ts": "100.1", "text": "please look",
+            "channel": {"id": "C0123ENG1", "name": "eng"},
+        }]}}
+    if method == "conversations.list":
+        return {"ok": True, "channels": [{"id": "C0123ENG1", "name": "eng"}],
+                "response_metadata": {"next_cursor": ""}}
+    if method == "conversations.history":
+        return {"ok": True, "messages": [{"ts": "100.1", "text": "please look"}]}
+    return {"ok": False, "error": "unexpected"}
 
 
 if __name__ == "__main__":
