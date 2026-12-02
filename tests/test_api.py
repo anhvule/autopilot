@@ -1121,6 +1121,106 @@ class LocalDbMigrations(unittest.TestCase):
         r.h("api", "server", "stop", "ABC-1")
 
 
+class SecretsCmpWarn(unittest.TestCase):
+    """Ticket 10: warn when worktree secrets drift from main; never auto-resync."""
+
+    def _repo_with_secret(self, main_body: str, worktree_body: str | None = None) -> Repo:
+        r = Repo()
+        self.addCleanup(r.close)
+        (r.main / ".env").write_text(main_body)
+        code, out = r.h("bootstrap", "--policy", "solo", "--adapter", "api", "--set", (
+            f"api.server={shlex.quote(sys.executable)} {shlex.quote(str(FAKE_SERVER))} --port {{port}}"
+        ))
+        self.assertEqual(code, 0, out)
+        code, out = r.h("init", "ABC-1")
+        self.assertEqual(code, 0, out)
+        if worktree_body is not None:
+            (r.root / ".env").write_text(worktree_body)
+        return r
+
+    def test_matching_secrets_are_silent(self):
+        r = self._repo_with_secret("TOKEN=same\n", "TOKEN=same\n")
+        code, out = r.h("api", "server", "start", "ABC-1")
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("WARN secrets", out)
+        self.assertIn("SERVER up", out)
+        r.h("api", "server", "stop", "ABC-1")
+
+    def test_drift_warns_without_failing_or_resyncing(self):
+        secret = "TOKEN=main-only-secret-value\n"
+        r = self._repo_with_secret(secret, "TOKEN=stale-worktree\n")
+        code, out = r.h("api", "server", "start", "ABC-1")
+        self.assertEqual(code, 0, out)
+        self.assertIn("WARN secrets differ from main: .env (not auto-synced)", out)
+        self.assertNotIn("main-only-secret-value", out)
+        self.assertNotIn("stale-worktree", out)
+        self.assertEqual((r.root / ".env").read_text(), "TOKEN=stale-worktree\n")
+        self.assertEqual((r.main / ".env").read_text(), secret)
+        self.assertIn("SERVER up", out)
+        r.h("api", "server", "stop", "ABC-1")
+
+    def test_missing_worktree_secret_warns(self):
+        r = self._repo_with_secret("TOKEN=main\n")
+        (r.root / ".env").unlink()
+        code, out = r.h("api", "server", "start", "ABC-1")
+        self.assertEqual(code, 0, out)
+        self.assertIn("WARN secrets differ from main: .env (not auto-synced)", out)
+        self.assertFalse((r.root / ".env").exists(), "must not auto-copy on drift")
+        r.h("api", "server", "stop", "ABC-1")
+
+    def test_missing_main_secret_warns(self):
+        r = self._repo_with_secret("TOKEN=main\n", "TOKEN=worktree-only\n")
+        (r.main / ".env").unlink()
+        code, out = r.h("api", "server", "start", "ABC-1")
+        self.assertEqual(code, 0, out)
+        self.assertIn("WARN secrets differ from main: .env (not auto-synced)", out)
+        self.assertEqual((r.root / ".env").read_text(), "TOKEN=worktree-only\n")
+        self.assertFalse((r.main / ".env").exists(), "must not copy worktree back to main")
+        r.h("api", "server", "stop", "ABC-1")
+
+    def test_no_secrets_is_noop(self):
+        r = ApiRepo()
+        self.addCleanup(r.close)
+        code, out = r.h("api", "server", "start", "ABC-1")
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("WARN secrets", out)
+        r.h("api", "server", "stop", "ABC-1")
+
+    def test_already_running_skips_secrets_cmp(self):
+        r = self._repo_with_secret("TOKEN=main\n", "TOKEN=main\n")
+        self.assertEqual(r.h("api", "server", "start", "ABC-1")[0], 0)
+        (r.root / ".env").write_text("TOKEN=drift-while-up\n")
+        code, out = r.h("api", "server", "start", "ABC-1")
+        self.assertEqual(code, 0, out)
+        self.assertIn("already running", out)
+        self.assertNotIn("WARN secrets", out)
+        r.h("api", "server", "stop", "ABC-1")
+
+    def test_warn_runs_before_migrate(self):
+        r = self._repo_with_secret("TOKEN=main\n", "TOKEN=stale\n")
+        cfg = r.main / ".harness" / "config.toml"
+        body = (
+            "from pathlib import Path;"
+            "Path('after-warn.txt').write_text('migrated')"
+        )
+        migrate_cmd = f"{shlex.quote(sys.executable)} -c {shlex.quote(body)}"
+        cfg.write_text(cfg.read_text().replace(
+            "[api]\n",
+            f"[api]\nmigrate = {json.dumps(migrate_cmd)}\n",
+            1,
+        ))
+        root = r.root
+        code, out = r.h("api", "server", "start", "ABC-1")
+        self.assertEqual(code, 0, out)
+        warn_at = out.find("WARN secrets differ from main: .env (not auto-synced)")
+        migrated_at = out.find("MIGRATED")
+        self.assertNotEqual(warn_at, -1, out)
+        self.assertNotEqual(migrated_at, -1, out)
+        self.assertLess(warn_at, migrated_at, out)
+        self.assertTrue((root / "after-warn.txt").is_file())
+        r.h("api", "server", "stop", "ABC-1")
+
+
 if __name__ == "__main__":
     unittest.main()
 
