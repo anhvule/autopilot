@@ -6,6 +6,7 @@ import shlex
 import sys
 import tempfile
 import threading
+import tomllib
 import unittest
 from pathlib import Path
 
@@ -170,6 +171,81 @@ class PortLedger(unittest.TestCase):
         self.assertEqual(len(ports), 2, self.ledger())
         r.h("api", "server", "stop", "ABC-1")
         r.h("api", "server", "stop", "ABC-2")
+
+
+class SecretsNoRead(unittest.TestCase):
+    """API runs: secrets reach the worktree by script copy; the model never Reads them."""
+
+    def test_bootstrap_wires_only_real_secret_files_into_copy(self):
+        r = Repo()
+        self.addCleanup(r.close)
+        (r.main / ".env").write_text("API_TOKEN=dev-secret-value\n")
+        (r.main / ".env.example").write_text("API_TOKEN=\n")
+        code, out = r.h("bootstrap", "--policy", "solo", "--adapter", "api")
+        self.assertEqual(code, 0, out)
+        cfg = tomllib.loads((r.main / ".harness" / "config.toml").read_text())
+        self.assertEqual(cfg["adapter"]["name"], "api")
+        self.assertEqual(cfg["worktree"]["copy"], [".env"])
+        deny = json.loads((r.main / ".claude" / "settings.json").read_text())["permissions"]["deny"]
+        self.assertIn("Read(**/.env)", deny)
+        self.assertIn("Read(**/.dev.vars)", deny)
+
+    def test_api_init_copies_secrets_without_model_read(self):
+        r = Repo()
+        self.addCleanup(r.close)
+        (r.main / ".env").write_text("API_TOKEN=dev-secret-value\n")
+        self.assertEqual(r.h("bootstrap", "--policy", "solo", "--adapter", "api")[0], 0)
+        code, out = r.h("init", "ABC-1")
+        self.assertEqual(code, 0, out)
+        self.assertIn("COPIED .env", out)
+        self.assertEqual((r.root / ".env").read_text(), "API_TOKEN=dev-secret-value\n")
+
+    def test_guard_still_blocks_secret_reads_and_edits_on_api_runs(self):
+        r = ApiRepo()
+        self.addCleanup(r.close)
+        (r.main / ".env").write_text("API_TOKEN=dev-secret-value\n")
+        (r.root / ".env").write_text("API_TOKEN=dev-secret-value\n")
+        code, err = r.guard("Read", {"file_path": str(r.root / ".env")}, cwd=r.root)
+        self.assertEqual(code, 2, err)
+        self.assertIn("secret", err.lower())
+        code, err = r.guard(
+            "Edit",
+            {"file_path": str(r.root / ".env"), "old_string": "x", "new_string": "y"},
+            cwd=r.root,
+        )
+        self.assertEqual(code, 2, err)
+        code, err = r.guard("Bash", {"command": "cat .env"}, cwd=r.root)
+        self.assertEqual(code, 2, err)
+        code, err = r.guard("Bash", {"command": "grep TOKEN .env"}, cwd=r.root)
+        self.assertEqual(code, 2, err)
+        # script copy remains allowed — policy stays "copy, never read"
+        code, err = r.guard("Bash", {"command": "cp .env .worktrees/ABC-1/.env"}, cwd=r.main)
+        self.assertEqual(code, 0, err)
+
+    def test_doctor_flags_api_secret_not_on_copy_list(self):
+        r = Repo()
+        self.addCleanup(r.close)
+        (r.main / ".env").write_text("API_TOKEN=dev-secret-value\n")
+        # opt in to api but leave copy empty on purpose
+        code, out = r.h(
+            "bootstrap", "--policy", "solo", "--adapter", "api", "--copy",
+            "--set", f"api.server={sys.executable} {FAKE_SERVER} --port {{port}}",
+        )
+        self.assertEqual(code, 0, out)
+        code, out = r.h("doctor")
+        self.assertEqual(code, 1, out)
+        self.assertIn("worktree.copy", out)
+        self.assertIn(".env", out)
+
+    def test_doctor_reports_missing_port_placeholder(self):
+        r = Repo()
+        self.addCleanup(r.close)
+        code, out = r.h("bootstrap", "--policy", "solo", "--adapter", "api")
+        self.assertEqual(code, 0, out)
+        code, out = r.h("doctor")
+        self.assertEqual(code, 1, out)
+        self.assertIn("{port}", out)
+        self.assertNotIn("not callable", out)
 
 
 class GenericUnchanged(unittest.TestCase):

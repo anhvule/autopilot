@@ -1,6 +1,7 @@
 """API stack adapter: HTTP backend detection, per-run port-ledgered server.
 
-Core hooks: detect · count_tests · cleanup · register · redact (prove/checks logs).
+Core hooks: detect · count_tests · cleanup · register · redact (prove/checks logs)
+· doctor_checks · bootstrap_worktree_copy (script-copied secrets, never Read).
 """
 from __future__ import annotations
 
@@ -33,6 +34,19 @@ _AUTH_PATTERNS = (
 
 def api_cfg(cfg: dict) -> dict:
     return {"server": "", "redact_env": [], **cfg.get("api", {})}
+
+
+def root_secret_files(main: Path, h) -> list[str]:
+    """Untracked-at-root secret filenames (for worktree.copy / doctor)."""
+    return sorted(
+        f for f in os.listdir(main)
+        if (main / f).is_file() and h.is_secret(f)
+    )
+
+
+def bootstrap_worktree_copy(main: Path, h) -> list[str]:
+    """Wire root secrets into worktree.copy so init copies them by script (never Read)."""
+    return root_secret_files(main, h)
 
 
 def secret_values(r) -> list[str]:
@@ -292,13 +306,24 @@ def cleanup(r, h) -> list[str]:
     return stop_server(r, release=True)
 
 
-def doctor_checks(main: Path, cfg: dict, h) -> list[tuple[str, str | None]]:
-    server = api_cfg(cfg)["server"]
-    if not server:
-        return [("api server command", "set [api] server with a {port} placeholder")]
-    if "{port}" not in server:
-        return [("api server command", "[api] server must include {port}")]
-    return [("api server command", None)]
+def doctor_checks(main: Path, cfg: dict, h) -> list:
+    def server_cmd():
+        server = api_cfg(cfg)["server"]
+        if not server:
+            return "set [api] server with a {port} placeholder"
+        if "{port}" not in server:
+            return "[api] server must include {port}"
+        return ""
+
+    def secrets_copy():
+        # Secrets stay out of model context: list them on worktree.copy so init copies by script.
+        listed = list(cfg.get("worktree", {}).get("copy", []))
+        missing = [f for f in root_secret_files(main, h) if f not in listed]
+        if missing:
+            return f"add to worktree.copy (script-copied, never Read): {', '.join(missing)}"
+        return ""
+
+    return [("api server command", server_cmd), ("api secrets copy", secrets_copy)]
 
 
 def register(sub, h) -> None:
