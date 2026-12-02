@@ -7,6 +7,7 @@ Core hooks: detect · count_tests · cleanup · register · redact (prove/checks
 · server+inspector port pairs (`.harness-port` marker)
 · local DB migrate (`[api] migrate` before boot)
 · e2e DB seed (`[api] seed` via `harness api seed`; not on server start)
+· e2e coverage-map select + generate unmapped (`harness api coverage-map`)
 · secrets-cmp warn (worktree vs main; never auto-resync)
 · OpenAPI health wait after boot (GET [api] openapi)
 · boot log at worktree `.harness-dev.log`.
@@ -14,6 +15,7 @@ Core hooks: detect · count_tests · cleanup · register · redact (prove/checks
 from __future__ import annotations
 
 import filecmp
+import fnmatch
 import json
 import os
 import re
@@ -54,6 +56,7 @@ def api_cfg(cfg: dict) -> dict:
         "server": "",
         "migrate": "",
         "seed": "",
+        "coverage_map": "e2e/coverage-map.yaml",
         "redact_env": [],
         "openapi": "/openapi.json",
         "contract_base": "",
@@ -579,6 +582,248 @@ def cmd_seed(a, h) -> int:
     ensure_ports_for_expand(r, session=session)
     lines = run_seed(r, h)
     print("\n".join(lines) or "SEED ok")
+    return 0
+
+
+# ---------------------------------------------------------------- e2e coverage-map (select + generate)
+
+def _parse_flow_list(raw: str) -> list[str]:
+    """Parse a `[a, b]` or `[a]` YAML flow list into strings."""
+    inner = raw.strip()
+    if inner.startswith("[") and inner.endswith("]"):
+        inner = inner[1:-1]
+    if not inner.strip():
+        return []
+    out: list[str] = []
+    for part in inner.split(","):
+        item = part.strip().strip("'\"").strip()
+        if item:
+            out.append(item)
+    return out
+
+
+def load_coverage_map(text: str) -> list[dict]:
+    """Load the deep-dive coverage-map schema (stdlib only — no PyYAML).
+
+    Expected shape::
+
+        areas:
+          - tags: [smoke]
+            match: [src/index.ts]
+          - tags: [scan]
+            upstream: true
+            match: [src/clients/ScanClient*]
+    """
+    areas: list[dict] = []
+    current: dict | None = None
+    in_areas = False
+    for raw in text.splitlines():
+        line = raw.split("#", 1)[0].rstrip()
+        if not line.strip():
+            continue
+        stripped = line.strip()
+        if stripped == "areas:":
+            in_areas = True
+            continue
+        if not in_areas:
+            continue
+        if stripped.startswith("- "):
+            if current is not None:
+                areas.append(current)
+            current = {"tags": [], "match": [], "upstream": False}
+            rest = stripped[2:].strip()
+            if rest:
+                # Inline first field on the dash line: `- tags: [smoke]`
+                if rest.startswith("tags:"):
+                    current["tags"] = _parse_flow_list(rest.split(":", 1)[1])
+                elif rest.startswith("match:"):
+                    current["match"] = _parse_flow_list(rest.split(":", 1)[1])
+                elif rest.startswith("upstream:"):
+                    current["upstream"] = rest.split(":", 1)[1].strip().lower() in (
+                        "true", "yes", "1",
+                    )
+            continue
+        if current is None:
+            continue
+        if stripped.startswith("tags:"):
+            current["tags"] = _parse_flow_list(stripped.split(":", 1)[1])
+        elif stripped.startswith("match:"):
+            current["match"] = _parse_flow_list(stripped.split(":", 1)[1])
+        elif stripped.startswith("upstream:"):
+            current["upstream"] = stripped.split(":", 1)[1].strip().lower() in (
+                "true", "yes", "1",
+            )
+    if current is not None:
+        areas.append(current)
+    return areas
+
+
+def dump_coverage_map(areas: list[dict]) -> str:
+    """Serialize areas back to the documented YAML subset."""
+    lines = ["areas:"]
+    for area in areas:
+        tags = ", ".join(area.get("tags") or [])
+        match = ", ".join(area.get("match") or [])
+        lines.append(f"  - tags: [{tags}]")
+        if area.get("upstream"):
+            lines.append("    upstream: true")
+        lines.append(f"    match: [{match}]")
+    return "\n".join(lines) + "\n"
+
+
+def _path_matches(path: str, pattern: str) -> bool:
+    """Match a repo-relative path against a coverage-map glob (`*` / `**`)."""
+    path = path.replace("\\", "/")
+    pattern = pattern.replace("\\", "/")
+    if pattern.endswith("/**"):
+        root = pattern[:-3]
+        return path == root or path.startswith(root + "/")
+    if "**" in pattern:
+        # Convert ** to * for fnmatch (plugin stays stdlib-only).
+        pattern = pattern.replace("**", "*")
+    return fnmatch.fnmatch(path, pattern)
+
+
+def _is_coverage_candidate(path: str) -> bool:
+    """src/ and migration paths are the deep-dive unmapped candidates."""
+    norm = path.replace("\\", "/")
+    lower = norm.lower()
+    if norm.startswith("src/") or "/src/" in f"/{norm}":
+        return True
+    if "migration" in lower:
+        return True
+    return False
+
+
+def _pattern_prefix_score(path: str, pattern: str) -> int:
+    """How many leading path segments path shares with pattern (globs stripped)."""
+    path_parts = path.replace("\\", "/").split("/")
+    stem = pattern.replace("\\", "/").rstrip("*").rstrip("/")
+    stem_parts = [p for p in stem.split("/") if p and p != "**"]
+    score = 0
+    for a, b in zip(path_parts, stem_parts):
+        if a == b or ("*" in b and fnmatch.fnmatch(a, b)):
+            score += 1
+        else:
+            break
+    return score
+
+
+def select_coverage_tags(
+    areas: list[dict],
+    paths: list[str],
+    *,
+    include_upstream: bool = False,
+) -> tuple[list[str], list[str]]:
+    """Return (sorted tags, unmapped candidate paths). `smoke` is always included."""
+    tags: set[str] = {"smoke"}
+    matched: set[str] = set()
+    for path in paths:
+        norm = path.replace("\\", "/")
+        for area in areas:
+            if area.get("upstream") and not include_upstream:
+                continue
+            if any(_path_matches(norm, pat) for pat in (area.get("match") or [])):
+                tags.update(area.get("tags") or [])
+                matched.add(norm)
+    unmapped = sorted(
+        {
+            p.replace("\\", "/")
+            for p in paths
+            if _is_coverage_candidate(p) and p.replace("\\", "/") not in matched
+        }
+    )
+    return sorted(tags), unmapped
+
+
+def nearest_coverage_area(areas: list[dict], path: str) -> dict | None:
+    """Pick the area whose match patterns share the longest path prefix with path."""
+    norm = path.replace("\\", "/")
+    best: dict | None = None
+    best_score = -1
+    for area in areas:
+        if area.get("upstream"):
+            continue
+        patterns = area.get("match") or []
+        if not patterns:
+            score = 0
+        else:
+            score = max(_pattern_prefix_score(norm, pat) for pat in patterns)
+        if score > best_score:
+            best_score = score
+            best = area
+    if best is None and areas:
+        # Fall back to first non-upstream area, else first area.
+        for area in areas:
+            if not area.get("upstream"):
+                return area
+        return areas[0]
+    return best
+
+
+def generate_coverage_unmapped(areas: list[dict], unmapped: list[str]) -> list[str]:
+    """Append each unmapped path to the nearest area's match list. Returns GENERATED lines."""
+    lines: list[str] = []
+    for path in unmapped:
+        area = nearest_coverage_area(areas, path)
+        if area is None:
+            area = {"tags": ["smoke"], "match": [], "upstream": False}
+            areas.append(area)
+        matches = area.setdefault("match", [])
+        if path not in matches:
+            matches.append(path)
+        tag_note = ",".join(area.get("tags") or []) or "(no-tags)"
+        lines.append(f"GENERATED {path} → area tags=[{tag_note}]")
+    return lines
+
+
+def git_changed_paths(root: Path, since: str, h) -> list[str]:
+    """Repo-relative paths changed since `since` (ACMR only)."""
+    proc = subprocess.run(
+        ["git", "-C", str(root), "diff", "--name-only", "--diff-filter=ACMR", since],
+        capture_output=True,
+        text=True,
+    )
+    if proc.returncode != 0:
+        raise h.Fail(
+            f"git diff --name-only {since} failed: {(proc.stderr or proc.stdout).strip()}"
+        )
+    return [line.strip().replace("\\", "/") for line in proc.stdout.splitlines() if line.strip()]
+
+
+def cmd_coverage_map(a, h) -> int:
+    r = h.Run(a.key).require()
+    rel = (api_cfg(r.config).get("coverage_map") or "e2e/coverage-map.yaml").strip()
+    map_path = r.root / rel
+    paths: list[str] = list(getattr(a, "path", None) or [])
+    changed_since = getattr(a, "changed_since", None)
+    if changed_since is None and not paths:
+        changed_since = _default_base_ref(r)
+    if changed_since:
+        paths = sorted(set(paths) | set(git_changed_paths(r.root, changed_since, h)))
+    include_upstream = bool(getattr(a, "include_upstream", False))
+    do_generate = bool(getattr(a, "generate", False))
+
+    if not map_path.is_file():
+        print(f"COVERAGE-MAP skipped (no map at {rel})")
+        return 0
+
+    areas = load_coverage_map(map_path.read_text())
+    tags, unmapped = select_coverage_tags(
+        areas, paths, include_upstream=include_upstream,
+    )
+    gen_lines: list[str] = []
+    if do_generate and unmapped:
+        gen_lines = generate_coverage_unmapped(areas, unmapped)
+        map_path.write_text(dump_coverage_map(areas))
+        tags, unmapped = select_coverage_tags(
+            areas, paths, include_upstream=include_upstream,
+        )
+    lines = [f"TAGS {' '.join(tags)}"]
+    if unmapped:
+        lines.append("UNMAPPED " + " ".join(unmapped))
+    lines.extend(gen_lines)
+    print("\n".join(lines))
     return 0
 
 
@@ -1128,6 +1373,29 @@ def register(sub, h) -> None:
         help="owner session id when claiming ports for {port}/{inspector} (default: env)",
     )
     sd.set_defaults(fn=bind(cmd_seed))
+
+    cm = asub.add_parser(
+        "coverage-map",
+        help="select e2e tags from coverage-map.yaml; optionally generate matches for unmapped paths",
+    )
+    cm.add_argument("key")
+    cm.add_argument(
+        "--path", action="append", default=[],
+        help="repo-relative changed path (repeatable); unioned with --changed-since",
+    )
+    cm.add_argument(
+        "--changed-since", default=None,
+        help="git ref for changed paths (default: origin/<repo.base> when --path omitted)",
+    )
+    cm.add_argument(
+        "--generate", action="store_true",
+        help="append each unmapped src/migration path to the nearest area in the worktree map",
+    )
+    cm.add_argument(
+        "--include-upstream", action="store_true",
+        help="include areas marked upstream: true when selecting tags",
+    )
+    cm.set_defaults(fn=bind(cmd_coverage_map))
 
     c = asub.add_parser(
         "contract-diff",
