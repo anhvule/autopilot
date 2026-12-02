@@ -838,6 +838,18 @@ class SessionEndGc(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertIn("SERVER down", self.r.h("api", "server", "status", "ABC-1")[1])
 
+    def test_unowned_server_survives_shutdown_with_warn(self):
+        # start without a session id → SessionEnd cannot attribute it
+        code, out = self.r.h("api", "server", "start", "ABC-1")
+        self.assertEqual(code, 0, out)
+        self.assertIn("WARN no owner session", out)
+        code, out = self._shutdown("sess-other")
+        self.assertEqual(code, 0, out)
+        self.assertIn("WARN", out)
+        self.assertIn("no owner session", out)
+        self.assertIn("SERVER up", self.r.h("api", "server", "status", "ABC-1")[1])
+        self.r.h("api", "server", "stop", "ABC-1")
+
 
 if __name__ == "__main__":
     unittest.main()

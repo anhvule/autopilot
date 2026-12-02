@@ -387,51 +387,76 @@ def _clear_run_pid(h, key: str) -> None:
 
 
 def shutdown_session(main: Path, session: str, h) -> list[str]:
-    """Stop every server owned by this session; keep port bindings for resume."""
+    """Stop every server owned by this session; keep port bindings for resume.
+
+    Rows with an empty session (legacy ledger or start without env) are not
+    attributed to this SessionEnd — stop them with `server stop <T>` or cleanup.
+    """
     if not session:
         raise h.Usage(
             "shutdown needs a session id: set HARNESS_API_SESSION / CLAUDE_SESSION_ID "
             "or pass --session"
         )
-    lines = []
+    # Snapshot under the lock, kill outside it so other runs can still claim ports.
     with _ledger_lock(main):
         path = ledger_path(main)
         rows = _read_ledger(path)
+        targets = [dict(r) for r in rows if r.get("session") == session]
+        unowned_live = sum(
+            1 for r in rows
+            if not r.get("session") and r.get("pid") and _pid_alive(r["pid"])
+        )
+    lines = []
+    for row in targets:
+        pid = row.get("pid", "")
+        if _kill_pid(pid):
+            lines.append(f"SHUTDOWN {row['key']} pid={pid} port={row['port']}")
+        elif pid:
+            lines.append(f"SHUTDOWN {row['key']} already down port={row['port']}")
+        else:
+            lines.append(f"SHUTDOWN {row['key']} idle port={row['port']}")
+        _clear_run_pid(h, row["key"])
+    with _ledger_lock(main):
+        path = ledger_path(main)
+        rows = _read_ledger(path)
+        keys = {t["key"] for t in targets}
         for row in rows:
-            if row.get("session") != session:
-                continue
-            pid = row.get("pid", "")
-            if _kill_pid(pid):
-                lines.append(f"SHUTDOWN {row['key']} pid={pid} port={row['port']}")
-            elif pid:
-                lines.append(f"SHUTDOWN {row['key']} already down port={row['port']}")
-            else:
-                lines.append(f"SHUTDOWN {row['key']} idle port={row['port']}")
-            row["pid"] = ""
-            _clear_run_pid(h, row["key"])
+            if row["key"] in keys:
+                row["pid"] = ""
         _write_ledger(path, rows)
+    if unowned_live:
+        lines.append(
+            f"WARN {unowned_live} server(s) have no owner session — "
+            "SessionEnd left them up; use `api server stop <T>` or cleanup"
+        )
     return lines
 
 
 def gc_ledger(main: Path, h) -> list[str]:
     """Reap ledger rows whose worktree root is gone; stop orphaned pids."""
-    lines = []
     with _ledger_lock(main):
         path = ledger_path(main)
         rows = _read_ledger(path)
+        gone = [dict(r) for r in rows if not Path(r["root"]).is_dir()]
+    lines = []
+    for row in gone:
+        pid = row.get("pid", "")
+        if _kill_pid(pid):
+            lines.append(f"GC {row['key']} stopped orphan pid={pid} port={row['port']}")
+        else:
+            lines.append(f"GC {row['key']} reaped gone root port={row['port']}")
+        _clear_run_pid(h, row["key"])
+    gone_keys = {r["key"] for r in gone}
+    with _ledger_lock(main):
+        path = ledger_path(main)
+        rows = [r for r in _read_ledger(path) if r["key"] not in gone_keys]
+        # Also drop any newly-gone roots discovered while we were killing.
         keep = []
-        for row in rows:
-            root = Path(row["root"])
-            if root.is_dir():
-                keep.append(row)
-                continue
-            pid = row.get("pid", "")
-            if _kill_pid(pid):
-                lines.append(f"GC {row['key']} stopped orphan pid={pid} port={row['port']}")
+        for r in rows:
+            if Path(r["root"]).is_dir():
+                keep.append(r)
             else:
-                lines.append(f"GC {row['key']} reaped gone root port={row['port']}")
-            _clear_run_pid(h, row["key"])
-            # Drop the binding so a later claim can reuse the port.
+                lines.append(f"GC {r['key']} reaped gone root port={r['port']}")
         _write_ledger(path, keep)
     return lines
 
@@ -507,6 +532,11 @@ def cmd_server(a, h) -> int:
     update_ledger_pid(r.main, r.key, str(proc.pid), session=session)
     r.journal("decided", f"api server on port {port}")
     print(f"SERVER up port={port} pid={proc.pid}")
+    if not session:
+        print(
+            "WARN no owner session (set HARNESS_API_SESSION / CLAUDE_SESSION_ID "
+            "or --session) — SessionEnd shutdown will not stop this server"
+        )
     return 0
 
 
