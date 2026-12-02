@@ -1,0 +1,2658 @@
+=== commits ===
+b46f6e3 Tower: port Slack ingest review fixes onto integrate
+004fc81 checkpoint before checking out ticket/01-tower-slack-check-once-ingest
+bf87ab4 Tower: fix M3/M4 review findings (agent, still-true, costs, markers)
+0c4751a Fix Tower Slack Send guard test to set HARNESS_TOWER on Repo.env
+2803614 Tower: Slack reply drafts with Send / Don't send (first outward write)
+6b09d93 Tower: shadow-week cost review gates live Telegram sends
+258f3cf Tower: Slack Run starts a hub task; Linear is notice-only
+18dfcad Merge ticket/01-tower-slack-check-once-ingest into integrate/tower-m3-m4
+6019a1a Merge integrate/tower-m3-m4 into ticket/01-tower-slack-check-once-ingest
+f7cc8f0 Tower: Slack check-once ingest with Haiku sort
+3f6c55f Merge ticket/02-tower-free-text-readonly-sonnet into integrate/tower-m3-m4
+17ef459 Tower: answer owner free-text with a read-only Sonnet agent
+1adcc21 Tower: PR-ready notices carry title, handoff verdict, and link
+
+=== stat ===
+ .DS_Store                                          | Bin 0 -> 26628 bytes
+ .../issues/01-tower-slack-check-once-ingest.md     |  14 +
+ .../issues/02-tower-free-text-readonly-sonnet.md   |  13 +
+ .../issues/03-tower-pr-ready-handoff-verdict.md    |  12 +
+ .../04-tower-new-work-slack-run-linear-notice.md   |  14 +
+ .../issues/05-tower-shadow-week-then-live-sends.md |  13 +
+ .../issues/06-tower-slack-reply-drafts.md          |  13 +
+ .scratch/tower-m3-m4/sdd/briefs/task-01-brief.md   |  31 +
+ .scratch/tower-m3-m4/sdd/briefs/task-02-brief.md   |  27 +
+ .scratch/tower-m3-m4/sdd/briefs/task-03-brief.md   |  25 +
+ .scratch/tower-m3-m4/sdd/briefs/task-04-brief.md   |  26 +
+ .scratch/tower-m3-m4/sdd/briefs/task-05-brief.md   |  24 +
+ .scratch/tower-m3-m4/sdd/briefs/task-06-brief.md   |  23 +
+ .scratch/tower-m3-m4/spec.md                       |  22 +
+ .superpowers/sdd/progress.md                       |   4 +
+ .worktrees/01-tower-slack-check-once-ingest        |   1 +
+ CONTEXT.md                                         |   2 +-
+ README.md                                          |   4 +
+ agents/tower-answer.md                             |  11 +
+ docs/REPO_OVERVIEW.md                              | 216 +++++
+ docs/adr/0003-tower-first-outward-slack-write.md   |  16 +
+ docs/plans/2026-11-autopilot-and-tower.md          |   6 +-
+ docs/tower-shadow-and-live.md                      |  71 ++
+ hooks/guard.py                                     |  48 +-
+ tests/test_guard.py                                |  36 +
+ tower/markers.py                                   |  10 +
+ tower/selftest.py                                  | 827 +++++++++++++++++-
+ tower/tower.py                                     | 942 ++++++++++++++++++++-
+ 28 files changed, 2399 insertions(+), 52 deletions(-)
+
+=== diff -U10 (tower/hooks/agents/docs/adr/tests relevant) ===
+diff --git a/CONTEXT.md b/CONTEXT.md
+index dfd819a..c0ee375 100644
+--- a/CONTEXT.md
++++ b/CONTEXT.md
+@@ -116,21 +116,21 @@ _Avoid_: summary, report
+ **Needs you**:
+ The only channel to the owner: device steps, product calls, approvals and risks no source settles.
+ 
+ ## Operating
+ 
+ **Autopilot**:
+ The loop that picks up tickets the owner has made ready, starts one run per ticket, watches each run, and cleans up after the merge. It never decides product questions.
+ _Avoid_: mc-autopilot, scheduler, dispatcher
+ 
+ **Tower**:
+-The owner's phone channel. It carries Needs-you items, clarify questions and PR-ready notices to the owner, and it spots new work in chat and trackers. It sends nothing outward and starts nothing without the owner's tap.
++The owner's phone channel. It carries Needs-you items, clarify questions and PR-ready notices to the owner, and it spots new work in chat and trackers. It starts nothing without the owner's tap. The only outward write is a drafted Slack reply posted after an explicit Send tap (see `docs/adr/0003-tower-first-outward-slack-write.md`); Don't send drops the draft.
+ _Avoid_: bot, inbox, Major Tom
+ 
+ **Tower rule**:
+ A filter the owner approved with one tap (mute a channel, keyword or repo), applied by a script before any model sees an event.
+ _Avoid_: preference, memory
+ 
+ **Owner's edit**:
+ The trigger for a run: the ticket is assigned to the owner, its description carries the ready marker, and the owner made the last edit to that description. An edit by anyone else starts nothing.
+ 
+ **Ready marker**:
+diff --git a/agents/tower-answer.md b/agents/tower-answer.md
+new file mode 100644
+index 0000000..515ca00
+--- /dev/null
++++ b/agents/tower-answer.md
+@@ -0,0 +1,11 @@
++---
++name: tower-answer
++description: Answers one free-text question from the owner's Tower Telegram chat. Read-only tools only; the Tower guard refuses every write and outbound action.
++model: claude-sonnet-5-5
++effort: medium
++tools: Read, Grep, Glob
++---
++
++You answer one free-text question from the owner's phone. Keep the reply short enough to read on Telegram.
++
++You are read-only. Do not write files, edit the tree, run shell, or call outbound tools (chat, trackers, network). If you cannot answer from what you can read, say so briefly and what would settle it.
+diff --git a/docs/REPO_OVERVIEW.md b/docs/REPO_OVERVIEW.md
+new file mode 100644
+index 0000000..664586a
+--- /dev/null
++++ b/docs/REPO_OVERVIEW.md
+@@ -0,0 +1,216 @@
++# Autopilot / harness — repository overview
++
++Comprehensive map of this repository as of v0.7. Vocabulary lives in [CONTEXT.md](../CONTEXT.md). Architecture decisions live in [docs/adr/](adr/). Source blueprints: [agent-harness-blueprint.md](../agent-harness-blueprint.md), [api-harness-deep-dive.md](../api-harness-deep-dive.md), [ios-harness-deep-dive.md](../ios-harness-deep-dive.md).
++
++## 1. Purpose and goals
++
++**What it is.** A Claude Code plugin named `harness` that turns **one ticket** into **one git worktree** and **one proven draft PR**. The run is **goal-first**: finished only when a machine checker (`harness done`) exits 0. Rules that matter are scripts that exit non-zero when broken — not prose the model can ignore.
++
++**What it is not.** It is not a zero-human company, not a multi-agent orchestrator for its own sake, and not a merge bot. Delivery stops at a **draft** PR. Marking ready, merging, and choosing reviewers stay with the owner. Hooks refuse those actions.
++
++**Design bets (ADRs).**
++
++- [ADR 0001](adr/0001-shared-core-plus-generated-stack-adapter.md): shared core skills in the plugin + a **generated stack adapter** per repo (build/test/proof hooks), not a per-repo copy of the whole harness.
++- [ADR 0002](adr/0002-goal-first-runs-over-staged-pipeline.md): goal-first runs (north-style) over a staged PLAN→BATCH→REVIEW→VERIFY→SHIP router; stage guarantees move into checkers and hooks.
++
++## 2. How to install and try it
++
++1. Load the plugin for a Claude Code session:
++
++   ```bash
++   claude --plugin-dir /path/to/autopilot
++   ```
++
++2. In the **target repo’s main checkout**, run `/harness:harness-init`. It detects commands, asks team vs solo, whether the repo moves money, and past bugs; then writes `.harness/` and must pass `doctor --full`.
++
++3. Multi-repo projects: `/harness:hub init ~/projects/<name>-hub`, then `hub.py repo add` for each repo so runs can link to the hub.
++
++4. Write a ticket contract at `tickets/<T>.md` ([format](../skills/build/references/ticket-contract.md)), then run `/harness:build <T>`.
++
++Plugin metadata: [`.claude-plugin/plugin.json`](../.claude-plugin/plugin.json) (name `harness`, version `0.7.0`).
++
++## 3. Directory map
++
++| Path | Role |
++|---|---|
++| `.claude-plugin/plugin.json` | Plugin manifest and skill list |
++| `skills/build/` | Goal-first build skill + `scripts/harness.py` checkers |
++| `skills/build/scripts/` | `harness.py`, `bootstrap.py`, `learn.py`, `trigger.py`, adapters |
++| `skills/build/scripts/adapters/` | `generic.py`, `ios.py`, `ios_mock.py` |
++| `skills/build/references/` | Ticket contract, run files, iOS rules |
++| `skills/build-cleanup/` | Post-merge cleanup |
++| `skills/harness-init/` | Bootstrap `.harness/` in a target repo |
++| `skills/hub/` | Optional planning hub: `hub.py` (tasks, registry, clarify), `spec.py` (spec pipeline) |
++| `skills/retro/` | Scorecards → escapes → fix ladder |
++| `skills/autopilot/` | Skill surface for the Autopilot loop |
++| `agents/` | Subagents (reviewers, probes, hub helpers) |
++| `hooks/` | `guard.py` + `hooks.json` Pre/PostToolUse |
++| `autopilot/` | Autopilot loop (`autopilot.py`, `terminal.py`, `selftest.py`) |
++| `tower/` | Owner channel (`tower.py`, `selftest.py`) |
++| `tests/` | Plugin unit/integration tests; `fixtures/linear/` for Owner's-edit checks |
++| `docs/adr/` | Architecture decision records |
++| `docs/plans/` | Longer plans (e.g. autopilot and tower) |
++| `templates/` | Env helpers (e.g. `dev-env.sh`) |
++| `selftest.py` | Plugin selftest entrypoint |
++| `CONTEXT.md` | Canonical vocabulary |
++| `*.md` at root | Blueprint / deep-dive source docs |
++
++## 4. Core run flow
++
++Skill: [`/harness:build`](../skills/build/SKILL.md). `harness` means `python3 …/skills/build/scripts/harness.py`.
++
++1. **Start** — `harness init <T>` → own worktree (`ROOT`), run folder, `NEW` or `RESUME`.
++2. **Read** — contract, repo guides, `.harness/review-checks.md`, iOS rules when `adapter = "ios"`.
++3. **Lane** — `harness lane` picks **quick** vs **full** from consequence categories (auth, value-transfer, etc.), not model judgment.
++4. **Intent** — `task/<T>/intent.md`: one acceptance item → one proof method. Full lane: plan-reviewer before code.
++5. **Questions** — blocking forks → `harness clarify` (or ask owner when attended). Unattended never opens a dialog.
++6. **Build** — edit only under `ROOT`; small commits; `harness tripwire` before commit.
++7. **Review** — cold reviewers (author never reviews itself); record via `harness review`.
++8. **Verify** — `harness checks`, per-item `harness prove`, `harness verify-index`. Known-red on base must be disclosed.
++9. **Deliver** — draft PR via `harness pr`, `handoff.md`, then `harness done` until exit 0.
++
++After merge: `/harness:build-cleanup <T>`. Owner feedback and post-PR fixes: `harness owner <T> …` (see learning commands below) and the `/harness:build --fix` path in the build skill.
++
++### 4.1 `harness.py` commands (single entrypoint)
++
++All build checkers live on one CLI (`skills/build/scripts/harness.py`). Exit codes: **0** ok · **1** rule failed · **2** usage · **3** waiting (clarify / owner).
++
++| Command | Role |
++|---|---|
++| `init` | Create or resume worktree + run folder (`--unattended`, `--hub`, `--contract`, `--adhoc`) |
++| `state` / `note` | Read/write `state.yaml`; `state --json` for watchers |
++| `wait` | Park on owner, clarify, or clear waiting (exit 3 while blocked) |
++| `lane` | Quick vs full from consequence categories |
++| `clarify` | Park or list blocking hub/build questions |
++| `tripwire` | Snapshot/check main checkout for stray edits |
++| `checks` / `detect` | Run adapter typecheck/lint/test; suggest commands from manifests |
++| `prove` / `verify-index` | Record per-item proofs; render verify index |
++| `review` | Record, resolve, or check reviewer findings |
++| `handoff-check` | Validate `handoff.md` |
++| `pr` / `done` | Draft PR + final done gate |
++| `cleanup` | Post-merge worktree/branch removal |
++| `inspect` / `bootstrap` / `doctor` / `backup` / `restore` | Per-repo harness setup (`harness-init`) |
++| `owner` / `scorecard` / `scoreboard` / `retro` | Learning loop (`learn.py`) |
++| `ios …` | Simulator, mock backend, tx arming, design/media gates (`adapters/ios.py`) |
++
++### 4.2 Hub CLI (`hub.py`)
++
++When a project uses a planning hub: `init`, `repo` (registry), `find` / `new` / `state` / `journal`, `pull`, `clarify`, `decision`, `check`. Spec work goes through `spec.py` per [`skills/hub/references/spec.md`](../skills/hub/references/spec.md).
++
++### 4.3 Owner's edit gate (`trigger.py`)
++
++Autopilot and tests use `skills/build/scripts/trigger.py check`: exit 0 only when the ticket is assigned to the owner, carries the ready marker (`- agent: ready` in the Owner's notes block), and the owner made the last description edit. Fixtures under `tests/fixtures/linear/` exercise this without live Linear.
++
++## 5. Key concepts
++
++See [CONTEXT.md](../CONTEXT.md) for the full glossary. Short map:
++
++| Concept | Meaning here |
++|---|---|
++| **Ticket / contract** | One deliverable for one run/PR; contract holds goal, acceptance items, verify methods, scope |
++| **Run / worktree** | One execution in its own worktree and run folder; disk is memory across sessions |
++| **Lane** | Quick or full depth, scripted |
++| **Proof** | Evidence for one acceptance item; missing → `not-verified`, never relabeled |
++| **Checker / done** | Scripts exit non-zero on rule break; done = `harness done` exits 0 |
++| **Hub** | Optional planning repo (specs, decisions, contracts); never builds tickets |
++| **Clarify file** | Only place a run may write in the hub; parks questions |
++| **Cold read** | Agent reads a contract as the builder would and lists questions only |
++| **Scorecard / escape / retro** | Grade runs; turn owner-caught escapes into code → review check → prose |
++| **Tap guard** | Refuses UI taps on value-moving controls unless a `tx` proof is armed |
++| **Autopilot / ledger** | Loop that picks Owner’s-edit tickets; ledger claims so no double runs |
++| **Tower** | Owner channel for Needs-you / clarify / PR-ready; starts nothing without a tap |
++
++## 6. Agents and roles
++
++Under [`agents/`](../agents/):
++
++| Agent | Model (in `agents/*.md`) | Role |
++|---|---|---|
++| `plan-reviewer` | `claude-opus-5-5` | Reviews `intent.md` before implementation (full lane) |
++| `code-reviewer` | `claude-opus-5-5` | Checklist review vs contract, intent, review-checks |
++| `design-reviewer` | `claude-opus-5-5` | Figma vs built screens; MATCH/MISMATCH gates PR |
++| `repo-reader` | `claude-opus-5-5` | Hub: answer from one repo at a pinned sha |
++| `fresh-eyes-reviewer` | `claude-sonnet-5-5` | Adversarial cold review, no checklist |
++| `ui-probe` | `claude-sonnet-5-5` | Drive one simulator state; leave evidence on disk |
++| `lookup` | `claude-sonnet-5-5` | Settle one parked question from settled sources |
++| `cold-reader` | `claude-sonnet-5-5` | Hub spec: questions a builder would ask |
++| `sweeper` | `claude-sonnet-5-5` | Gather linked threads/docs/PRs into facts |
++| `figma-cataloger` | `claude-sonnet-5-5` | Catalog one Figma shard for specs |
++
++## 7. Hooks and safety
++
++[`hooks/hooks.json`](../hooks/hooks.json) runs [`hooks/guard.py`](../hooks/guard.py) on PreToolUse (and PostToolUse for MCP). Enforced ideas from the build skill and README:
++
++- Secrets: do not open `.env*`, keys, certs; scripts copy/source them.
++- Draft-only: no mark-ready / merge / reviewer picking via the agent.
++- Main-tree edits refused while a run is active; work only in `ROOT`.
++- Shell hygiene and iOS **tap guard** for value-moving controls.
++- No remote deploys, migrations, or tracker/chat writes from the run.
++- Stage explicit paths; no tool attribution on commits/PRs.
++
++## 8. Adapters
++
++Core calls stack adapters through fixed hooks ([ADR 0001](adr/0001-shared-core-plus-generated-stack-adapter.md)).
++
++| Adapter | Path | What it does |
++|---|---|---|
++| **Generic** | `skills/build/scripts/adapters/generic.py` | Detects typecheck / lint / test for node, python, go, rust, swift, make; test counts |
++| **iOS** | `skills/build/scripts/adapters/ios.py` (+ `ios_mock.py`, [ios.md](../skills/build/references/ios.md)) | Xcode, one simulator per run, mock backend, tx arming, design-review and PR-media gates |
++
++`harness-init` / bootstrap generate the per-repo half into `.harness/`.
++
++## 9. Autopilot and Tower
++
++Present in-tree (not only vocabulary). Machine config defaults under `~/.harness/` (override with `HARNESS_HOME`). Milestone detail: [docs/plans/2026-11-autopilot-and-tower.md](plans/2026-11-autopilot-and-tower.md).
++
++### Autopilot
++
++- Skill: [`/harness:autopilot`](../skills/autopilot/SKILL.md) → [`autopilot/autopilot.py`](../autopilot/autopilot.py).
++- State: `~/.harness/autopilot/` — `config.toml`, `ledger.json`, `events.log`, `autopilot.lock`, optional `PAUSE`.
++- CLI: `check` (config valid) · `run` [`--once`] [`--dry-run`] · `status` · `adopt <T>` · `reset <T>`.
++- Picks tickets only after `trigger.check` passes; claims in the ledger before opening a terminal (`claimed` → `dispatched` → `running` ⇄ `blocked` → `delivered` → `cleaning` → `cleaned`; hand-started runs become `adopted`).
++- Drives builds through [`autopilot/terminal.py`](../autopilot/terminal.py) (tmux first: one window per ticket id). Never writes into a run folder or decides product questions; one Linear write per ticket (move to “started”).
++
++### Tower
++
++- [`tower/tower.py`](../tower/tower.py): `run` [`--once`] [`--shadow`] · `check` · `rules list|add|remove`.
++- State: `~/.harness/tower/` — `config.toml`, append-only `rules.toml`, `seen.log`, `shadow.log`.
++- Reads the Autopilot ledger (never writes it); applies **Tower rules** (`mute_repo`, `mute_channel`, `mute_keyword`) before notifying. Needs-you events are never muted.
++
++README still lists “Linear autopilot and auto-merge chains” among **deferred productization** items; the in-tree Autopilot/Tower packages implement the Owner’s-edit → draft-PR loop and phone channel — verify against `autopilot check` and local config before relying on external integrations (e.g. live Linear, Telegram in later milestones).
++
++## 10. Changing the plugin
++
++After every change:
++
++```bash
++python3 selftest.py
++```
++
++[`selftest.py`](../selftest.py) discovers `tests/` (harness, hub, iOS adapter, guard, bootstrap, spec, learn, trigger fixtures, etc.) and loads `autopilot/selftest.py` and `tower/selftest.py` by path so names do not collide. Run the full suite after plugin edits; component-only checks can target individual modules under `tests/`.
++
++## 11. Deferred by design
++
++From the README (core already exposes interfaces via `--unattended`, `waiting:` state, clarify files, scorecards):
++
++- Linear autopilot and auto-merge **chains** (full productization)
++- Break-it critics and lenses
++- Second brain
++- Codex adapters
++- Simulator slot pool
++- Hub-level retro
++
++## 12. Related reading
++
++| Doc | Use when |
++|---|---|
++| [README.md](../README.md) | Short “what’s here” and try steps |
++| [CONTEXT.md](../CONTEXT.md) | Exact term meanings |
++| [docs/adr/](adr/) | Why core + adapter, why goal-first |
++| [skills/build/SKILL.md](../skills/build/SKILL.md) | Full build route and hard limits |
++| [skills/hub/SKILL.md](../skills/hub/SKILL.md) | Multi-repo planning |
++| [skills/retro/SKILL.md](../skills/retro/SKILL.md) | Learning loop |
++| [docs/plans/2026-11-autopilot-and-tower.md](plans/2026-11-autopilot-and-tower.md) | Autopilot/Tower milestones and settled decisions |
++| [docs/tmux-agent-environment-test-guide.md](tmux-agent-environment-test-guide.md) | Manual checks for tmux-backed agent terminals |
++| [skills/hub/references/spec.md](../skills/hub/references/spec.md) | Hub spec → cold-read ticket contracts |
++| Root blueprint / deep-dive markdown | Historical source designs this plugin distills |
+diff --git a/docs/adr/0003-tower-first-outward-slack-write.md b/docs/adr/0003-tower-first-outward-slack-write.md
+new file mode 100644
+index 0000000..5979e9c
+--- /dev/null
++++ b/docs/adr/0003-tower-first-outward-slack-write.md
+@@ -0,0 +1,16 @@
++# Tower's first outward write: Slack reply only after Send
++
++M3's rule was that Tower writes nowhere outward (Q18): it carries Needs-you items and notices to the owner's phone, and Slack reply drafts waited for M4. M4 now lets Tower show a drafted Slack reply with Send / Don't send. Only an owner Send tap posts to Slack; Don't send drops the draft. That is the first outward write, and it is hard to reverse — anyone who learned "Tower writes nowhere" will be surprised — so the break is recorded here.
++
++## Decision
++
++- Tower may post to Slack **only** through the owner Send tap path (`send|<draft-id>` → `Slack.post`).
++- Draft generation and the Telegram notice never post. Don't send drops the draft and posts nothing.
++- A guard hook refuses Slack write tools in a Tower session unless the Send gate is armed (`.tower-slack-send` / `HARNESS_TOWER_SLACK_SEND=1`) for that one-shot post.
++- Selftests prove nothing sends without a Send tap.
++
++## Considered options
++
++- Keep writing nowhere forever: rejected; the owner still needs a phone-approved Slack reply without opening Slack.
++- Auto-send drafts after a timeout: rejected; the whole point of M4 is an explicit tap.
++- Allow free-text Sonnet to post: rejected; Q16 keeps that agent read-only; Send is a separate, narrower gate.
+diff --git a/hooks/guard.py b/hooks/guard.py
+index 938b9f5..9766ac1 100644
+--- a/hooks/guard.py
++++ b/hooks/guard.py
+@@ -1,30 +1,36 @@
+ #!/usr/bin/env python3
+ """PreToolUse guard for the harness plugin. Exit 2 blocks the tool call; stderr tells the agent why.
+ 
+ - secrets: refuse to read secret files, in every repo (scripts copy or source them instead).
+ - shell, draft-only and main-tree rules: only in harness repos (a `.harness/config.toml`, or run folders).
+ - tap guard: in a harness repo whose app moves value, a UI tap that reaches a value-moving control (or one the
+   guard cannot resolve to a label) is refused unless a [tx] proof is armed. PostToolUse caches elementRef →
+   label from every UI-driver response, so the guard reads the most recent live UI tree.
++- Tower free-text: when HARNESS_TOWER=1 or cwd has `.tower-session`, refuse every write and outbound action.
++- Tower Slack Send (M4): Slack write tools stay refused unless `.tower-slack-send` (or HARNESS_TOWER_SLACK_SEND=1) is armed by an owner Send tap.
+ """
+ from __future__ import annotations
+ 
+ import fnmatch
+ import json
++import os
+ import re
+ import sys
+ from pathlib import Path
+ 
+-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills" / "build" / "scripts"))
++_PLUGIN = Path(__file__).resolve().parents[1]
++sys.path.insert(0, str(_PLUGIN / "skills" / "build" / "scripts"))
++sys.path.insert(0, str(_PLUGIN / "tower"))
+ import harness  # noqa: E402
+ from adapters import ios  # noqa: E402
++from markers import TOWER_SESSION_MARKER, TOWER_SLACK_SEND_MARKER  # noqa: E402
+ 
+ TAP_TOOLS = re.compile(r"^mcp__.+__(tap|long_press|touch|batch)$")
+ UI_TOOLS = re.compile(r"^mcp__.+__\w+$")
+ 
+ READERS = r"(cat|less|more|head|tail|bat|grep|rg|ag|sed|awk|strings|xxd|od|base64|jq|yq|diff|open|code|vi|vim|nano)"
+ 
+ SHELL_RULES = [
+     (r"(^|[\s;&|(])(ba|z|da|k)?sh\s+-c\b",
+      "inline `sh -c` prompts even in bypass mode and stalls unattended runs: write a script file and run it"),
+     (r"(^|[\s;&|(])rm\s+[^;&|]*\$\{?\w",
+@@ -39,32 +45,71 @@ SHELL_RULES = [
+ 
+ DRAFT_RULES = [
+     (r"\bgh\s+pr\s+ready\b", "delivery stops at a draft PR: the owner marks it ready"),
+     (r"\bgh\s+pr\s+merge\b", "delivery stops at a draft PR: the owner merges"),
+     (r"\bgh\s+pr\s+(edit|create)\b[^;&|]*--(add-)?reviewer", "the owner requests reviewers"),
+     (r"\bgh\s+pr\s+review\b[^;&|]*--approve", "the author never approves its own work"),
+ ]
+ 
+ 
+ REMOTE_TOOL = re.compile(r"^mcp__.*(linear|slack).*$", re.I)
++SLACK_TOOL = re.compile(r"^mcp__.*slack.*$", re.I)
+ READ_VERB = re.compile(r"(^|_)(get|list|search|read|fetch|find|query|view|download)(_|$)", re.I)
++TOWER_WRITE_TOOLS = {"Write", "Edit", "MultiEdit", "NotebookEdit"}
+ 
+ 
+ def remote_write_guard(tool: str, main_dir: Path | None) -> None:
+     """Build rule 9 as code: inside a run, tracker and chat tools are read-only."""
+     if not main_dir or not REMOTE_TOOL.match(tool) or READ_VERB.search(tool.rsplit("__", 1)[-1]):
+         return
+     if harness.active_runs(main_dir):
+         block(f"{tool} writes to a tracker or chat: a run never does that. Put it in the handoff's Needs you, "
+               "or `harness.py clarify` it.")
+ 
+ 
++def is_tower_session(cwd: str) -> bool:
++    """Tower free-text Sonnet sessions are marked by env and/or a cwd marker file."""
++    if os.environ.get("HARNESS_TOWER") == "1":
++        return True
++    return (Path(cwd) / TOWER_SESSION_MARKER).exists()
++
++
++def is_tower_slack_send_armed(cwd: str) -> bool:
++    """M4: owner Send tap arms a one-shot Slack write gate."""
++    if os.environ.get("HARNESS_TOWER_SLACK_SEND") == "1":
++        return True
++    return (Path(cwd) / TOWER_SLACK_SEND_MARKER).exists()
++
++
++def is_slack_write_tool(tool: str) -> bool:
++    return bool(SLACK_TOOL.match(tool) and not READ_VERB.search(tool.rsplit("__", 1)[-1]))
++
++
++def tower_readonly_guard(tool: str, cwd: str) -> None:
++    """Q16: Tower free-text refuses every write and every outbound action.
++
++    M4 exception: a Slack write tool is allowed only while the owner Send gate is armed.
++    """
++    if not is_tower_session(cwd):
++        return
++    if is_slack_write_tool(tool):
++        if is_tower_slack_send_armed(cwd):
++            return
++        block("Tower Slack write refused without an owner Send tap")
++    if tool in TOWER_WRITE_TOOLS:
++        block(f"Tower free-text is read-only: {tool} writes are refused")
++    if tool == "Bash":
++        block("Tower free-text is read-only: shell (writes and outbound) is refused")
++    if tool.startswith("mcp__") and not READ_VERB.search(tool.rsplit("__", 1)[-1]):
++        block(f"Tower free-text is read-only: {tool} is an outbound action")
++
++
+ def block(msg: str) -> None:
+     print(f"harness guard: {msg}", file=sys.stderr)
+     sys.exit(2)
+ 
+ 
+ def is_secret(path: str, extra: list[str]) -> bool:
+     return harness.is_secret(path, extra)
+ 
+ 
+ def harness_main(cwd: str) -> Path | None:
+@@ -175,20 +220,21 @@ def main() -> None:
+     try:
+         event = json.load(sys.stdin)
+     except json.JSONDecodeError:
+         return
+     tool, inp = event.get("tool_name", ""), event.get("tool_input", {}) or {}
+     cwd = event.get("cwd") or "."
+     main_dir = harness_main(cwd)
+     if event.get("hook_event_name") == "PostToolUse":
+         post_tool(event, main_dir)
+         return
++    tower_readonly_guard(tool, cwd)
+     tap_guard(tool, inp, main_dir)
+     remote_write_guard(tool, main_dir)
+     extra = []
+     if main_dir:
+         extra = list(harness.load_config(main_dir).get("secrets", {}).get("patterns", []))
+ 
+     # secrets, everywhere
+     paths = [inp.get(k) for k in ("file_path", "notebook_path", "path") if inp.get(k)]
+     if tool in ("Read", "Edit", "Write", "MultiEdit", "NotebookEdit", "Grep", "Glob"):
+         for p in paths + ([inp["glob"]] if inp.get("glob") else []):
+diff --git a/tests/test_guard.py b/tests/test_guard.py
+index e9c6ca9..b322fca 100644
+--- a/tests/test_guard.py
++++ b/tests/test_guard.py
+@@ -1,11 +1,13 @@
++import tempfile
+ import unittest
++from pathlib import Path
+ 
+ from support import Repo
+ 
+ 
+ class Guard(unittest.TestCase):
+     @classmethod
+     def setUpClass(cls):
+         cls.r = Repo()
+         cls.r.h("init", "ABC-1")
+ 
+@@ -64,13 +66,47 @@ class Guard(unittest.TestCase):
+                      "mcp__slack__post_message", "mcp__plugin_x_slack__send_message"):
+             self.assertTrue(self.blocked(tool, {})[0], tool)
+         for tool in ("mcp__linear__get_issue", "mcp__linear__list_issues", "mcp__slack__search_messages",
+                      "mcp__other__save_thing"):
+             self.assertFalse(self.blocked(tool, {})[0], tool)
+         self.assertFalse(self.blocked("mcp__linear__save_issue", {}, cwd="/tmp")[0])
+ 
+     def test_rules_other_than_secrets_stay_out_of_other_repos(self):
+         self.assertFalse(self.blocked("Bash", {"command": "git add -A"}, cwd="/tmp")[0])
+ 
++    def test_tower_session_refuses_writes_and_outbound(self):
++        tmp = tempfile.TemporaryDirectory()
++        self.addCleanup(tmp.cleanup)
++        session = Path(tmp.name)
++        (session / ".tower-session").write_text("readonly\n")
++        blocked, err = self.blocked("Write", {"file_path": str(session / "x")}, cwd=session)
++        self.assertTrue(blocked)
++        self.assertIn("Tower", err)
++        self.assertTrue(self.blocked("Edit", {"file_path": str(session / "x")}, cwd=session)[0])
++        self.assertTrue(self.blocked("Bash", {"command": "curl https://example.com"}, cwd=session)[0])
++        self.assertTrue(self.blocked("mcp__slack__post_message", {}, cwd=session)[0])
++        self.assertTrue(self.blocked("mcp__linear__save_issue", {}, cwd=session)[0])
++        self.assertFalse(self.blocked("Read", {"file_path": str(session / "x")}, cwd=session)[0])
++        self.assertFalse(self.blocked("mcp__slack__search_messages", {}, cwd=session)[0])
++        self.assertFalse(self.blocked("Write", {"file_path": "/tmp/x"}, cwd="/tmp")[0])
++
++    def test_tower_slack_write_needs_an_owner_send_arm(self):
++        """M4 first outward write: Slack write tools stay refused until Send arms the gate."""
++        tmp = tempfile.TemporaryDirectory()
++        self.addCleanup(tmp.cleanup)
++        session = Path(tmp.name)
++        # Tower context without Send arm → refuse Slack writes
++        # Repo.guard runs in a subprocess with a frozen env snapshot — set the flag there.
++        self.r.env["HARNESS_TOWER"] = "1"
++        self.addCleanup(self.r.env.pop, "HARNESS_TOWER", None)
++        blocked, err = self.blocked("mcp__slack__post_message", {}, cwd=session)
++        self.assertTrue(blocked)
++        self.assertIn("Send", err)
++        self.assertTrue(self.blocked("mcp__plugin_x_slack__send_message", {}, cwd=session)[0])
++        self.assertFalse(self.blocked("mcp__slack__search_messages", {}, cwd=session)[0])
++        # Armed Send gate → Slack write allowed (only this path may write outward)
++        (session / ".tower-slack-send").write_text("armed\n")
++        self.assertFalse(self.blocked("mcp__slack__post_message", {}, cwd=session)[0])
++
+ 
+ if __name__ == "__main__":
+     unittest.main()
+diff --git a/tower/markers.py b/tower/markers.py
+new file mode 100644
+index 0000000..0a55691
+--- /dev/null
++++ b/tower/markers.py
+@@ -0,0 +1,10 @@
++"""Shared Tower session markers and read-only tool allowlist.
++
++Used by tower/tower.py (session setup) and hooks/guard.py (PreToolUse).
++Keep names here so the Send gate and free-text cwd markers cannot drift.
++"""
++
++TOWER_SESSION_MARKER = ".tower-session"
++TOWER_SLACK_SEND_MARKER = ".tower-slack-send"
++# Free-text Sonnet agent: only these built-ins; guard still refuses writes/outbound.
++TOWER_READONLY_TOOLS = ("Read", "Grep", "Glob")
+diff --git a/tower/selftest.py b/tower/selftest.py
+index 7f693dd..83f538d 100644
+--- a/tower/selftest.py
++++ b/tower/selftest.py
+@@ -1,87 +1,253 @@
+ """Rule filter, dedupe and the chat-id guard on fakes. Run via `python3 selftest.py` at the plugin root."""
+ import json
+ import os
++import subprocess
+ import sys
+ import tempfile
+ import unittest
+ from pathlib import Path
+ 
+ sys.path.insert(0, str(Path(__file__).resolve().parent))
+ import tower as tw  # noqa: E402
+ 
++GUARD = Path(__file__).resolve().parents[1] / "hooks" / "guard.py"
++
+ 
+ class Sender:
+     def __init__(self): self.sent = []
+-    def send(self, chat, text, buttons=None): self.sent.append((chat, text))
++    def send(self, chat, text, buttons=None): self.sent.append((chat, text, buttons or []))
++    def updates(self, offset): return []  # live poll path; tests never hit the network
++
++
++class MemSlack:
++    """In-memory Slack: pull + still_true re-fetch + optional post."""
++
++    def __init__(self, msgs=None):
++        self.msgs = list(msgs or [])
++        self.posts = []
++
++    def pull(self, channels, oldest=None, mention=None):
++        return list(self.msgs)
++
++    def message(self, channel, ts):
++        for m in self.msgs:
++            if m["channel"] == channel and str(m["ts"]) == str(ts):
++                return dict(m)
++        return None
++
++    def post(self, channel, text, thread_ts=None):
++        self.posts.append({"channel": channel, "text": text, "thread_ts": thread_ts})
++        return {"ok": True}
++
++
++class MemLinear:
++    """In-memory Linear: pull + still_true re-fetch."""
++
++    def __init__(self, issues=None):
++        self.issues = list(issues or [])
++
++    def pull(self):
++        return [{"id": i["id"], "title": i.get("title", "")} for i in self.issues]
++
++    def issue(self, tid):
++        for i in self.issues:
++            if i["id"] == tid:
++                return dict(i)
++        return None
+ 
+ 
+ class Tower(unittest.TestCase):
+     def setUp(self):
+         tmp = tempfile.TemporaryDirectory()
+         self.addCleanup(tmp.cleanup)
+         os.environ["HARNESS_HOME"] = tmp.name
+         self.addCleanup(os.environ.pop, "HARNESS_HOME")
+         self.ledger = Path(tmp.name) / "autopilot" / "ledger.json"
+         self.ledger.parent.mkdir(parents=True)
+         self.s, self.cfg = Sender(), {"chat_id": 42}
+ 
+     def set_ledger(self, **tickets):
+         self.ledger.write_text(json.dumps({"tickets": tickets}))
+ 
+     def passed(self, shadow=False):
+         return tw.run_pass(self.cfg, self.s, shadow)
+ 
++    def write_autopilot_repo(self, name, path):
++        cfg = Path(os.environ["HARNESS_HOME"]) / "autopilot" / "config.toml"
++        cfg.parent.mkdir(parents=True, exist_ok=True)
++        existing = cfg.read_text() if cfg.exists() else ""
++        cfg.write_text(existing + f'\n[repos.{name}]\npath = "{path}"\n')
++
++    def write_handoff(self, repo_path, tid, needs_you):
++        path = Path(repo_path) / "task" / tid / "handoff.md"
++        path.parent.mkdir(parents=True)
++        path.write_text(f"# {tid} handoff\n\n## Needs you\n{needs_you}\n\n## Decided for you\n- shipped as drafted.\n")
++        return path
++
+     def test_blocked_and_delivered_are_sent_to_the_owner_chat_only(self):
+         self.set_ledger(**{"A-1": {"status": "blocked", "repo": "ios", "detail": "A-1 needs you: pick a colour"},
+                            "A-2": {"status": "running", "repo": "ios"},
+                            "A-3": {"status": "delivered", "repo": "ios", "detail": "A-3 delivered https://x/3"}})
+         self.passed()
+-        self.assertEqual(sorted(t for _, t in self.s.sent),
+-                         ["PR ready · A-3 delivered https://x/3", "needs you · A-1 needs you: pick a colour"])
+-        self.assertEqual({c for c, _ in self.s.sent}, {42})
++        self.assertEqual(sorted(t for _, t, *_ in self.s.sent),
++                         ["PR ready · https://x/3", "needs you · A-1 needs you: pick a colour"])
++        self.assertEqual({c for c, *_ in self.s.sent}, {42})
++
++    def test_delivered_pr_ready_includes_title_handoff_verdict_and_link(self):
++        repo = Path(os.environ["HARNESS_HOME"]) / "repos" / "ios"
++        self.write_handoff(repo, "A-3", "Nothing needs you. Good to ship.")
++        self.write_autopilot_repo("ios", repo)
++        self.set_ledger(**{"A-3": {"status": "delivered", "repo": "ios", "title": "Add a greeting screen",
++                                   "detail": "A-3 delivered https://x/3"}})
++        self.passed()
++        self.assertEqual([t for _, t, *_ in self.s.sent],
++                         ["PR ready · Add a greeting screen · Nothing needs you. Good to ship. · https://x/3"])
++
++    def test_delivered_without_handoff_omits_verdict_without_inventing(self):
++        repo = Path(os.environ["HARNESS_HOME"]) / "repos" / "ios"
++        repo.mkdir(parents=True)
++        self.write_autopilot_repo("ios", repo)
++        self.set_ledger(**{"A-3": {"status": "delivered", "repo": "ios", "title": "Add a greeting screen",
++                                   "detail": "A-3 delivered https://x/3"}})
++        self.passed()
++        text = self.s.sent[0][1]
++        self.assertEqual(text, "PR ready · Add a greeting screen · https://x/3")
++        self.assertNotIn("Nothing needs you", text)
++        self.assertNotIn("Good to ship", text)
+ 
+     def test_dedupe_survives_a_restart_and_a_new_episode_is_sent_again(self):
+         self.set_ledger(**{"A-1": {"status": "blocked", "repo": "ios", "detail": "one"}})
+         self.passed()
+         self.passed()
+         self.assertEqual(len(self.s.sent), 1)  # the second pass re-reads seen.log from disk
+         self.set_ledger(**{"A-1": {"status": "blocked", "repo": "ios", "detail": "two"}})
+         self.passed()
+         self.assertEqual(len(self.s.sent), 2)
+ 
+     def test_rules_filter_before_sending_and_removal_is_a_new_line(self):
+         path = tw.tower_dir() / "rules.toml"
+         rid = tw.append_rule(path, "add", "mute_repo", "ios")
+         tw.append_rule(path, "add", "mute_keyword", "colour")
+         self.set_ledger(**{"A-1": {"status": "delivered", "repo": "ios", "detail": "x"},
+                            "A-2": {"status": "delivered", "repo": "api", "detail": "pick a colour"},
+                            "A-3": {"status": "delivered", "repo": "api", "detail": "other"}})
+         self.passed()
+-        self.assertEqual([t for _, t in self.s.sent], ["PR ready · other"])
++        self.assertEqual([t for _, t, *_ in self.s.sent], ["PR ready · other"])
+         before = path.read_text()
+         tw.append_rule(path, "cancel", cancels=rid)
+         self.assertTrue(path.read_text().startswith(before))  # appended, never edited in place
+         self.assertEqual([r["kind"] for r in tw.read_rules(path)], ["mute_keyword"])
+ 
+     def test_a_stale_event_is_dropped_by_the_real_state_check(self):
+         self.set_ledger(**{"A-1": {"status": "blocked", "repo": "ios", "detail": "x"}})
+         events = tw.ledger_events(self.ledger)
+         self.set_ledger(**{"A-1": {"status": "running", "repo": "ios"}})
+         self.assertFalse(tw.still_true(events[0], self.ledger))
+ 
+     def test_shadow_mode_logs_and_sends_nothing(self):
+         self.set_ledger(**{"A-1": {"status": "blocked", "repo": "ios", "detail": "x"}})
+         self.assertEqual(len(self.passed(shadow=True)), 1)
+         self.assertEqual(self.s.sent, [])
+         self.assertIn("would send", (tw.tower_dir() / "shadow.log").read_text())
+ 
++    def test_shadow_is_the_default_safe_config(self):
++        cfg = tw.load_config()
++        self.assertTrue(cfg["shadow"])
++        self.assertFalse(cfg.get("live_reviewed", False))
++
++    def test_live_sends_require_review_gate(self):
++        # shadow=false alone must not open the live Telegram path
++        self.assertFalse(tw.live_sends_allowed({"shadow": False, "live_reviewed": False}))
++        self.assertFalse(tw.live_sends_allowed({"shadow": False}))
++        self.assertTrue(tw.live_sends_allowed({"shadow": False, "live_reviewed": True}))
++        self.assertFalse(tw.live_sends_allowed({"shadow": True, "live_reviewed": True}))
++
++    def test_main_refuses_live_without_review_and_keeps_fake_sender_on_live(self):
++        self.set_ledger(**{"A-1": {"status": "blocked", "repo": "ios", "detail": "x"}})
++        cfg_path = tw.tower_dir() / "config.toml"
++        cfg_path.parent.mkdir(parents=True, exist_ok=True)
++        cfg_path.write_text("chat_id = 42\nshadow = false\n")
++        self.assertEqual(tw.main(["run", "--once"], sender=self.s), 1)
++        self.assertEqual(self.s.sent, [])
++        cfg_path.write_text("chat_id = 42\nshadow = false\nlive_reviewed = true\n")
++        self.assertEqual(tw.main(["run", "--once"], sender=self.s), 0)
++        self.assertEqual(len(self.s.sent), 1)
++        self.assertEqual(self.s.sent[0][0], 42)
++
++    def test_cost_review_compares_to_writeup_after_a_shadow_week(self):
++        d = tw.tower_dir()
++        d.mkdir(parents=True, exist_ok=True)
++        (d / "shadow.log").write_text(
++            "2026-01-01T00:00:00 would send: needs you · x\n"
++            "2026-01-08T00:00:00 would send: slack · #eng: please look\n")
++        tw.record_cost("quiet_slack_check")
++        tw.record_cost("quiet_slack_check")
++        tw.record_cost("slack_draft")
++        tw.record_cost("reply")
++        review = tw.shadow_cost_review()
++        self.assertGreaterEqual(review["shadow_days"], 7.0)
++        self.assertEqual(review["would_send_count"], 2)
++        self.assertEqual(review["quiet_checks"], 2)
++        self.assertEqual(review["slack_drafts"], 1)
++        self.assertEqual(review["replies"], 1)
++        self.assertAlmostEqual(review["est_quiet_usd"], 2 * tw.WRITEUP_QUIET_SLACK_USD)
++        self.assertAlmostEqual(review["est_draft_usd"], tw.WRITEUP_SLACK_DRAFT_USD)
++        self.assertAlmostEqual(review["est_reply_usd"], tw.WRITEUP_REPLY_USD)
++        self.assertAlmostEqual(review["writeup_budget_usd"],
++                               2 * 0.004 + 0.004 + 0.05)
++        self.assertTrue(review["week_ok"])
++        self.assertTrue(review["cost_ok"])
++        self.assertTrue(review["ready"])
++        # Haiku draft rate mislabeled as reply fails cost_ok
++        (d / "cost.log").write_text(
++            "2026-01-01T00:00:00 quiet_slack_check 0.004000\n"
++            "2026-01-01T00:00:00 reply 0.004000\n")
++        misbill = tw.shadow_cost_review()
++        self.assertFalse(misbill["cost_ok"])
++        (d / "shadow.log").write_text(
++            "2026-01-01T00:00:00 would send: a\n"
++            "2026-01-02T00:00:00 would send: b\n")
++        (d / "cost.log").write_text("2026-01-01T00:00:00 quiet_slack_check 0.004000\n")
++        short = tw.shadow_cost_review()
++        self.assertFalse(short["week_ok"])
++        self.assertFalse(short["ready"])
++
++    def test_haiku_and_reply_paths_record_writeup_costs(self):
++        class Done:
++            returncode, stdout = 0, "silent\n"
++
++        sorter = tw.make_haiku_sorter({}, lambda *a, **k: Done())
++        self.assertEqual(tw.sort_slack({"text": "noise"}, sorter), "silent")
++        costs = (tw.tower_dir() / "cost.log").read_text()
++        self.assertIn("quiet_slack_check", costs)
++        self.assertIn("0.004", costs)
++
++        class Drafted:
++            returncode, stdout = 0, "I'll look.\n"
++
++        draft = tw.draft_slack_reply({"text": "hi"}, tw.make_reply_drafter({}, lambda *a, **k: Drafted()))
++        self.assertEqual(draft, "I'll look.")
++        costs = (tw.tower_dir() / "cost.log").read_text()
++        self.assertIn("slack_draft", costs)
++        self.assertNotIn(" reply ", f" {costs} ")
++
++        class Ans:
++            returncode, stdout, stderr = 0, "forty-two", ""
++
++        reply = tw.ask_sonnet("why?", {}, run=lambda *a, **k: Ans())
++        self.assertEqual(reply, "forty-two")
++        costs = (tw.tower_dir() / "cost.log").read_text()
++        self.assertRegex(costs, r"\breply\b")
++        self.assertIn("0.05", costs)
++        self.assertIn("slack_draft", costs)
++
+     def test_chat_id_guard_drops_other_chats(self):
+         mine = {"message": {"chat": {"id": 42}, "text": "hi"}}
+         theirs = {"message": {"chat": {"id": 7}, "text": "hi"}}
+         tap = {"callback_query": {"message": {"chat": {"id": 7}}}}
+         self.assertTrue(tw.from_owner(mine, 42))
+         self.assertFalse(tw.from_owner(theirs, 42))
+         self.assertFalse(tw.from_owner(tap, 42))
+         self.assertFalse(tw.from_owner({}, 42))
+ 
+     def test_the_ledger_is_never_written(self):
+@@ -141,21 +307,21 @@ class Tower(unittest.TestCase):
+         f = self.hub_fixture()
+         ev = tw.clarify_events(self.cfg["clarify_globs"])[0]
+         f.write_text(f.read_text().replace("NEEDS-OWNER", "ANSWERED"))
+         self.assertFalse(tw.still_true(ev, self.ledger))
+ 
+     def test_rules_never_mute_a_needs_you_event(self):
+         tw.append_rule(tw.tower_dir() / "rules.toml", "add", "mute_repo", "ios")
+         self.set_ledger(**{"A-1": {"status": "blocked", "repo": "ios", "detail": "x"},
+                            "A-2": {"status": "delivered", "repo": "ios", "detail": "y"}})
+         self.passed()
+-        self.assertEqual([t for _, t in self.s.sent], ["needs you · x"])
++        self.assertEqual([t for _, t, *_ in self.s.sent], ["needs you · x"])
+ 
+     def test_quiet_notices_offer_a_mute_button_and_needs_you_never_does(self):
+         self.set_ledger(**{"A-1": {"status": "blocked", "repo": "ios", "detail": "x"},
+                            "A-2": {"status": "delivered", "repo": "ios", "detail": "y"}})
+         by = {e["ticket"]: e["buttons"] for e in tw.ledger_events(self.ledger)}
+         self.assertEqual(by["A-1"], [])
+         self.assertEqual(by["A-2"], [("Mute ios", "rule|add|mute_repo|ios")])
+ 
+     def test_tapping_add_appends_a_rule_and_undo_cancels_it(self):
+         path = tw.tower_dir() / "rules.toml"
+@@ -171,13 +337,662 @@ class Tower(unittest.TestCase):
+         path = tw.tower_dir() / "rules.toml"
+         self.assertIsNone(tw.handle_update(self.tap("rule|add|mute_repo|ios", chat=7), self.cfg))
+         self.assertIsNone(tw.handle_update(self.tap("rule|add|mute_everything|ios"), self.cfg))
+         self.assertIsNone(tw.handle_update(self.tap("rule|add|mute_repo|a b"), self.cfg))
+         self.assertEqual(tw.read_rules(path), [])
+ 
+     def test_invalid_rule_kind_is_refused(self):
+         with self.assertRaises(ValueError):
+             tw.append_rule(tw.tower_dir() / "rules.toml", "add", "mute_everything", "x")
+ 
++    def test_haiku_sorts_slack_into_my_work_or_silent(self):
++        def sorter(msg):
++            return "my_work" if "please look" in msg["text"] else "silent"
++
++        self.assertEqual(tw.sort_slack({"text": "please look at this"}, sorter), "my_work")
++        self.assertEqual(tw.sort_slack({"text": "lunch plans?"}, sorter), "silent")
++
++    def test_silent_slack_is_checked_once_and_kept_nowhere(self):
++        class FakeSlack:
++            def pull(self, channels, oldest=None, mention=None):
++                return [
++                    {"channel": "eng", "ts": "1.0", "text": "lunch plans?", "mention": False},
++                    {"channel": "eng", "ts": "2.0", "text": "please look at the flaky test", "mention": False},
++                ]
++
++        def sorter(msg):
++            return "my_work" if "please look" in msg["text"] else "silent"
++
++        drafter = lambda msg: "draft"
++        self.cfg.update(slack_channels=["eng"], slack_interval=0)
++        seen = tw.Seen(tw.tower_dir() / "seen.log")
++        events = tw.slack_events(self.cfg, FakeSlack(), sorter, seen, drafter=drafter)
++        self.assertEqual([e["key"] for e in events], ["slack:eng:2.0"])
++        self.assertIn("slack:eng:1.0", seen.keys)
++        self.assertNotIn("slack:eng:2.0", seen.keys)  # my_work waits for the send path
++        tower = tw.tower_dir()
++        self.assertFalse((tower / "slack_inbox").exists())
++        self.assertFalse(any(p.name.startswith("slack") and p.suffix in {".json", ".toml", ".md"}
++                             for p in tower.iterdir() if p.is_file()))
++        # second pull: silent stays checked; my_work still offered until seen after send
++        events2 = tw.slack_events(self.cfg, FakeSlack(), sorter, seen, drafter=drafter)
++        self.assertEqual([e["key"] for e in events2], ["slack:eng:2.0"])
++
++    def test_only_mentions_and_configured_channels_are_watched(self):
++        class FakeSlack:
++            def pull(self, channels, oldest=None, mention=None):
++                return [
++                    {"channel": "eng", "ts": "1.0", "text": "please look eng", "mention": False},
++                    {"channel": "random", "ts": "2.0", "text": "please look random", "mention": False},
++                    {"channel": "ops", "ts": "3.0", "text": "please look ops mention", "mention": True},
++                ]
++
++        sorter = lambda msg: "my_work"
++        drafter = lambda msg: "draft"
++        self.cfg.update(slack_channels=["eng"])
++        seen = tw.Seen(tw.tower_dir() / "seen.log")
++        events = tw.slack_events(self.cfg, FakeSlack(), sorter, seen, drafter=drafter)
++        self.assertEqual(sorted(e["key"] for e in events), ["slack:eng:1.0", "slack:ops:3.0"])
++
++    def test_my_work_slack_survives_to_send_and_mute_channel_filters(self):
++        sorter = lambda msg: "my_work" if "please look" in msg["text"] else "silent"
++        drafter = lambda msg: "draft"
++        self.set_ledger()
++        self.cfg.update(slack_channels=["eng", "ops"], slack_interval=0)
++        tw.run_pass(self.cfg, self.s, shadow=False, sorter=sorter, drafter=drafter,
++                    slack=MemSlack([
++                        {"channel": "eng", "ts": "1.0", "text": "noise", "mention": False},
++                        {"channel": "eng", "ts": "2.0", "text": "please look", "mention": False},
++                        {"channel": "ops", "ts": "3.0", "text": "please look ops", "mention": True},
++                    ]))
++        self.assertEqual(sorted(t for _, t, *_ in self.s.sent),
++                         ["slack · #eng: please look\n---\ndraft: draft",
++                          "slack · #ops: please look ops\n---\ndraft: draft"])
++        seen = (tw.tower_dir() / "seen.log").read_text()
++        self.assertIn("slack:eng:1.0", seen)  # silent checked
++        self.assertIn("slack:eng:2.0", seen)  # sent → seen
++        # mute ops; a fresh eng my_work still sends, muted channel does not
++        tw.append_rule(tw.tower_dir() / "rules.toml", "add", "mute_channel", "ops")
++        self.s.sent.clear()
++        tw.run_pass(self.cfg, self.s, shadow=False, sorter=sorter, drafter=drafter,
++                    slack=MemSlack([
++                        {"channel": "eng", "ts": "4.0", "text": "please look again", "mention": False},
++                        {"channel": "ops", "ts": "5.0", "text": "please look muted", "mention": True},
++                    ]))
++        self.assertEqual([t for _, t, *_ in self.s.sent],
++                         ["slack · #eng: please look again\n---\ndraft: draft"])
++        # shadowed path logs instead of sending
++        self.s.sent.clear()
++        out = tw.run_pass(self.cfg, self.s, shadow=True, sorter=sorter, drafter=drafter,
++                          slack=MemSlack([{"channel": "eng", "ts": "6.0",
++                                           "text": "please look shadow", "mention": False}]))
++        self.assertEqual(out, ["slack · #eng: please look shadow\n---\ndraft: draft"])
++        self.assertEqual(self.s.sent, [])
++        self.assertIn("please look shadow", (tw.tower_dir() / "shadow.log").read_text())
++
++    def test_haiku_sorter_reads_cli_token(self):
++        calls = []
++
++        class Done:
++            returncode, stdout = 0, "my_work\n"
++
++        def fake_run(cmd, **kw):
++            calls.append(cmd)
++            return Done()
++
++        sorter = tw.make_haiku_sorter({"ai": {"haiku": {"cmd": "claude", "model": "haiku"}}}, fake_run)
++        self.assertEqual(sorter({"text": "please look"}), "my_work")
++        self.assertEqual(calls[0][:4], ["claude", "--model", "haiku", "-p"])
++
++        class Silent:
++            returncode, stdout = 0, "silent"
++
++        self.assertEqual(tw.make_haiku_sorter({}, lambda *a, **k: Silent())({"text": "hi"}), "silent")
++
++    def test_haiku_reply_my_work_with_a_space_counts_as_my_work(self):
++        class Done:
++            returncode, stdout = 0, "my work\n"
++
++        sorter = tw.make_haiku_sorter({}, lambda *a, **k: Done())
++        self.assertEqual(sorter({"text": "please look"}), "my_work")
++
++    def test_slack_pull_waits_for_its_own_cadence(self):
++        pulls = []
++
++        class CadenceSlack(MemSlack):
++            def pull(self, channels, oldest=None, mention=None):
++                pulls.append(list(channels))
++                self.msgs = [{"channel": "eng", "ts": f"{len(pulls)}.0",
++                              "text": "please look", "mention": False}]
++                return list(self.msgs)
++
++        sorter = lambda msg: "my_work"
++        drafter = lambda msg: "draft"
++        self.set_ledger()
++        self.cfg.update(slack_channels=["eng"], slack_interval=900)
++        slack = CadenceSlack()
++        tw.run_pass(self.cfg, self.s, shadow=False, slack=slack, sorter=sorter,
++                    drafter=drafter, now=1_000.0)
++        tw.run_pass(self.cfg, self.s, shadow=False, slack=slack, sorter=sorter,
++                    drafter=drafter, now=1_100.0)
++        self.assertEqual(len(pulls), 1)  # still inside the 15-minute window
++        tw.run_pass(self.cfg, self.s, shadow=False, slack=slack, sorter=sorter,
++                    drafter=drafter, now=1_000.0 + 900)
++        self.assertEqual(len(pulls), 2)
++    def msg(self, text, chat=42):
++        return {"update_id": 1, "message": {"chat": {"id": chat}, "text": text}}
++
++    def test_owner_free_text_is_answered_by_the_readonly_agent(self):
++        calls = []
++
++        def fake_ask(text, cfg):
++            calls.append((text, cfg["chat_id"]))
++            return f"answer:{text}"
++
++        reply = tw.handle_update(self.msg("what is blocked?"), self.cfg, ask=fake_ask)
++        self.assertEqual(reply, "answer:what is blocked?")
++        self.assertEqual(calls, [("what is blocked?", 42)])
++
++    def test_ask_sonnet_is_a_readonly_agent_session(self):
++        calls = []
++
++        class Ans:
++            returncode, stdout, stderr = 0, "ok", ""
++
++        def fake_run(cmd, **kw):
++            calls.append((cmd, kw))
++            return Ans()
++
++        self.assertEqual(tw.ask_sonnet("why?", {}, run=fake_run), "ok")
++        cmd, kw = calls[0]
++        self.assertIn("--agent", cmd)
++        self.assertEqual(cmd[cmd.index("--agent") + 1], "tower-answer")
++        self.assertIn("--agents", cmd)
++        self.assertIn("--tools", cmd)
++        self.assertEqual(cmd[cmd.index("--tools") + 1], "Read,Grep,Glob")
++        self.assertEqual(kw["env"].get("HARNESS_TOWER"), "1")
++        self.assertTrue((Path(kw["cwd"]) / tw.TOWER_SESSION_MARKER).exists())
++
++    def test_free_text_write_refusal_end_to_end_via_tower_session(self):
++        """Ticket 02: Tower selftest proves write refusal through the free-text session path."""
++        session = tw.free_text_session()
++        event = {"tool_name": "Write", "tool_input": {"file_path": str(session / "x.txt")},
++                 "cwd": str(session)}
++        env = {**os.environ, "HARNESS_TOWER": "1"}
++        p = subprocess.run([sys.executable, "-I", str(GUARD)], input=json.dumps(event),
++                           env=env, capture_output=True, text=True)
++        self.assertEqual(p.returncode, 2, p.stderr)
++        self.assertIn("Tower", p.stderr)
++        p2 = subprocess.run([sys.executable, "-I", str(GUARD)],
++                            input=json.dumps({"tool_name": "Bash",
++                                              "tool_input": {"command": "echo hi"},
++                                              "cwd": str(session)}),
++                            env=env, capture_output=True, text=True)
++        self.assertEqual(p2.returncode, 2)
++        p3 = subprocess.run([sys.executable, "-I", str(GUARD)],
++                            input=json.dumps({"tool_name": "Read",
++                                              "tool_input": {"file_path": str(session / "x.txt")},
++                                              "cwd": str(session)}),
++                            env=env, capture_output=True, text=True)
++        self.assertEqual(p3.returncode, 0)
++
++    def test_free_text_from_other_chats_is_dropped(self):
++        boom = lambda *a, **k: self.fail("must not ask")  # noqa: E731
++        self.assertIsNone(tw.handle_update(self.msg("hi", chat=7), self.cfg, ask=boom))
++
++    def test_slack_and_linear_still_true_rechecks_live_state(self):
++        slack = MemSlack([{"channel": "eng", "ts": "1.0", "text": "please look", "mention": False}])
++        ev = {"source": "slack", "channel": "eng", "ts": "1.0", "msg_text": "please look"}
++        self.assertTrue(tw.still_true(ev, self.ledger, slack=slack))
++        slack.msgs[0]["text"] = "edited away"
++        self.assertFalse(tw.still_true(ev, self.ledger, slack=slack))
++        slack.msgs.clear()
++        self.assertFalse(tw.still_true(ev, self.ledger, slack=slack))
++        self.assertFalse(tw.still_true(ev, self.ledger, slack=None))
++
++        linear = MemLinear([{"id": "A-9", "title": "Wire it", "state_type": "unstarted"}])
++        lev = {"source": "linear", "ticket": "A-9"}
++        self.assertTrue(tw.still_true(lev, self.ledger, linear=linear))
++        linear.issues[0]["state_type"] = "started"
++        self.assertFalse(tw.still_true(lev, self.ledger, linear=linear))
++        linear.issues.clear()
++        self.assertFalse(tw.still_true(lev, self.ledger, linear=linear))
++
++    def test_my_work_slack_offers_a_run_button(self):
++        class FakeSlack:
++            def pull(self, channels, oldest=None, mention=None):
++                return [{"channel": "eng", "ts": "9.0", "text": "please look at flaky checkout",
++                         "mention": False}]
++
++        sorter = lambda msg: "my_work"
++        drafter = lambda msg: "I'll look."
++        self.cfg.update(slack_channels=["eng"])
++        seen = tw.Seen(tw.tower_dir() / "seen.log")
++        events = tw.slack_events(self.cfg, FakeSlack(), sorter, seen, drafter=drafter)
++        self.assertEqual(len(events), 1)
++        labels = [b[0] for b in events[0]["buttons"]]
++        self.assertEqual(labels[:2], ["Send", "Don't send"])
++        self.assertIn("Run", labels)
++        run = next(b for b in events[0]["buttons"] if b[0] == "Run")
++        self.assertTrue(run[1].startswith("run|"))
++        rid = run[1].split("|", 1)[1]
++        self.assertTrue(tw.SAFE.match(rid))
++        ask = tw.load_run_ask(rid)
++        self.assertEqual(ask["text"], "please look at flaky checkout")
++        self.assertEqual(ask["channel"], "eng")
++
++    def test_run_tap_starts_a_hub_task_not_a_build(self):
++        hub = Path(os.environ["HARNESS_HOME"]) / "hub"
++        (hub / "hub.toml").parent.mkdir(parents=True, exist_ok=True)
++        (hub / "hub.toml").write_text("[hub]\n")
++        self.cfg["hub_root"] = str(hub)
++        rid = tw.store_run_ask({"channel": "eng", "ts": "9.0",
++                                "text": "please look at flaky checkout"})
++        calls = []
++
++        class Done:
++            returncode, stdout = 0, "NEW"
++
++        def fake_run(cmd, **kw):
++            calls.append((cmd, kw.get("cwd")))
++            return Done()
++
++        reply = tw.handle_update(self.tap(f"run|{rid}"), self.cfg, fake_run)
++        self.assertIn("hub task", reply.lower())
++        self.assertEqual(len(calls), 1)
++        cmd, cwd = calls[0]
++        self.assertEqual(Path(cwd), hub)
++        self.assertEqual(cmd[2], "new")
++        self.assertIn("--kind", cmd)
++        self.assertEqual(cmd[cmd.index("--kind") + 1], "investigate")
++        self.assertTrue(str(cmd[1]).endswith("hub.py"))
++        # a Run tap starts hub new only — never a build skill or Autopilot claim
++        self.assertNotIn("build", cmd)
++        self.assertNotIn("autopilot.py", " ".join(cmd))
++        self.assertNotIn("/harness:build", " ".join(cmd))
++
++    def test_linear_new_work_is_notice_only_with_no_run(self):
++        linear = MemLinear([{"id": "A-9", "title": "Wire the payment form", "state_type": "unstarted"}])
++        seen = tw.Seen(tw.tower_dir() / "seen.log")
++        events = tw.linear_events(linear, seen)
++        self.assertEqual(len(events), 1)
++        self.assertEqual(events[0]["source"], "linear")
++        self.assertEqual(events[0]["key"], "linear:A-9")
++        self.assertIn("A-9", events[0]["text"])
++        self.assertIn("Wire the payment form", events[0]["text"])
++        self.assertEqual(events[0]["buttons"], [])
++        self.assertFalse(any(label == "Run" for label, _ in events[0]["buttons"]))
++
++        self.set_ledger()
++        tw.run_pass(self.cfg, self.s, shadow=False, linear=linear)
++        self.assertEqual([t for _, t, buttons in self.s.sent],
++                         ["new work · A-9: Wire the payment form"])
++        self.assertEqual(self.s.sent[0][2], [])
++
++    def test_linear_never_dispatches_a_run(self):
++        linear = MemLinear([{"id": "A-9", "title": "Wire the payment form", "state_type": "unstarted"}])
++        boom = lambda *a, **k: self.fail("linear must not start hub or build")  # noqa: E731
++        # no Run callback exists for linear notices; a forged tap must not dispatch
++        self.cfg["hub_root"] = str(Path(os.environ["HARNESS_HOME"]) / "hub")
++        self.assertIsNone(tw.handle_update(self.tap("run|missing"), self.cfg, boom))
++        self.set_ledger()
++        tw.run_pass(self.cfg, self.s, shadow=False, linear=linear)
++        # surviving path is notice text only — never a build/claim command
++        self.assertTrue(all("build" not in t.lower() for _, t, _ in self.s.sent))
++
++    def test_my_work_slack_reaches_phone_with_draft_send_buttons(self):
++        sorter = lambda msg: "my_work"
++        drafter = lambda msg: "I'll look at the flaky checkout."
++        self.cfg.update(slack_channels=["eng"], slack_interval=0)
++        self.set_ledger()
++        slack = MemSlack([{"channel": "eng", "ts": "11.0",
++                           "text": "please look at flaky checkout", "mention": False}])
++        tw.run_pass(self.cfg, self.s, shadow=False, slack=slack, sorter=sorter, drafter=drafter)
++        self.assertEqual(len(self.s.sent), 1)
++        chat, text, buttons = self.s.sent[0]
++        self.assertEqual(chat, 42)
++        self.assertIn("please look at flaky checkout", text)
++        self.assertIn("I'll look at the flaky checkout.", text)
++        labels = [b[0] for b in buttons]
++        self.assertEqual(labels[:2], ["Send", "Don't send"])
++        self.assertIn("Run", labels)
++        send = next(b for b in buttons if b[0] == "Send")
++        nosend = next(b for b in buttons if b[0] == "Don't send")
++        self.assertTrue(send[1].startswith("send|"))
++        self.assertTrue(nosend[1].startswith("nosend|"))
++        self.assertEqual(slack.posts, [])  # draft alone never posts
++
++    def test_send_tap_posts_draft_once_and_dont_send_drops(self):
++        slack = MemSlack()
++        did = tw.store_draft({"channel": "eng", "ts": "11.0",
++                              "draft": "I'll look at the flaky checkout."})
++        # without a Send tap, nothing posts
++        self.assertEqual(slack.posts, [])
++        self.assertIsNotNone(tw.load_draft(did))
++
++        reply = tw.handle_update(self.tap(f"send|{did}"), self.cfg, slack=slack)
++        self.assertIn("sent", reply.lower())
++        self.assertEqual(slack.posts, [{"channel": "eng",
++                                        "text": "I'll look at the flaky checkout.",
++                                        "thread_ts": "11.0"}])
++        self.assertIsNone(tw.load_draft(did))  # consumed after send
++
++        # a second Send does not post again
++        again = tw.handle_update(self.tap(f"send|{did}"), self.cfg, slack=slack)
++        self.assertIn("gone", again.lower())
++        self.assertEqual(len(slack.posts), 1)
++
++        did2 = tw.store_draft({"channel": "eng", "ts": "12.0", "draft": "skip this one"})
++        dropped = tw.handle_update(self.tap(f"nosend|{did2}"), self.cfg, slack=slack)
++        self.assertIn("dropped", dropped.lower())
++        self.assertIsNone(tw.load_draft(did2))
++        self.assertEqual(len(slack.posts), 1)  # Don't send never posts
++
++    def test_nothing_sends_to_slack_without_a_send_tap(self):
++        class NoPostSlack(MemSlack):
++            def post(self, channel, text, thread_ts=None):
++                self.fail("Slack post must not run without a Send tap")
++
++        sorter = lambda msg: "my_work"
++        drafter = lambda msg: "draft body"
++        self.cfg.update(slack_channels=["eng"], slack_interval=0)
++        self.set_ledger()
++        slack = NoPostSlack([{"channel": "eng", "ts": "13.0", "text": "please look", "mention": False}])
++        tw.run_pass(self.cfg, self.s, shadow=False, slack=slack, sorter=sorter, drafter=drafter)
++        # free-text and foreign taps must not post either
++        tw.handle_update(self.msg("hi"), self.cfg, ask=lambda *a, **k: "x", slack=slack)
++        tw.handle_update(self.tap("send|deadbeef", chat=7), self.cfg, slack=slack)
++        tw.handle_update(self.tap("nosend|" + tw.store_draft(
++            {"channel": "eng", "ts": "13.0", "draft": "x"})), self.cfg, slack=slack)
++        self.assertEqual(slack.posts, [])
++
++    def test_mention_and_history_collapse_to_one_channel_id(self):
++        # Configured id + mention payload keyed by name used to double-notify.
++        self.cfg.update(slack_channels=["C0123ENG1"], slack_mention="U012OWNER")
++        events = tw.slack_events(self.cfg, ApiSlack(_eng_api), lambda m: "my_work",
++                                 tw.Seen(tw.tower_dir() / "seen.log"), drafter=lambda m: "draft")
++        self.assertEqual([e["key"] for e in events], ["slack:C0123ENG1:100.1"])
++        self.assertEqual(events[0]["channel"], "eng")
++        self.assertIn("#eng:", events[0]["text"])
++
++    def test_a_channel_name_is_resolved_and_the_query_targets_the_mention(self):
++        calls = []
++
++        def handler(method, fields):
++            calls.append((method, dict(fields)))
++            return _eng_api(method, fields)
++
++        tw.tower_dir().mkdir(parents=True, exist_ok=True)
++        (tw.tower_dir() / "slack_pulled_at").write_text("1700000000\n")
++        self.cfg.update(slack_channels=["#eng"], slack_mention="U012OWNER")
++        tw.slack_events(self.cfg, ApiSlack(handler), lambda m: "silent",
++                        tw.Seen(tw.tower_dir() / "seen.log"))
++        search = [f for m, f in calls if m == "search.messages"]
++        history = [f for m, f in calls if m == "conversations.history"]
++        self.assertTrue(search)
++        self.assertIn("<@U012OWNER>", search[0].get("query", ""))
++        self.assertNotIn("is:mention", search[0].get("query", ""))
++        # 1700000000 is 2023-11-14 22:13:20 UTC. Slack after: excludes that date,
++        # so the query must start two UTC days earlier (timezone margin).
++        self.assertIn("after:2023-11-12", search[0].get("query", ""))
++        self.assertNotIn("after:2023-11-14", search[0].get("query", ""))
++        self.assertEqual(history[0].get("channel"), "C0123ENG1")
++        self.assertEqual(str(history[0].get("oldest")), "1700000000")
++        self.assertLessEqual(int(history[0].get("limit", "999")), 100)
++
++    def test_mention_search_after_is_two_utc_days_before_the_cursor(self):
++        # Slack after:YYYY-MM-DD excludes that calendar day. The cursor day
++        # itself must still match, plus one extra day for the token timezone.
++        q = tw.mention_query("U012OWNER", "1700000000")
++        self.assertIn("<@U012OWNER>", q)
++        self.assertIn("after:2023-11-12", q)
++        self.assertNotIn("after:2023-11-13", q)
++        self.assertNotIn("after:2023-11-14", q)
++        self.assertNotIn("after:", tw.mention_query("U012OWNER", None))
++
++    def test_a_failed_channel_list_is_not_cached_and_does_not_advance_the_stamp(self):
++        lists = []
++
++        def handler(method, fields):
++            if method == "conversations.list":
++                lists.append(fields.get("cursor") or "")
++                return {"ok": False, "error": "ratelimited"}
++            if method == "search.messages":
++                return {"ok": True, "messages": {"matches": []}}
++            if method == "conversations.history":
++                return {"ok": True, "messages": [{"ts": "80.1", "text": "should wait"}]}
++            return {"ok": False, "error": "unexpected"}
++
++        slack = ApiSlack(handler)
++        self.set_ledger()
++        self.cfg.update(slack_channels=["#eng"], slack_mention="U012OWNER", slack_interval=900)
++        with self.assertRaises(RuntimeError):
++            tw.run_pass(self.cfg, self.s, shadow=False, slack=slack,
++                        sorter=lambda m: "my_work", now=2_000.0)
++        self.assertFalse((tw.tower_dir() / "slack_pulled_at").exists())
++        self.assertEqual(self.s.sent, [])
++        self.assertIsNone(getattr(slack, "_names", None))
++        with self.assertRaises(RuntimeError):
++            slack.resolve_channel("#eng")
++        self.assertGreaterEqual(len(lists), 2)  # empty failure was not kept
++        self.assertIsNone(getattr(slack, "_names", None))
++
++    def test_a_failed_later_list_page_is_not_cached(self):
++        lists = []
++
++        def handler(method, fields):
++            if method == "conversations.list":
++                lists.append(fields.get("cursor") or "")
++                if fields.get("cursor") != "page-2":
++                    return {"ok": True, "channels": [{"id": "C0123ENG1", "name": "eng"}],
++                            "response_metadata": {"next_cursor": "page-2"}}
++                return {"ok": False, "error": "ratelimited"}
++            return {"ok": False, "error": "unexpected"}
++
++        slack = ApiSlack(handler)
++        with self.assertRaises(RuntimeError):
++            slack.resolve_channel("#eng")
++        self.assertIsNone(getattr(slack, "_names", None))
++        with self.assertRaises(RuntimeError):
++            slack.resolve_channel("#eng")
++        self.assertGreaterEqual(len(lists), 3)  # page 1 was not kept
++        self.assertIsNone(getattr(slack, "_names", None))
++
++    def test_an_unknown_name_after_a_complete_list_resolves_to_no_id(self):
++        calls = []
++
++        def handler(method, fields):
++            calls.append(method)
++            if method == "conversations.list":
++                return {"ok": True, "channels": [{"id": "C0123ENG1", "name": "eng"}],
++                        "response_metadata": {"next_cursor": ""}}
++            return {"ok": False, "error": "unexpected"}
++
++        slack = ApiSlack(handler)
++        self.assertEqual(slack.resolve_channel("#nope"), (None, "nope"))
++        self.assertEqual(slack._history("#nope"), [])
++        self.assertEqual(slack.resolve_channel("eng"), ("C0123ENG1", "eng"))
++        self.assertEqual(calls.count("conversations.list"), 1)
++
++    def test_an_id_configured_channel_shows_the_listed_name(self):
++        def handler(method, fields):
++            if method == "conversations.list":
++                return {"ok": True, "channels": [{"id": "C0123ENG1", "name": "eng"}],
++                        "response_metadata": {"next_cursor": ""}}
++            if method == "conversations.history":
++                return {"ok": True, "messages": [{"ts": "70.1", "text": "from history"}]}
++            return {"ok": False, "error": "unexpected"}
++
++        self.cfg.update(slack_channels=["C0123ENG1"])
++        events = tw.slack_events(self.cfg, ApiSlack(handler), lambda m: "my_work",
++                                 tw.Seen(tw.tower_dir() / "seen.log"), drafter=lambda m: "draft")
++        self.assertEqual(events[0]["channel"], "eng")
++        self.assertEqual(events[0]["channel_id"], "C0123ENG1")
++        self.assertIn("slack · #eng:", events[0]["text"])
++
++    def test_mute_by_channel_name_matches_an_id_configured_channel(self):
++        def handler(method, fields):
++            if method == "conversations.list":
++                return {"ok": True, "channels": [{"id": "C0123ENG1", "name": "eng"}],
++                        "response_metadata": {"next_cursor": ""}}
++            if method == "conversations.history":
++                return {"ok": True, "messages": [{"ts": "70.2", "text": "from history"}]}
++            return {"ok": False, "error": "unexpected"}
++
++        self.set_ledger()
++        self.cfg.update(slack_channels=["C0123ENG1"], slack_interval=0)
++        tw.append_rule(tw.tower_dir() / "rules.toml", "add", "mute_channel", "eng")
++        tw.run_pass(self.cfg, self.s, shadow=False, slack=ApiSlack(handler),
++                    sorter=lambda m: "my_work", drafter=lambda m: "draft")
++        self.assertEqual(self.s.sent, [])
++
++    def test_id_configured_channel_does_not_commit_when_the_name_list_fails(self):
++        """Directory failure must abort like any other pull error: no send, no seen, no stamp."""
++        def handler(method, fields):
++            if method == "conversations.list":
++                return {"ok": False, "error": "ratelimited"}
++            if method == "conversations.history":
++                return {"ok": True, "messages": [{"ts": "70.3", "text": "from history"}]}
++            return {"ok": False, "error": "unexpected"}
++
++        self.set_ledger()
++        self.cfg.update(slack_channels=["C0123ENG1"], slack_interval=900)
++        tw.tower_dir().mkdir(parents=True, exist_ok=True)
++        (tw.tower_dir() / "slack_pulled_at").write_text("1000\n")
++        slack = ApiSlack(handler)
++        with self.assertRaises(RuntimeError):
++            tw.run_pass(self.cfg, self.s, shadow=False, slack=slack,
++                        sorter=lambda m: "my_work", now=2_000.0)
++        self.assertEqual((tw.tower_dir() / "slack_pulled_at").read_text().strip(), "1000")
++        self.assertEqual(self.s.sent, [])
++        seen = tw.tower_dir() / "seen.log"
++        self.assertFalse(seen.exists())
++        self.assertIsNone(getattr(slack, "_names", None))
++
++    def test_one_bad_channel_does_not_drop_mentions_or_a_good_channel(self):
++        def handler(method, fields):
++            if method == "search.messages":
++                return {"ok": True, "messages": {"matches": [{
++                    "ts": "50.1", "text": "ping",
++                    "channel": {"id": "C0123OPS1", "name": "ops"},
++                }]}}
++            if method == "conversations.list":
++                return {"ok": True, "channels": [{"id": "C0123ENG1", "name": "eng"}]}
++            if method == "conversations.history":
++                if fields.get("channel") in {"C0000GONE", "gone", "missing"}:
++                    return {"ok": False, "error": "channel_not_found"}
++                if fields.get("channel") != "C0123ENG1":
++                    return {"ok": False, "error": "channel_not_found"}
++                return {"ok": True, "messages": [{"ts": "60.2", "text": "in eng"}]}
++            return {"ok": False, "error": "unexpected"}
++
++        self.cfg.update(slack_channels=["C0000GONE", "#eng"], slack_mention="U012OWNER")
++        events = tw.slack_events(self.cfg, ApiSlack(handler), lambda m: "my_work",
++                                 tw.Seen(tw.tower_dir() / "seen.log"), drafter=lambda m: "draft")
++        self.assertEqual(sorted(e["key"] for e in events),
++                         ["slack:C0123ENG1:60.2", "slack:C0123OPS1:50.1"])
++
++    def test_mute_channel_matches_a_channel_id_on_a_normalized_event(self):
++        self.set_ledger()
++        self.cfg.update(slack_channels=["C0123ENG1"], slack_mention="U012OWNER", slack_interval=0)
++        tw.append_rule(tw.tower_dir() / "rules.toml", "add", "mute_channel", "C0123ENG1")
++        tw.run_pass(self.cfg, self.s, shadow=False, slack=ApiSlack(_eng_api),
++                    sorter=lambda m: "my_work", drafter=lambda m: "draft")
++        self.assertEqual(self.s.sent, [])
++
++    def test_main_opens_slack_for_a_mention_target_without_channels_or_env_token(self):
++        self._write_tower_config('chat_id = 42\nshadow = true\nslack_mention = "U012OWNER"\n')
++        opened = []
++
++        class Factory:
++            def __init__(self, *a, **k):
++                opened.append("init")
++
++            def pull(self, channels, oldest=None, mention=None):
++                opened.append((list(channels), mention))
++                return []
++
++        self._without_slack_env()
++        tw.main(["run", "--once", "--shadow"], sender=Sender(), slack_factory=Factory,
++                sorter=lambda m: "silent", token_lookup=lambda: "")
++        self.assertEqual(opened[0], "init")
++        self.assertEqual(opened[1], ([], "U012OWNER"))
++
++    def test_main_opens_slack_when_the_keychain_has_a_token(self):
++        self._write_tower_config("chat_id = 42\nshadow = true\n")
++        opened = []
++
++        class Factory:
++            def __init__(self, *a, **k):
++                opened.append("init")
++
++            def pull(self, channels, oldest=None, mention=None):
++                return []
++
++        self._without_slack_env()
++        tw.main(["run", "--once", "--shadow"], sender=Sender(), slack_factory=Factory,
++                sorter=lambda m: "silent", token_lookup=lambda: "xoxp-keychain")
++        self.assertEqual(opened, ["init"])
++
++    def test_main_skips_slack_when_nothing_is_configured(self):
++        self._write_tower_config("chat_id = 42\nshadow = true\n")
++        opened = []
++
++        class Factory:
++            def __init__(self, *a, **k):
++                opened.append("init")
++
++            def pull(self, channels, oldest=None, mention=None):
++                return []
++
++        self._without_slack_env()
++        tw.main(["run", "--once", "--shadow"], sender=Sender(), slack_factory=Factory,
++                sorter=lambda m: "silent", token_lookup=lambda: "")
++        self.assertEqual(opened, [])
++
++    def _write_tower_config(self, body: str) -> None:
++        d = tw.tower_dir()
++        d.mkdir(parents=True, exist_ok=True)
++        (d / "config.toml").write_text(body)
++
++    def _without_slack_env(self) -> None:
++        saved = os.environ.pop("TOWER_SLACK_TOKEN", None)
++
++        def restore():
++            if saved is None:
++                os.environ.pop("TOWER_SLACK_TOKEN", None)
++            else:
++                os.environ["TOWER_SLACK_TOKEN"] = saved
++
++        self.addCleanup(restore)
++
++
++class ApiSlack(tw.Slack):
++    """Real Slack.pull / history / mention query, canned Web API replies. No Keychain."""
++
++    def __init__(self, handler):
++        self.token = "xoxp-test"
++        self.handler = handler
++
++    def call(self, method, **fields):
++        body = self.handler(method, fields)
++        if not body.get("ok"):
++            raise RuntimeError(f"slack {method}: {body.get('error', 'unknown')}")
++        return body
++
++
++def _eng_api(method, fields):
++    if method == "search.messages":
++        return {"ok": True, "messages": {"matches": [{
++            "ts": "100.1", "text": "please look",
++            "channel": {"id": "C0123ENG1", "name": "eng"},
++        }]}}
++    if method == "conversations.list":
++        return {"ok": True, "channels": [{"id": "C0123ENG1", "name": "eng"}],
++                "response_metadata": {"next_cursor": ""}}
++    if method == "conversations.history":
++        return {"ok": True, "messages": [{"ts": "100.1", "text": "please look"}]}
++    return {"ok": False, "error": "unexpected"}
++
+ 
+ if __name__ == "__main__":
+     unittest.main()
+diff --git a/tower/tower.py b/tower/tower.py
+index a89b7f5..4ea6f56 100644
+--- a/tower/tower.py
++++ b/tower/tower.py
+@@ -1,42 +1,73 @@
+ #!/usr/bin/env python3
+-"""Tower: carries what needs the owner to their phone, and nothing else.
++"""Tower: carries what needs the owner to their phone; Send-gated Slack is the only outward write.
+ 
+-  tower.py run [--once] [--shadow] | check | rules [list | add <kind> <value> | remove <id>]
++  tower.py run [--once] [--shadow] | check | cost | rules [list | add <kind> <value> | remove <id>]
+ 
+ State lives in ~/.harness/tower/ ($HARNESS_HOME): config.toml · rules.toml (append-only) · seen.log ·
+-shadow.log. It reads the Autopilot's ledger and never writes it, sends nothing outward, and starts nothing.
+-Every event goes: Tower rules (script) → check against the real state → send or drop → remember in seen.log.
++shadow.log · cost.log · slack_pulled_at · run_asks/ · drafts/. It reads the Autopilot's ledger and never
++writes it, and starts nothing without a tap. Slack my_work notices carry a drafted reply with Send /
++Don't send (first outward write per ADR 0003: only a Send tap posts) plus a Run button that starts a
++hub task; Linear new-work is notice-only (builds still need an Owner's edit). Slack mentions +
++configured channels are pulled on a 15-minute cadence (keys are channel ids; search uses
++`slack_mention`, not is:mention; history `oldest` is slack_pulled_at), sorted by Haiku into my_work or silent,
++checked once and kept nowhere (no inbox). Every survivor goes: Tower rules (script) → check against
++the real state → send or drop → remember in seen.log.
++
++Shadow is the default. After ≥1 week of shadow.log traffic, run `tower.py cost` to review logged
++estimates vs the write-up rates (~$0.004 quiet Haiku Slack check, ~$0.004 Haiku Slack draft,
++~$0.05 Sonnet free-text reply), compare printed totals to Claude usage, then set shadow = false and
++live_reviewed = true in config.toml for real Telegram sends.
+ """
+ from __future__ import annotations
+ 
+ import argparse
+ import glob
+ import hashlib
+ import json
+ import os
+ import re
+ import subprocess
+ import sys
+ import time
+ import tomllib
+ import urllib.parse
+ import urllib.request
++from datetime import datetime
+ from pathlib import Path
+ 
+ PLUGIN = Path(__file__).resolve().parents[1]
++sys.path.insert(0, str(Path(__file__).resolve().parent))
+ sys.path.insert(0, str(PLUGIN / "skills" / "build" / "scripts"))
+ import harness  # noqa: E402  (parse_clarify only: Tower never writes a run folder)
++from markers import (  # noqa: E402
++    TOWER_READONLY_TOOLS,
++    TOWER_SESSION_MARKER,
++    TOWER_SLACK_SEND_MARKER,
++)
+ 
+ HUB = PLUGIN / "skills" / "hub" / "scripts" / "hub.py"
++TOWER_AGENT = PLUGIN / "agents" / "tower-answer.md"
+ RULE_KINDS = {"mute_repo", "mute_channel", "mute_keyword"}
+ SAFE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
++# Write-up unit costs (docs/plans/2026-11-autopilot-and-tower.md M3 Done when).
++# Haiku Slack draft is NOT Sonnet reply — keep draft on its own Haiku-scale line.
++WRITEUP_QUIET_SLACK_USD = 0.004
++WRITEUP_SLACK_DRAFT_USD = 0.004
++WRITEUP_REPLY_USD = 0.05  # Sonnet free-text only
++COST_KIND_RATE = {
++    "quiet_slack_check": WRITEUP_QUIET_SLACK_USD,
++    "slack_draft": WRITEUP_SLACK_DRAFT_USD,
++    "reply": WRITEUP_REPLY_USD,
++}
++SHADOW_WEEK_SECONDS = 7 * 24 * 3600
++SHADOW_TS = re.compile(r"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})")
+ 
+ 
+ def home() -> Path:
+     return Path(os.environ.get("HARNESS_HOME") or Path.home() / ".harness")
+ 
+ 
+ def tower_dir() -> Path:
+     return home() / "tower"
+ 
+ 
+@@ -62,42 +93,80 @@ def append_rule(path: Path, action: str, kind: str = "", value: str = "", cancel
+ 
+ 
+ def muted(event: dict, rules: list[dict]) -> str | None:
+     """The id of the first rule that mutes this event, or None. Needs-you events are never muted."""
+     if event.get("urgent"):
+         return None
+     for r in rules:
+         v = r["value"].lower()
+         if r["kind"] == "mute_repo" and event.get("repo", "").lower() == v:
+             return r["id"]
+-        if r["kind"] == "mute_channel" and event.get("channel", "").lower() == v:
++        if r["kind"] == "mute_channel" and v and v in {
++                str(event.get("channel") or "").lower(), str(event.get("channel_id") or "").lower()}:
+             return r["id"]
+         if r["kind"] == "mute_keyword" and v in event.get("text", "").lower():
+             return r["id"]
+     return None
+ 
+ 
+ # ---------------------------------------------------------------- events from the ledger
+ 
+ NOTICE = {"blocked": "needs you", "delivered": "PR ready", "failed": "failed", "lost": "lost"}
++URL_RE = re.compile(r"https?://\S+")
++
++
++def autopilot_repos() -> dict:
++    """Repo name → checkout path from Autopilot's machine config. Empty when unset."""
++    path = home() / "autopilot" / "config.toml"
++    if not path.exists():
++        return {}
++    return tomllib.loads(path.read_text()).get("repos") or {}
++
++
++def handoff_verdict(repo_path: Path, tid: str) -> str:
++    """Needs-you snippet from task/<T>/handoff.md. Empty when missing — never invents a verdict."""
++    path = Path(repo_path) / "task" / tid / "handoff.md"
++    if not path.exists():
++        return ""
++    needs = harness.sections(path.read_text()).get("needs you", "").strip()
++    if not needs:
++        return ""
++    return " ".join(line.strip() for line in needs.splitlines() if line.strip())
+ 
+ 
+-def ledger_events(ledger_path: Path) -> list[dict]:
++def delivered_text(tid: str, rec: dict, repos: dict | None = None) -> str:
++    """PR-ready notice: title, handoff verdict, and link — omitting any piece that is missing."""
++    detail = rec.get("detail", "")
++    title = (rec.get("title") or "").strip()
++    link = (m.group(0) if (m := URL_RE.search(detail)) else "")
++    verdict = ""
++    repo = rec.get("repo", "")
++    repo_cfg = (repos if repos is not None else autopilot_repos()).get(repo) or {}
++    if repo_cfg.get("path"):
++        verdict = handoff_verdict(Path(repo_cfg["path"]).expanduser(), tid)
++    parts = [p for p in (title, verdict, link) if p]
++    return f"{NOTICE['delivered']} · {' · '.join(parts if parts else [detail or tid])}"
++
++
++def ledger_events(ledger_path: Path, repos: dict | None = None) -> list[dict]:
+     if not ledger_path.exists():
+         return []
++    repos = autopilot_repos() if repos is None else repos
+     out = []
+     for tid, rec in json.loads(ledger_path.read_text()).get("tickets", {}).items():
+         if rec["status"] in NOTICE:
+             detail = rec.get("detail", "")
++            text = (delivered_text(tid, rec, repos) if rec["status"] == "delivered"
++                    else f"{NOTICE[rec['status']]} · {detail or tid}")
+             out.append({"key": f"ledger:{tid}:{rec['status']}:{hashlib.sha1(detail.encode()).hexdigest()[:8]}",
+                         "source": "ledger", "urgent": rec["status"] == "blocked", "ticket": tid, "status": rec["status"], "repo": rec.get("repo", ""),
+-                        "text": f"{NOTICE[rec['status']]} · {detail or tid}",
++                        "text": text,
+                         # a needs-you notice never carries a mute button; the quieter kinds propose one
+                         "buttons": [] if rec["status"] == "blocked" or not rec.get("repo") else
+                                    [(f"Mute {rec['repo']}", f"rule|add|mute_repo|{rec['repo']}")]})
+     return out
+ 
+ 
+ def split_options(options: str) -> list[str]:
+     return [o.strip() for o in re.split(r"\s*\|\s*|;\s*", options) if o.strip()]
+ 
+ 
+@@ -111,29 +180,615 @@ def clarify_events(patterns: list[str]) -> list[dict]:
+                 if q.get("status") != "NEEDS-OWNER":
+                     continue
+                 opts = split_options(q.get("options", ""))
+                 out.append({"key": f"clarify:{slug}:{path.stem}:{q['id']}", "source": "clarify", "urgent": True, "path": f,
+                             "ticket": path.stem, "qid": q["id"], "repo": "", "slug": slug,
+                             "text": f"question · {path.stem} {q['id']}: {q.get('context', '')}",
+                             "buttons": [(o, f"ans|{slug}|{path.stem}|{q['id']}|{i}") for i, o in enumerate(opts)]})
+     return out
+ 
+ 
+-def still_true(event: dict, ledger_path: Path) -> bool:
++def still_true(event: dict, ledger_path: Path, *, slack=None, linear=None) -> bool:
+     """Check against the real state just before sending: a stale event is dropped."""
+     if event["source"] == "clarify":
+         return any(q["id"] == event["qid"] and q.get("status") == "NEEDS-OWNER"
+                    for q in harness.parse_clarify(Path(event["path"])))
+-    if event["source"] != "ledger":
++    if event["source"] == "ledger":
++        rec = json.loads(ledger_path.read_text()).get("tickets", {}).get(event["ticket"], {})
++        return rec.get("status") == event["status"]
++    if event["source"] == "slack":
++        return _slack_still_true(event, slack)
++    if event["source"] == "linear":
++        return _linear_still_true(event, linear)
++    return True
++
++
++def _slack_still_true(event: dict, slack) -> bool:
++    """Re-fetch: message still exists, not deleted, and text still matches the pull."""
++    if slack is None:
++        return False
++    channel = event.get("channel_id") or event.get("channel") or ""
++    try:
++        msg = slack.message(channel, event["ts"])
++    except Exception:
++        return False
++    if not msg:
++        return False
++    if msg.get("subtype") in ("message_deleted", "tombstone") or msg.get("hidden"):
++        return False
++    want = event.get("msg_text")
++    if want is not None and (msg.get("text") or "") != want:
++        return False
++    return True
++
++
++def _linear_still_true(event: dict, linear) -> bool:
++    """Re-fetch: issue still exists and is still unstarted/backlog notice fodder."""
++    if linear is None:
++        return False
++    try:
++        issue = linear.issue(event["ticket"])
++    except Exception:
++        return False
++    if not issue:
++        return False
++    st = issue.get("state_type")
++    if st is not None and st not in ("unstarted", "backlog"):
++        return False
++    return True
++
++
++# ---------------------------------------------------------------- Slack check-once ingest
++
++def record_cost(kind: str, usd: float | None = None, note: str = "") -> None:
++    """Append one estimated cost line for the shadow-week review (cost.log).
++
++    Prefer kind-only calls so rates stay single-sourced in COST_KIND_RATE.
++    """
++    if usd is None:
++        if kind not in COST_KIND_RATE:
++            raise ValueError(f"unknown cost kind {kind!r}")
++        usd = COST_KIND_RATE[kind]
++    d = tower_dir()
++    d.mkdir(parents=True, exist_ok=True)
++    extra = f" {note}" if note else ""
++    with (d / "cost.log").open("a") as f:
++        f.write(f"{time.strftime('%Y-%m-%dT%H:%M:%S')} {kind} {usd:.6f}{extra}\n")
++
++
++def live_sends_allowed(cfg: dict) -> bool:
++    """Real Telegram sends only when shadow is off and the shadow-week review stamped live_reviewed."""
++    return (not cfg.get("shadow", True)) and bool(cfg.get("live_reviewed"))
++
++
++def _parse_shadow_span(path: Path) -> tuple[float, int]:
++    """Return (span_seconds, would_send_count) from shadow.log timestamps."""
++    if not path.exists():
++        return 0.0, 0
++    stamps, count = [], 0
++    for line in path.read_text().splitlines():
++        if "would send:" not in line:
++            continue
++        count += 1
++        m = SHADOW_TS.match(line)
++        if m:
++            stamps.append(datetime.strptime(m.group(1), "%Y-%m-%dT%H:%M:%S").timestamp())
++    if len(stamps) < 2:
++        return 0.0, count
++    return max(stamps) - min(stamps), count
++
++
++def _read_cost_counts(path: Path) -> dict[str, tuple[int, float]]:
++    """Per-kind (count, sum_usd) from cost.log."""
++    out: dict[str, tuple[int, float]] = {k: (0, 0.0) for k in COST_KIND_RATE}
++    if not path.exists():
++        return out
++    for line in path.read_text().splitlines():
++        parts = line.split()
++        if len(parts) < 3:
++            continue
++        kind, raw = parts[1], parts[2]
++        try:
++            usd = float(raw)
++        except ValueError:
++            continue
++        n, total = out.get(kind, (0, 0.0))
++        out[kind] = (n + 1, total + usd)
++    return out
++
++
++def shadow_cost_review() -> dict:
++    """Shadow-week gate + cost accounting review (not a tautological unit==constant check).
++
++    Automated ready requires ≥7d shadow.log span with would-sends, at least one quiet Slack
++    check logged, and Haiku drafts not billed as Sonnet `reply`. Printed totals are for the
++    owner to compare against Claude usage; write-up rates are the reference budget, not a
++    proof that recorded constants match themselves.
++    """
++    d = tower_dir()
++    span, would = _parse_shadow_span(d / "shadow.log")
++    counts = _read_cost_counts(d / "cost.log")
++    quiet_n, quiet_usd = counts["quiet_slack_check"]
++    draft_n, draft_usd = counts["slack_draft"]
++    reply_n, reply_usd = counts["reply"]
++    week_ok = span >= SHADOW_WEEK_SECONDS and would > 0
++    writeup_budget = (
++        quiet_n * WRITEUP_QUIET_SLACK_USD
++        + draft_n * WRITEUP_SLACK_DRAFT_USD
++        + reply_n * WRITEUP_REPLY_USD
++    )
++    logged_total = quiet_usd + draft_usd + reply_usd
++    # Hygiene: quiet traffic logged; reply lines must be Sonnet-scale (not Haiku draft rates).
++    reply_misbill = False
++    if reply_n:
++        reply_unit = reply_usd / reply_n
++        if abs(reply_unit - WRITEUP_REPLY_USD) > 0.01:
++            reply_misbill = True
++    cost_ok = quiet_n >= 1 and not reply_misbill
++    return {
++        "shadow_days": span / 86400.0,
++        "would_send_count": would,
++        "quiet_checks": quiet_n,
++        "slack_drafts": draft_n,
++        "replies": reply_n,
++        "est_quiet_usd": quiet_usd,
++        "est_draft_usd": draft_usd,
++        "est_reply_usd": reply_usd,
++        "logged_total_usd": logged_total,
++        "writeup_budget_usd": writeup_budget,
++        "writeup_quiet_usd": WRITEUP_QUIET_SLACK_USD,
++        "writeup_draft_usd": WRITEUP_SLACK_DRAFT_USD,
++        "writeup_reply_usd": WRITEUP_REPLY_USD,
++        "week_ok": week_ok,
++        "cost_ok": cost_ok,
++        "ready": week_ok and cost_ok,
++    }
++
++
++def format_cost_review(review: dict) -> str:
++    lines = [
++        f"shadow span: {review['shadow_days']:.1f} days "
++        f"({review['would_send_count']} would-send lines)",
++        f"quiet Slack checks (Haiku sort): {review['quiet_checks']} · "
++        f"est ${review['est_quiet_usd']:.4f} "
++        f"(write-up ${review['writeup_quiet_usd']:.3f}/check)",
++        f"Slack drafts (Haiku): {review['slack_drafts']} · "
++        f"est ${review['est_draft_usd']:.4f} "
++        f"(write-up ${review['writeup_draft_usd']:.3f}/draft)",
++        f"free-text replies (Sonnet): {review['replies']} · "
++        f"est ${review['est_reply_usd']:.4f} "
++        f"(write-up ${review['writeup_reply_usd']:.2f}/reply)",
++        f"logged total ${review['logged_total_usd']:.4f} · "
++        f"write-up budget ${review['writeup_budget_usd']:.4f} "
++        f"(compare both to Claude usage for the week)",
++        f"week_ok={review['week_ok']} cost_ok={review['cost_ok']} ready={review['ready']}",
++        "gate: ≥7d shadow + quiet checks logged + drafts not billed as Sonnet reply",
++    ]
++    if review["ready"]:
++        lines.append(
++            "ready for live: set shadow = false and live_reviewed = true in "
++            "~/.harness/tower/config.toml")
++    else:
++        lines.append(
++            "not ready: keep shadow = true until a full week of shadow.log and a cost check pass")
++    return "\n".join(lines)
++
++
++def sort_slack(msg: dict, sorter) -> str:
++    """Haiku sorts each Slack message into 'my_work' or 'silent' before any send path."""
++    label = sorter(msg)
++    if label not in ("my_work", "silent"):
++        raise ValueError(f"slack sort must be my_work or silent, got {label!r}")
++    record_cost("quiet_slack_check")
++    return label
++
++
++def _haiku_cli(cfg: dict, prompt: str, run=subprocess.run) -> str:
++    """Shared Haiku one-shot invoke for sorter and Slack reply drafter."""
++    ai = ((cfg.get("ai") or {}).get("haiku") or {})
++    cmd, model = ai.get("cmd", "claude"), ai.get("model", "haiku")
++    p = run([cmd, "--model", model, "-p", prompt], capture_output=True, text=True, timeout=60)
++    return (p.stdout or "").strip() if p.returncode == 0 else ""
++
++
++def make_haiku_sorter(cfg: dict, run=subprocess.run):
++    """Shell out to the configured Haiku CLI; reply must be my_work or silent."""
++
++    def sorter(msg: dict) -> str:
++        prompt = ("Classify this Slack message for the owner. "
++                  "Reply with exactly one token: my_work or silent.\n"
++                  "my_work = needs the owner's attention or action. silent = noise.\n\n"
++                  f"Message:\n{msg.get('text', '')}")
++        out = _haiku_cli(cfg, prompt, run).lower()
++        line = out.splitlines()[0].strip() if out else ""
++        parts = [w.strip(".,!:;") for w in line.replace("-", " ").replace("_", " ").split()]
++        return "my_work" if parts[:2] == ["my", "work"] or parts[:1] == ["mywork"] else "silent"
++
++    return sorter
++
++
++_CHANNEL_ID = re.compile(r"^[CGD][A-Z0-9]{8,}$")
++_CHANNEL_MISS = ("channel_not_found", "not_in_channel", "is_archived")
++_USER_ID = re.compile(r"[UW][A-Z0-9]+")
++
++
++def keychain_slack_token(service: str = "harness-tower-slack") -> str:
++    return subprocess.run(
++        ["security", "find-generic-password", "-s", service, "-w"],
++        capture_output=True, text=True).stdout.strip()
++
++
++def mention_query(target: str, oldest: str | None = None) -> str:
++    """Slack search query for messages that mention the configured user or bot."""
++    target = (target or "").strip()
++    if not target:
++        return ""
++    if re.fullmatch(r"<@" + _USER_ID.pattern + r">", target):
++        q = target
++    elif _USER_ID.fullmatch(target):
++        q = f"<@{target}>"
++    elif target.startswith("@"):
++        q = target
++    else:
++        q = "@" + target
++    if oldest:
++        try:
++            # Slack after:YYYY-MM-DD excludes that date, and search uses the
++            # token user's timezone. Two UTC days before the cursor keeps the
++            # cursor day inside the window.
++            day = time.strftime("%Y-%m-%d", time.gmtime(float(oldest) - 2 * 86400))
++        except (TypeError, ValueError, OSError, OverflowError):
++            day = ""
++        if day:
++            q = f"{q} after:{day}"
++    return q
++
++
++class Slack:
++    """Slack client: pull mentions + channel history keyed by channel id; post only after Send."""
++
++    def __init__(self, token: str | None = None, service: str = "harness-tower-slack"):
++        self.token = token or os.environ.get("TOWER_SLACK_TOKEN") or keychain_slack_token(service)
++        self._names: dict[str, str] | None = None
++
++    def call(self, method: str, **fields) -> dict:
++        data = urllib.parse.urlencode({k: v for k, v in fields.items() if v is not None}).encode()
++        req = urllib.request.Request(
++            f"https://slack.com/api/{method}", data=data,
++            headers={"Authorization": f"Bearer {self.token}",
++                     "Content-Type": "application/x-www-form-urlencoded"})
++        with urllib.request.urlopen(req, timeout=40) as r:
++            body = json.load(r)
++        if not body.get("ok"):
++            raise RuntimeError(f"slack {method}: {body.get('error', 'unknown')}")
++        return body
++
++    def pull(self, channels: list[str], oldest: str | None = None, mention: str | None = None) -> list[dict]:
++        """Mentions first, then each channel. A failed channel does not drop the rest."""
++        out, seen_keys = [], set()
++
++        def add(msg: dict) -> None:
++            cid, ts = msg.get("channel_id") or msg.get("channel"), msg.get("ts")
++            if not cid or not ts or (cid, ts) in seen_keys:
++                return
++            seen_keys.add((cid, ts))
++            out.append(msg)
++
++        if str(mention or "").strip():
++            for msg in self._mentions(str(mention), oldest):
++                add(msg)
++        for ch in channels:
++            try:
++                rows = self._history(ch, oldest)
++            except RuntimeError as err:
++                # a missing or closed channel must not drop mentions; other errors retry next tick
++                if not any(code in str(err) for code in _CHANNEL_MISS):
++                    raise
++                continue
++            for msg in rows:
++                add(msg)
++        return out
++
++    def post(self, channel: str, text: str, thread_ts: str | None = None) -> dict:
++        """Outward write — callers must only invoke this after an owner Send tap."""
++        return self.call("chat.postMessage", channel=channel, text=text, thread_ts=thread_ts)
++
++    def message(self, channel: str, ts: str) -> dict | None:
++        """Re-fetch one message for still_true (exists / not deleted / text match)."""
++        body = self.call("conversations.history", channel=channel, latest=ts, oldest=ts,
++                         inclusive="true", limit="1")
++        msgs = body.get("messages") or []
++        return msgs[0] if msgs else None
++
++    def _mentions(self, target: str, oldest: str | None = None) -> list[dict]:
++        query = mention_query(target, oldest)
++        if not query:
++            return []
++        body = self.call("search.messages", query=query, sort="timestamp", sort_dir="desc", count="20")
++        matches = (body.get("messages") or {}).get("matches") or []
++        out = []
++        for m in matches:
++            if not m.get("ts"):
++                continue
++            ch = m.get("channel") or {}
++            cid, name = ch.get("id") or "", ch.get("name") or ""
++            if not cid:  # no stable id: skip rather than key the same message two ways
++                continue
++            out.append({"channel": cid, "channel_id": cid, "name": name or cid,
++                        "ts": m["ts"], "text": m.get("text", ""), "mention": True})
++        return out
++
++    def resolve_channel(self, spec: str) -> tuple[str | None, str]:
++        """Configured id or name → (channel id, display name). Unknown names resolve to no id."""
++        bare = (spec or "").strip().lstrip("#")
++        if not bare:
++            return None, ""
++        if _CHANNEL_ID.match(bare):
++            return bare, self._name_for_id(bare) or bare
++        cid = self._id_for_name(bare)
++        return (cid, bare) if cid else (None, bare)
++
++    def _ensure_directory(self) -> None:
++        """Load channel names once. A failed list leaves the cache unset and raises."""
++        if getattr(self, "_names", None) is not None:
++            return
++        names: dict[str, str] = {}
++        ids: dict[str, str] = {}
++        cursor, seen_cursors = "", set()
++        while True:
++            body = self.call("conversations.list", limit="200",
++                             types="public_channel,private_channel",
++                             exclude_archived="true", cursor=cursor or None)
++            for ch in body.get("channels") or []:
++                if ch.get("name") and ch.get("id"):
++                    names[ch["name"].lower()] = ch["id"]
++                    ids[ch["id"]] = ch["name"]
++            cursor = ((body.get("response_metadata") or {}).get("next_cursor") or "").strip()
++            if not cursor or cursor in seen_cursors:
++                break
++            seen_cursors.add(cursor)
++        self._names = names
++        self._ids = ids
++
++    def _id_for_name(self, name: str) -> str | None:
++        self._ensure_directory()
++        return self._names.get(name.lower())
++
++    def _name_for_id(self, cid: str) -> str:
++        """Display name for an id. A failed list aborts the pull so mute-by-name can still apply."""
++        self._ensure_directory()
++        return (getattr(self, "_ids", None) or {}).get(cid, "")
++
++    def _history(self, channel: str, oldest: str | None = None) -> list[dict]:
++        cid, name = self.resolve_channel(channel)
++        if not cid:
++            return []
++        fields: dict = {"channel": cid, "limit": "20"}
++        if oldest and str(oldest).strip():
++            fields["oldest"] = str(oldest).strip()
++        body = self.call("conversations.history", **fields)
++        return [{"channel": cid, "channel_id": cid, "name": name or cid,
++                 "ts": m["ts"], "text": m.get("text", ""), "mention": False}
++                for m in body.get("messages") or [] if m.get("ts") and not m.get("subtype")]
++
++
++def slack_key(msg: dict) -> str:
++    ident = msg.get("channel_id") or msg["channel"]
++    return f"slack:{ident}:{msg['ts']}"
++
++
++def _slack_in_scope(msg: dict, channels: list[str]) -> bool:
++    if msg.get("mention"):
+         return True
+-    rec = json.loads(ledger_path.read_text()).get("tickets", {}).get(event["ticket"], {})
+-    return rec.get("status") == event["status"]
++    wanted = set(channels)
++    names = {c.strip().lstrip("#").lower() for c in channels if str(c).strip()}
++    for v in (msg.get("channel"), msg.get("channel_id"), msg.get("name")):
++        if not v:
++            continue
++        if v in wanted or str(v).strip().lstrip("#").lower() in names:
++            return True
++    return False
++
++
++def last_slack_pull() -> str | None:
++    path = tower_dir() / "slack_pulled_at"
++    if not path.exists():
++        return None
++    text = path.read_text().strip()
++    return text or None
++
++
++def _store_json(subdir: str, payload: dict) -> str:
++    """Persist a small JSON blob under tower/<subdir>/<id>.json; id is SAFE for Telegram."""
++    rid = hashlib.sha1(json.dumps(payload, sort_keys=True).encode()).hexdigest()[:8]
++    d = tower_dir() / subdir
++    d.mkdir(parents=True, exist_ok=True)
++    (d / f"{rid}.json").write_text(json.dumps(payload))
++    return rid
++
++
++def _load_json(subdir: str, rid: str) -> dict | None:
++    if not SAFE.match(rid):
++        return None
++    path = tower_dir() / subdir / f"{rid}.json"
++    if not path.exists():
++        return None
++    return json.loads(path.read_text())
++
++
++def store_run_ask(payload: dict) -> str:
++    """Persist Slack ask text under a short SAFE id (Telegram callback_data is tiny)."""
++    return _store_json("run_asks", payload)
++
++
++def load_run_ask(rid: str) -> dict | None:
++    return _load_json("run_asks", rid)
++
++
++def store_draft(payload: dict) -> str:
++    """Persist a drafted Slack reply under a short SAFE id until Send / Don't send."""
++    return _store_json("drafts", payload)
++
++
++def load_draft(did: str) -> dict | None:
++    return _load_json("drafts", did)
++
++
++def drop_draft(did: str) -> None:
++    if not SAFE.match(did):
++        return
++    path = tower_dir() / "drafts" / f"{did}.json"
++    if path.exists():
++        path.unlink()
++
++
++def arm_slack_send() -> Path:
++    """Arm the guard's one-shot Slack write gate for the duration of an owner Send."""
++    d = tower_dir() / "sessions" / "slack-send"
++    d.mkdir(parents=True, exist_ok=True)
++    (d / TOWER_SLACK_SEND_MARKER).write_text("armed\n")
++    return d
++
++
++def disarm_slack_send(session: Path) -> None:
++    marker = session / TOWER_SLACK_SEND_MARKER
++    if marker.exists():
++        marker.unlink()
++
++
++def slug_from_ask(text: str) -> str:
++    """Kebab slug ≤4 words for hub new; falls back when the ask has no usable words."""
++    words = re.findall(r"[a-z0-9]+", text.lower())[:4]
++    return "-".join(words) or "slack-ask"
++
++
++def draft_slack_reply(msg: dict, drafter) -> str:
++    """Produce a short reply draft for a my_work Slack message; records Haiku draft cost."""
++    text = (drafter(msg) or "").strip()
++    if not text:
++        text = "Thanks — looking into this."
++    record_cost("slack_draft")
++    return text
++
++
++def make_reply_drafter(cfg: dict, run=subprocess.run):
++    """Shell out to Haiku for a short Slack reply draft the owner can Send or drop."""
++
++    def drafter(msg: dict) -> str:
++        prompt = ("Draft a short Slack reply the owner can send. "
++                  "Plain text only, under 500 characters, no greeting padding.\n\n"
++                  f"Message:\n{msg.get('text', '')}")
++        return _haiku_cli(cfg, prompt, run)
++
++    return drafter
++
++
++def slack_events(cfg: dict, client, sorter, seen, drafter=None) -> list[dict]:
++    """Pull mentions + configured channels once; silent marks seen and is kept nowhere.
++
++    my_work events carry a drafted reply with Send / Don't send, plus Run for a hub task.
++    """
++    channels = list(cfg.get("slack_channels") or [])
++    mention = str(cfg.get("slack_mention") or "").strip()
++    draft_fn = drafter or make_reply_drafter(cfg)
++    out = []
++    for msg in client.pull(channels, oldest=last_slack_pull(), mention=mention or None):
++        if not _slack_in_scope(msg, channels):
++            continue  # only mentions and configured channels
++        key = slack_key(msg)
++        if key in seen.keys:
++            continue
++        if sort_slack(msg, sorter) == "silent":
++            seen.add(key)
++            continue
++        ident = msg.get("channel_id") or msg["channel"]
++        label = msg.get("name") or msg["channel"]
++        rid = store_run_ask({"channel": ident, "ts": msg["ts"], "text": msg.get("text", "")})
++        draft = draft_slack_reply(msg, draft_fn)
++        did = store_draft({"channel": ident, "ts": msg["ts"], "draft": draft})
++        out.append({
++            "key": key, "source": "slack", "urgent": False,
++            "channel": label, "channel_id": ident, "ts": msg["ts"],
++            "msg_text": msg.get("text", ""),
++            "text": f"slack · #{label}: {msg['text']}\n---\ndraft: {draft}",
++            "buttons": [
++                ("Send", f"send|{did}"),
++                ("Don't send", f"nosend|{did}"),
++                ("Run", f"run|{rid}"),
++            ],
++        })
++    return out
++
++
++# ---------------------------------------------------------------- Linear new-work notices (no Run)
++
++def linear_events(client, seen) -> list[dict]:
++    """Notice-only new-work events. Never attach a Run button — builds need an Owner's edit."""
++    out = []
++    for t in client.pull():
++        tid = t["id"]
++        key = f"linear:{tid}"
++        if key in seen.keys:
++            continue
++        title = (t.get("title") or "").strip()
++        out.append({
++            "key": key, "source": "linear", "urgent": False,
++            "ticket": tid, "repo": "",
++            "text": f"new work · {tid}: {title}" if title else f"new work · {tid}",
++            "buttons": [],
++        })
++    return out
++
++
++class LinearNotice:
++    """Read-only Linear pull for Tower notices. Never claims, dispatches, or marks started."""
++
++    def __init__(self, token: str | None = None, service: str = "harness-linear"):
++        self.key = token or os.environ.get("LINEAR_API_KEY") or subprocess.run(
++            ["security", "find-generic-password", "-s", service, "-w"],
++            capture_output=True, text=True).stdout.strip()
++
++    def q(self, query: str, variables: dict | None = None) -> dict:
++        req = urllib.request.Request(
++            "https://api.linear.app/graphql",
++            json.dumps({"query": query, "variables": variables or {}}).encode(),
++            {"Authorization": self.key, "Content-Type": "application/json"})
++        with urllib.request.urlopen(req, timeout=30) as r:
++            body = json.load(r)
++        if body.get("errors"):
++            raise RuntimeError(body["errors"][0]["message"])
++        return body["data"]
++
++    def pull(self) -> list[dict]:
++        """Assigned unstarted/backlog tickets as notice fodder — not Autopilot candidates."""
++        owner = os.environ.get("TOWER_LINEAR_OWNER", "")
++        if not owner:
++            return []
++        data = self.q(
++            """query($o:ID!){ issues(filter:{assignee:{id:{eq:$o}},
++               state:{type:{in:["unstarted","backlog"]}}}){
++               nodes{ identifier title state{type} } } }""", {"o": owner})
++        return [{"id": n["identifier"], "title": n.get("title") or "",
++                 "state_type": (n.get("state") or {}).get("type")}
++                for n in (data.get("issues") or {}).get("nodes") or []]
++
++    def issue(self, tid: str) -> dict | None:
++        """Re-fetch one issue for still_true (exists + still unstarted/backlog)."""
++        data = self.q(
++            """query($id:String!){ issues(filter:{identifier:{eq:$id}}, first:1){
++               nodes{ identifier title state{type} } } }""", {"id": tid})
++        nodes = (data.get("issues") or {}).get("nodes") or []
++        if not nodes:
++            return None
++        n = nodes[0]
++        return {"id": n["identifier"], "title": n.get("title") or "",
++                "state_type": (n.get("state") or {}).get("type")}
+ 
+ 
+ # ---------------------------------------------------------------- the owner's chat only
+ 
+ def from_owner(update: dict, chat_id: int) -> bool:
+     """Telegram updates from any other chat are dropped before anything reads them."""
+     msg = update.get("message") or (update.get("callback_query") or {}).get("message") or {}
+     return (msg.get("chat") or {}).get("id") == chat_id
+ 
+ 
+@@ -146,43 +801,172 @@ def handle_rule_tap(parts: list[str], cfg: dict) -> str | None:
+         rid = append_rule(path, "add", parts[1], parts[2])
+         return f"rule added: {parts[1]} {parts[2]} (undo: rule|cancel|{rid})"
+     if len(parts) == 2 and parts[0] == "cancel" and SAFE.match(parts[1]):
+         if parts[1] not in {r["id"] for r in read_rules(path)}:
+             return "that rule is already gone"
+         append_rule(path, "cancel", cancels=parts[1])
+         return f"rule {parts[1]} removed"
+     return None
+ 
+ 
+-def handle_update(update: dict, cfg: dict, run=subprocess.run) -> str | None:
+-    """A tap on a question button writes the owner's answer through `hub.py clarify answer`.
+-    Returns a reply, or None when the update is not the owner's or not a button we sent."""
+-    if not from_owner(update, cfg["chat_id"]):
++def free_text_session() -> Path:
++    """Cwd marker so the Tower guard can refuse writes and outbound tools for this agent."""
++    d = tower_dir() / "sessions" / "free-text"
++    d.mkdir(parents=True, exist_ok=True)
++    (d / TOWER_SESSION_MARKER).write_text("readonly\n")
++    return d
++
++
++def _tower_agent_prompt() -> str:
++    """Body of agents/tower-answer.md (frontmatter stripped) for --agents."""
++    if not TOWER_AGENT.exists():
++        return ("You answer one free-text question from the owner's phone. "
++                "Keep the reply short. You are read-only.")
++    raw = TOWER_AGENT.read_text()
++    if raw.startswith("---"):
++        parts = raw.split("---", 2)
++        if len(parts) >= 3:
++            return parts[2].strip()
++    return raw.strip()
++
++
++def ask_sonnet(text: str, cfg: dict, run=subprocess.run) -> str:
++    """One-shot read-only Sonnet *agent* session (tools: Read/Grep/Glob only).
++
++    Uses --agent/--agents/--tools so this is a real tool-using session, not a bare
++    `claude -p` paste of the prompt. HARNESS_TOWER=1 + .tower-session mark the cwd so
++    the Tower guard still refuses every write and outbound action.
++    """
++    session = free_text_session()
++    cmd = ((cfg.get("ai") or {}).get("claude") or {}).get("cmd") or "claude"
++    model = ((cfg.get("ai") or {}).get("claude") or {}).get("model") or "claude-sonnet-5-5"
++    prompt = (f"Owner question: {text}\n\n"
++              "Reply with a short answer the owner can read on their phone.")
++    agents = {
++        "tower-answer": {
++            "description": "Read-only Tower free-text answers for the owner's phone",
++            "prompt": _tower_agent_prompt(),
++            "tools": list(TOWER_READONLY_TOOLS),
++        }
++    }
++    env = {**os.environ, "HARNESS_TOWER": "1"}
++    argv = [
++        cmd, "-p", prompt, "--model", model,
++        "--agents", json.dumps(agents),
++        "--agent", "tower-answer",
++        "--tools", ",".join(TOWER_READONLY_TOOLS),
++        "--add-dir", str(PLUGIN),
++        "--add-dir", str(home()),
++        "--output-format", "text",
++    ]
++    p = run(argv, cwd=session, env=env, capture_output=True, text=True)
++    out = (p.stdout or "").strip()
++    if p.returncode == 0 and out:
++        record_cost("reply")
++        return out
++    err = (p.stderr or p.stdout or "").strip() or f"exit {p.returncode}"
++    return f"(no answer: {err})"
++
++
++def handle_run_tap(parts: list[str], cfg: dict, run=subprocess.run) -> str | None:
++    """Start a hub task from a Slack Run tap. Never starts a build run."""
++    if len(parts) != 1 or not SAFE.match(parts[0]):
+         return None
+-    data = (update.get("callback_query") or {}).get("data", "")
+-    kind, *parts = data.split("|")
+-    if kind == "rule":
+-        return handle_rule_tap(parts, cfg)
+-    if kind != "ans" or len(parts) != 4 or not all(SAFE.match(x) for x in parts):
++    ask = load_run_ask(parts[0])
++    if not ask:
+         return None
+-    slug, ticket, qid, idx = parts
+     hub_root = Path(cfg.get("hub_root", "")).expanduser()
+-    path = next((Path(f) for pat in cfg.get("clarify_globs", []) for f in glob.glob(pat)
+-                 if Path(f).parent.parent.name == slug and Path(f).stem == ticket), None)
+-    qs = harness.parse_clarify(path) if path else []
+-    q = next((q for q in qs if q["id"] == qid and q.get("status") == "NEEDS-OWNER"), None)
+-    options = split_options(q.get("options", "")) if q else []
+-    if not q or not idx.isdigit() or int(idx) >= len(options):
+-        return f"{ticket} {qid}: already answered or no longer open"
+-    p = run([sys.executable, str(HUB), "clarify", "answer", slug, ticket, qid, "--answer", options[int(idx)],
+-             "--source", "owner via Tower", "--by", "owner"], cwd=hub_root, capture_output=True, text=True)
+-    return f"{ticket} {qid}: answered '{options[int(idx)]}'" if p.returncode == 0 else f"{ticket} {qid}: failed: {p.stdout.strip()}"
++    if not hub_root or not (hub_root / "hub.toml").exists():
++        return "hub task failed: hub_root is missing or has no hub.toml"
++    text = (ask.get("text") or "").strip()
++    if not text:
++        return "hub task failed: empty ask"
++    slug = slug_from_ask(text)
++    # hub new takes the ask as trailing words (or --ask-file); never /harness:build
++    p = run([sys.executable, str(HUB), "new", slug, "--kind", "investigate", text],
++            cwd=hub_root, capture_output=True, text=True)
++    if p.returncode == 0:
++        return f"hub task started: {slug}"
++    err = (p.stdout or p.stderr or "").strip() or f"exit {p.returncode}"
++    return f"hub task failed: {err}"
++
++
++def handle_send_tap(parts: list[str], slack) -> str | None:
++    """Post the drafted Slack reply. The only path that may write outward to Slack."""
++    if slack is None or len(parts) != 1 or not SAFE.match(parts[0]):
++        return None
++    did = parts[0]
++    draft = load_draft(did)
++    if not draft:
++        return "draft already gone"
++    text = (draft.get("draft") or "").strip()
++    channel = draft.get("channel") or ""
++    if not text or not channel:
++        drop_draft(did)
++        return "draft already gone"
++    session = arm_slack_send()
++    try:
++        slack.post(channel, text, thread_ts=draft.get("ts"))
++    except Exception as e:  # keep the draft so the owner can retry
++        return f"send failed: {e}"
++    finally:
++        disarm_slack_send(session)
++    drop_draft(did)
++    return f"sent to #{channel}"
++
++
++def handle_nosend_tap(parts: list[str]) -> str | None:
++    """Drop a drafted Slack reply without posting."""
++    if len(parts) != 1 or not SAFE.match(parts[0]):
++        return None
++    did = parts[0]
++    if not load_draft(did):
++        return "draft already gone"
++    drop_draft(did)
++    return "draft dropped"
++
++
++def handle_update(update: dict, cfg: dict, run=subprocess.run, ask=None, slack=None) -> str | None:
++    """Button taps write clarify answers, Send/Don't send drafts, or start hub tasks;
++    free-text goes to a read-only Sonnet agent.
++    Returns a reply, or None when the update is not the owner's or not something we handle."""
++    if not from_owner(update, cfg["chat_id"]):
++        return None
++    if update.get("callback_query") is not None:
++        data = (update.get("callback_query") or {}).get("data", "")
++        kind, *parts = data.split("|")
++        if kind == "rule":
++            return handle_rule_tap(parts, cfg)
++        if kind == "run":
++            return handle_run_tap(parts, cfg, run)
++        if kind == "send":
++            return handle_send_tap(parts, slack)
++        if kind == "nosend":
++            return handle_nosend_tap(parts)
++        if kind != "ans" or len(parts) != 4 or not all(SAFE.match(x) for x in parts):
++            return None
++        slug, ticket, qid, idx = parts
++        hub_root = Path(cfg.get("hub_root", "")).expanduser()
++        path = next((Path(f) for pat in cfg.get("clarify_globs", []) for f in glob.glob(pat)
++                     if Path(f).parent.parent.name == slug and Path(f).stem == ticket), None)
++        qs = harness.parse_clarify(path) if path else []
++        q = next((q for q in qs if q["id"] == qid and q.get("status") == "NEEDS-OWNER"), None)
++        options = split_options(q.get("options", "")) if q else []
++        if not q or not idx.isdigit() or int(idx) >= len(options):
++            return f"{ticket} {qid}: already answered or no longer open"
++        p = run([sys.executable, str(HUB), "clarify", "answer", slug, ticket, qid, "--answer", options[int(idx)],
++                 "--source", "owner via Tower", "--by", "owner"], cwd=hub_root, capture_output=True, text=True)
++        return f"{ticket} {qid}: answered '{options[int(idx)]}'" if p.returncode == 0 else f"{ticket} {qid}: failed: {p.stdout.strip()}"
++    text = ((update.get("message") or {}).get("text") or "").strip()
++    if not text:
++        return None
++    return (ask or ask_sonnet)(text, cfg)
+ 
+ 
+ class Telegram:
+     def __init__(self, service: str = "harness-tower"):
+         self.token = os.environ.get("TOWER_BOT_TOKEN") or subprocess.run(
+             ["security", "find-generic-password", "-s", service, "-w"], capture_output=True, text=True).stdout.strip()
+ 
+     def call(self, method: str, **fields) -> dict:
+         data = urllib.parse.urlencode({k: v for k, v in fields.items() if v is not None}).encode()
+         with urllib.request.urlopen(f"https://api.telegram.org/bot{self.token}/{method}", data, timeout=40) as r:
+@@ -204,91 +988,165 @@ class Seen:
+         self.path = path
+         self.keys = set(path.read_text().split()) if path.exists() else set()
+ 
+     def add(self, key: str) -> None:
+         self.path.parent.mkdir(parents=True, exist_ok=True)
+         with self.path.open("a") as f:
+             f.write(key + "\n")
+         self.keys.add(key)
+ 
+ 
+-def run_pass(cfg: dict, sender, shadow: bool = True) -> list[str]:
++def slack_due(cfg: dict, now: float | None = None) -> bool:
++    """Slack pulls on its own cadence (default 15 minutes), not every Tower tick."""
++    interval = int(cfg.get("slack_interval", 900))
++    if interval <= 0:
++        return True
++    path = tower_dir() / "slack_pulled_at"
++    if not path.exists():
++        return True
++    return (time.time() if now is None else now) - float(path.read_text().strip()) >= interval
++
++
++def mark_slack_pulled(now: float | None = None) -> None:
++    d = tower_dir()
++    d.mkdir(parents=True, exist_ok=True)
++    (d / "slack_pulled_at").write_text(str(time.time() if now is None else now))
++
++
++def run_pass(cfg: dict, sender, shadow: bool = True, slack=None, sorter=None,
++             linear=None, drafter=None, now: float | None = None) -> list[str]:
+     """One check-once pass. Returns what was sent (or, in shadow mode, would have been)."""
+     d, ledger = tower_dir(), home() / "autopilot" / "ledger.json"
+     rules, seen, sent = read_rules(d / "rules.toml"), Seen(d / "seen.log"), []
+-    for ev in ledger_events(ledger) + clarify_events(cfg.get("clarify_globs", [])):
+-        if ev["key"] in seen.keys or muted(ev, rules) or not still_true(ev, ledger):
++    events = ledger_events(ledger) + clarify_events(cfg.get("clarify_globs", []))
++    if slack is not None and slack_due(cfg, now):
++        events = events + slack_events(cfg, slack, sorter or make_haiku_sorter(cfg), seen,
++                                       drafter=drafter)
++        mark_slack_pulled(now)
++    if linear is not None:
++        events = events + linear_events(linear, seen)
++    for ev in events:
++        if ev["key"] in seen.keys or muted(ev, rules) or not still_true(
++                ev, ledger, slack=slack, linear=linear):
+             continue
+         if shadow:
+             d.mkdir(parents=True, exist_ok=True)
+             with (d / "shadow.log").open("a") as f:
+                 f.write(f"{time.strftime('%Y-%m-%dT%H:%M:%S')} would send: {ev['text']}\n")
+         else:
+             sender.send(cfg["chat_id"], ev["text"], ev.get("buttons"))
+         seen.add(ev["key"])
+         sent.append(ev["text"])
+     return sent
+ 
+ 
+-def poll(cfg: dict, tg, offset: int) -> int:
++def poll(cfg: dict, tg, offset: int, slack=None) -> int:
+     """Handle button taps. Anything from another chat is dropped; the offset moves past it either way."""
+     for u in tg.updates(offset):
+         offset = u["update_id"] + 1
+-        reply = handle_update(u, cfg)
++        reply = handle_update(u, cfg, slack=slack)
+         if reply:
+             tg.send(cfg["chat_id"], reply)
+     return offset
+ 
+ 
++def should_open_slack(cfg: dict, token_lookup=None) -> bool:
++    """Open a client for channels, a mention target, an env token, or a Keychain token."""
++    if list(cfg.get("slack_channels") or []):
++        return True
++    if str(cfg.get("slack_mention") or "").strip():
++        return True
++    if os.environ.get("TOWER_SLACK_TOKEN"):
++        return True
++    lookup = keychain_slack_token if token_lookup is None else token_lookup
++    return bool((lookup() or "").strip())
++
++
+ def load_config() -> dict:
+     p = tower_dir() / "config.toml"
+-    cfg = {"chat_id": 0, "interval": 60, "shadow": True, **(tomllib.loads(p.read_text()) if p.exists() else {})}
++    cfg = {"chat_id": 0, "interval": 60, "shadow": True, "live_reviewed": False,
++           "slack_channels": [], "slack_interval": 900, "slack_mention": "",
++           "ai": {"haiku": {"cmd": "claude", "model": "haiku"},
++                  "claude": {"cmd": "claude", "model": "claude-sonnet-5-5"}},
++           **(tomllib.loads(p.read_text()) if p.exists() else {})}
+     return cfg
+ 
+ 
+-def main(argv: list[str] | None = None, sender=None) -> int:
++def main(argv: list[str] | None = None, sender=None, slack=None, sorter=None,
++         linear=None, drafter=None, slack_factory=None, token_lookup=None) -> int:
+     p = argparse.ArgumentParser(prog="tower.py", description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+     sub = p.add_subparsers(dest="cmd", required=True)
+     s = sub.add_parser("run")
+     s.add_argument("--once", action="store_true")
+     s.add_argument("--shadow", action="store_true", help="log what would be sent; send nothing")
+     sub.add_parser("check")
++    sub.add_parser("cost", help="shadow-week span + cost vs write-up; gate for live sends")
+     s = sub.add_parser("rules")
+     s.add_argument("action", nargs="?", default="list", choices=["list", "add", "remove"])
+     s.add_argument("arg", nargs="*")
+     a = p.parse_args(argv)
+     cfg = load_config()
+ 
+     if a.cmd == "check":
+         problems = [] if cfg["chat_id"] else ["config: chat_id (the owner's Telegram chat) is empty"]
+         problems += [] if os.environ.get("TOWER_BOT_TOKEN") or Telegram().token else ["no bot token in the Keychain"]
++        if cfg.get("shadow", True):
++            problems.append("mode: shadow (default) — Telegram sends are logged to shadow.log only")
++        elif not cfg.get("live_reviewed"):
++            problems.append("mode: shadow=false but live_reviewed is not set — run stays shadowed until review")
++        else:
++            problems.append("mode: live (shadow=false, live_reviewed=true)")
++        # mode lines are informational; only chat_id/token count as failures
++        hard = [x for x in problems if not x.startswith("mode:")]
+         print("\n".join(problems) or "OK")
+-        return 1 if problems else 0
++        return 1 if hard else 0
++    if a.cmd == "cost":
++        review = shadow_cost_review()
++        print(format_cost_review(review))
++        return 0 if review["ready"] else 1
+     if a.cmd == "rules":
+         path = tower_dir() / "rules.toml"
+         if a.action == "add" and len(a.arg) == 2:
+             print(f"added {append_rule(path, 'add', a.arg[0], a.arg[1])}")
+         elif a.action == "remove" and len(a.arg) == 1:
+             print(f"removed {append_rule(path, 'cancel', cancels=a.arg[0])}")
+         elif a.action == "list":
+             for r in read_rules(path):
+                 print(f"{r['id']}  {r['kind']}  {r['value']}")
+         else:
+             p.error("rules add <kind> <value> | rules remove <id> | rules list")
+         return 0
+ 
+-    shadow = a.shadow or cfg["shadow"]
++    # --shadow forces shadow. Live needs shadow=false AND live_reviewed=true (post cost review).
++    if a.shadow:
++        shadow = True
++    elif cfg.get("shadow", True):
++        shadow = True
++    elif live_sends_allowed({**cfg, "shadow": False}):
++        shadow = False
++    else:
++        print("refusing live sends: run a shadow week, then `tower.py cost`, then set "
++              "shadow = false and live_reviewed = true in ~/.harness/tower/config.toml",
++              file=sys.stderr)
++        return 1
+     sender = sender or (None if shadow else Telegram())
++    if slack is None and should_open_slack(cfg, token_lookup):
++        slack = (slack_factory or Slack)()
++    if linear is None and (cfg.get("linear_notices") or os.environ.get("TOWER_LINEAR_OWNER")):
++        linear = LinearNotice()
++    sorter = sorter or (make_haiku_sorter(cfg) if slack is not None else None)
++    drafter = drafter or (make_reply_drafter(cfg) if slack is not None else None)
+     offset = 0
+     while True:
+-        for line in run_pass(cfg, sender, shadow):
++        for line in run_pass(cfg, sender, shadow, slack=slack, sorter=sorter,
++                             linear=linear, drafter=drafter):
+             print(("[shadow] " if shadow else "") + line)
+         if not shadow:
+-            offset = poll(cfg, sender, offset)
++            offset = poll(cfg, sender, offset, slack=slack)
+         if a.once:
+             return 0
+         time.sleep(cfg["interval"])
+ 
+ 
+ if __name__ == "__main__":
+     sys.exit(main())

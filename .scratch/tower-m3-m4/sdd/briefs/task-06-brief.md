@@ -1,23 +1,13 @@
-# 06: Tower Slack reply drafts (first outward write)
+# Task 06
 
-**What to build:** Tower shows a drafted Slack reply with Send / Don’t send buttons. Only the owner’s tap sends it. This is the first outward write: guard hook, selftest proving nothing sends without a tap, and an ADR for breaking “Tower writes nowhere.”
+**Source of truth (read in order):**
+1. `.scratch/tower-m3-m4/research/overview.md`
+2. `.scratch/tower-m3-m4/research/ticket-pointers.md` (section ## 06)
+3. `.scratch/tower-m3-m4/research/seams.md` (section ## 06)
+4. `.scratch/tower-m3-m4/research/files.md`
+5. `.scratch/tower-m3-m4/research/tests.md`
+6. Acceptance checklist: `.scratch/tower-m3-m4/issues/06-tower-slack-reply-drafts.md`
 
-**Blocked by:** 05 (Tower shadow week, then live Telegram sends).
+Work on branch `integrate/tower-m3-m4` at `/Users/jackle/Documents/autopilot`.
 
-**Status:** ready-for-agent
-
-- [ ] A drafted Slack reply reaches the phone with Send and Don’t send buttons
-- [ ] Only a Send tap posts to Slack; Don’t send drops the draft
-- [ ] Guard hook + selftest prove nothing sends without a tap
-- [ ] ADR records the decision to allow this first outward write
-- [ ] `python3 selftest.py` passes
-
-## Plan context (binding)
-
-From `docs/plans/2026-11-autopilot-and-tower.md`:
-- Q18: M3 writes nothing outward. Slack reply drafts wait for M4.
-- M4: Tower shows a drafted reply with Send / Don't send buttons. Only your tap sends it. This is the first outward write, so it needs its own guard hook rule, a selftest proving nothing sends without a tap, and an ADR (it's hard to reverse and surprising to anyone who knows the earlier "Tower writes nowhere" rule).
-
-## Work location
-
-Create/use worktree under `/Users/jackle/Documents/autopilot/.worktrees/06-tower-slack-reply-drafts` on branch `ticket/06-tower-slack-reply-drafts`.
+These tickets are already implemented on integrate; review for research-pack gaps and fix only what is missing or wrong.

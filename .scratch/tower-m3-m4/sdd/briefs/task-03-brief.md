@@ -1,25 +1,13 @@
-# 03: Tower PR-ready notice carries handoff verdict
+# Task 03
 
-**What to build:** When the Ledger hits delivered, the PR-ready phone message includes title, handoff verdict, and link — not bare status text.
+**Source of truth (read in order):**
+1. `.scratch/tower-m3-m4/research/overview.md`
+2. `.scratch/tower-m3-m4/research/ticket-pointers.md` (section ## 03)
+3. `.scratch/tower-m3-m4/research/seams.md` (section ## 03)
+4. `.scratch/tower-m3-m4/research/files.md`
+5. `.scratch/tower-m3-m4/research/tests.md`
+6. Acceptance checklist: `.scratch/tower-m3-m4/issues/03-tower-pr-ready-handoff-verdict.md`
 
-**Blocked by:** None (can start immediately).
+Work on branch `integrate/tower-m3-m4` at `/Users/jackle/Documents/autopilot`.
 
-**Status:** claimed
-
-- [ ] A delivered Ledger ticket produces a PR-ready notice with title, handoff verdict, and link
-- [ ] Missing handoff fields degrade gracefully without inventing a verdict
-- [ ] Selftest covers the enriched message shape on fakes
-- [ ] `python3 selftest.py` passes
-
-## Plan context (binding)
-
-From `docs/plans/2026-11-autopilot-and-tower.md`:
-- Messages: PR ready (title, verdict from the handoff, link)
-- Vocabulary: Handoff
-
-## Work location
-
-Worktree: `/Users/jackle/Documents/autopilot/.worktrees/03-tower-pr-ready-handoff-verdict`
-Branch: `ticket/03-tower-pr-ready-handoff-verdict`
-
-Note: commit `1adcc21` already exists on this branch. Verify acceptance criteria; only amend/add if gaps remain.
+These tickets are already implemented on integrate; review for research-pack gaps and fix only what is missing or wrong.

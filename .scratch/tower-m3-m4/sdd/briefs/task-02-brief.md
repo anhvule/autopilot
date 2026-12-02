@@ -1,27 +1,13 @@
-# 02: Tower free-text via read-only Sonnet
+# Task 02
 
-**What to build:** Free-text from the owner’s Telegram chat is answered by a Sonnet agent with read-only tools; a Tower guard hook refuses every write and every outbound action.
+**Source of truth (read in order):**
+1. `.scratch/tower-m3-m4/research/overview.md`
+2. `.scratch/tower-m3-m4/research/ticket-pointers.md` (section ## 02)
+3. `.scratch/tower-m3-m4/research/seams.md` (section ## 02)
+4. `.scratch/tower-m3-m4/research/files.md`
+5. `.scratch/tower-m3-m4/research/tests.md`
+6. Acceptance checklist: `.scratch/tower-m3-m4/issues/02-tower-free-text-readonly-sonnet.md`
 
-**Blocked by:** None (can start immediately).
+Work on branch `integrate/tower-m3-m4` at `/Users/jackle/Documents/autopilot`.
 
-**Status:** claimed
-
-- [ ] Owner free-text in the configured chat produces an answer from a read-only Sonnet agent
-- [ ] A Tower guard hook refuses every write and every outbound action from that agent
-- [ ] Messages from any other chat id are still dropped
-- [ ] Selftest proves a write attempt is refused end-to-end
-- [ ] `python3 selftest.py` passes
-
-## Plan context (binding)
-
-From `docs/plans/2026-11-autopilot-and-tower.md`:
-- Free text: a Sonnet agent with read-only tools. A `tower` guard hook refuses every write and every outbound action.
-- Bot: private Telegram bot; messages from any other chat id are dropped.
-- M3 writes nothing outward (Q18) until M4.
-
-## Work location
-
-Worktree: `/Users/jackle/Documents/autopilot/.worktrees/02-tower-free-text-readonly-sonnet`
-Branch: `ticket/02-tower-free-text-readonly-sonnet`
-
-Note: commit `17ef459` already exists on this branch. Verify acceptance criteria; only amend/add if gaps remain.
+These tickets are already implemented on integrate; review for research-pack gaps and fix only what is missing or wrong.
