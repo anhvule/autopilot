@@ -1521,5 +1521,147 @@ class E2eDbSeed(unittest.TestCase):
         r.h("api", "server", "stop", "ABC-1")
 
 
+SAMPLE_COVERAGE_MAP = """\
+areas:
+  - tags: [smoke]
+    match: [src/index.ts, src/app.ts]
+  - tags: [app-config, lend]
+    match: [src/lib/requireFeature*, src/lib/featureAccess/**]
+  - tags: [scan]
+    upstream: true
+    match: [src/clients/ScanClient*]
+"""
+
+
+class CoverageMap(unittest.TestCase):
+    """Ticket 14: coverage-map tag select + generate unmapped (deep-dive §8.3)."""
+
+    def _repo_with_map(self, map_text: str = SAMPLE_COVERAGE_MAP, *, cfg_path: str | None = None) -> Repo:
+        r = ApiRepo()
+        self.addCleanup(r.close)
+        root = Path(r.h("state", "ABC-1", "--get", "worktree")[1].strip())
+        rel = cfg_path or "e2e/coverage-map.yaml"
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text(map_text)
+        if cfg_path is not None:
+            cfg = r.main / ".harness" / "config.toml"
+            cfg.write_text(cfg.read_text().replace(
+                "[api]\n",
+                f"[api]\ncoverage_map = {json.dumps(cfg_path)}\n",
+                1,
+            ))
+        return r
+
+    def test_selects_tags_for_matching_paths_and_always_smoke(self):
+        r = self._repo_with_map()
+        code, out = r.h(
+            "api", "coverage-map", "ABC-1",
+            "--path", "src/lib/requireFeature.ts",
+            "--path", "README.md",
+        )
+        self.assertEqual(code, 0, out)
+        self.assertIn("TAGS", out)
+        # smoke always; app-config/lend from the match; README is not an unmapped candidate
+        tags_line = next(line for line in out.splitlines() if line.startswith("TAGS"))
+        tags = tags_line.split()[1:]
+        self.assertIn("smoke", tags)
+        self.assertIn("app-config", tags)
+        self.assertIn("lend", tags)
+        self.assertNotIn("scan", tags)
+
+    def test_lists_unmapped_src_and_migration_paths(self):
+        r = self._repo_with_map()
+        code, out = r.h(
+            "api", "coverage-map", "ABC-1",
+            "--path", "src/newthing/foo.ts",
+            "--path", "db/migrations/002_add.sql",
+            "--path", "README.md",
+        )
+        self.assertEqual(code, 0, out)
+        self.assertIn("src/newthing/foo.ts", out)
+        self.assertIn("db/migrations/002_add.sql", out)
+        self.assertNotIn("README.md", out.split("UNMAPPED", 1)[-1] if "UNMAPPED" in out else out)
+
+    def test_generate_appends_unmapped_to_nearest_area(self):
+        r = self._repo_with_map()
+        root = Path(r.h("state", "ABC-1", "--get", "worktree")[1].strip())
+        # Near app-config (src/lib/…) but not covered by existing globs.
+        unmapped = "src/lib/gates/newGate.ts"
+        code, out = r.h(
+            "api", "coverage-map", "ABC-1",
+            "--path", unmapped,
+            "--generate",
+        )
+        self.assertEqual(code, 0, out)
+        self.assertIn("GENERATED", out)
+        updated = (root / "e2e" / "coverage-map.yaml").read_text()
+        self.assertIn(unmapped, updated)
+        # Rematch should now select app-config without listing unmapped
+        code2, out2 = r.h(
+            "api", "coverage-map", "ABC-1",
+            "--path", unmapped,
+        )
+        self.assertEqual(code2, 0, out2)
+        tags_line = next(line for line in out2.splitlines() if line.startswith("TAGS"))
+        self.assertIn("app-config", tags_line)
+        self.assertNotIn("UNMAPPED", out2)
+
+    def test_upstream_area_excluded_unless_flag(self):
+        r = self._repo_with_map()
+        code, out = r.h(
+            "api", "coverage-map", "ABC-1",
+            "--path", "src/clients/ScanClient.ts",
+        )
+        self.assertEqual(code, 0, out)
+        tags_line = next(line for line in out.splitlines() if line.startswith("TAGS"))
+        self.assertNotIn("scan", tags_line.split()[1:])
+        # Mapped by an upstream area → not unmapped (and must not be generated).
+        self.assertNotIn("UNMAPPED", out)
+        code2, out2 = r.h(
+            "api", "coverage-map", "ABC-1",
+            "--path", "src/clients/ScanClient.ts",
+            "--include-upstream",
+        )
+        self.assertEqual(code2, 0, out2)
+        tags2 = next(line for line in out2.splitlines() if line.startswith("TAGS")).split()[1:]
+        self.assertIn("scan", tags2)
+
+    def test_missing_map_is_skip(self):
+        r = ApiRepo()
+        self.addCleanup(r.close)
+        code, out = r.h("api", "coverage-map", "ABC-1", "--path", "src/x.ts")
+        self.assertEqual(code, 0, out)
+        self.assertIn("skipped", out.lower())
+
+    def test_missing_map_generate_creates_map(self):
+        r = ApiRepo()
+        self.addCleanup(r.close)
+        root = Path(r.h("state", "ABC-1", "--get", "worktree")[1].strip())
+        code, out = r.h(
+            "api", "coverage-map", "ABC-1",
+            "--path", "src/brand/new.ts",
+            "--generate",
+        )
+        self.assertEqual(code, 0, out)
+        self.assertIn("GENERATED", out)
+        map_path = root / "e2e" / "coverage-map.yaml"
+        self.assertTrue(map_path.is_file(), out)
+        self.assertIn("src/brand/new.ts", map_path.read_text())
+
+    def test_changed_since_uses_git_diff(self):
+        r = self._repo_with_map()
+        root = Path(r.h("state", "ABC-1", "--get", "worktree")[1].strip())
+        (root / "src" / "lib").mkdir(parents=True, exist_ok=True)
+        (root / "src" / "lib" / "requireFeature.ts").write_text("export const x = 1\n")
+        r.commit("src/lib/requireFeature.ts", msg="feat")
+        code, out = r.h(
+            "api", "coverage-map", "ABC-1",
+            "--changed-since", "origin/main",
+        )
+        self.assertEqual(code, 0, out)
+        tags = next(line for line in out.splitlines() if line.startswith("TAGS")).split()[1:]
+        self.assertIn("app-config", tags)
+
+
 if __name__ == "__main__":
     unittest.main()
