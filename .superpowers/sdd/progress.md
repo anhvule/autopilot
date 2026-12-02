@@ -7,4 +7,4 @@ Task 02: complete (commits none — gap review of 17ef459..f09c1dd surface, revi
 Task 03: complete (gap review of 1adcc21 surface on integrate; PR-ready title/verdict/link already present; review fix: empty Needs-you selftest).
 Task 04: complete (gap review of 258f3cf surface; Run/Linear paths present; review fix: slug_from_ask drops digit tokens so hub new accepts asks that mention tracker ids).
 Task 05: complete (gap review of 6b09d93 surface; shadow/cost/`live_reviewed` already present; review fix: REPO_OVERVIEW Tower section).
-Task 06: appear already committed on integrate/tower-m3-m4; need research-pack review + gap fixes, not greenfield implement.
+Task 06: complete (gap review of 2803614 surface; drafts/Send/Don't send/guard/ADR already present; review fix: REPO_OVERVIEW Tower state + Send/Don't send).
