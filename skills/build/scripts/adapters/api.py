@@ -5,10 +5,12 @@ Core hooks: detect · count_tests · cleanup · register · redact (prove/checks
 · contract-diff (OpenAPI vs base / generated)
 · server shutdown/gc (SessionEnd multi-server GC)
 · server+inspector port pairs (`.harness-port` marker)
-· local DB migrate (`[api] migrate` before boot).
+· local DB migrate (`[api] migrate` before boot)
+· secrets-cmp warn (worktree vs main; never auto-resync).
 """
 from __future__ import annotations
 
+import filecmp
 import json
 import os
 import re
@@ -392,6 +394,36 @@ def release_port(main: Path, key: str) -> None:
         _write_ledger(path, rows)
 
 
+# ---------------------------------------------------------------- secrets-cmp (warn only)
+
+def secrets_drift_warnings(r, h) -> list[str]:
+    """Compare script-copied secrets in the worktree against main.
+
+    Mirrors staged ensure-dev `cmp -s`: WARN on drift or a missing side, never
+    print values, never auto-resync. Non-secret entries on worktree.copy are
+    skipped. Empty copy list is a no-op.
+    """
+    names = list(r.config.get("worktree", {}).get("copy", []) or [])
+    if not names:
+        return []
+    extra = _secret_patterns(r.main, h)
+    lines: list[str] = []
+    for name in names:
+        rel = str(name).strip()
+        if not rel or not h.is_secret(rel, extra):
+            continue
+        main_path = r.main / rel
+        wt_path = r.root / rel
+        main_ok = main_path.is_file()
+        wt_ok = wt_path.is_file()
+        if not main_ok and not wt_ok:
+            continue
+        same = main_ok and wt_ok and filecmp.cmp(main_path, wt_path, shallow=False)
+        if not same:
+            lines.append(f"WARN secrets differ from main: {rel} (not auto-synced)")
+    return lines
+
+
 # ---------------------------------------------------------------- local DB migrate
 
 def run_migrate(r, h) -> list[str]:
@@ -637,6 +669,9 @@ def cmd_server(a, h) -> int:
     stop_server(r)  # clear a stale pid without releasing the ledger binding
     port, inspector = claim_port(r.main, r.key, r.root, session=session)
     r.set(api_port=str(port), api_inspector=str(inspector))
+    # Secrets drift vs main: warn only (cmp -s); never rewrite the worktree copy.
+    for line in secrets_drift_warnings(r, h):
+        print(line)
     # Local DB migrations (optional) after the pair is reserved, before boot.
     for line in run_migrate(r, h):
         print(line)
