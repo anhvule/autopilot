@@ -431,16 +431,30 @@ class OpenApiDiff(unittest.TestCase):
         result = api.diff_openapi(BASE_OPENAPI, HEAD_BREAKING)
         self.assertTrue(any("POST /items" in line for line in result["breaking"]))
 
+    def test_removed_path_is_breaking(self):
+        head = {"openapi": "3.0.0", "info": {"title": "demo", "version": "2"}, "paths": {}}
+        result = api.diff_openapi(BASE_OPENAPI, head)
+        self.assertTrue(any("removed path /items" in line for line in result["breaking"]))
+
+    def test_removed_response_is_breaking(self):
+        head = json.loads(json.dumps(BASE_OPENAPI))
+        del head["paths"]["/items"]["get"]["responses"]["200"]
+        result = api.diff_openapi(BASE_OPENAPI, head)
+        self.assertTrue(any("removed response 200 on GET /items" in line for line in result["breaking"]))
+
 
 class ContractDiffCli(unittest.TestCase):
     """Ticket 05: fetch head from localhost, diff vs base file, write verify/contract/."""
 
-    def _api_repo_with_openapi(self, head_spec: dict) -> ApiRepo:
-        openapi_path = Path(tempfile.mkdtemp()) / "head-openapi.json"
+    def _api_repo_with_openapi(self, head_spec: dict, *, require_auth: bool = True) -> Repo:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        openapi_path = Path(tmp.name) / "head-openapi.json"
         openapi_path.write_text(json.dumps(head_spec))
+        auth_flags = " --require-auth" if require_auth else ""
         server = (
             f"{shlex.quote(sys.executable)} {shlex.quote(str(FAKE_SERVER))} "
-            f"--port {{port}} --openapi-file {shlex.quote(str(openapi_path))}"
+            f"--port {{port}} --openapi-file {shlex.quote(str(openapi_path))}{auth_flags}"
         )
         r = Repo(test_cmd=_localhost_cmd())
         self.addCleanup(r.close)
@@ -457,7 +471,7 @@ redact_env = ["API_BEARER_TOKEN"]
         cfg.write_text(cfg.read_text().replace("[repo]", api_block + "\n[repo]"))
         r.env = {**r.env, "API_BEARER_TOKEN": TOKEN}
         self.assertEqual(r.h("init", "ABC-1")[0], 0)
-        return r  # type: ignore[return-value]
+        return r
 
     def test_compatible_diff_writes_artifacts_and_exits_0(self):
         r = self._api_repo_with_openapi(HEAD_COMPATIBLE)
@@ -469,6 +483,7 @@ redact_env = ["API_BEARER_TOKEN"]
             code, out = r.h("api", "contract-diff", "ABC-1", "--base", str(base_file))
             self.assertEqual(code, 0, out)
             self.assertIn("CONTRACT ok", out)
+            self.assertNotIn(TOKEN, out)
             out_dir = r.run_dir / "verify" / "contract"
             self.assertTrue((out_dir / "base.json").exists())
             self.assertTrue((out_dir / "head.json").exists())
@@ -476,6 +491,8 @@ redact_env = ["API_BEARER_TOKEN"]
             self.assertIn("/health", (out_dir / "changelog.txt").read_text())
             head = json.loads((out_dir / "head.json").read_text())
             self.assertIn("/health", head["paths"])
+            for name in ("base.json", "head.json", "breaking.txt", "changelog.txt"):
+                self.assertNotIn(TOKEN, (out_dir / name).read_text())
         finally:
             r.h("api", "server", "stop", "ABC-1")
 
@@ -491,6 +508,7 @@ redact_env = ["API_BEARER_TOKEN"]
             self.assertIn("CONTRACT breaking", out)
             breaking = (r.run_dir / "verify" / "contract" / "breaking.txt").read_text()
             self.assertIn("POST /items", breaking)
+            self.assertNotIn(TOKEN, breaking)
         finally:
             r.h("api", "server", "stop", "ABC-1")
 
@@ -510,6 +528,44 @@ redact_env = ["API_BEARER_TOKEN"]
             self.assertIn("CONTRACT ok", out)
             base = json.loads((r.run_dir / "verify" / "contract" / "base.json").read_text())
             self.assertEqual(base["info"]["version"], "1.0.0")
+        finally:
+            r.h("api", "server", "stop", "ABC-1")
+
+    def test_requires_base_or_generated(self):
+        r = self._api_repo_with_openapi(HEAD_COMPATIBLE, require_auth=False)
+        code, out = r.h("api", "server", "start", "ABC-1")
+        self.assertEqual(code, 0, out)
+        try:
+            code, out = r.h("api", "contract-diff", "ABC-1")
+            self.assertEqual(code, 2, out)
+            self.assertRegex(out.lower(), r"base|generated")
+        finally:
+            r.h("api", "server", "stop", "ABC-1")
+
+    def test_rejects_base_and_generated_together(self):
+        r = self._api_repo_with_openapi(HEAD_COMPATIBLE, require_auth=False)
+        base_file = r.main / "base-openapi.json"
+        base_file.write_text(json.dumps(BASE_OPENAPI))
+        code, out = r.h("api", "server", "start", "ABC-1")
+        self.assertEqual(code, 0, out)
+        try:
+            code, out = r.h(
+                "api", "contract-diff", "ABC-1", "--base", str(base_file), "--generated",
+            )
+            self.assertEqual(code, 2, out)
+            self.assertIn("not both", out.lower())
+        finally:
+            r.h("api", "server", "stop", "ABC-1")
+
+    def test_missing_base_file_is_fail_not_traceback(self):
+        r = self._api_repo_with_openapi(HEAD_COMPATIBLE)
+        code, out = r.h("api", "server", "start", "ABC-1")
+        self.assertEqual(code, 0, out)
+        try:
+            code, out = r.h("api", "contract-diff", "ABC-1", "--base", "no-such-openapi.json")
+            self.assertEqual(code, 1, out)
+            self.assertIn("FAIL", out)
+            self.assertNotIn("Traceback", out)
         finally:
             r.h("api", "server", "stop", "ABC-1")
 

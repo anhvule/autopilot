@@ -25,10 +25,8 @@ from adapters.generic import count_tests  # noqa: F401  (core calls adapter.coun
 BASE_PORT = 8800
 LOCK_TIMEOUT_S = 60
 HTTP_OPS = ("get", "put", "post", "delete", "options", "head", "patch", "trace")
-OPENAPI_REPO_FILES = (
-    "openapi.json", "openapi.yaml", "openapi.yml",
-    "swagger.json", "swagger.yaml", "swagger.yml",
-)
+# JSON only in this slice — YAML needs a parser dep the plugin does not carry.
+OPENAPI_REPO_FILES = ("openapi.json", "swagger.json")
 API_MARKERS = (
     "openapi.yaml", "openapi.yml", "openapi.json",
     "swagger.yaml", "swagger.yml", "swagger.json",
@@ -441,31 +439,37 @@ def diff_openapi(base: dict, head: dict) -> dict:
     return {"breaking": breaking, "changelog": changelog}
 
 
-def _parse_spec_text(text: str, label: str) -> dict:
+def _parse_spec_text(text: str, label: str, h) -> dict:
     text = text.lstrip("\ufeff")
     try:
         data = json.loads(text)
-    except json.JSONDecodeError:
-        # Minimal YAML: only support JSON-compatible OpenAPI files in-tree for now.
-        raise ValueError(f"OpenAPI at {label} is not JSON (YAML parse is out of this slice)")
+    except json.JSONDecodeError as e:
+        raise h.Fail(f"OpenAPI at {label} is not JSON: {e}") from e
     if not isinstance(data, dict):
-        raise ValueError(f"OpenAPI at {label} must be an object")
+        raise h.Fail(f"OpenAPI at {label} must be an object")
     return data
 
 
-def load_openapi_source(source: str, *, main: Path | None = None) -> dict:
+def load_openapi_source(source: str, h, *, main: Path | None = None) -> dict:
     """Load an OpenAPI doc from a local path or http(s) URL."""
     if source.startswith(("http://", "https://")):
         req = urllib.request.Request(source, headers={"Accept": "application/json"})
-        with urllib.request.urlopen(req, timeout=15) as resp:
-            body = resp.read().decode()
-        return _parse_spec_text(body, source)
+        try:
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                body = resp.read().decode()
+        except urllib.error.URLError as e:
+            raise h.Fail(f"failed to fetch OpenAPI from {source}: {e}") from e
+        return _parse_spec_text(body, source, h)
     path = Path(source)
     if not path.is_absolute() and main is not None:
         path = main / path
     if not path.exists():
-        raise FileNotFoundError(f"OpenAPI source not found: {source}")
-    return _parse_spec_text(path.read_text(), str(path))
+        raise h.Fail(f"OpenAPI source not found: {source}")
+    try:
+        text = path.read_text()
+    except OSError as e:
+        raise h.Fail(f"cannot read OpenAPI source {source}: {e}") from e
+    return _parse_spec_text(text, str(path), h)
 
 
 def fetch_run_openapi(r, h) -> dict:
@@ -481,7 +485,7 @@ def fetch_run_openapi(r, h) -> dict:
         path = "/" + str(path)
     url = f"http://127.0.0.1:{port}{path}"
     headers = {"Accept": "application/json"}
-    # Prefer script-side env tokens; never echo them (redact hook covers artifacts).
+    # First [api] redact_env entry with a value is sent as Bearer (script-side only).
     for name in api_cfg(r.config).get("redact_env") or []:
         val = os.environ.get(str(name), "")
         if val:
@@ -491,13 +495,15 @@ def fetch_run_openapi(r, h) -> dict:
     try:
         with urllib.request.urlopen(req, timeout=15) as resp:
             body = resp.read().decode()
+    except urllib.error.HTTPError as e:
+        raise h.Fail(f"failed to fetch OpenAPI from {url}: HTTP {e.code}") from e
     except urllib.error.URLError as e:
         raise h.Fail(f"failed to fetch OpenAPI from {url}: {e}") from e
-    return _parse_spec_text(body, url)
+    return _parse_spec_text(body, url, h)
 
 
 def load_generated_base(main: Path, base_ref: str, h) -> dict:
-    """Read an OpenAPI file from the base git revision (not a live prod dump)."""
+    """Read an OpenAPI JSON file from the base git revision (not a live prod dump)."""
     rev = base_ref
     if subprocess.run(
         ["git", "-C", str(main), "rev-parse", "--verify", "--quiet", rev],
@@ -510,10 +516,10 @@ def load_generated_base(main: Path, base_ref: str, h) -> dict:
             capture_output=True, text=True,
         )
         if show.returncode == 0 and show.stdout.strip():
-            return _parse_spec_text(show.stdout, f"{rev}:{name}")
+            return _parse_spec_text(show.stdout, f"{rev}:{name}", h)
     raise h.Fail(
-        f"no OpenAPI file ({', '.join(OPENAPI_REPO_FILES)}) at {base_ref}; "
-        "pass --base <url-or-path> or commit one on the base branch"
+        f"no OpenAPI JSON file ({', '.join(OPENAPI_REPO_FILES)}) at {base_ref}; "
+        "pass --base <url-or-path> or commit openapi.json on the base branch"
     )
 
 
@@ -531,10 +537,11 @@ def write_contract_artifacts(out_dir: Path, base: dict, head: dict, result: dict
 
 def cmd_contract_diff(a, h) -> int:
     r = h.Run(a.key).require()
-    head = fetch_run_openapi(r, h)
-
     base_source = getattr(a, "base", None) or api_cfg(r.config).get("contract_base") or ""
     generated = bool(getattr(a, "generated", False))
+    base_ref_arg = getattr(a, "base_ref", "") or ""
+    if base_ref_arg and not generated:
+        raise h.Usage("--base-ref requires --generated")
     if base_source and generated:
         raise h.Usage("pass either --base / [api] contract_base or --generated, not both")
     if not base_source and not generated:
@@ -543,13 +550,14 @@ def cmd_contract_diff(a, h) -> int:
             "to load OpenAPI from the base git ref"
         )
 
+    head = fetch_run_openapi(r, h)
     if generated:
         repo = r.config.get("repo", {})
         default_ref = f"{repo.get('remote', 'origin')}/{repo.get('base', 'main')}"
-        base_ref = getattr(a, "base_ref", None) or default_ref
+        base_ref = base_ref_arg or default_ref
         base = load_generated_base(r.main, base_ref, h)
     else:
-        base = load_openapi_source(str(base_source), main=r.main)
+        base = load_openapi_source(str(base_source), h, main=r.main)
 
     result = diff_openapi(base, head)
     out_dir = r.dir / "verify" / "contract"
@@ -618,7 +626,7 @@ def register(sub, h) -> None:
     c.add_argument("--base", default="", help="base OpenAPI URL or file path")
     c.add_argument(
         "--generated", action="store_true",
-        help="load base OpenAPI from the base git ref (openapi.json / yaml in the repo)",
+        help="load base OpenAPI JSON from the base git ref (openapi.json / swagger.json)",
     )
     c.add_argument(
         "--base-ref", default="",

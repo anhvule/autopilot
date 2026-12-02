@@ -29,7 +29,7 @@ Read this when `.harness/config.toml` says `adapter = "api"`. Below, `harness ap
 
 ## OpenAPI contract-diff
 
-- Start the run’s server, then run `harness api contract-diff <T> --base <url-or-path>` (or set `[api] contract_base`). Head is fetched from `http://127.0.0.1:{port}{openapi}` (default path `/openapi.json`; override with `[api] openapi`).
-- `--generated` loads the base OpenAPI file (`openapi.json` / `openapi.yaml` / swagger variants) from `--base-ref` (default `origin/<repo.base>`) instead of a live URL. Do not pass `--base` and `--generated` together.
+- Start the run’s server, then run `harness api contract-diff <T> --base <url-or-path>` (or set `[api] contract_base`). Head is fetched from `http://127.0.0.1:{port}{openapi}` (default path `/openapi.json`; override with `[api] openapi`). If `[api] redact_env` lists a bearer env var, the first set value is sent as `Authorization` for that fetch (never written into contract artifacts).
+- `--generated` loads base **JSON** OpenAPI (`openapi.json` or `swagger.json`) from `--base-ref` (default `origin/<repo.base>`). YAML is out of this slice. Do not pass `--base` and `--generated` together; `--base-ref` requires `--generated`.
 - Writes `task/<T>/verify/contract/{base,head}.json`, `breaking.txt`, and `changelog.txt`. Exit `1` when anything is breaking (removed path/method/response). Compatible additions exit `0`.
 - This slice does not run the full prod-vs-main attribution loop from staged `contract-diff.sh`.
