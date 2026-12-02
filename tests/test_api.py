@@ -1462,11 +1462,18 @@ class E2eDbSeed(unittest.TestCase):
         self.assertFalse((r.run_dir / "logs" / "api-seed.log").exists())
 
     def test_seed_failure_exits_nonzero(self):
-        body = "import sys; print('boom', file=sys.stderr); sys.exit(9)"
+        body = (
+            "import os,sys;"
+            "print('boom token=' + os.environ['API_BEARER_TOKEN'], file=sys.stderr);"
+            "sys.exit(9)"
+        )
         r = self._repo_with_seed(body)
         code, out = r.h("api", "seed", "ABC-1")
         self.assertNotEqual(code, 0, out)
         self.assertIn("api-seed.log", out)
+        log = (r.run_dir / "logs" / "api-seed.log").read_text()
+        self.assertIn("boom", log)
+        self.assertNotIn(TOKEN, log)
 
     def test_seed_expands_port_and_inspector_placeholders(self):
         body = (
@@ -1516,7 +1523,3 @@ class E2eDbSeed(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
-
-
-
-

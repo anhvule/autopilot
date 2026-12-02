@@ -518,8 +518,8 @@ def run_migrate(r, h) -> list[str]:
     return [f"MIGRATED → {log_path}"]
 
 
-def ensure_ports_for_migrate(r, session: str = "") -> tuple[int, int]:
-    """Claim (or reclaim) the run's port pair so migrate placeholders resolve."""
+def ensure_ports_for_expand(r, session: str = "") -> tuple[int, int]:
+    """Claim (or reclaim) the run's port pair so `{port}` / `{inspector}` expand."""
     port, inspector = claim_port(r.main, r.key, r.root, session=session)
     r.set(api_port=str(port), api_inspector=str(inspector))
     return port, inspector
@@ -531,7 +531,7 @@ def cmd_migrate(a, h) -> int:
         print("MIGRATE skipped (no [api] migrate)")
         return 0
     session = owner_session(getattr(a, "session", "") or "")
-    ensure_ports_for_migrate(r, session=session)
+    ensure_ports_for_expand(r, session=session)
     lines = run_migrate(r, h)
     print("\n".join(lines) or "MIGRATE ok")
     return 0
@@ -552,6 +552,7 @@ def run_seed(r, h) -> list[str]:
     cmd = h.expand(seed, r)
     log_path = r.dir / "logs" / "api-seed.log"
     log_path.parent.mkdir(parents=True, exist_ok=True)
+    # Prefer argv form so a broken shell line fails loudly; fall back to shell for redirects.
     try:
         argv = shlex.split(cmd)
     except ValueError:
@@ -575,7 +576,7 @@ def cmd_seed(a, h) -> int:
         print("SEED skipped (no [api] seed)")
         return 0
     session = owner_session(getattr(a, "session", "") or "")
-    ensure_ports_for_migrate(r, session=session)
+    ensure_ports_for_expand(r, session=session)
     lines = run_seed(r, h)
     print("\n".join(lines) or "SEED ok")
     return 0
