@@ -662,10 +662,7 @@ def slug_from_ask(text: str) -> str:
     "please fix ENG-123 flaky" becomes please-fix-eng-flaky, not please-fix-eng-123.
     """
     words = [w for w in re.findall(r"[a-z0-9]+", text.lower()) if not w.isdigit()][:4]
-    slug = "-".join(words) or "slack-ask"
-    if re.search(r"\b[A-Z][A-Z0-9]+-\d+\b", slug.upper()):
-        return "slack-ask"
-    return slug
+    return "-".join(words) or "slack-ask"
 
 
 def draft_slack_reply(msg: dict, drafter) -> str:

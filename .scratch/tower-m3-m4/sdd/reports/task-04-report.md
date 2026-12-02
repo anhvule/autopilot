@@ -1,6 +1,6 @@
 # Task 04 report — Slack Run → hub task; Linear notice only (gap review)
 
-**Status:** DONE (one gap fix)
+**Status:** DONE (gap fix + code-review cleanup)
 **Branch:** `ticket/04-tower-new-work-slack-run-linear-notice` (implementation commit `258f3cf` on integrate)
 **Commits:** SDD gap-review package + `slug_from_ask` fix so Run taps with tracker ids still create hub tasks
 
@@ -35,7 +35,8 @@ Acceptance:
 ## What I fixed
 
 - `slug_from_ask` drops digit-only tokens so tracker ids in the ask do not land in the hub slug.
-- Added `test_run_tap_ask_with_a_ticket_id_still_starts_a_hub_task` (real `hub.py`) as the independent proof.
+- Added `test_run_tap_ask_with_a_ticket_id_still_starts_a_hub_task` (real `hub.py`) as the independent proof; asserts the task dirname is `please-fix-eng-flaky` (no ticket shape) while `ENG-123` remains in inputs.
+- Code-review: removed a dead post-strip ticket-regex fallback that could never match after digit tokens were dropped.
 
 ## Tests
 

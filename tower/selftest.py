@@ -635,6 +635,9 @@ class Tower(unittest.TestCase):
         self.assertTrue((reply or "").lower().startswith("hub task started:"), reply)
         tasks = list((hub / "tasks").glob("*/state.yaml"))
         self.assertEqual(len(tasks), 1)
+        slug = tasks[0].parent.name
+        self.assertNotRegex(slug.upper(), r"\b[A-Z][A-Z0-9]+-\d+\b")
+        self.assertEqual(slug, "please-fix-eng-flaky")
         self.assertIn("ENG-123", (tasks[0].parent / "inputs.md").read_text())
 
     def test_linear_new_work_is_notice_only_with_no_run(self):
