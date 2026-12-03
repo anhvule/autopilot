@@ -15,6 +15,7 @@ from support import HARNESS, Repo
 
 sys.path.insert(0, str(HARNESS.parent))
 from adapters import api  # noqa: E402
+import harness as harness_mod  # noqa: E402
 
 FAKE_SERVER = Path(__file__).resolve().parent / "fake_api_server.py"
 TOKEN = "super-secret-token-xyz-do-not-leak"
@@ -1507,10 +1508,8 @@ class ClearHarnessDevLogOnStop(unittest.TestCase):
         root = Path(r.h("state", "ABC-1", "--get", "worktree")[1].strip())
         self.assertEqual(r.h("api", "server", "start", "ABC-1")[0], 0)
         self.assertTrue((root / ".harness-dev.log").is_file())
-        sys.path.insert(0, str(HARNESS.parent))
-        import harness as h  # noqa: WPS433
-        run = h.Run("ABC-1", start=r.main).require()
-        lines = api.cleanup(run, h)
+        run = harness_mod.Run("ABC-1", start=r.main).require()
+        lines = api.cleanup(run, harness_mod)
         self.assertTrue(any("STOPPED" in ln or "RELEASED" in ln for ln in lines), lines)
         self.assertFalse(
             (root / ".harness-dev.log").exists(),

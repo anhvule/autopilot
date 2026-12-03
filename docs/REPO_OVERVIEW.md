@@ -91,7 +91,7 @@ All build checkers live on one CLI (`skills/build/scripts/harness.py`). Exit cod
 | `cleanup` | Post-merge worktree/branch removal |
 | `inspect` / `bootstrap` / `doctor` / `backup` / `restore` | Per-repo harness setup (`harness-init`) |
 | `owner` / `scorecard` / `scoreboard` / `retro` | Learning loop (`learn.py`) |
-| `api …` | Per-run port-ledgered dev server (server+inspector pair; optional local migrate; optional e2e seed; coverage-map select/generate; vitest e2e runner; secrets-cmp warn; OpenAPI health wait; `.harness-dev.log` cleared on stop; SessionEnd shutdown / gc) + OpenAPI contract-diff (`adapters/api.py`) |
+| `api …` | Per-run port-ledgered dev server (server+inspector pair; optional local migrate; optional e2e seed; coverage-map select/generate; vitest e2e runner; secrets-cmp warn; OpenAPI health wait; `.harness-dev.log` cleared on stop/shutdown/cleanup; SessionEnd shutdown / gc) + OpenAPI contract-diff (`adapters/api.py`) |
 | `ios …` | Simulator, mock backend, tx arming, design/media gates (`adapters/ios.py`) |
 
 ### 4.2 Hub CLI (`hub.py`)

@@ -319,7 +319,7 @@ def clear_harness_port(root: Path) -> None:
 def clear_harness_dev_log(root: Path) -> None:
     """Remove worktree `.harness-dev.log` on stop (missing → silent no-op)."""
     path = Path(root) / ".harness-dev.log"
-    if path.is_file():
+    if path.exists():
         path.unlink()
 
 
