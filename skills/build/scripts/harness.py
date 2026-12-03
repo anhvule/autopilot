@@ -35,7 +35,7 @@ SEVERITIES = ("P1", "P2", "P3")
 NEEDS_TAGS = ("[device]", "[product]", "[approval]", "[risk]")
 NOTHING_LINE = "Nothing needs you. Good to ship."
 ACTIVE_STATUSES = {"intake", "work"}
-EXCLUDES = ("task/", ".worktrees/", ".harness-dev.log")
+EXCLUDES = ("task/", ".worktrees/", ".harness-dev.log", ".harness-port")
 SECRET_GLOBS = [".env", ".env.*", ".dev.vars", ".dev.vars.*", "*.pem", "*.key", "*.p12", "*.pfx",
                 "*.keystore", "*.jks", "id_rsa*", "id_ed25519*", "*.secrets", "secrets.*"]
 SECRET_OK = {".env.example", ".env.sample", ".env.template", ".dev.vars.example"}
@@ -236,6 +236,30 @@ def parse_contract(text: str) -> dict:
         l.lstrip("-* ").strip() for l in sec.get("touches", "").splitlines() if l.strip().startswith(("-", "*"))]
     return {"sections": sec, "goal": sec.get("goal", ""), "acceptance": acceptance,
             "open": sec.get("open", ""), "touches": touches, "text": text}
+
+
+_SECTION_BULLET = re.compile(r"^[-*]\s+")
+
+
+def contract_section_lines(text: str, section: str) -> list[str]:
+    """Non-empty lines under `## <section>`, with one leading bullet marker removed.
+
+    Done gates that require a declaration to be quoted in the handoff share this
+    (breaking changes now; removed tests later). The remainder is kept verbatim
+    so a contract can quote a checker line exactly.
+    """
+    body = sections(text).get(section.strip().lower(), "")
+    lines = []
+    for raw in body.splitlines():
+        line = _SECTION_BULLET.sub("", raw.strip(), count=1).strip()
+        if line:
+            lines.append(line)
+    return lines
+
+
+def handoff_omits(handoff: str, lines: list[str]) -> list[str]:
+    """Declarations that do not appear verbatim anywhere in the handoff."""
+    return [line for line in lines if line not in handoff]
 
 
 INTENT_ITEM_RE = re.compile(r"^-\s+(A\d+)\s+\[([^\]]+)\]\s+(.+)$")

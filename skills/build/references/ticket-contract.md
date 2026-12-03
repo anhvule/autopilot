@@ -36,6 +36,12 @@ Figma node ids, png paths, states, copy source (UI tickets).
 
 ## Open
 none
+
+## Breaking changes
+Optional. One `harness api contract-diff` line per line, quoted exactly (a leading `-` or `*` is ignored). On an OpenAPI repo, `harness done` allows a break only when it is listed here and repeated in the handoff. A line the diff does not contain is a warning.
+
+- GET /items response.200 name field removed
+- removed POST /items
 ```
 
 Rules:
