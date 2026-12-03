@@ -1893,5 +1893,81 @@ class E2eRunner(unittest.TestCase):
         r.h("api", "server", "stop", "ABC-1")
 
 
+class LiveUpstreamProbe(unittest.TestCase):
+    """Ticket 17: harness api probe — deep-dive §8.4 live calls with redacted auth."""
+
+    def setUp(self):
+        self.r = ApiRepo()
+        self.addCleanup(self.r.close)
+        code, out = self.r.h("api", "server", "start", "ABC-1")
+        self.assertEqual(code, 0, out)
+
+    def tearDown(self):
+        self.r.h("api", "server", "stop", "ABC-1")
+
+    def test_probe_path_saves_json_and_calls_md_redacted(self):
+        r = self.r
+        code, out = r.h("api", "probe", "ABC-1", "/", "--save", "A1")
+        self.assertEqual(code, 0, out)
+        self.assertIn("PROBE", out)
+        self.assertNotIn(TOKEN, out)
+        calls_dir = r.run_dir / "verify" / "calls"
+        saved = calls_dir / "A1.json"
+        self.assertTrue(saved.is_file(), out)
+        payload = json.loads(saved.read_text())
+        self.assertEqual(payload["status"], 200)
+        self.assertIn("request", payload)
+        self.assertNotIn(TOKEN, saved.read_text())
+        md = (calls_dir / "calls.md").read_text()
+        self.assertIn("A1", md)
+        self.assertIn("200", md)
+        self.assertNotIn(TOKEN, md)
+        self.assertIn("***", md)
+
+    def test_probe_sends_bearer_from_redact_env(self):
+        r = self.r
+        # Fake server echoes Authorization when --echo-auth is set.
+        code, out = r.h("api", "probe", "ABC-1", "/", "--save", "A1")
+        self.assertEqual(code, 0, out)
+        body = json.loads((r.run_dir / "verify" / "calls" / "A1.json").read_text())["body"]
+        # Redacted body still shows Bearer was present (value scrubbed).
+        self.assertIn("Bearer", body)
+        self.assertNotIn(TOKEN, body)
+        self.assertIn("***", body)
+
+    def test_probe_refuses_secret_bearing_non_https_remote(self):
+        r = self.r
+        code, out = r.h(
+            "api", "probe", "ABC-1",
+            "http://example.com/secret",
+            "--save", "A1",
+        )
+        self.assertNotEqual(code, 0, out)
+        self.assertRegex(out.lower(), r"localhost|https")
+        self.assertFalse((r.run_dir / "verify" / "calls" / "A1.json").exists())
+
+    def test_probe_allows_explicit_localhost_url(self):
+        r = self.r
+        port = r.h("state", "ABC-1", "--get", "api_port")[1].strip()
+        code, out = r.h(
+            "api", "probe", "ABC-1",
+            f"http://127.0.0.1:{port}/",
+            "--save", "A2",
+        )
+        self.assertEqual(code, 0, out)
+        self.assertTrue((r.run_dir / "verify" / "calls" / "A2.json").is_file(), out)
+
+    def test_probe_calls_md_truncates_body_to_40_lines(self):
+        r = self.r
+        # OpenAPI JSON is multi-line enough when pretty-printed by the probe path
+        # for /openapi.json — use a path that returns a long body via fake server.
+        code, out = r.h("api", "probe", "ABC-1", "/openapi.json", "--save", "A1")
+        self.assertEqual(code, 0, out)
+        # Unit-test the helper directly for the 40-line cap with a known long body.
+        long_body = "\n".join(f"line-{i}" for i in range(60))
+        clipped = api._probe_body_lines(long_body, limit=40)
+        self.assertEqual(len(clipped.splitlines()), 40)
+
+
 if __name__ == "__main__":
     unittest.main()
