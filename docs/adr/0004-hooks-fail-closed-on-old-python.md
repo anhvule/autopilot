@@ -1,0 +1,19 @@
+# Hooks need Python 3.11+ and fail closed without it
+
+The harness scripts import `tomllib`, which arrived in Python 3.11. The hooks ran as `python3 -I hooks/guard.py`, and on macOS `python3` is often the system 3.9. There the guard crashed on import and exited 1. Claude Code blocks a tool call only on exit 2, so the secret, draft-only, main-tree and tap guards all let calls through without saying so (gap analysis D1).
+
+## Decision
+
+- `hooks.json` runs every hook through a small launcher. The launcher tries `python3.13`, `python3.12`, `python3.11`, then `python3` if it is 3.11+, then `uv python find '>=3.11'`, and runs the hook with the first match.
+- If no 3.11+ interpreter is found, the launcher exits 2 with one line saying to install Python 3.11+.
+- `guard.py` treats any failure of its own, including imports, as a refusal: exit 2 with the error, never 1.
+- Selftests run the launcher with only an old interpreter available and assert exit 2.
+
+## Consequences
+
+On a machine with no Python 3.11+, every guarded tool call (Bash, Read, Edit, Write, Grep, Glob, MCP) is refused until one is installed. That is intended: an unknown guard state must look like a stop, not like a pass.
+
+## Considered options
+
+- Fail closed with no launcher: rejected; it locks out machines that do have 3.11+ under a versioned name.
+- Make the guard run on 3.9 (lazy `tomllib`, or a fallback parser): rejected; the guard and the rest of the harness would support different Python versions, and the next 3.11-only import would reopen the hole.

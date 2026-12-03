@@ -39,6 +39,13 @@ A raw capture of a real upstream payload, taken by a script that holds the key i
 **Cold read**:
 A review in which an agent reads a ticket contract exactly as the builder will, and lists only the questions it would have to ask.
 
+**Break-it pass**:
+A hub review in which one critic reads a ticket contract twice, once as the owner and once as a partner team, and records findings that each need a disposition before the contract can be READY.
+_Avoid_: red team, critique
+
+**Disposition**:
+The recorded outcome of one break-it finding: fixed, asked, rejected with reason, or handed.
+
 **Clarify file**:
 The per-ticket file through which a run parks questions for the hub; the only place a run may write in the hub.
 _Avoid_: inbox, questions file
@@ -63,6 +70,10 @@ The minimal stack adapter that only wraps a repo's typecheck, lint and test comm
 **API adapter**:
 The stack adapter for HTTP backends. Today: per-run port-ledgered local server (server+inspector port pair; optional `[api] migrate` before boot; optional `[api] seed` via `harness api seed` for local e2e fixtures — not on server start; `harness api coverage-map` tag select / `--generate` unmapped into the worktree map; `harness api e2e` select→ensure-dev→seed→vitest with `--retry=1` / junit / `FLAKE-PASS`; `harness api probe` live calls with script-side Bearer into `verify/calls/` + `calls.md` (optional `--schema` body validation; optional `--negatives` auth/validation companions from the diff; localhost/https only when secrets are set); secrets-cmp WARN when the worktree copy drifts from main; OpenAPI health wait after boot before `.harness-port`; boot log at worktree `.harness-dev.log` (removed on stop / SessionEnd shutdown / cleanup); SessionEnd `shutdown` stops only that session's servers; `gc` reaps gone roots), prove/checks against that localhost with auth redacted in verify artifacts, secrets-by-script-only (copy via `worktree.copy`; the guard deny-list blocks model reads), and OpenAPI contract-diff (`harness api contract-diff`, including `--attribute` for prod-vs-main drift notes).
 _Avoid_: API harness, build-api
+
+**Declared break**:
+A breaking change to an API's contract that the ticket contract lists in advance. It is the only kind of breaking change a run may deliver; any other is a failure.
+_Avoid_: allowed break, accepted breaking change
 
 **Lane**:
 The depth of a run, quick or full, chosen by a scripted consequence test rather than by the run's judgment.
@@ -94,6 +105,10 @@ A numbered, independently checkable claim in a ticket contract, proven by exactl
 Evidence that one acceptance item holds on the final build, tagged with a single method; an item without one is "not verified", never relabeled.
 _Avoid_: test result, evidence trail
 
+**Build fingerprint**:
+The content hash that identifies a build: the tree that was built, plus whatever the stack adapter adds (for iOS: scheme, destination, Xcode version). A proof stays valid while the fingerprint is unchanged, even if HEAD moves.
+_Avoid_: build id (as HEAD), commit
+
 **Known-red**:
 A check failure the run proved also happens, with the same signature, on the base commit. It passes the done checker only when disclosed in the handoff.
 _Avoid_: flaky, pre-existing failure
@@ -107,7 +122,7 @@ A named set of canned backend responses that a `mock:<scenario>` proof runs the 
 _Avoid_: fixture, stub set
 
 **Tap guard**:
-The rule that refuses a UI tap on a value-moving control unless a tx proof is armed on a test account.
+The rule that refuses a UI tap on a value-moving control unless a tx proof is armed on a test account. One arming lets one tap through. During an iOS run, taps sent from the shell are always refused.
 
 **Review check**:
 A learned, repo-local rule triggered by a diff shape. Any finding that cites one is raised to at least P2.
