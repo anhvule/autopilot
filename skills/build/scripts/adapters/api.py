@@ -1286,8 +1286,427 @@ def _ops(path_item: dict) -> dict[str, dict]:
     return {k.lower(): v for k, v in path_item.items() if k.lower() in HTTP_OPS and isinstance(v, dict)}
 
 
+def _break_line(method: str, path: str, location: str, field: str, kind: str) -> str:
+    """Stable schema-depth breaking line: METHOD path location field kind."""
+    return f"{method.upper()} {path} {location} {field} {kind}"
+
+
+_SCHEMA_REF_PREFIXES = ("#/definitions/", "#/components/schemas/")
+_RESPONSE_REF_PREFIXES = ("#/components/responses/",)
+_REQUEST_BODY_REF_PREFIXES = ("#/components/requestBodies/",)
+_PARAMETER_REF_PREFIXES = ("#/components/parameters/",)
+
+
+def _is_external_ref(ref: str) -> bool:
+    return isinstance(ref, str) and ref and not ref.startswith("#")
+
+
+def _deref_ref_object(
+    obj: dict | None,
+    doc: dict,
+    allowed_prefixes: tuple[str, ...],
+    *,
+    _seen: frozenset[str] | None = None,
+) -> tuple[dict | None, str | None]:
+    """Resolve a same-document OpenAPI $ref object. Returns (obj, not_compared_reason)."""
+    if not isinstance(obj, dict):
+        return None, None
+    seen = _seen if _seen is not None else frozenset()
+    ref = obj.get("$ref")
+    if not isinstance(ref, str) or not ref:
+        return obj, None
+    if _is_external_ref(ref):
+        return None, "not compared (external $ref)"
+    if not any(ref.startswith(p) for p in allowed_prefixes):
+        return None, "not compared (unsupported $ref)"
+    if ref in seen:
+        return None, "not compared (circular $ref)"
+    target = _resolve_schema_ref(doc, ref)
+    if target is None:
+        return None, "not compared (unresolved $ref)"
+    return _deref_ref_object(target, doc, allowed_prefixes, _seen=seen | {ref})
+
+
+def _merge_allof_parts(parts: list, doc: dict, seen: frozenset[str]) -> tuple[dict | None, str | None]:
+    merged: dict = {"properties": {}, "required": []}
+    for part in parts:
+        if not isinstance(part, dict):
+            continue
+        norm, skip = _normalize_schema(part, doc, _seen=seen)
+        if skip:
+            return None, skip
+        if norm is None:
+            continue
+        if "type" in norm and "type" not in merged:
+            merged["type"] = norm["type"]
+        if "enum" in norm:
+            merged["enum"] = list(norm["enum"])
+        for key, sub in _props(norm).items():
+            merged["properties"][key] = sub
+        for key in _required_set(norm):
+            if key not in merged["required"]:
+                merged["required"].append(key)
+        if "items" in norm and "items" not in merged:
+            merged["items"] = norm["items"]
+    if not merged["required"]:
+        merged.pop("required")
+    if not merged["properties"]:
+        merged.pop("properties")
+    return merged, None
+
+
+def _normalize_schema(
+    schema: dict | None, doc: dict, *, _seen: frozenset[str] | None = None,
+) -> tuple[dict | None, str | None]:
+    """Resolve $ref, flatten allOf, refuse oneOf/anyOf as not compared."""
+    if not isinstance(schema, dict):
+        return None, None
+    seen = _seen if _seen is not None else frozenset()
+    resolved, skip = _deref_ref_object(schema, doc, _SCHEMA_REF_PREFIXES, _seen=seen)
+    if skip:
+        return None, skip
+    if resolved is None:
+        return None, None
+    if "oneOf" in resolved or "anyOf" in resolved:
+        return None, "not compared (oneOf/anyOf)"
+    if "allOf" in resolved:
+        parts = resolved.get("allOf")
+        if not isinstance(parts, list):
+            return None, "not compared (allOf)"
+        # Sibling keywords next to allOf still count (OAS composition).
+        sibling = {k: v for k, v in resolved.items() if k != "allOf"}
+        merged, skip = _merge_allof_parts(list(parts) + ([sibling] if sibling else []), doc, seen)
+        return merged, skip
+    return resolved, None
+
+
+def _json_content_schema(media: dict | None) -> dict | None:
+    if not isinstance(media, dict):
+        return None
+    content = media.get("content")
+    if not isinstance(content, dict):
+        return None
+    # Prefer application/json; else first JSON-ish media type with a schema object.
+    for key in ("application/json", "application/*+json"):
+        block = content.get(key)
+        if isinstance(block, dict) and isinstance(block.get("schema"), dict):
+            return block["schema"]
+    for key, block in content.items():
+        if not isinstance(block, dict):
+            continue
+        if "json" in str(key).lower() and isinstance(block.get("schema"), dict):
+            return block["schema"]
+    return None
+
+
+def _resolve_media_object(
+    obj: dict | None, doc: dict, allowed_prefixes: tuple[str, ...],
+) -> tuple[dict | None, str | None]:
+    """Dereference response / requestBody objects before reading content.schema."""
+    return _deref_ref_object(obj, doc, allowed_prefixes)
+
+
+def _resolve_param(param: dict, doc: dict) -> tuple[dict | None, str | None]:
+    return _deref_ref_object(param, doc, _PARAMETER_REF_PREFIXES)
+
+
+def _param_map(
+    op: dict, path_item: dict | None, doc: dict,
+) -> tuple[dict[tuple[str, str], dict], list[str]]:
+    """Operation params override path-item params. Returns (map, not_compared reasons)."""
+    out: dict[tuple[str, str], dict] = {}
+    skips: list[str] = []
+
+    def _ingest(params) -> None:
+        if not isinstance(params, list):
+            return
+        for p in params:
+            if not isinstance(p, dict):
+                continue
+            if isinstance(p.get("$ref"), str):
+                resolved, skip = _resolve_param(p, doc)
+                if skip:
+                    skips.append(skip)
+                    continue
+                if resolved is None:
+                    continue
+            else:
+                resolved = p
+            name, loc = resolved.get("name"), resolved.get("in")
+            if isinstance(name, str) and isinstance(loc, str):
+                out[(loc, name)] = resolved
+
+    if isinstance(path_item, dict):
+        _ingest(path_item.get("parameters"))
+    _ingest(op.get("parameters"))
+    return out, skips
+
+
+def _type_of(schema: dict) -> object:
+    return schema.get("type")
+
+
+def _enum_values(schema: dict) -> set:
+    raw = schema.get("enum")
+    if not isinstance(raw, list):
+        return set()
+    return set(raw)
+
+
+def _required_set(schema: dict) -> set[str]:
+    raw = schema.get("required") or []
+    if not isinstance(raw, list):
+        return set()
+    return {k for k in raw if isinstance(k, str)}
+
+
+def _props(schema: dict) -> dict[str, dict]:
+    raw = schema.get("properties") or {}
+    if not isinstance(raw, dict):
+        return {}
+    return {k: v for k, v in raw.items() if isinstance(v, dict)}
+
+
+def _not_compared_line(method: str, path: str, location: str, field_prefix: str, reason: str) -> str:
+    if field_prefix:
+        return f"{method.upper()} {path} {location} {field_prefix} {reason}"
+    return f"{method.upper()} {path} {location} {reason}"
+
+
+def _emit_one_sided_props(
+    schema: dict,
+    *,
+    method: str,
+    path: str,
+    location: str,
+    field_prefix: str,
+    side: str,
+    present: str,  # "base" | "head"
+    breaking: list[str],
+    changelog: list[str],
+) -> None:
+    for name in sorted(_props(schema)):
+        child = f"{field_prefix}.{name}" if field_prefix else name
+        if present == "base":
+            if side == "response":
+                breaking.append(_break_line(method, path, location, child, "field removed"))
+            else:
+                changelog.append(f"{method.upper()} {path} {location} {child} field removed")
+        else:
+            changelog.append(f"{method.upper()} {path} {location} {child} field added")
+
+
+def _diff_schemas(
+    base_schema: dict | None,
+    head_schema: dict | None,
+    *,
+    base_doc: dict,
+    head_doc: dict,
+    method: str,
+    path: str,
+    location: str,
+    field_prefix: str,
+    side: str,  # "request" | "response"
+    breaking: list[str],
+    changelog: list[str],
+) -> None:
+    """Walk object properties / types / enums / required between two schemas."""
+    b_res, b_skip = _normalize_schema(base_schema, base_doc)
+    h_res, h_skip = _normalize_schema(head_schema, head_doc)
+    if b_skip or h_skip:
+        reason = b_skip or h_skip
+        changelog.append(_not_compared_line(method, path, location, field_prefix, reason))
+        return
+    if b_res is None and h_res is None:
+        return
+    if b_res is None and h_res is not None:
+        _emit_one_sided_props(
+            h_res, method=method, path=path, location=location, field_prefix=field_prefix,
+            side=side, present="head", breaking=breaking, changelog=changelog,
+        )
+        return
+    if h_res is None and b_res is not None:
+        _emit_one_sided_props(
+            b_res, method=method, path=path, location=location, field_prefix=field_prefix,
+            side=side, present="base", breaking=breaking, changelog=changelog,
+        )
+        return
+
+    assert b_res is not None and h_res is not None
+
+    b_type, h_type = _type_of(b_res), _type_of(h_res)
+    if b_type is not None and h_type is not None and b_type != h_type:
+        breaking.append(_break_line(method, path, location, field_prefix or ".", "type changed"))
+
+    b_enum, h_enum = _enum_values(b_res), _enum_values(h_res)
+    if b_enum or h_enum:
+        removed = b_enum - h_enum
+        added = h_enum - b_enum
+        if removed:
+            breaking.append(
+                _break_line(method, path, location, field_prefix or ".", "enum value removed")
+            )
+        if added:
+            changelog.append(
+                f"{method.upper()} {path} {location} {field_prefix or '.'} enum value added"
+            )
+
+    b_props, h_props = _props(b_res), _props(h_res)
+    for name in sorted(set(b_props) - set(h_props)):
+        child = f"{field_prefix}.{name}" if field_prefix else name
+        if side == "response":
+            breaking.append(_break_line(method, path, location, child, "field removed"))
+        else:
+            changelog.append(f"{method.upper()} {path} {location} {child} field removed")
+    for name in sorted(set(h_props) - set(b_props)):
+        child = f"{field_prefix}.{name}" if field_prefix else name
+        changelog.append(f"{method.upper()} {path} {location} {child} field added")
+
+    if side == "request":
+        for name in sorted(_required_set(h_res) - _required_set(b_res)):
+            child = f"{field_prefix}.{name}" if field_prefix else name
+            breaking.append(_break_line(method, path, location, child, "newly required"))
+
+    for name in sorted(set(b_props) & set(h_props)):
+        child = f"{field_prefix}.{name}" if field_prefix else name
+        _diff_schemas(
+            b_props[name], h_props[name],
+            base_doc=base_doc, head_doc=head_doc,
+            method=method, path=path, location=location,
+            field_prefix=child, side=side,
+            breaking=breaking, changelog=changelog,
+        )
+
+    # Array items
+    if "items" in b_res or "items" in h_res:
+        b_items = b_res.get("items") if isinstance(b_res.get("items"), dict) else None
+        h_items = h_res.get("items") if isinstance(h_res.get("items"), dict) else None
+        if b_items is not None or h_items is not None:
+            child = f"{field_prefix}[]" if field_prefix else "[]"
+            _diff_schemas(
+                b_items, h_items,
+                base_doc=base_doc, head_doc=head_doc,
+                method=method, path=path, location=location,
+                field_prefix=child, side=side,
+                breaking=breaking, changelog=changelog,
+            )
+
+
+def _diff_parameters(
+    b_op: dict, h_op: dict, *,
+    b_path_item: dict | None, h_path_item: dict | None,
+    base_doc: dict, head_doc: dict,
+    method: str, path: str,
+    breaking: list[str], changelog: list[str],
+) -> None:
+    b_map, b_skips = _param_map(b_op, b_path_item, base_doc)
+    h_map, h_skips = _param_map(h_op, h_path_item, head_doc)
+    for skip in b_skips + h_skips:
+        changelog.append(f"{method.upper()} {path} parameter {skip}")
+    for key in sorted(set(h_map) - set(b_map)):
+        loc, name = key
+        param = h_map[key]
+        if param.get("required") is True:
+            breaking.append(
+                _break_line(method, path, f"parameter.{loc}", name, "newly required")
+            )
+        else:
+            changelog.append(
+                f"{method.upper()} {path} parameter.{loc} {name} parameter added"
+            )
+    for key in sorted(set(b_map) - set(h_map)):
+        loc, name = key
+        changelog.append(
+            f"{method.upper()} {path} parameter.{loc} {name} parameter removed"
+        )
+    for key in sorted(set(b_map) & set(h_map)):
+        loc, name = key
+        b_p, h_p = b_map[key], h_map[key]
+        location = f"parameter.{loc}"
+        if b_p.get("required") is not True and h_p.get("required") is True:
+            breaking.append(_break_line(method, path, location, name, "newly required"))
+        b_schema = b_p.get("schema") if isinstance(b_p.get("schema"), dict) else None
+        h_schema = h_p.get("schema") if isinstance(h_p.get("schema"), dict) else None
+        if b_schema is not None or h_schema is not None:
+            _diff_schemas(
+                b_schema, h_schema,
+                base_doc=base_doc, head_doc=head_doc,
+                method=method, path=path, location=location,
+                field_prefix=name, side="request",
+                breaking=breaking, changelog=changelog,
+            )
+
+
+def _diff_operation_schemas(
+    b_op: dict, h_op: dict, *,
+    b_path_item: dict | None, h_path_item: dict | None,
+    base_doc: dict, head_doc: dict,
+    method: str, path: str,
+    breaking: list[str], changelog: list[str],
+) -> None:
+    _diff_parameters(
+        b_op, h_op,
+        b_path_item=b_path_item, h_path_item=h_path_item,
+        base_doc=base_doc, head_doc=head_doc,
+        method=method, path=path, breaking=breaking, changelog=changelog,
+    )
+
+    b_body_raw = b_op.get("requestBody") if isinstance(b_op.get("requestBody"), dict) else None
+    h_body_raw = h_op.get("requestBody") if isinstance(h_op.get("requestBody"), dict) else None
+    b_body, b_body_skip = _resolve_media_object(b_body_raw, base_doc, _REQUEST_BODY_REF_PREFIXES)
+    h_body, h_body_skip = _resolve_media_object(h_body_raw, head_doc, _REQUEST_BODY_REF_PREFIXES)
+    if b_body_skip or h_body_skip:
+        changelog.append(
+            _not_compared_line(
+                method, path, "request.body", "", b_body_skip or h_body_skip or "",
+            )
+        )
+    else:
+        b_req = _json_content_schema(b_body)
+        h_req = _json_content_schema(h_body)
+        if b_req is not None or h_req is not None:
+            _diff_schemas(
+                b_req, h_req,
+                base_doc=base_doc, head_doc=head_doc,
+                method=method, path=path, location="request.body",
+                field_prefix="", side="request",
+                breaking=breaking, changelog=changelog,
+            )
+
+    b_resps = b_op.get("responses") if isinstance(b_op.get("responses"), dict) else {}
+    h_resps = h_op.get("responses") if isinstance(h_op.get("responses"), dict) else {}
+    for code in sorted(set(b_resps) & set(h_resps), key=str):
+        b_raw = b_resps[code] if isinstance(b_resps[code], dict) else None
+        h_raw = h_resps[code] if isinstance(h_resps[code], dict) else None
+        b_media, b_skip = _resolve_media_object(b_raw, base_doc, _RESPONSE_REF_PREFIXES)
+        h_media, h_skip = _resolve_media_object(h_raw, head_doc, _RESPONSE_REF_PREFIXES)
+        location = f"response.{code}"
+        if b_skip or h_skip:
+            changelog.append(
+                _not_compared_line(method, path, location, "", b_skip or h_skip or "")
+            )
+            continue
+        b_schema = _json_content_schema(b_media)
+        h_schema = _json_content_schema(h_media)
+        if b_schema is None and h_schema is None:
+            continue
+        _diff_schemas(
+            b_schema, h_schema,
+            base_doc=base_doc, head_doc=head_doc,
+            method=method, path=path, location=location,
+            field_prefix="", side="response",
+            breaking=breaking, changelog=changelog,
+        )
+
+
 def diff_openapi(base: dict, head: dict) -> dict:
-    """Compare two OpenAPI docs. Returns breaking + changelog line lists."""
+    """Compare two OpenAPI docs. Returns breaking + changelog line lists.
+
+    Path/method/status removals keep the legacy line form. Schema-depth findings
+    use ``METHOD path location field kind`` so ticket contracts can quote them.
+    Follows same-document schema/response/requestBody/parameter ``$ref`` and
+    flattens ``allOf``; ``oneOf``/``anyOf`` and cross-file refs are not compared.
+    """
     breaking: list[str] = []
     changelog: list[str] = []
     base_paths = base.get("paths") or {}
@@ -1303,7 +1722,9 @@ def diff_openapi(base: dict, head: dict) -> dict:
         changelog.append(f"added path {path}")
 
     for path in sorted(set(base_paths) & set(head_paths)):
-        b_ops, h_ops = _ops(base_paths[path]), _ops(head_paths[path])
+        b_item = base_paths[path] if isinstance(base_paths[path], dict) else {}
+        h_item = head_paths[path] if isinstance(head_paths[path], dict) else {}
+        b_ops, h_ops = _ops(b_item), _ops(h_item)
         for method in sorted(set(b_ops) - set(h_ops)):
             breaking.append(f"removed {method.upper()} {path}")
         for method in sorted(set(h_ops) - set(b_ops)):
@@ -1315,6 +1736,13 @@ def diff_openapi(base: dict, head: dict) -> dict:
                 breaking.append(f"removed response {code} on {method.upper()} {path}")
             for code in sorted(h_codes - b_codes, key=str):
                 changelog.append(f"added response {code} on {method.upper()} {path}")
+            _diff_operation_schemas(
+                b_ops[method], h_ops[method],
+                b_path_item=b_item, h_path_item=h_item,
+                base_doc=base, head_doc=head,
+                method=method, path=path,
+                breaking=breaking, changelog=changelog,
+            )
     return {"breaking": breaking, "changelog": changelog}
 
 

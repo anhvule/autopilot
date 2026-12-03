@@ -444,6 +444,347 @@ class OpenApiDiff(unittest.TestCase):
         self.assertTrue(any("removed response 200 on GET /items" in line for line in result["breaking"]))
 
 
+def _schema_op(
+    *,
+    response_props: dict | None = None,
+    response_required: list[str] | None = None,
+    request_props: dict | None = None,
+    request_required: list[str] | None = None,
+    parameters: list[dict] | None = None,
+    components: dict | None = None,
+    response_schema: dict | None = None,
+    request_schema: dict | None = None,
+) -> dict:
+    """Build a minimal OpenAPI doc with one GET+POST /items for schema-depth tests."""
+    get_schema = response_schema
+    if get_schema is None and response_props is not None:
+        get_schema = {
+            "type": "object",
+            "properties": response_props,
+            **({"required": response_required} if response_required else {}),
+        }
+    post_schema = request_schema
+    if post_schema is None and request_props is not None:
+        post_schema = {
+            "type": "object",
+            "properties": request_props,
+            **({"required": request_required} if request_required else {}),
+        }
+    paths: dict = {"/items": {}}
+    if get_schema is not None:
+        paths["/items"]["get"] = {
+            "responses": {
+                "200": {
+                    "description": "ok",
+                    "content": {"application/json": {"schema": get_schema}},
+                }
+            }
+        }
+        if parameters is not None:
+            paths["/items"]["get"]["parameters"] = parameters
+    if post_schema is not None:
+        paths["/items"]["post"] = {
+            "requestBody": {
+                "content": {"application/json": {"schema": post_schema}},
+            },
+            "responses": {"201": {"description": "created"}},
+        }
+    doc: dict = {
+        "openapi": "3.0.0",
+        "info": {"title": "demo", "version": "1.0.0"},
+        "paths": paths,
+    }
+    if components is not None:
+        doc["components"] = components
+    return doc
+
+
+class OpenApiSchemaDiff(unittest.TestCase):
+    """Gap-closure 03: schema-depth contract diff (fields, types, enums, $ref)."""
+
+    def test_gap_repro_removed_field_and_type_change(self):
+        base = _schema_op(response_props={"id": {"type": "string"}, "name": {"type": "string"}})
+        head = _schema_op(response_props={"id": {"type": "integer"}})  # name gone; id type changed
+        result = api.diff_openapi(base, head)
+        self.assertEqual(len(result["breaking"]), 2, result["breaking"])
+        self.assertIn("GET /items response.200 name field removed", result["breaking"])
+        self.assertIn("GET /items response.200 id type changed", result["breaking"])
+
+    def test_response_field_removed_is_breaking(self):
+        base = _schema_op(response_props={"id": {"type": "string"}, "name": {"type": "string"}})
+        head = _schema_op(response_props={"id": {"type": "string"}})
+        result = api.diff_openapi(base, head)
+        self.assertIn("GET /items response.200 name field removed", result["breaking"])
+
+    def test_response_type_changed_is_breaking(self):
+        base = _schema_op(response_props={"id": {"type": "string"}})
+        head = _schema_op(response_props={"id": {"type": "integer"}})
+        result = api.diff_openapi(base, head)
+        self.assertIn("GET /items response.200 id type changed", result["breaking"])
+
+    def test_request_type_changed_is_breaking(self):
+        base = _schema_op(request_props={"age": {"type": "string"}})
+        head = _schema_op(request_props={"age": {"type": "integer"}})
+        result = api.diff_openapi(base, head)
+        self.assertIn("POST /items request.body age type changed", result["breaking"])
+
+    def test_newly_required_request_field_is_breaking(self):
+        base = _schema_op(
+            request_props={"email": {"type": "string"}, "name": {"type": "string"}},
+            request_required=["name"],
+        )
+        head = _schema_op(
+            request_props={"email": {"type": "string"}, "name": {"type": "string"}},
+            request_required=["name", "email"],
+        )
+        result = api.diff_openapi(base, head)
+        self.assertIn("POST /items request.body email newly required", result["breaking"])
+
+    def test_new_required_request_field_is_breaking(self):
+        base = _schema_op(request_props={"name": {"type": "string"}}, request_required=["name"])
+        head = _schema_op(
+            request_props={"name": {"type": "string"}, "email": {"type": "string"}},
+            request_required=["name", "email"],
+        )
+        result = api.diff_openapi(base, head)
+        self.assertIn("POST /items request.body email newly required", result["breaking"])
+
+    def test_newly_required_parameter_is_breaking(self):
+        base = _schema_op(
+            response_props={"ok": {"type": "boolean"}},
+            parameters=[{
+                "name": "limit", "in": "query", "required": False,
+                "schema": {"type": "integer"},
+            }],
+        )
+        head = _schema_op(
+            response_props={"ok": {"type": "boolean"}},
+            parameters=[{
+                "name": "limit", "in": "query", "required": True,
+                "schema": {"type": "integer"},
+            }],
+        )
+        result = api.diff_openapi(base, head)
+        self.assertIn("GET /items parameter.query limit newly required", result["breaking"])
+
+    def test_new_required_parameter_is_breaking(self):
+        base = _schema_op(response_props={"ok": {"type": "boolean"}}, parameters=[])
+        head = _schema_op(
+            response_props={"ok": {"type": "boolean"}},
+            parameters=[{
+                "name": "token", "in": "header", "required": True,
+                "schema": {"type": "string"},
+            }],
+        )
+        result = api.diff_openapi(base, head)
+        self.assertIn("GET /items parameter.header token newly required", result["breaking"])
+
+    def test_enum_value_removed_is_breaking(self):
+        base = _schema_op(request_props={"status": {"type": "string", "enum": ["a", "b", "c"]}})
+        head = _schema_op(request_props={"status": {"type": "string", "enum": ["a", "b"]}})
+        result = api.diff_openapi(base, head)
+        self.assertIn("POST /items request.body status enum value removed", result["breaking"])
+
+    def test_added_optional_field_is_changelog_only(self):
+        base = _schema_op(response_props={"id": {"type": "string"}})
+        head = _schema_op(response_props={"id": {"type": "string"}, "extra": {"type": "string"}})
+        result = api.diff_openapi(base, head)
+        self.assertEqual(result["breaking"], [])
+        self.assertTrue(
+            any("extra" in line and "added" in line for line in result["changelog"]),
+            result["changelog"],
+        )
+
+    def test_added_enum_value_is_changelog_only(self):
+        base = _schema_op(request_props={"status": {"type": "string", "enum": ["a", "b"]}})
+        head = _schema_op(request_props={"status": {"type": "string", "enum": ["a", "b", "c"]}})
+        result = api.diff_openapi(base, head)
+        self.assertEqual(result["breaking"], [])
+        self.assertTrue(
+            any("enum" in line and "added" in line for line in result["changelog"]),
+            result["changelog"],
+        )
+
+    def test_same_document_ref_is_followed(self):
+        components = {
+            "schemas": {
+                "Item": {
+                    "type": "object",
+                    "properties": {
+                        "id": {"type": "string"},
+                        "name": {"type": "string"},
+                    },
+                }
+            }
+        }
+        base = _schema_op(
+            response_schema={"$ref": "#/components/schemas/Item"},
+            components=components,
+        )
+        head_components = {
+            "schemas": {
+                "Item": {
+                    "type": "object",
+                    "properties": {"id": {"type": "integer"}},
+                }
+            }
+        }
+        head = _schema_op(
+            response_schema={"$ref": "#/components/schemas/Item"},
+            components=head_components,
+        )
+        result = api.diff_openapi(base, head)
+        self.assertIn("GET /items response.200 name field removed", result["breaking"])
+        self.assertIn("GET /items response.200 id type changed", result["breaking"])
+
+    def test_cross_file_ref_reported_not_compared(self):
+        base = _schema_op(response_schema={"$ref": "./other.json#/components/schemas/Item"})
+        head = _schema_op(response_schema={"$ref": "./other.json#/components/schemas/Item"})
+        result = api.diff_openapi(base, head)
+        self.assertEqual(result["breaking"], [])
+        self.assertTrue(
+            any("not compared" in line for line in result["changelog"]),
+            result["changelog"],
+        )
+        # Must not silently claim the schema is safe / empty of findings.
+        self.assertFalse(any("field removed" in line for line in result["breaking"]))
+
+    def test_response_schema_dropped_removes_fields(self):
+        """Keeping status 200 but dropping content/schema must not silently clear fields."""
+        base = _schema_op(response_props={"id": {"type": "string"}, "name": {"type": "string"}})
+        head = {
+            "openapi": "3.0.0",
+            "info": {"title": "demo", "version": "2"},
+            "paths": {
+                "/items": {
+                    "get": {"responses": {"200": {"description": "ok"}}},
+                }
+            },
+        }
+        result = api.diff_openapi(base, head)
+        self.assertIn("GET /items response.200 name field removed", result["breaking"])
+        self.assertIn("GET /items response.200 id field removed", result["breaking"])
+
+    def test_allof_ref_is_followed(self):
+        components = {
+            "schemas": {
+                "Item": {
+                    "type": "object",
+                    "properties": {
+                        "id": {"type": "string"},
+                        "name": {"type": "string"},
+                    },
+                }
+            }
+        }
+        base = _schema_op(
+            response_schema={"allOf": [{"$ref": "#/components/schemas/Item"}]},
+            components=components,
+        )
+        head_components = {
+            "schemas": {
+                "Item": {
+                    "type": "object",
+                    "properties": {"id": {"type": "integer"}},
+                }
+            }
+        }
+        head = _schema_op(
+            response_schema={"allOf": [{"$ref": "#/components/schemas/Item"}]},
+            components=head_components,
+        )
+        result = api.diff_openapi(base, head)
+        self.assertIn("GET /items response.200 name field removed", result["breaking"])
+        self.assertIn("GET /items response.200 id type changed", result["breaking"])
+
+    def test_oneof_reported_not_compared(self):
+        base = _schema_op(response_schema={
+            "oneOf": [{"type": "string"}, {"type": "integer"}],
+        })
+        head = _schema_op(response_schema={
+            "oneOf": [{"type": "string"}, {"type": "integer"}],
+        })
+        result = api.diff_openapi(base, head)
+        self.assertEqual(result["breaking"], [])
+        self.assertTrue(
+            any("not compared" in line for line in result["changelog"]),
+            result["changelog"],
+        )
+
+    def test_path_level_parameter_newly_required(self):
+        base = {
+            "openapi": "3.0.0",
+            "info": {"title": "demo", "version": "1"},
+            "paths": {
+                "/items": {
+                    "parameters": [{
+                        "name": "limit", "in": "query", "required": False,
+                        "schema": {"type": "integer"},
+                    }],
+                    "get": {
+                        "responses": {
+                            "200": {
+                                "description": "ok",
+                                "content": {
+                                    "application/json": {
+                                        "schema": {
+                                            "type": "object",
+                                            "properties": {"ok": {"type": "boolean"}},
+                                        }
+                                    }
+                                },
+                            }
+                        }
+                    },
+                }
+            },
+        }
+        head = json.loads(json.dumps(base))
+        head["paths"]["/items"]["parameters"][0]["required"] = True
+        result = api.diff_openapi(base, head)
+        self.assertIn("GET /items parameter.query limit newly required", result["breaking"])
+
+    def test_response_component_ref_is_followed(self):
+        base = {
+            "openapi": "3.0.0",
+            "info": {"title": "demo", "version": "1"},
+            "paths": {
+                "/items": {
+                    "get": {
+                        "responses": {
+                            "200": {"$ref": "#/components/responses/ItemOk"},
+                        }
+                    }
+                }
+            },
+            "components": {
+                "responses": {
+                    "ItemOk": {
+                        "description": "ok",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "id": {"type": "string"},
+                                        "name": {"type": "string"},
+                                    },
+                                }
+                            }
+                        },
+                    }
+                }
+            },
+        }
+        head = json.loads(json.dumps(base))
+        head["components"]["responses"]["ItemOk"]["content"]["application/json"]["schema"][
+            "properties"
+        ] = {"id": {"type": "integer"}}
+        result = api.diff_openapi(base, head)
+        self.assertIn("GET /items response.200 name field removed", result["breaking"])
+        self.assertIn("GET /items response.200 id type changed", result["breaking"])
+
+
 class ContractDiffCli(unittest.TestCase):
     """Ticket 05: fetch head from localhost, diff vs base file, write verify/contract/."""
 
@@ -567,6 +908,26 @@ redact_env = ["API_BEARER_TOKEN"]
             self.assertEqual(code, 1, out)
             self.assertIn("FAIL", out)
             self.assertNotIn("Traceback", out)
+        finally:
+            r.h("api", "server", "stop", "ABC-1")
+
+    def test_schema_depth_breaking_via_cli(self):
+        """Gap-closure 03: field removal + type change surface through contract-diff CLI."""
+        base = _schema_op(response_props={"id": {"type": "string"}, "name": {"type": "string"}})
+        head = _schema_op(response_props={"id": {"type": "integer"}})
+        r = self._api_repo_with_openapi(head)
+        base_file = r.main / "base-openapi.json"
+        base_file.write_text(json.dumps(base))
+        code, out = r.h("api", "server", "start", "ABC-1")
+        self.assertEqual(code, 0, out)
+        try:
+            code, out = r.h("api", "contract-diff", "ABC-1", "--base", str(base_file))
+            self.assertEqual(code, 1, out)
+            self.assertIn("CONTRACT breaking", out)
+            breaking = (r.run_dir / "verify" / "contract" / "breaking.txt").read_text()
+            self.assertIn("GET /items response.200 name field removed", breaking)
+            self.assertIn("GET /items response.200 id type changed", breaking)
+            self.assertNotIn(TOKEN, breaking)
         finally:
             r.h("api", "server", "stop", "ABC-1")
 
