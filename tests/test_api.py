@@ -2895,6 +2895,8 @@ class ContractDoneGate(unittest.TestCase):
         self.assertEqual(code, 1, out)
         stamp = r.run_dir / "verify" / "contract" / "build.txt"
         self.assertTrue(stamp.is_file(), "contract-diff stamps the build it ran against")
+        # Written while the server's .harness-port file exists. That file is
+        # git-excluded, so the stamp is the clean HEAD, not HEAD-dirty.
         self.assertEqual(stamp.read_text().strip(), head_sha)
         self._deliver(r, head_sha)
         self._handoff(r, removed, changed)
@@ -2915,6 +2917,36 @@ class ContractDoneGate(unittest.TestCase):
         self.assertEqual(code, 1, out)
         self.assertIn("FAIL api adapter gates", out)
         self.assertIn(f"declared break missing from handoff: {line}", out)
+
+    def test_longer_path_in_the_handoff_does_not_list_the_shorter_break(self):
+        short = "removed POST /items"
+        longer = "removed POST /items/{id}"
+        base = {
+            "openapi": "3.0.0",
+            "info": {"title": "demo", "version": "1"},
+            "paths": {
+                "/items": {"post": {"responses": {"201": {"description": "created"}}}},
+                "/items/{id}": {"post": {"responses": {"200": {"description": "ok"}}}},
+            },
+        }
+        head = {
+            "openapi": "3.0.0",
+            "info": {"title": "demo", "version": "2"},
+            "paths": {
+                "/items": {"get": {"responses": {"200": {"description": "ok"}}}},
+                "/items/{id}": {"get": {"responses": {"200": {"description": "ok"}}}},
+            },
+        }
+        r = self._openapi_repo(head, declarations=(short, longer))
+        r.write("greet.py", "x = 1\n")
+        r.commit("greet.py")
+        code, out = self._diff(r, base)
+        self.assertEqual(code, 1, out)
+        self._handoff(r, longer)
+        code, out = r.h("done", "ABC-1")
+        self.assertEqual(code, 1, out)
+        self.assertIn(f"declared break missing from handoff: {short}", out)
+        self.assertNotIn(f"declared break missing from handoff: {longer}", out)
 
     def test_declared_break_missing_from_diff_is_a_warning(self):
         line = "removed POST /items"

@@ -258,8 +258,17 @@ def contract_section_lines(text: str, section: str) -> list[str]:
 
 
 def handoff_omits(handoff: str, lines: list[str]) -> list[str]:
-    """Declarations that do not appear verbatim anywhere in the handoff."""
-    return [line for line in lines if line not in handoff]
+    """Declarations that do not appear as their own token in the handoff.
+
+    A longer path must not satisfy a shorter one: ``removed POST /items`` is
+    not listed by ``removed POST /items/{id}``. A bullet line or a sentence
+    that contains the exact declaration still counts.
+    """
+    missing = []
+    for line in lines:
+        if re.search(rf"(?m)(?<!\S){re.escape(line)}(?!\S)", handoff) is None:
+            missing.append(line)
+    return missing
 
 
 INTENT_ITEM_RE = re.compile(r"^-\s+(A\d+)\s+\[([^\]]+)\]\s+(.+)$")
