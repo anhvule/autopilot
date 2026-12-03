@@ -44,8 +44,9 @@ _XCODE_VERSION: str | None = None
 def xcode_version() -> str:
     """Xcode version mixed into the build fingerprint.
 
-    ``HARNESS_XCODE_VERSION`` wins when set, so a run can name the version without
-    invoking ``xcodebuild``. With neither the variable nor the tool, the version is empty.
+    ``HARNESS_XCODE_VERSION`` wins when set, including in tests that have no Xcode.
+    Only a successful ``xcodebuild -version`` is cached. A missing tool or a failed
+    call is read again next time.
     """
     if "HARNESS_XCODE_VERSION" in os.environ:
         return os.environ["HARNESS_XCODE_VERSION"].strip()
@@ -53,31 +54,50 @@ def xcode_version() -> str:
     if _XCODE_VERSION is not None:
         return _XCODE_VERSION
     if not shutil.which("xcodebuild"):
-        _XCODE_VERSION = ""
         return ""
     p = subprocess.run(["xcodebuild", "-version"], capture_output=True, text=True)
-    line = p.stdout.splitlines()[0].strip() if p.returncode == 0 and p.stdout.strip() else ""
-    _XCODE_VERSION = line
-    return line
+    if p.returncode != 0 or not p.stdout.strip():
+        return ""
+    _XCODE_VERSION = p.stdout.strip()
+    return _XCODE_VERSION
 
 
-def configured_scheme(cfg: dict) -> str:
-    """Scheme the build commands use: ``[ios] scheme``, else ``-scheme`` in typecheck or test."""
-    explicit = str(ios_cfg(cfg).get("scheme") or "").strip()
-    if explicit:
-        return explicit
-    commands = cfg.get("commands") or {}
-    for key in ("typecheck", "test"):
-        match = re.search(r"(?:^|\s)-scheme\s+(\S+)", str(commands.get(key) or ""))
-        if match:
-            return match.group(1).strip("'\"")
-    return ""
+def schemes_in_command(command: str) -> list[str]:
+    """Arguments of every ``-scheme`` in a build command, quotes included as shlex reads them."""
+    try:
+        tokens = shlex.split(command, posix=True)
+    except ValueError:
+        return []
+    found = []
+    i = 0
+    while i < len(tokens):
+        token = tokens[i]
+        if token == "-scheme" and i + 1 < len(tokens):
+            found.append(tokens[i + 1])
+            i += 2
+            continue
+        if token.startswith("-scheme="):
+            found.append(token.split("=", 1)[1])
+        i += 1
+    return found
 
 
 def fingerprint_extra(r) -> str:
-    """Scheme, claimed simulator and Xcode version. Core mixes this into the build fingerprint."""
-    destination = str(r.state().get("sim_udid") or "").strip()
-    return f"scheme={configured_scheme(r.config)}\ndestination={destination}\nxcode={xcode_version()}"
+    """Scheme, claimed simulator and Xcode version. Core mixes this into the build fingerprint.
+
+    ``[ios] scheme`` and every ``-scheme`` in the typecheck and test commands all count,
+    so a quoted name with a space is not truncated and changing either command stales proofs.
+    """
+    cfg = r.config
+    explicit = str(ios_cfg(cfg).get("scheme") or "").strip()
+    lines = [f"scheme={explicit}"]
+    commands = cfg.get("commands") or {}
+    for key in ("typecheck", "test"):
+        for n, scheme in enumerate(schemes_in_command(str(commands.get(key) or ""))):
+            lines.append(f"{key}.scheme.{n}={scheme}")
+    lines.append(f"destination={str(r.state().get('sim_udid') or '').strip()}")
+    lines.append(f"xcode={xcode_version()}")
+    return "\n".join(lines)
 
 
 # ---------------------------------------------------------------- detect

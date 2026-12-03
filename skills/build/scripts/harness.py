@@ -182,16 +182,25 @@ class Run:
         so the same files match whether or not they have been committed. There is no path
         ignore list. Adapters without ``fingerprint_extra(run)`` get that tree hash unchanged.
         """
+        cached = getattr(self, "_cached_build_id", None)
+        if cached is not None:
+            return cached
         tree = self._tree_hash()
         extra = self._fingerprint_extra()
         if not extra:
-            return tree
-        return hashlib.sha256(f"{tree}\0{extra}".encode()).hexdigest()
+            result = tree
+        else:
+            result = hashlib.sha256(f"{tree}\0{extra}".encode()).hexdigest()
+        self._cached_build_id = result
+        return result
 
     def _tree_hash(self) -> str:
         if not self.dirty():
             return git(self.root, "rev-parse", "HEAD^{tree}")
-        fd, index = tempfile.mkstemp(prefix="harness-index-")
+        # Outside the worktree, so a TMPDIR inside it cannot be hashed into itself.
+        index_dir = self.dir / "logs"
+        index_dir.mkdir(parents=True, exist_ok=True)
+        fd, index = tempfile.mkstemp(prefix="index-", dir=index_dir)
         os.close(fd)
         os.unlink(index)
         env = os.environ.copy()

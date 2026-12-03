@@ -1,4 +1,5 @@
 import json
+import re
 import shlex
 import sys
 import tempfile
@@ -275,6 +276,44 @@ class BuildFingerprint(unittest.TestCase):
         self.assertEqual(code, 1, out)
         self.assertIn("no proof on build", out)
         self.assertIn("checks ran on", out)
+
+    def set_commands(self, **keys: str) -> None:
+        cfg = self.r.main / ".harness" / "config.toml"
+        text = cfg.read_text()
+        for key, value in keys.items():
+            line = f"{key} = {json.dumps(value)}"
+            pattern = rf"(?m)^{key} = .*$"
+            if re.search(pattern, text):
+                text = re.sub(pattern, line, text, count=1)
+            else:
+                text = text.replace("[commands]\n", "[commands]\n" + line + "\n", 1)
+        cfg.write_text(text)
+
+    def test_quoted_scheme_with_a_space_is_not_truncated(self):
+        r = self.r
+        self.set_commands(typecheck="true -scheme 'App Tests'")
+        self.assertEqual(r.h("checks", "ABC-1")[0], 0)
+        self.assertEqual(r.h("prove", "ABC-1", "A1", "--method", "unit", "--cmd", PASSING_TEST)[0], 0)
+        code, out = r.h("verify-index", "ABC-1")
+        self.assertEqual(code, 0, out)
+        # The old parser stopped at the first space, so 'App Tests' and 'App' hashed the same.
+        self.set_commands(typecheck="true -scheme 'App'")
+        code, out = r.h("done", "ABC-1")
+        self.assertEqual(code, 1, out)
+        self.assertIn("no proof on build", out)
+
+    def test_test_command_scheme_counts_when_typecheck_scheme_stays(self):
+        r = self.r
+        prove = "python3 -c \"print('Ran 1 tests')\""
+        self.set_commands(typecheck="true -scheme 'App Tests'", test=f"{prove} -scheme 'App Tests'")
+        self.assertEqual(r.h("checks", "ABC-1")[0], 0)
+        self.assertEqual(r.h("prove", "ABC-1", "A1", "--method", "unit", "--cmd", PASSING_TEST)[0], 0)
+        code, out = r.h("verify-index", "ABC-1")
+        self.assertEqual(code, 0, out)
+        self.set_commands(test=f"{prove} -scheme 'Other Tests'")
+        code, out = r.h("done", "ABC-1")
+        self.assertEqual(code, 1, out)
+        self.assertIn("no proof on build", out)
 
     def test_same_tree_different_scheme_stales_the_proof(self):
         r = self.r
