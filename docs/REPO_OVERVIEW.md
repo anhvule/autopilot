@@ -91,7 +91,7 @@ All build checkers live on one CLI (`skills/build/scripts/harness.py`). Exit cod
 | `cleanup` | Post-merge worktree/branch removal |
 | `inspect` / `bootstrap` / `doctor` / `backup` / `restore` | Per-repo harness setup (`harness-init`) |
 | `owner` / `scorecard` / `scoreboard` / `retro` | Learning loop (`learn.py`) |
-| `api …` | Per-run port-ledgered dev server (server+inspector pair; optional local migrate; optional e2e seed; coverage-map select/generate; vitest e2e runner; secrets-cmp warn; OpenAPI health wait; `.harness-dev.log`; SessionEnd shutdown / gc) + OpenAPI contract-diff (`adapters/api.py`) |
+| `api …` | Per-run port-ledgered dev server (server+inspector pair; optional local migrate; optional e2e seed; coverage-map select/generate; vitest e2e runner; secrets-cmp warn; OpenAPI health wait; `.harness-dev.log` cleared on stop/shutdown/cleanup; SessionEnd shutdown / gc) + OpenAPI contract-diff (`adapters/api.py`) |
 | `ios …` | Simulator, mock backend, tx arming, design/media gates (`adapters/ios.py`) |
 
 ### 4.2 Hub CLI (`hub.py`)
@@ -156,7 +156,7 @@ Core calls stack adapters through fixed hooks ([ADR 0001](adr/0001-shared-core-p
 | Adapter | Path | What it does |
 |---|---|---|
 | **Generic** | `skills/build/scripts/adapters/generic.py` | Detects typecheck / lint / test for node, python, go, rust, swift, make; test counts |
-| **API** | `skills/build/scripts/adapters/api.py` ([api.md](../skills/build/references/api.md)) | Per-run port-ledgered local server (server+inspector pair; optional `[api] migrate` before boot; optional `[api] seed` for e2e fixtures; `coverage-map` tag select / `--generate` unmapped; `e2e` vitest runner with retry/junit; secrets-cmp WARN on worktree vs main drift; OpenAPI health wait after boot; boot log at `.harness-dev.log`; SessionEnd shutdown / gc); `{port}` / `{inspector}` in `[api] server`; root secrets copied via `worktree.copy` (never Read); OpenAPI contract-diff (`--attribute` for prod-vs-main drift) |
+| **API** | `skills/build/scripts/adapters/api.py` ([api.md](../skills/build/references/api.md)) | Per-run port-ledgered local server (server+inspector pair; optional `[api] migrate` before boot; optional `[api] seed` for e2e fixtures; `coverage-map` tag select / `--generate` unmapped; `e2e` vitest runner with retry/junit; secrets-cmp WARN on worktree vs main drift; OpenAPI health wait after boot; boot log at `.harness-dev.log` (cleared on stop/shutdown/cleanup); SessionEnd shutdown / gc); `{port}` / `{inspector}` in `[api] server`; root secrets copied via `worktree.copy` (never Read); OpenAPI contract-diff (`--attribute` for prod-vs-main drift) |
 | **iOS** | `skills/build/scripts/adapters/ios.py` (+ `ios_mock.py`, [ios.md](../skills/build/references/ios.md)) | Xcode, one simulator per run, mock backend, tx arming, design-review and PR-media gates |
 
 `harness-init` / bootstrap generate the per-repo half into `.harness/`.

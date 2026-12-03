@@ -11,7 +11,7 @@ Core hooks: detect · count_tests · cleanup · register · redact (prove/checks
 · e2e vitest runner (`harness api e2e`: select → ensure-dev → seed → vitest)
 · secrets-cmp warn (worktree vs main; never auto-resync)
 · OpenAPI health wait after boot (GET [api] openapi)
-· boot log at worktree `.harness-dev.log`.
+· boot log at worktree `.harness-dev.log` (cleared on stop / SessionEnd shutdown / cleanup)
 """
 from __future__ import annotations
 
@@ -312,6 +312,13 @@ def write_harness_port(root: Path, port: str | int, inspector: str | int, pid: s
 
 def clear_harness_port(root: Path) -> None:
     path = _harness_port_path(root)
+    if path.exists():
+        path.unlink()
+
+
+def clear_harness_dev_log(root: Path) -> None:
+    """Remove worktree `.harness-dev.log` on stop (missing → silent no-op)."""
+    path = Path(root) / ".harness-dev.log"
     if path.exists():
         path.unlink()
 
@@ -1031,6 +1038,7 @@ def stop_server(r, release: bool = False) -> list[str]:
         root = s.get("worktree") or ""
         if root:
             clear_harness_port(Path(root))
+            clear_harness_dev_log(Path(root))
         if release and port:
             release_port(r.main, r.key)
             r.set(api_port="", api_inspector="")
@@ -1081,6 +1089,7 @@ def shutdown_session(main: Path, session: str, h) -> list[str]:
         else:
             lines.append(f"SHUTDOWN {row['key']} idle port={row['port']}")
         clear_harness_port(Path(row["root"]))
+        clear_harness_dev_log(Path(row["root"]))
         _clear_run_pid(h, row["key"])
     with _ledger_lock(main):
         path = ledger_path(main)
