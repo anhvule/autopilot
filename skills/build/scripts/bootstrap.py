@@ -219,12 +219,15 @@ def cmd_doctor(a, h) -> int:
     def python():
         return "" if sys.version_info >= (3, 11) else f"python {sys.version.split()[0]} < 3.11"
 
+    hooks_py = None
+
     def hooks_interpreter():
+        nonlocal hooks_py
         launch = _hook_launch()
         path = launch.resolve()
         if not path:
             return launch.INSTALL_MSG
-        hooks_interpreter.path = path
+        hooks_py = path
         return ""
 
     def config():
@@ -328,8 +331,8 @@ def cmd_doctor(a, h) -> int:
     failed = False
     for name, problem in results:
         detail = ""
-        if name == "hooks interpreter" and not problem:
-            detail = f" — {getattr(hooks_interpreter, 'path', '')}"
+        if name == "hooks interpreter" and not problem and hooks_py:
+            detail = f" — {hooks_py}"
         print(f"{'PASS' if not problem else 'FAIL'} {name}{'' if not problem else ' — ' + problem}{detail}")
         failed |= bool(problem)
     print("DOCTOR FAIL" if failed else "DOCTOR OK")
