@@ -9,6 +9,7 @@ Core hooks: detect · count_tests · cleanup · register · redact (prove/checks
 · e2e DB seed (`[api] seed` via `harness api seed`; not on server start)
 · e2e coverage-map select + generate unmapped (`harness api coverage-map`)
 · e2e vitest runner (`harness api e2e`: select → ensure-dev → seed → vitest)
+· live upstream-probe (`harness api probe`: §8.4 calls with redacted auth)
 · secrets-cmp warn (worktree vs main; never auto-resync)
 · OpenAPI health wait after boot (GET [api] openapi)
 · boot log at worktree `.harness-dev.log` (cleared on stop / SessionEnd shutdown / cleanup)
@@ -27,6 +28,7 @@ import subprocess
 import tempfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from contextlib import contextmanager
 from pathlib import Path
@@ -1421,6 +1423,165 @@ def _default_base_ref(r) -> str:
     return f"{repo.get('remote', 'origin')}/{repo.get('base', 'main')}"
 
 
+# ---------------------------------------------------------------- live upstream-probe (deep-dive §8.4)
+
+PROBE_BODY_LINES = 40
+_LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1", "[::1]"})
+
+
+def _probe_body_lines(body: str, limit: int = PROBE_BODY_LINES) -> str:
+    """At most ``limit`` body lines for calls.md (deep-dive §8.4)."""
+    lines = body.splitlines()
+    if len(lines) <= limit:
+        return body
+    return "\n".join(lines[:limit])
+
+
+def probe_host_allowed(url: str, *, has_secret: bool) -> bool:
+    """Secret-bearing probes may only hit localhost or https (deep-dive §8.4)."""
+    if not has_secret:
+        return True
+    parsed = urllib.parse.urlparse(url)
+    host = (parsed.hostname or "").lower()
+    if host in _LOCAL_HOSTS:
+        return True
+    return parsed.scheme.lower() == "https"
+
+
+def resolve_probe_url(r, target: str, h) -> str:
+    """Expand ``{port}`` and turn a path into ``http://127.0.0.1:{port}<path>``."""
+    raw = (target or "").strip()
+    if not raw:
+        raise h.Usage("api probe needs a path or URL target")
+    expanded = h.expand(raw, r) if ("{" in raw and "}" in raw) else raw
+    if re.match(r"^https?://", expanded, re.I):
+        return expanded
+    path = expanded if expanded.startswith("/") else f"/{expanded}"
+    port = r.state().get("api_port") or ""
+    if not port:
+        raise h.Usage("no api_port on run — start the server with `harness api server start` first")
+    return openapi_url(port, path)
+
+
+def _probe_bearer(r, bearer_var: str = "") -> tuple[str, str]:
+    """Return (Authorization value or '', secret value used) — script-side only."""
+    names: list[str] = []
+    if bearer_var:
+        names = [bearer_var]
+    else:
+        configured = api_cfg(r.config).get("redact_env") or []
+        if isinstance(configured, str):
+            configured = [configured]
+        names = [str(n) for n in configured]
+    for name in names:
+        val = os.environ.get(str(name), "")
+        if val:
+            return f"Bearer {val}", val
+    return "", ""
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Never follow redirects — Authorization would otherwise hop to a new host."""
+
+    def http_error_302(self, req, fp, code, msg, headers):
+        raise urllib.error.HTTPError(req.full_url, code, msg, headers, fp)
+
+    http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
+
+
+def _probe_opener() -> urllib.request.OpenerDirector:
+    # Default handlers minus redirect-following; keep https/http handlers.
+    return urllib.request.build_opener(_NoRedirect)
+
+
+def run_probe(
+    r, h, target: str, *, method: str = "GET", save: str = "A1", bearer_var: str = "",
+) -> list[str]:
+    """Hit one live URL; write redacted calls/<save>.json + calls.md. Returns status lines."""
+    url = resolve_probe_url(r, target, h)
+    auth_header, secret = _probe_bearer(r, bearer_var)
+    has_secret = bool(secret)
+    if not probe_host_allowed(url, has_secret=has_secret):
+        raise h.Fail(
+            "api probe refuses secret-bearing calls to non-localhost / non-https hosts "
+            f"(got {urllib.parse.urlparse(url).scheme}://{urllib.parse.urlparse(url).netloc})"
+        )
+    method = (method or "GET").upper()
+    headers = {"Accept": "application/json"}
+    if auth_header:
+        headers["Authorization"] = auth_header
+    # Inject auth via Request headers (never argv) — mirrors deep-dive mode-0600 header file.
+    req = urllib.request.Request(url, headers=headers, method=method)
+    status = 0
+    body = ""
+    try:
+        with _probe_opener().open(req, timeout=30) as resp:
+            status = int(getattr(resp, "status", 200))
+            raw = resp.read()
+            try:
+                body = raw.decode("utf-8")
+            except UnicodeDecodeError:
+                body = raw.decode("utf-8", errors="replace")
+    except urllib.error.HTTPError as e:
+        # 3xx from _NoRedirect: do not save a partial call that "succeeded" via hop.
+        if 300 <= int(e.code) < 400:
+            loc = e.headers.get("Location", "") if e.headers else ""
+            try:
+                e.close()
+            except Exception:
+                pass
+            raise h.Fail(
+                f"api probe refuses redirects (would follow to {loc or 'unknown'})"
+            ) from e
+        status = int(e.code)
+        try:
+            raw = e.read()
+            body = raw.decode("utf-8", errors="replace")
+        except Exception:
+            body = ""
+        try:
+            e.close()
+        except Exception:
+            pass
+    except (urllib.error.URLError, TimeoutError, OSError) as e:
+        raise h.Fail(f"api probe failed: {e}") from e
+
+    secrets = secret_values(r)
+    if secret and secret not in secrets:
+        secrets = [*secrets, secret]
+    request_line = redact_auth(f"{method} {url}", secrets)
+    body_redacted = redact_auth(body, secrets)
+    item = Path(save).stem or "A1"
+    calls_dir = r.dir / "verify" / "calls"
+    calls_dir.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "request": request_line,
+        "status": status,
+        "body": body_redacted,
+    }
+    (calls_dir / f"{item}.json").write_text(json.dumps(payload, indent=2) + "\n")
+    md_body = _probe_body_lines(body_redacted)
+    entry = f"## {item}\n{request_line}\nstatus: {status}\n{md_body}".rstrip() + "\n\n"
+    # Sibling of calls/ (deep-dive verify layout): verify/calls.md + verify/calls/A1.json
+    md_path = r.dir / "verify" / "calls.md"
+    with md_path.open("a") as f:
+        f.write(entry)
+    return [f"PROBE {item} {status} → {calls_dir / (item + '.json')}"]
+
+
+def cmd_probe(a, h) -> int:
+    r = h.Run(a.key).require()
+    target = getattr(a, "target", "") or ""
+    method = getattr(a, "method", "") or "GET"
+    save = getattr(a, "save", "") or "A1"
+    bearer_var = getattr(a, "bearer_var", "") or ""
+    for line in run_probe(
+        r, h, target, method=method, save=save, bearer_var=bearer_var,
+    ):
+        print(line)
+    return 0
+
+
 def cmd_contract_diff(a, h) -> int:
     r = h.Run(a.key).require()
     base_source = getattr(a, "base", None) or api_cfg(r.config).get("contract_base") or ""
@@ -1621,6 +1782,30 @@ def register(sub, h) -> None:
         help="refused — e2e only targets the local worktree server",
     )
     e2e.set_defaults(fn=bind(cmd_e2e))
+
+    p = asub.add_parser(
+        "probe",
+        help="live call against the run's localhost (or https) with script-side Bearer; "
+        "writes verify/calls/*.json + calls.md (auth redacted)",
+    )
+    p.add_argument("key")
+    p.add_argument(
+        "target",
+        help="path (/v1/items) expanded to http://127.0.0.1:{port}…, or an explicit URL",
+    )
+    p.add_argument(
+        "--method", default="GET",
+        help="HTTP method (default: GET)",
+    )
+    p.add_argument(
+        "--save", default="A1",
+        help="calls artifact stem (default: A1 → verify/calls/A1.json)",
+    )
+    p.add_argument(
+        "--bearer-var", default="",
+        help="env var holding the Bearer token (default: first set [api] redact_env); never pass the token on argv",
+    )
+    p.set_defaults(fn=bind(cmd_probe))
 
     c = asub.add_parser(
         "contract-diff",
