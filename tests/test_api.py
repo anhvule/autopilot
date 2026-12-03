@@ -1344,17 +1344,27 @@ class OpenApiHealthWait(unittest.TestCase):
 
     def test_kill_pid_permission_error_counts_as_stopped(self):
         # macOS: killpg on a dead-but-unreaped group raises PermissionError, not
-        # ProcessLookupError. That must count as already stopped (gap D3 / ticket 01).
+        # ProcessLookupError. stop_server must treat that as already stopped (gap D3).
         import signal
         from unittest import mock
 
+        r = self._repo()
+        self.assertEqual(r.h("api", "server", "start", "ABC-1")[0], 0)
+        run = harness_mod.Run("ABC-1", start=r.main).require()
+        # Replace the healthy server with a live pid that looks unreaped to killpg.
+        old = run.state().get("api_pid", "")
+        if old:
+            try:
+                import os
+                os.kill(int(old), signal.SIGKILL)
+            except ProcessLookupError:
+                pass
         sleeper = subprocess.Popen(
             [sys.executable, "-c", "import time; time.sleep(60)"],
             start_new_session=True,
         )
         self.addCleanup(lambda: sleeper.send_signal(signal.SIGKILL))
-        pid = str(sleeper.pid)
-        self.assertTrue(api._pid_alive(pid))
+        run.set(api_pid=str(sleeper.pid))
 
         def kill_zombie_like(_pid, sig):
             # kill(pid, 0) still sees the unreaped pid; signalling it gets EPERM.
@@ -1364,8 +1374,9 @@ class OpenApiHealthWait(unittest.TestCase):
 
         with mock.patch("os.killpg", side_effect=PermissionError("EPERM")):
             with mock.patch("os.kill", side_effect=kill_zombie_like):
-                sent = api._kill_pid(pid)
-        self.assertFalse(sent, "PermissionError on process-group signal = already stopped")
+                lines = api.stop_server(run)
+        self.assertTrue(any("STOPPED" in ln for ln in lines), lines)
+        self.assertEqual(run.state().get("api_pid", ""), "")
 
 
 class HarnessDevLog(unittest.TestCase):
