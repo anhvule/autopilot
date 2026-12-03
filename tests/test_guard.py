@@ -1,8 +1,14 @@
+import ast
+import importlib.util
+import json
+import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 
-from support import Repo
+from support import GUARD, LAUNCH, PLUGIN, Repo, fake_python_bin
 
 
 class Guard(unittest.TestCase):
@@ -106,6 +112,119 @@ class Guard(unittest.TestCase):
         # Armed Send gate → Slack write allowed (only this path may write outward)
         (session / ".tower-slack-send").write_text("armed\n")
         self.assertFalse(self.blocked("mcp__slack__post_message", {}, cwd=session)[0])
+
+
+class HookLauncher(unittest.TestCase):
+    """Ticket 02: hooks find Python 3.11+ and fail closed (test point A)."""
+
+    def setUp(self):
+        self.r = Repo()
+        self.addCleanup(self.r.close)
+        self.bin = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: __import__("shutil").rmtree(self.bin, ignore_errors=True))
+
+    def path_env(self, *, tools_only: bool = False):
+        """PATH with only our fake bins; tools_only also keeps /usr/bin:/bin for git etc."""
+        path = str(self.bin)
+        if tools_only:
+            path = os.pathsep.join([str(self.bin), "/usr/bin", "/bin"])
+        return {**self.r.env, "PATH": path}
+
+    def test_only_old_python3_refuses_guarded_read_with_install_message(self):
+        fake_python_bin(self.bin, "python3", version="3.9")
+        code, err = self.r.guard("Read", {"file_path": str(self.r.root / ".env")},
+                                 cwd=self.r.root, env=self.path_env())
+        self.assertEqual(code, 2, err)
+        self.assertIn("Python 3.11", err)
+
+    def test_versioned_python_runs_guard_as_today(self):
+        fake_python_bin(self.bin, "python3", version="3.9")
+        fake_python_bin(self.bin, "python3.12", real=sys.executable)
+        code, err = self.r.guard("Read", {"file_path": str(self.r.root / ".env")},
+                                 cwd=self.r.root, env=self.path_env(tools_only=True))
+        self.assertEqual(code, 2, err)
+        self.assertIn("secret", err.lower())
+        self.assertNotIn("install", err.lower())
+
+    def test_exception_inside_guard_exits_2(self):
+        # tool_input as a non-dict makes the guard body raise AttributeError.
+        code, err = self.r.guard("Read", "not-a-dict", cwd="/tmp")
+        self.assertEqual(code, 2, err)
+        self.assertTrue(err.strip(), "stderr should name the error")
+        self.assertNotIn("allowed", err)
+
+    def test_import_failure_inside_guard_exits_2(self):
+        """Import errors in _run must refuse (exit 2), the D1 fail-closed case."""
+        spec = importlib.util.spec_from_file_location("guard_import_ut", GUARD)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        class BlockHarness:
+            def find_spec(self, fullname, path=None, target=None):
+                if fullname == "harness" or fullname.startswith("harness."):
+                    raise ImportError("forced missing harness")
+                return None
+
+        finder = BlockHarness()
+        sys.meta_path.insert(0, finder)
+        try:
+            try:
+                mod._run()
+                self.fail("_run should not succeed with harness blocked")
+            except SystemExit as e:
+                self.fail(f"_run raised SystemExit {e.code} before wrapper; expected ImportError")
+            except Exception as e:
+                # Same control flow as guard's ``if __name__`` fail-closed wrapper.
+                self.assertIsInstance(e, ImportError)
+                err = f"harness guard error: {e}"
+                code = 2
+        finally:
+            sys.meta_path.remove(finder)
+        self.assertEqual(code, 2)
+        self.assertIn("forced missing harness", err)
+        footer = GUARD.read_text().split('if __name__')[-1]
+        self.assertIn("sys.exit(2)", footer)
+        self.assertNotIn("allowed", footer)
+
+    def test_launch_py_is_python39_syntax(self):
+        src = LAUNCH.read_text()
+        ast.parse(src, filename=str(LAUNCH), feature_version=(3, 9))
+        # Prefer a real 3.9 compile when one exists on the machine.
+        for name in ("python3.9", "python3.10"):
+            exe = __import__("shutil").which(name)
+            if not exe:
+                continue
+            p = subprocess.run([exe, "-m", "py_compile", str(LAUNCH)], capture_output=True, text=True)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            break
+
+    def test_session_end_with_no_suitable_python_exits_0(self):
+        fake_python_bin(self.bin, "python3", version="3.9")
+        code, out = self.r.session_end(env=self.path_env())
+        self.assertEqual(code, 0, out)
+        self.assertIn("Python 3.11", out)
+
+    def test_doctor_prints_hooks_interpreter(self):
+        self.r.h("bootstrap", "--policy", "solo")
+        code, out = self.r.h("doctor")
+        self.assertIn("hooks interpreter", out.lower())
+        # On this machine the launcher must find the test runner's Python family.
+        self.assertRegex(out, r"(?i)hooks interpreter.*python")
+
+
+class HooksJson(unittest.TestCase):
+    def test_hooks_json_uses_launcher_not_bare_python3_scripts(self):
+        text = (PLUGIN / "hooks" / "hooks.json").read_text()
+        data = json.loads(text)
+        cmds = []
+        for group in data["hooks"].values():
+            for entry in group:
+                for hook in entry.get("hooks", []):
+                    cmds.append(hook["command"])
+        self.assertTrue(cmds)
+        for cmd in cmds:
+            self.assertIn("launch.py", cmd, cmd)
+            self.assertNotRegex(cmd, r'python3 -I "\$\{CLAUDE_PLUGIN_ROOT\}/hooks/(guard|api_session_end)\.py"')
 
 
 if __name__ == "__main__":

@@ -8,6 +8,7 @@ import datetime as dt
 import fnmatch
 import hashlib
 import importlib
+import importlib.util
 import json
 import os
 import re
@@ -15,6 +16,17 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+
+_HOOK_LAUNCH = Path(__file__).resolve().parents[3] / "hooks" / "launch.py"
+
+
+def _hook_launch():
+    """Load hooks/launch.py (same resolver doctor and the launcher share)."""
+    spec = importlib.util.spec_from_file_location("harness_hook_launch", _HOOK_LAUNCH)
+    mod = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(mod)
+    return mod
 
 MONEY_WORDS = r"(?i)\b(payment|wallet|transfer|withdraw|deposit|checkout|purchase|StoreKit|SKPayment|Stripe|balance|sign(ing)?Transaction)\b"
 IOS_MARKERS = ("*.xcodeproj", "*.xcworkspace", "Package.swift")
@@ -207,6 +219,17 @@ def cmd_doctor(a, h) -> int:
     def python():
         return "" if sys.version_info >= (3, 11) else f"python {sys.version.split()[0]} < 3.11"
 
+    hooks_py = None
+
+    def hooks_interpreter():
+        nonlocal hooks_py
+        launch = _hook_launch()
+        path = launch.resolve()
+        if not path:
+            return launch.INSTALL_MSG
+        hooks_py = path
+        return ""
+
     def config():
         if not (main / ".harness" / "config.toml").exists():
             return "no .harness/config.toml (run /harness:harness-init)"
@@ -289,6 +312,7 @@ def cmd_doctor(a, h) -> int:
 
     check("main checkout (single root)", single_root)
     check("python ≥ 3.11", python)
+    check("hooks interpreter", hooks_interpreter)
     check("config and adapter", config)
     check("base branch on remote", base)
     check("gh authenticated", gh_auth)
@@ -306,7 +330,10 @@ def cmd_doctor(a, h) -> int:
 
     failed = False
     for name, problem in results:
-        print(f"{'PASS' if not problem else 'FAIL'} {name}{'' if not problem else ' — ' + problem}")
+        detail = ""
+        if name == "hooks interpreter" and not problem and hooks_py:
+            detail = f" — {hooks_py}"
+        print(f"{'PASS' if not problem else 'FAIL'} {name}{'' if not problem else ' — ' + problem}{detail}")
         failed |= bool(problem)
     print("DOCTOR FAIL" if failed else "DOCTOR OK")
     return 1 if failed else 0
