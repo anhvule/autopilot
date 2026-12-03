@@ -1,6 +1,7 @@
 """iOS stack adapter: Xcode detection, one simulator per run, mock backend, tx arming, design and PR-media gates.
 
-Core hooks: detect · count_tests · done_gates · doctor_checks · cleanup · register (the `harness.py ios …` commands).
+Core hooks: detect · count_tests · done_gates · doctor_checks · cleanup · fingerprint_extra · register
+(the `harness.py ios …` commands).
 """
 from __future__ import annotations
 
@@ -34,7 +35,69 @@ def simctl() -> list[str]:
 
 def ios_cfg(cfg: dict) -> dict:
     return {"device_type": "", "ui_globs": DEFAULT_UI_GLOBS, "value_words": DEFAULT_VALUE_WORDS,
-            "pr_media": "branch", "mock_launch_args": "", **cfg.get("ios", {})}
+            "pr_media": "branch", "mock_launch_args": "", "scheme": "", **cfg.get("ios", {})}
+
+
+_XCODE_VERSION: str | None = None
+
+
+def xcode_version() -> str:
+    """Xcode version mixed into the build fingerprint.
+
+    ``HARNESS_XCODE_VERSION`` wins when set, including in tests that have no Xcode.
+    Only a successful ``xcodebuild -version`` is cached. A missing tool or a failed
+    call is read again next time.
+    """
+    if "HARNESS_XCODE_VERSION" in os.environ:
+        return os.environ["HARNESS_XCODE_VERSION"].strip()
+    global _XCODE_VERSION
+    if _XCODE_VERSION is not None:
+        return _XCODE_VERSION
+    if not shutil.which("xcodebuild"):
+        return ""
+    p = subprocess.run(["xcodebuild", "-version"], capture_output=True, text=True)
+    if p.returncode != 0 or not p.stdout.strip():
+        return ""
+    _XCODE_VERSION = p.stdout.strip()
+    return _XCODE_VERSION
+
+
+def schemes_in_command(command: str) -> list[str]:
+    """Arguments of every ``-scheme`` in a build command, quotes included as shlex reads them."""
+    try:
+        tokens = shlex.split(command, posix=True)
+    except ValueError:
+        return []
+    found = []
+    i = 0
+    while i < len(tokens):
+        token = tokens[i]
+        if token == "-scheme" and i + 1 < len(tokens):
+            found.append(tokens[i + 1])
+            i += 2
+            continue
+        if token.startswith("-scheme="):
+            found.append(token.split("=", 1)[1])
+        i += 1
+    return found
+
+
+def fingerprint_extra(r) -> str:
+    """Scheme, claimed simulator and Xcode version. Core mixes this into the build fingerprint.
+
+    ``[ios] scheme`` and every ``-scheme`` in the typecheck and test commands all count,
+    so a quoted name with a space is not truncated and changing either command stales proofs.
+    """
+    cfg = r.config
+    explicit = str(ios_cfg(cfg).get("scheme") or "").strip()
+    lines = [f"scheme={explicit}"]
+    commands = cfg.get("commands") or {}
+    for key in ("typecheck", "test"):
+        for n, scheme in enumerate(schemes_in_command(str(commands.get(key) or ""))):
+            lines.append(f"{key}.scheme.{n}={scheme}")
+    lines.append(f"destination={str(r.state().get('sim_udid') or '').strip()}")
+    lines.append(f"xcode={xcode_version()}")
+    return "\n".join(lines)
 
 
 # ---------------------------------------------------------------- detect

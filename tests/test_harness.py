@@ -100,6 +100,59 @@ class Lifecycle(LifecycleBase):
         self.assertIn("no code review covers HEAD", out)
         self.assertIn("checks ran on", out)
 
+    def test_committing_the_proven_tree_keeps_the_proof(self):
+        """A proof on a dirty tree still counts after those exact changes are committed."""
+        r = self.r
+        code, out = r.h("init", "abc-1")
+        self.assertEqual(code, 0, out)
+        (r.run_dir / "intent.md").write_text(INTENT)
+        r.write("greet.py", 'def greet():\n    return "hi"\n')
+        r.write("README.md", "demo\nSee greet.\n")
+        self.assertEqual(r.h("checks", "ABC-1")[0], 0)
+        self.assertEqual(r.sh("git", "-C", str(r.root), "diff", "--cached", "--name-only"), "")
+        self.assertEqual(r.h("prove", "ABC-1", "A1", "--method", "unit", "--cmd", PASSING_TEST)[0], 0)
+        self.assertEqual(r.h("prove", "ABC-1", "A2", "--method", "static", "--result", "pass",
+                             "--note", "README.md:2")[0], 0)
+        head = r.commit("greet.py", "README.md")
+        tree = r.sh("git", "-C", str(r.root), "rev-parse", "HEAD^{tree}")
+        checks = json.loads((r.run_dir / "verify" / "checks.json").read_text())
+        # Generic adapter adds no extra inputs: the recorded build is the tree itself.
+        self.assertEqual(checks["build"], tree)
+        self.assertNotEqual(checks["build"], head)
+        self.assertEqual(r.h("review", "ABC-1", "record", "--file", r.review("fresh", head))[0], 0)
+        (r.run_dir / "pr-body.md").write_text(PR_BODY)
+        code, out = r.h("pr", "ABC-1", "--title", "ABC-1: greeting",
+                        "--body-file", str(r.run_dir / "pr-body.md"))
+        self.assertEqual(code, 0, out)
+        (r.run_dir / "handoff.md").write_text(HANDOFF)
+        code, out = r.h("done", "ABC-1")
+        self.assertEqual(code, 0, out)
+        self.assertIn("PASS every item proven", out)
+        self.assertIn("PASS checks on final tree", out)
+
+    def test_head_stamped_proof_reads_as_stale(self):
+        """Run folders recorded against HEAD, before fingerprints, are not reused."""
+        r = self.r
+        head = self.start()
+        self.deliver(head)
+        checks_path = r.run_dir / "verify" / "checks.json"
+        checks = json.loads(checks_path.read_text())
+        checks["build"] = head
+        checks_path.write_text(json.dumps(checks))
+        proofs_path = r.run_dir / "verify" / "proofs.jsonl"
+        rows = []
+        for line in proofs_path.read_text().splitlines():
+            if not line.strip():
+                continue
+            row = json.loads(line)
+            row["build"] = head
+            rows.append(json.dumps(row))
+        proofs_path.write_text("\n".join(rows) + "\n")
+        code, out = r.h("done", "ABC-1")
+        self.assertEqual(code, 1, out)
+        self.assertIn("no proof on build", out)
+        self.assertIn("checks ran on", out)
+
     def test_open_p2_blocks_until_resolved_and_lesson_floor_raises_p3(self):
         r = self.r
         head = self.start()

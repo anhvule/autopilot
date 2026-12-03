@@ -1,4 +1,5 @@
 import json
+import re
 import shlex
 import sys
 import tempfile
@@ -236,6 +237,109 @@ class TapGuard(unittest.TestCase):
         cfg = self.r.main / ".harness" / "config.toml"
         cfg.write_text(cfg.read_text().replace("moves_value = true", "moves_value = false"))
         self.assertFalse(self.blocked(self.tap, {"elementRef": "e2"}))
+
+
+FINGERPRINT_CONTRACT = """# ABC-1 — Greeting
+## Goal
+Users see a greeting.
+## Acceptance
+1. greet() returns hi
+## Open
+none
+"""
+FINGERPRINT_INTENT = "## Acceptance\n- A1 [unit] greet() returns hi\n"
+PASSING_TEST = "python3 -c \"print('Ran 1 tests')\""
+
+
+class BuildFingerprint(unittest.TestCase):
+    """iOS scheme, destination and Xcode version are part of the build fingerprint."""
+
+    def setUp(self):
+        self.r = IOSRepo(test_cmd=PASSING_TEST, contract=FINGERPRINT_CONTRACT)
+        self.addCleanup(self.r.close)
+        (self.r.run_dir / "intent.md").write_text(FINGERPRINT_INTENT)
+        self.r.write("greet.py", 'def greet():\n    return "hi"\n')
+        self.r.commit("greet.py")
+        self.r.h("state", "ABC-1", "--set", "sim_udid=SIM-A")
+        self.assertEqual(self.r.h("checks", "ABC-1")[0], 0)
+        self.assertEqual(self.r.h("prove", "ABC-1", "A1", "--method", "unit", "--cmd", PASSING_TEST)[0], 0)
+        code, out = self.r.h("verify-index", "ABC-1")
+        self.assertEqual(code, 0, out)
+
+    def test_same_tree_different_destination_stales_the_proof(self):
+        r = self.r
+        code, out = r.h("done", "ABC-1")
+        self.assertNotIn("no proof on build", out)
+        self.assertNotIn("checks ran on", out)
+        r.h("state", "ABC-1", "--set", "sim_udid=SIM-B")
+        code, out = r.h("done", "ABC-1")
+        self.assertEqual(code, 1, out)
+        self.assertIn("no proof on build", out)
+        self.assertIn("checks ran on", out)
+
+    def set_commands(self, **keys: str) -> None:
+        cfg = self.r.main / ".harness" / "config.toml"
+        text = cfg.read_text()
+        for key, value in keys.items():
+            line = f"{key} = {json.dumps(value)}"
+            pattern = rf"(?m)^{key} = .*$"
+            if re.search(pattern, text):
+                text = re.sub(pattern, line, text, count=1)
+            else:
+                text = text.replace("[commands]\n", "[commands]\n" + line + "\n", 1)
+        cfg.write_text(text)
+
+    def test_quoted_scheme_with_a_space_is_not_truncated(self):
+        r = self.r
+        self.set_commands(typecheck="true -scheme 'App Tests'")
+        self.assertEqual(r.h("checks", "ABC-1")[0], 0)
+        self.assertEqual(r.h("prove", "ABC-1", "A1", "--method", "unit", "--cmd", PASSING_TEST)[0], 0)
+        code, out = r.h("verify-index", "ABC-1")
+        self.assertEqual(code, 0, out)
+        # The old parser stopped at the first space, so 'App Tests' and 'App' hashed the same.
+        self.set_commands(typecheck="true -scheme 'App'")
+        code, out = r.h("done", "ABC-1")
+        self.assertEqual(code, 1, out)
+        self.assertIn("no proof on build", out)
+
+    def test_test_command_scheme_counts_when_typecheck_scheme_stays(self):
+        r = self.r
+        prove = "python3 -c \"print('Ran 1 tests')\""
+        self.set_commands(typecheck="true -scheme 'App Tests'", test=f"{prove} -scheme 'App Tests'")
+        self.assertEqual(r.h("checks", "ABC-1")[0], 0)
+        self.assertEqual(r.h("prove", "ABC-1", "A1", "--method", "unit", "--cmd", PASSING_TEST)[0], 0)
+        code, out = r.h("verify-index", "ABC-1")
+        self.assertEqual(code, 0, out)
+        self.set_commands(test=f"{prove} -scheme 'Other Tests'")
+        code, out = r.h("done", "ABC-1")
+        self.assertEqual(code, 1, out)
+        self.assertIn("no proof on build", out)
+
+    def test_same_tree_different_scheme_stales_the_proof(self):
+        r = self.r
+        cfg = r.main / ".harness" / "config.toml"
+        cfg.write_text(cfg.read_text().replace(
+            "mock_launch_args", 'scheme = "App"\nmock_launch_args', 1))
+        self.assertEqual(r.h("checks", "ABC-1")[0], 0)
+        self.assertEqual(r.h("prove", "ABC-1", "A1", "--method", "unit", "--cmd", PASSING_TEST)[0], 0)
+        code, out = r.h("verify-index", "ABC-1")
+        self.assertEqual(code, 0, out)
+        cfg.write_text(cfg.read_text().replace('scheme = "App"', 'scheme = "AppTests"', 1))
+        code, out = r.h("done", "ABC-1")
+        self.assertEqual(code, 1, out)
+        self.assertIn("no proof on build", out)
+
+    def test_same_tree_different_xcode_version_stales_the_proof(self):
+        r = self.r
+        r.env["HARNESS_XCODE_VERSION"] = "Xcode 16.0"
+        self.assertEqual(r.h("checks", "ABC-1")[0], 0)
+        self.assertEqual(r.h("prove", "ABC-1", "A1", "--method", "unit", "--cmd", PASSING_TEST)[0], 0)
+        code, out = r.h("verify-index", "ABC-1")
+        self.assertEqual(code, 0, out)
+        r.env["HARNESS_XCODE_VERSION"] = "Xcode 16.1"
+        code, out = r.h("done", "ABC-1")
+        self.assertEqual(code, 1, out)
+        self.assertIn("no proof on build", out)
 
 
 if __name__ == "__main__":

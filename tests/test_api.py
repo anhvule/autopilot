@@ -2895,9 +2895,11 @@ class ContractDoneGate(unittest.TestCase):
         self.assertEqual(code, 1, out)
         stamp = r.run_dir / "verify" / "contract" / "build.txt"
         self.assertTrue(stamp.is_file(), "contract-diff stamps the build it ran against")
-        # Written while the server's .harness-port file exists. That file is
-        # git-excluded, so the stamp is the clean HEAD, not HEAD-dirty.
-        self.assertEqual(stamp.read_text().strip(), head_sha)
+        # The API adapter has no fingerprint_extra hook. A git-excluded
+        # .harness-port file does not change the tree, so the stamp is HEAD^{tree}.
+        tree = r.sh("git", "-C", str(r.root), "rev-parse", "HEAD^{tree}")
+        self.assertEqual(stamp.read_text().strip(), tree)
+        self.assertNotEqual(tree, head_sha)
         self._deliver(r, head_sha)
         self._handoff(r, removed, changed)
         code, out = r.h("done", "ABC-1")
