@@ -22,13 +22,25 @@ class _Handler(BaseHTTPRequestHandler):
     redirect_to = ""
     body_lines = 0
 
-    def do_GET(self):  # noqa: N802
+    def _read_body(self) -> bytes:
+        length = int(self.headers.get("Content-Length") or 0)
+        if length <= 0:
+            return b""
+        return self.rfile.read(length)
+
+    def _unauthorized(self) -> bool:
         auth = self.headers.get("Authorization", "")
         if self.require_auth and not auth:
             self.send_response(401)
             self.end_headers()
             self.wfile.write(b"unauthorized")
+            return True
+        return False
+
+    def do_GET(self):  # noqa: N802
+        if self._unauthorized():
             return
+        auth = self.headers.get("Authorization", "")
         path = self.path.split("?", 1)[0]
         if self.redirect_to and path == "/redirect":
             self.send_response(302)
@@ -79,6 +91,23 @@ class _Handler(BaseHTTPRequestHandler):
             self.wfile.write(auth.encode() or b"ok")
         else:
             self.wfile.write(b"ok")
+
+    def do_POST(self):  # noqa: N802
+        """POST /items: 422 when body carries __harness_invalid (negative-validation selftests)."""
+        if self._unauthorized():
+            return
+        path = self.path.split("?", 1)[0]
+        raw = self._read_body()
+        if path == "/items" and b"__harness_invalid" in raw:
+            self.send_response(422)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(b'{"error":"invalid"}')
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(b'{"ok":true}')
 
     def log_message(self, *_args):
         return
