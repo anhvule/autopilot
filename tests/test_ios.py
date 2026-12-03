@@ -342,5 +342,91 @@ class BuildFingerprint(unittest.TestCase):
         self.assertIn("no proof on build", out)
 
 
+def log_cmd(text: str) -> str:
+    """A test command that prints `text` and exits 0. No Xcode."""
+    return "python3 -c " + shlex.quote("import sys; sys.stdout.write(" + repr(text) + ")")
+
+
+def set_tests_ran_regex(r: IOSRepo, regex: str) -> None:
+    cfg = r.main / ".harness" / "config.toml"
+    line = "tests_ran_regex = " + json.dumps(regex)
+    cfg.write_text(re.sub(r"(?m)^tests_ran_regex = .*$", lambda _m: line, cfg.read_text(), count=1))
+
+
+def install_detected_count_regex(r: IOSRepo) -> None:
+    """Use the regex `detect` would write, so checks follows the adapter default."""
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        proj = root / "App.xcodeproj"
+        proj.mkdir()
+        (proj / "project.pbxproj").write_text("")
+        regex = ios.detect(root)["tests_ran_regex"]
+    set_tests_ran_regex(r, regex)
+
+
+XCTEST_ZERO = "\t Executed 0 tests, with 0 failures (0 unexpected) in 0.000 (0.001) seconds\n"
+XCTEST_PASS = "\t Executed 12 tests, with 0 failures (0 unexpected) in 0.123 (0.456) seconds\n"
+SWIFT_TESTING_PASS = "✔ Test run with 4 tests in 1 suite passed after 0.012 seconds.\n"
+SWIFT_TESTING_ONE = "✔ Test run with 1 test in 1 suite passed after 0.001 seconds.\n"
+SWIFT_TESTING_ZERO = "✔ Test run with 0 tests in 1 suite passed after 0.001 seconds.\n"
+UNKNOWN_LOG = "** TEST SUCCEEDED **\n"
+
+
+class TestCount(unittest.TestCase):
+    """Zero or unreadable iOS test counts fail checks. Swift Testing summaries count."""
+
+    def check(self, log: str, regex: str | None = None) -> tuple[int, str]:
+        r = IOSRepo(test_cmd=log_cmd(log))
+        self.addCleanup(r.close)
+        if regex is None:
+            install_detected_count_regex(r)
+        else:
+            set_tests_ran_regex(r, regex)
+        return r.h("checks", "ABC-1")
+
+    def test_swift_testing_pass_counts_when_xctest_summary_is_zero(self):
+        # xcodebuild still prints "Executed 0 tests" for a Swift Testing-only run.
+        code, out = self.check(XCTEST_ZERO + SWIFT_TESTING_PASS + UNKNOWN_LOG)
+        self.assertEqual(code, 0, out)
+        self.assertIn("PASS test", out)
+
+    def test_swift_testing_singular_summary_counts(self):
+        code, out = self.check(XCTEST_ZERO + SWIFT_TESTING_ONE)
+        self.assertEqual(code, 0, out)
+        self.assertIn("PASS test", out)
+
+    def test_xctest_pass_counts(self):
+        code, out = self.check(XCTEST_PASS + UNKNOWN_LOG)
+        self.assertEqual(code, 0, out)
+        self.assertIn("PASS test", out)
+
+    def test_executed_zero_tests_fails(self):
+        code, out = self.check(XCTEST_ZERO + UNKNOWN_LOG)
+        self.assertEqual(code, 1, out)
+        self.assertIn("FAIL test (0 tests ran)", out)
+
+    def test_swift_testing_zero_fails_even_when_a_suite_count_is_present(self):
+        # The suite count must not be read as the number of tests.
+        code, out = self.check(SWIFT_TESTING_ZERO)
+        self.assertEqual(code, 1, out)
+        self.assertIn("FAIL test (0 tests ran)", out)
+
+    def test_unreadable_count_fails(self):
+        code, out = self.check(UNKNOWN_LOG)
+        self.assertEqual(code, 1, out)
+        self.assertIn("FAIL test (0 tests ran)", out)
+
+    def test_configured_regex_ignores_the_default_patterns(self):
+        # "Executed 12" would pass the default. The override does not read it.
+        code, out = self.check(XCTEST_PASS + "Ran 0 tests\n", r"Ran (\d+) tests")
+        self.assertEqual(code, 1, out)
+        self.assertIn("FAIL test (0 tests ran)", out)
+
+    def test_configured_regex_counts_its_own_pattern(self):
+        code, out = self.check("Ran 2 tests\n" + UNKNOWN_LOG, r"Ran (\d+) tests")
+        self.assertEqual(code, 0, out)
+        self.assertIn("PASS test", out)
+
+
 if __name__ == "__main__":
     unittest.main()

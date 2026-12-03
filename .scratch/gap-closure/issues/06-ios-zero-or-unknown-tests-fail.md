@@ -4,12 +4,12 @@
 
 **Blocked by:** 01 (Green suite on macOS).
 
-**Status:** ready-for-agent
+**Status:** ready-for-review
 
-- [ ] "Executed 0 tests" fails
-- [ ] Test output with no recognisable count fails
-- [ ] A Swift Testing-only pass with tests passes; a normal XCTest pass passes
-- [ ] Design, media and tx gate tests still fail in their failing cases
-- [ ] No slot pool, OTA or perf skills, or staged router
-- [ ] Tested through the harness CLI with a fake test command (test point B)
+- [x] "Executed 0 tests" fails
+- [x] Test output with no recognisable count fails
+- [x] A Swift Testing-only pass with tests passes; a normal XCTest pass passes
+- [x] Design, media and tx gate tests still fail in their failing cases
+- [x] No slot pool, OTA or perf skills, or staged router
+- [x] Tested through the harness CLI with a fake test command (test point B)
 - [ ] `python3 selftest.py` passes

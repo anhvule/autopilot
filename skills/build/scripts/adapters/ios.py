@@ -145,7 +145,11 @@ def detect(root: Path) -> dict:
             "typecheck": f"xcodebuild build-for-testing {base} -quiet",
             "lint": " && ".join(lint),
             "test": f"xcodebuild test-without-building {base}{plan}",
-            "tests_ran_regex": r"Executed (\d+) tests?"}
+            # XCTest prints "Executed N tests". A Swift Testing-only run still prints
+            # "Executed 0 tests" plus "Test run with N tests"; both matches are summed,
+            # so the zero line does not hide the real count. One group, so config can
+            # replace the whole pattern.
+            "tests_ran_regex": r"(?:Executed |Test run with )(\d+) tests?"}
 
 
 # ---------------------------------------------------------------- simulator: one per run
