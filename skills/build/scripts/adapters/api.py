@@ -1444,9 +1444,15 @@ _AUTH_SEGMENTS = frozenset({
     "requireauth",
 })
 _AUTH_SUBSTRINGS = ("authoriz", "require-auth", "require_auth", "requireauth")
-_VALIDATION_PATH_HINTS = (
-    "validat", "sanitize", "/zod", "zod.", "/joi", "joi.", "/yup", "yup.",
-    "request-schema", "request_schema", "/dto/", ".dto.", "_dto.", "dto/",
+# Validation: segment tokens + a few path substrings. Avoid bare "validat" so
+# revalidate/invalidate (Next.js etc.) do not false-trigger companions.
+_VALIDATION_SEGMENTS = frozenset({
+    "validate", "validation", "validator", "validators", "validateinput",
+    "validatebody", "sanitize", "sanitizer", "zod", "joi", "yup", "dto",
+})
+_VALIDATION_SUBSTRINGS = (
+    "request-schema", "request_schema", "validateinput", "validatebody",
+    "validate_", "validate-", ".validate.",
 )
 _BODY_METHODS = frozenset({"POST", "PUT", "PATCH"})
 _AUTH_NEGATIVE_STATUSES = frozenset({401, 403})
@@ -1467,7 +1473,9 @@ def classify_negative_paths(paths: list[str] | tuple[str, ...]) -> tuple[bool, b
         segs = _path_segments(p)
         if not auth and (segs & _AUTH_SEGMENTS or any(h in p for h in _AUTH_SUBSTRINGS)):
             auth = True
-        if not validation and any(h in p for h in _VALIDATION_PATH_HINTS):
+        if not validation and (
+            segs & _VALIDATION_SEGMENTS or any(h in p for h in _VALIDATION_SUBSTRINGS)
+        ):
             validation = True
         if auth and validation:
             break
@@ -1717,10 +1725,10 @@ def run_probe(
     # Load schema before the HTTP call so a bad path never leaves partial call artifacts.
     schema = load_probe_schema(r, schema_path, h) if schema_path else None
     url = resolve_probe_url(r, target, h)
-    auth_header, secret = _probe_bearer(r, bearer_var) if include_auth else ("", "")
-    # Host refusal still keys off whether a secret *exists* for this run, even when
-    # the negative call omits the Authorization header.
-    _, secret_for_policy = _probe_bearer(r, bearer_var)
+    # Host refusal keys off whether a secret *exists*, even when Authorization is omitted.
+    auth_header_full, secret_for_policy = _probe_bearer(r, bearer_var)
+    auth_header = auth_header_full if include_auth else ""
+    secret = secret_for_policy if include_auth else ""
     has_secret = bool(secret_for_policy)
     if not probe_host_allowed(url, has_secret=has_secret):
         raise h.Fail(
@@ -1829,6 +1837,8 @@ def run_probe(
 
     if expect_statuses is not None and status not in expect_statuses:
         wanted = ",".join(str(s) for s in sorted(expect_statuses))
+        # Print PROBE first (same shape as SCHEMA fail) so stdout still shows the saved call.
+        print(probe_line)
         raise h.Fail(
             f"PROBE {item} expected status {{{wanted}}}, got {status} → "
             f"{calls_dir / (item + '.json')}"
@@ -1839,41 +1849,53 @@ def run_probe(
 def run_probe_negatives(
     r, h, target: str, *, method: str, save: str, bearer_var: str, paths: list[str],
 ) -> list[str]:
-    """Companion auth / bad-input calls when the diff touches those areas (§8.4)."""
+    """Companion auth / bad-input calls when the diff touches those areas (§8.4).
+
+    Runs every indicated companion even if an earlier one fails status expectations,
+    then re-raises the first failure so both artifacts stay on disk for evidence.
+    """
     auth_touched, validation_touched = classify_negative_paths(paths)
     if not auth_touched and not validation_touched:
         return ["NEGATIVES skipped (diff does not touch auth/validation)"]
     lines: list[str] = []
+    first_err: BaseException | None = None
     stem = Path(save).stem or "A1"
     method_u = (method or "GET").upper()
+
+    def _capture(fn):
+        nonlocal first_err
+        try:
+            lines.extend(fn())
+        except Exception as e:
+            if first_err is None:
+                first_err = e
+
     if auth_touched:
-        lines.extend(
-            run_probe(
-                r, h, target,
-                method=method_u,
-                save=f"{stem}-noauth",
-                bearer_var=bearer_var,
-                include_auth=False,
-                expect_statuses=_AUTH_NEGATIVE_STATUSES,
-            )
-        )
+        _capture(lambda: run_probe(
+            r, h, target,
+            method=method_u,
+            save=f"{stem}-noauth",
+            bearer_var=bearer_var,
+            include_auth=False,
+            expect_statuses=_AUTH_NEGATIVE_STATUSES,
+        ))
     if validation_touched:
         if method_u not in _BODY_METHODS:
             lines.append(
                 "NEGATIVES validation skipped (method has no body; use POST/PUT/PATCH)"
             )
         else:
-            lines.extend(
-                run_probe(
-                    r, h, target,
-                    method=method_u,
-                    save=f"{stem}-bad",
-                    bearer_var=bearer_var,
-                    include_auth=True,
-                    body=_INVALID_BODY,
-                    expect_statuses=_VALIDATION_NEGATIVE_STATUSES,
-                )
-            )
+            _capture(lambda: run_probe(
+                r, h, target,
+                method=method_u,
+                save=f"{stem}-bad",
+                bearer_var=bearer_var,
+                include_auth=True,
+                body=_INVALID_BODY,
+                expect_statuses=_VALIDATION_NEGATIVE_STATUSES,
+            ))
+    if first_err is not None:
+        raise first_err
     return lines
 
 

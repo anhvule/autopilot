@@ -2205,6 +2205,15 @@ redact_env = ["API_BEARER_TOKEN"]
         auth, validation = api.classify_negative_paths(["README.md", "src/index.ts"])
         self.assertFalse(auth)
         self.assertFalse(validation)
+        # Segment matching: authors / revalidate must not false-trigger.
+        auth, validation = api.classify_negative_paths(["src/authors/list.ts"])
+        self.assertFalse(auth)
+        self.assertFalse(validation)
+        auth, validation = api.classify_negative_paths([
+            "src/app/api/revalidate/route.ts", "src/lib/invalidateCache.ts",
+        ])
+        self.assertFalse(auth)
+        self.assertFalse(validation)
 
     def test_negatives_skipped_when_diff_unrelated(self):
         r = self._repo()
@@ -2286,6 +2295,24 @@ redact_env = ["API_BEARER_TOKEN"]
         self.assertEqual(bad["status"], 422)
         self.assertIn("__harness_invalid", bad["request"] + bad.get("body", ""))
         self.assertFalse((r.run_dir / "verify" / "calls" / "A2-noauth.json").exists())
+
+    def test_validation_negative_fails_when_invalid_body_accepted(self):
+        # Server without POST /items handler quirk: use GET-shaped 200 server and force
+        # a POST against `/` which always returns 200 → validation companion must fail.
+        r = self._repo()
+        code, out = r.h(
+            "api", "probe", "ABC-1", "/",
+            "--method", "POST",
+            "--save", "A2b",
+            "--negatives",
+            "--path", "src/lib/validateBody.ts",
+        )
+        self.assertNotEqual(code, 0, out)
+        self.assertRegex(out.lower(), r"400|422|bad|expected status", out)
+        self.assertTrue((r.run_dir / "verify" / "calls" / "A2b.json").is_file())
+        self.assertTrue((r.run_dir / "verify" / "calls" / "A2b-bad.json").is_file())
+        bad = json.loads((r.run_dir / "verify" / "calls" / "A2b-bad.json").read_text())
+        self.assertEqual(bad["status"], 200)
 
     def test_validation_negative_skipped_for_get(self):
         r = self._repo()
