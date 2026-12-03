@@ -955,14 +955,16 @@ class InspectorPortPairs(unittest.TestCase):
 
     def test_legacy_ledger_row_gains_inspector_on_claim(self):
         # Pre-seed a 5-column legacy row (port root key pid session) with no inspector.
+        # Use a port that is free now — never hardcode 8800/9300 (another local app may own them).
         path = self.r.main / ".harness" / "ports.ledger"
         path.parent.mkdir(parents=True, exist_ok=True)
         root = Path(self.r.h("state", "ABC-1", "--get", "worktree")[1].strip())
-        path.write_text(f"8800\t{root}\tABC-1\t\tsess-legacy\n")
+        free_port = api._next_free_port(api.BASE_PORT, set())
+        path.write_text(f"{free_port}\t{root}\tABC-1\t\tsess-legacy\n")
         code, out = self.r.h("api", "server", "start", "ABC-1")
         self.assertEqual(code, 0, out)
         port, inspector = self._pair(self.ledger()[0])
-        self.assertEqual(port, "8800")
+        self.assertEqual(port, str(free_port))
         self.assertGreaterEqual(int(inspector), api.BASE_INSPECTOR)
         self.assertEqual(self.ledger()[0][3], "ABC-1")
         self.assertIn("sess-legacy", self.ledger()[0][5])
@@ -1339,6 +1341,31 @@ class OpenApiHealthWait(unittest.TestCase):
         self.assertNotEqual(str(sleeper.pid), pid2)
         self.assertIn("SERVER up", out)
         r.h("api", "server", "stop", "ABC-1")
+
+    def test_kill_pid_permission_error_counts_as_stopped(self):
+        # macOS: killpg on a dead-but-unreaped group raises PermissionError, not
+        # ProcessLookupError. That must count as already stopped (gap D3 / ticket 01).
+        import signal
+        from unittest import mock
+
+        sleeper = subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(60)"],
+            start_new_session=True,
+        )
+        self.addCleanup(lambda: sleeper.send_signal(signal.SIGKILL))
+        pid = str(sleeper.pid)
+        self.assertTrue(api._pid_alive(pid))
+
+        def kill_zombie_like(_pid, sig):
+            # kill(pid, 0) still sees the unreaped pid; signalling it gets EPERM.
+            if sig == 0:
+                return None
+            raise PermissionError("EPERM")
+
+        with mock.patch("os.killpg", side_effect=PermissionError("EPERM")):
+            with mock.patch("os.kill", side_effect=kill_zombie_like):
+                sent = api._kill_pid(pid)
+        self.assertFalse(sent, "PermissionError on process-group signal = already stopped")
 
 
 class HarnessDevLog(unittest.TestCase):

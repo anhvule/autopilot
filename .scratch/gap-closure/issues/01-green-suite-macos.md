@@ -4,9 +4,9 @@
 
 **Blocked by:** None (can start immediately).
 
-**Status:** ready-for-agent
+**Status:** ready-for-review
 
-- [ ] The "already running, unhealthy, restarts" API test passes on macOS ten runs in a row
-- [ ] A test makes the process-group signal raise a permission error and the server counts as stopped (the one lower-level test in the spec)
-- [ ] No test depends on 8800 or 9300 being free
+- [x] The "already running, unhealthy, restarts" API test passes on macOS ten runs in a row
+- [x] A test makes the process-group signal raise a permission error and the server counts as stopped (the one lower-level test in the spec)
+- [x] No test depends on 8800 or 9300 being free
 - [ ] `python3 selftest.py` passes on macOS with Python 3.12: 0 failures

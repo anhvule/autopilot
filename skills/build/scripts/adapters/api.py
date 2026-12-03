@@ -1003,15 +1003,20 @@ def cmd_e2e(a, h) -> int:
 # ---------------------------------------------------------------- server lifecycle
 
 def _kill_pid(pid: str) -> bool:
-    """SIGTERM then SIGKILL a process group. Returns True if a signal was sent."""
+    """SIGTERM then SIGKILL a process group. Returns True if a signal was sent.
+
+    On macOS, signalling a process group whose only member has exited but not
+    been reaped raises PermissionError (not ProcessLookupError). Treat that the
+    same as "already stopped".
+    """
     if not pid or not _pid_alive(pid):
         return False
     try:
         os.killpg(int(pid), signal.SIGTERM)
-    except ProcessLookupError:
+    except (ProcessLookupError, PermissionError):
         try:
             os.kill(int(pid), signal.SIGTERM)
-        except ProcessLookupError:
+        except (ProcessLookupError, PermissionError):
             return False
     for _ in range(40):
         if not _pid_alive(pid):
@@ -1020,10 +1025,10 @@ def _kill_pid(pid: str) -> bool:
     if _pid_alive(pid):
         try:
             os.killpg(int(pid), signal.SIGKILL)
-        except ProcessLookupError:
+        except (ProcessLookupError, PermissionError):
             try:
                 os.kill(int(pid), signal.SIGKILL)
-            except ProcessLookupError:
+            except (ProcessLookupError, PermissionError):
                 pass
     return True
 
