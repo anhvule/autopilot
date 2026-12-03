@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -I \"${CLAUDE_PLUGIN_ROOT}/hooks/guard.py\"",
+            "command": "python3 -I \"${CLAUDE_PLUGIN_ROOT}/hooks/launch.py\" \"${CLAUDE_PLUGIN_ROOT}/hooks/guard.py\"",
             "timeout": 10
           }
         ]
@@ -18,7 +18,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -I \"${CLAUDE_PLUGIN_ROOT}/hooks/guard.py\"",
+            "command": "python3 -I \"${CLAUDE_PLUGIN_ROOT}/hooks/launch.py\" \"${CLAUDE_PLUGIN_ROOT}/hooks/guard.py\"",
             "timeout": 10
           }
         ]
@@ -29,7 +29,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -I \"${CLAUDE_PLUGIN_ROOT}/hooks/api_session_end.py\"",
+            "command": "python3 -I \"${CLAUDE_PLUGIN_ROOT}/hooks/launch.py\" --session-end \"${CLAUDE_PLUGIN_ROOT}/hooks/api_session_end.py\"",
             "timeout": 30
           }
         ]

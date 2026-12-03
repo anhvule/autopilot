@@ -4,12 +4,12 @@
 
 **Blocked by:** 01 (Green suite on macOS).
 
-**Status:** ready-for-agent
+**Status:** ready-for-review
 
-- [ ] With only a fake 3.9 `python3` on `PATH`, a guarded `Read` of `.env` exits 2 with the install message
-- [ ] With 3.11+ available only under a versioned name, the guard runs and behaves exactly as today
-- [ ] An exception raised inside the guard exits 2
-- [ ] The SessionEnd hook with no suitable Python exits 0 and says why
-- [ ] `harness doctor` prints the interpreter the hooks will use
-- [ ] Tested through the hook command as Claude Code runs it (test point A)
+- [x] With only a fake 3.9 `python3` on `PATH`, a guarded `Read` of `.env` exits 2 with the install message
+- [x] With 3.11+ available only under a versioned name, the guard runs and behaves exactly as today
+- [x] An exception raised inside the guard exits 2
+- [x] The SessionEnd hook with no suitable Python exits 0 and says why
+- [x] `harness doctor` prints the interpreter the hooks will use
+- [x] Tested through the hook command as Claude Code runs it (test point A)
 - [ ] `python3 selftest.py` passes

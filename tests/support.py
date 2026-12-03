@@ -10,7 +10,10 @@ from pathlib import Path
 
 PLUGIN = Path(__file__).resolve().parents[1]
 HARNESS = PLUGIN / "skills" / "build" / "scripts" / "harness.py"
-GUARD = PLUGIN / "hooks" / "guard.py"
+HOOKS = PLUGIN / "hooks"
+LAUNCH = HOOKS / "launch.py"
+GUARD = HOOKS / "guard.py"
+SESSION_END = HOOKS / "api_session_end.py"
 FAKE_GH = Path(__file__).resolve().parent / "fake_gh.py"
 
 GIT_ENV = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com",
@@ -102,11 +105,57 @@ class Repo:
         p.write_text(json.dumps({"kind": kind, "head": head, "findings": list(findings)}))
         return str(p)
 
-    def guard(self, tool, tool_input, cwd=None):
+    def guard(self, tool, tool_input, cwd=None, env=None, event_extra=None):
+        """Run the PreToolUse hook the way hooks.json does: through launch.py."""
         event = {"tool_name": tool, "tool_input": tool_input, "cwd": str(cwd or self.main)}
-        p = subprocess.run([sys.executable, "-I", str(GUARD)], input=json.dumps(event),
-                           env=self.env, capture_output=True, text=True)
+        if event_extra:
+            event.update(event_extra)
+        run_env = {**self.env, **(env or {})}
+        p = subprocess.run(
+            [sys.executable, "-I", str(LAUNCH), str(GUARD)],
+            input=json.dumps(event),
+            env=run_env,
+            capture_output=True,
+            text=True,
+        )
         return p.returncode, p.stderr
+
+    def session_end(self, event=None, env=None):
+        """Run the SessionEnd hook through launch.py (--session-end)."""
+        payload = json.dumps(event or {"cwd": str(self.main)})
+        run_env = {**self.env, **(env or {})}
+        p = subprocess.run(
+            [sys.executable, "-I", str(LAUNCH), "--session-end", str(SESSION_END)],
+            input=payload,
+            env=run_env,
+            capture_output=True,
+            text=True,
+            cwd=self.main,
+        )
+        return p.returncode, p.stdout + p.stderr
 
     def close(self):
         self.tmp.cleanup()
+
+
+def fake_python_bin(dir_path: Path, name: str, version: str | None = None, real: str | None = None) -> Path:
+    """Write a PATH entry that reports `version` to launch.py, or execs `real`."""
+    dir_path.mkdir(parents=True, exist_ok=True)
+    path = dir_path / name
+    if real:
+        path.write_text(f"#!/bin/sh\nexec {shlex.quote(real)} \"$@\"\n")
+    else:
+        # Report a fixed version for `python -c '…version_info…'`; refuse everything else.
+        path.write_text(textwrap.dedent(f"""\
+            #!/bin/sh
+            case "$*" in
+              *version_info*)
+                echo {shlex.quote(version or "3.9")}
+                exit 0
+                ;;
+            esac
+            echo "fake {name} cannot run hooks" >&2
+            exit 1
+            """))
+    path.chmod(0o755)
+    return path
