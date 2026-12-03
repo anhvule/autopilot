@@ -1404,14 +1404,14 @@ class HarnessDevLog(unittest.TestCase):
         self.assertNotIn("api-server.log", out)
         self.assertTrue((root / ".harness-dev.log").is_file())
 
-    def test_restart_appends_to_harness_dev_log(self):
+    def test_boot_appends_cmd_and_ready_lines(self):
+        """Within one boot, the log appends the `$ cmd` line plus server stdout."""
         r = self._repo()
         root = Path(r.h("state", "ABC-1", "--get", "worktree")[1].strip())
         self.assertEqual(r.h("api", "server", "start", "ABC-1")[0], 0)
-        self.assertEqual(r.h("api", "server", "stop", "ABC-1")[0], 0)
-        self.assertEqual(r.h("api", "server", "start", "ABC-1")[0], 0)
         body = (root / ".harness-dev.log").read_text()
-        self.assertEqual(body.count("$ "), 2, body)
+        self.assertEqual(body.count("$ "), 1, body)
+        self.assertIn("ready port=", body)
         r.h("api", "server", "stop", "ABC-1")
 
     def test_bootstrap_excludes_harness_dev_log(self):
@@ -1421,6 +1421,101 @@ class HarnessDevLog(unittest.TestCase):
         self.assertEqual(code, 0, out)
         exclude = (r.main / ".git" / "info" / "exclude").read_text().splitlines()
         self.assertIn(".harness-dev.log", exclude)
+
+
+class ClearHarnessDevLogOnStop(unittest.TestCase):
+    """Ticket 16: stop / SessionEnd shutdown / cleanup remove `.harness-dev.log`."""
+
+    def _repo(self) -> Repo:
+        r = Repo()
+        self.addCleanup(r.close)
+        server = (
+            f"{shlex.quote(sys.executable)} {shlex.quote(str(FAKE_SERVER))} "
+            f"--port {{port}}"
+        )
+        code, out = r.h(
+            "bootstrap", "--policy", "solo", "--adapter", "api",
+            "--set", f"api.server={server}",
+        )
+        self.assertEqual(code, 0, out)
+        self.assertEqual(r.h("init", "ABC-1")[0], 0)
+        return r
+
+    def test_server_stop_removes_harness_dev_log(self):
+        r = self._repo()
+        root = Path(r.h("state", "ABC-1", "--get", "worktree")[1].strip())
+        self.assertEqual(r.h("api", "server", "start", "ABC-1")[0], 0)
+        log = root / ".harness-dev.log"
+        self.assertTrue(log.is_file())
+        code, out = r.h("api", "server", "stop", "ABC-1")
+        self.assertEqual(code, 0, out)
+        self.assertFalse(log.exists(), "stop must remove .harness-dev.log")
+
+    def test_stop_missing_log_is_silent(self):
+        r = self._repo()
+        root = Path(r.h("state", "ABC-1", "--get", "worktree")[1].strip())
+        self.assertEqual(r.h("api", "server", "start", "ABC-1")[0], 0)
+        (root / ".harness-dev.log").unlink()
+        code, out = r.h("api", "server", "stop", "ABC-1")
+        self.assertEqual(code, 0, out)
+        self.assertFalse((root / ".harness-dev.log").exists())
+
+    def test_fresh_start_after_stop_has_one_boot_line(self):
+        r = self._repo()
+        root = Path(r.h("state", "ABC-1", "--get", "worktree")[1].strip())
+        self.assertEqual(r.h("api", "server", "start", "ABC-1")[0], 0)
+        self.assertEqual(r.h("api", "server", "stop", "ABC-1")[0], 0)
+        self.assertFalse((root / ".harness-dev.log").exists())
+        self.assertEqual(r.h("api", "server", "start", "ABC-1")[0], 0)
+        body = (root / ".harness-dev.log").read_text()
+        self.assertEqual(body.count("$ "), 1, body)
+        r.h("api", "server", "stop", "ABC-1")
+
+    def test_shutdown_removes_log_for_stopped_roots(self):
+        r = ApiRepo()
+        self.addCleanup(r.close)
+        (r.main / "tickets" / "ABC-2.md").write_text(
+            "# ABC-2\n## Goal\nx\n## Acceptance\n1. y\n## Open\nnone\n")
+        self.assertEqual(r.h("init", "ABC-2")[0], 0)
+        root1 = Path(r.h("state", "ABC-1", "--get", "worktree")[1].strip())
+        root2 = Path(r.h("state", "ABC-2", "--get", "worktree")[1].strip())
+
+        def start(key, session):
+            env = {**r.env, "HARNESS_API_SESSION": session}
+            p = subprocess.run(
+                [sys.executable, str(HARNESS), "api", "server", "start", key],
+                cwd=r.main, env=env, capture_output=True, text=True,
+            )
+            self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+
+        start("ABC-1", "sess-a")
+        start("ABC-2", "sess-b")
+        self.assertTrue((root1 / ".harness-dev.log").is_file())
+        self.assertTrue((root2 / ".harness-dev.log").is_file())
+        env = {**r.env, "HARNESS_API_SESSION": "sess-a"}
+        p = subprocess.run(
+            [sys.executable, str(HARNESS), "api", "server", "shutdown"],
+            cwd=r.main, env=env, capture_output=True, text=True,
+        )
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertFalse((root1 / ".harness-dev.log").exists())
+        self.assertTrue((root2 / ".harness-dev.log").is_file())
+        r.h("api", "server", "stop", "ABC-2")
+
+    def test_cleanup_removes_harness_dev_log(self):
+        r = self._repo()
+        root = Path(r.h("state", "ABC-1", "--get", "worktree")[1].strip())
+        self.assertEqual(r.h("api", "server", "start", "ABC-1")[0], 0)
+        self.assertTrue((root / ".harness-dev.log").is_file())
+        sys.path.insert(0, str(HARNESS.parent))
+        import harness as h  # noqa: WPS433
+        run = h.Run("ABC-1", start=r.main).require()
+        lines = api.cleanup(run, h)
+        self.assertTrue(any("STOPPED" in ln or "RELEASED" in ln for ln in lines), lines)
+        self.assertFalse(
+            (root / ".harness-dev.log").exists(),
+            f"cleanup must remove log; lines={lines!r}",
+        )
 
 
 class E2eDbSeed(unittest.TestCase):
