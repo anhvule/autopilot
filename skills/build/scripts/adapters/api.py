@@ -1437,27 +1437,45 @@ _JSON_TYPES = {
 }
 
 
-def validate_json_schema(instance, schema: dict, *, root: dict | None = None, path: str = "$") -> list[str]:
+_ALLOWED_REF_PREFIXES = ("#/definitions/", "#/components/schemas/")
+_KNOWN_JSON_TYPES = frozenset({"object", "array", "string", "number", "integer", "boolean", "null"})
+
+
+def validate_json_schema(
+    instance, schema: dict, *, root: dict | None = None, path: str = "$",
+    _refs: frozenset[str] | None = None,
+) -> list[str]:
     """Stdlib-only JSON Schema subset for probe shape checks (deep-dive §8.4).
 
     Supports ``type``, ``required``, ``properties``, ``items``, ``enum``,
-    ``additionalProperties`` (bool), and same-document ``$ref`` to
+    ``additionalProperties`` (bool only), and same-document ``$ref`` to
     ``#/definitions/…`` or ``#/components/schemas/…``. No format / $defs / oneOf.
     """
     if not isinstance(schema, dict):
         return [f"{path}: schema must be an object"]
     root = root if root is not None else schema
+    seen = _refs if _refs is not None else frozenset()
     ref = schema.get("$ref")
     if isinstance(ref, str):
+        if not any(ref.startswith(p) for p in _ALLOWED_REF_PREFIXES):
+            return [f"{path}: $ref must target #/definitions/… or #/components/schemas/… (got {ref})"]
+        if ref in seen:
+            return [f"{path}: circular $ref {ref}"]
         target = _resolve_schema_ref(root, ref)
         if target is None:
             return [f"{path}: unresolved $ref {ref}"]
-        return validate_json_schema(instance, target, root=root, path=path)
+        return validate_json_schema(
+            instance, target, root=root, path=path, _refs=seen | {ref},
+        )
 
     errors: list[str] = []
     expected = schema.get("type")
     if expected is not None:
         types = expected if isinstance(expected, list) else [expected]
+        for t in types:
+            if t not in _KNOWN_JSON_TYPES:
+                errors.append(f"{path}: unknown type {t!r}")
+                return errors
         if not any(_json_type_matches(instance, t) for t in types):
             errors.append(f"{path}: expected type {expected}, got {_json_type_name(instance)}")
             return errors
@@ -1478,6 +1496,7 @@ def validate_json_schema(instance, schema: dict, *, root: dict | None = None, pa
                     errors.extend(
                         validate_json_schema(
                             instance[key], sub, root=root, path=f"{path}.{key}",
+                            _refs=seen,
                         )
                     )
         addl = schema.get("additionalProperties", True)
@@ -1486,22 +1505,17 @@ def validate_json_schema(instance, schema: dict, *, root: dict | None = None, pa
             for key in instance:
                 if key not in allowed:
                     errors.append(f"{path}: additional property not allowed: {key}")
-        elif isinstance(addl, dict):
-            allowed = set(props) if isinstance(props, dict) else set()
-            for key, val in instance.items():
-                if key not in allowed:
-                    errors.extend(
-                        validate_json_schema(
-                            val, addl, root=root, path=f"{path}.{key}",
-                        )
-                    )
+        elif addl is not True:
+            errors.append(f"{path}: additionalProperties must be a boolean in this subset")
 
     if isinstance(instance, list) and "items" in schema:
         items = schema["items"]
         if isinstance(items, dict):
             for i, val in enumerate(instance):
                 errors.extend(
-                    validate_json_schema(val, items, root=root, path=f"{path}[{i}]")
+                    validate_json_schema(
+                        val, items, root=root, path=f"{path}[{i}]", _refs=seen,
+                    )
                 )
     return errors
 
@@ -1529,11 +1543,11 @@ def _json_type_matches(value, expected: str) -> bool:
         return isinstance(value, int) and not isinstance(value, bool)
     if expected == "number":
         return (isinstance(value, (int, float)) and not isinstance(value, bool))
-    py = _JSON_TYPES.get(expected)
-    if py is None:
-        return True
     if expected == "boolean":
         return isinstance(value, bool)
+    py = _JSON_TYPES.get(expected)
+    if py is None:
+        return False
     return isinstance(value, py)
 
 
@@ -1646,6 +1660,8 @@ def run_probe(
     When ``schema_path`` is set, validate the raw JSON body against that schema after
     saving the call (shape items — deep-dive §8.4). Raises ``h.Fail`` on mismatch.
     """
+    # Load schema before the HTTP call so a bad path never leaves partial call artifacts.
+    schema = load_probe_schema(r, schema_path, h) if schema_path else None
     url = resolve_probe_url(r, target, h)
     auth_header, secret = _probe_bearer(r, bearer_var)
     has_secret = bool(secret)
@@ -1710,11 +1726,10 @@ def run_probe(
     (calls_dir / f"{item}.json").write_text(json.dumps(payload, indent=2) + "\n")
     md_body = _probe_body_lines(body_redacted)
     entry = f"## {item}\n{request_line}\nstatus: {status}\n{md_body}".rstrip() + "\n"
-    lines = [f"PROBE {item} {status} → {calls_dir / (item + '.json')}"]
+    probe_line = f"PROBE {item} {status} → {calls_dir / (item + '.json')}"
+    lines = [probe_line]
 
-    schema_note = ""
-    if schema_path:
-        schema = load_probe_schema(r, schema_path, h)
+    if schema is not None:
         schema_errors: list[str] = []
         try:
             parsed = json.loads(body)
@@ -1731,12 +1746,13 @@ def run_probe(
             md_path = r.dir / "verify" / "calls.md"
             with md_path.open("a") as f:
                 f.write(entry + "\n")
+            # Print PROBE first so stdout still shows the saved call on shape failure.
+            print(probe_line)
             raise h.Fail(schema_note)
         if err_path.exists():
             err_path.unlink()
-        schema_note = "SCHEMA ok"
-        entry += f"{schema_note}\n"
-        lines.append(schema_note)
+        entry += "SCHEMA ok\n"
+        lines.append("SCHEMA ok")
 
     # Sibling of calls/ (deep-dive verify layout): verify/calls.md + verify/calls/A1.json
     md_path = r.dir / "verify" / "calls.md"

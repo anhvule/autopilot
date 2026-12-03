@@ -2062,7 +2062,33 @@ redact_env = ["API_BEARER_TOKEN"]
             "$ref": "#/components/schemas/Item",
         }
         self.assertEqual(api.validate_json_schema({"id": 3}, ref_schema), [])
-        self.assertTrue(api.validate_json_schema({"id": "x"}, ref_schema))
+        bad_ref = api.validate_json_schema({"id": "x"}, ref_schema)
+        self.assertTrue(any("id" in e for e in bad_ref), bad_ref)
+        # Unknown type names must not silently pass.
+        unk = api.validate_json_schema("x", {"type": "objet"})
+        self.assertTrue(any("unknown type" in e for e in unk), unk)
+        # Circular $ref must not recurse forever.
+        cyclic = {
+            "definitions": {
+                "A": {"$ref": "#/definitions/A"},
+            },
+            "$ref": "#/definitions/A",
+        }
+        cyc = api.validate_json_schema({}, cyclic)
+        self.assertTrue(any("circular" in e for e in cyc), cyc)
+        # items + enum.
+        self.assertEqual(
+            api.validate_json_schema(
+                ["a", "b"],
+                {"type": "array", "items": {"type": "string", "enum": ["a", "b"]}},
+            ),
+            [],
+        )
+        enum_errs = api.validate_json_schema(
+            ["a", "z"],
+            {"type": "array", "items": {"type": "string", "enum": ["a", "b"]}},
+        )
+        self.assertTrue(any("enum" in e for e in enum_errs), enum_errs)
 
     def test_probe_schema_match_prints_ok(self):
         r = self._repo()
@@ -2124,6 +2150,16 @@ redact_env = ["API_BEARER_TOKEN"]
         self.assertEqual(code, 0, out)
         self.assertNotIn("SCHEMA", out)
         self.assertFalse((r.run_dir / "verify" / "calls" / "A4.schema.txt").exists())
+
+    def test_probe_missing_schema_file_fails_before_call_artifact(self):
+        r = self._repo()
+        code, out = r.h(
+            "api", "probe", "ABC-1", "/shape",
+            "--save", "A5", "--schema", "missing.schema.json",
+        )
+        self.assertNotEqual(code, 0, out)
+        self.assertRegex(out.lower(), r"schema not found|not found")
+        self.assertFalse((r.run_dir / "verify" / "calls" / "A5.json").exists())
 
 
 if __name__ == "__main__":
