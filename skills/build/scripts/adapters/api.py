@@ -3,6 +3,7 @@
 Core hooks: detect · count_tests · cleanup · register · redact (prove/checks logs)
 · doctor_checks · bootstrap_worktree_copy (script-copied secrets, never Read)
 · contract-diff (OpenAPI vs base / generated)
+· done_gates (OpenAPI contract diff required on the final build; declared breaks)
 · server shutdown/gc (SessionEnd multi-server GC)
 · server+inspector port pairs (`.harness-port` marker)
 · local DB migrate (`[api] migrate` before boot)
@@ -1837,7 +1838,9 @@ def load_generated_base(main: Path, base_ref: str, h) -> dict:
     )
 
 
-def write_contract_artifacts(out_dir: Path, base: dict, head: dict, result: dict) -> None:
+def write_contract_artifacts(
+    out_dir: Path, base: dict, head: dict, result: dict, *, build_id: str,
+) -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / "base.json").write_text(json.dumps(base, indent=2) + "\n")
     (out_dir / "head.json").write_text(json.dumps(head, indent=2) + "\n")
@@ -1851,6 +1854,8 @@ def write_contract_artifacts(out_dir: Path, base: dict, head: dict, result: dict
         (out_dir / "notes.txt").write_text(
             ("\n".join(result["notes"]) + "\n") if result["notes"] else ""
         )
+    # Stamp the build the diff ran against so `done` can require this exact tree.
+    (out_dir / "build.txt").write_text(build_id + "\n")
 
 
 def _default_base_ref(r) -> str:
@@ -2399,7 +2404,7 @@ def cmd_contract_diff(a, h) -> int:
             result = prod_result
 
     out_dir = r.dir / "verify" / "contract"
-    write_contract_artifacts(out_dir, base, head, result)
+    write_contract_artifacts(out_dir, base, head, result, build_id=r.build_id())
     note_n = len(result.get("notes") or [])
     r.journal(
         "decided",
@@ -2417,6 +2422,87 @@ def cmd_contract_diff(a, h) -> int:
     if note_n:
         print(f"CONTRACT notes ({note_n} main-vs-prod drift) → {out_dir / 'notes.txt'}")
     return 0
+
+
+def openapi_configured(r) -> bool:
+    """True when this repo opted into an OpenAPI contract.
+
+    The default path inside ``api_cfg`` does not count: every API repo would
+    look configured. A signal is an explicit ``[api] openapi`` or
+    ``[api] contract_base``, or an OpenAPI/swagger file in the worktree.
+    """
+    api = r.config.get("api") or {}
+    if str(api.get("openapi") or "").strip():
+        return True
+    if str(api.get("contract_base") or "").strip():
+        return True
+    wt = r.state().get("worktree")
+    root = Path(wt) if wt else r.main
+    return any((root / name).is_file() for name in API_MARKERS)
+
+
+def _contract_text(r) -> str:
+    contract = r.contract()
+    if not contract:
+        return ""
+    return contract.get("text") or ""
+
+
+def _short_build(build: str) -> str:
+    """12-char build id, keeping a trailing ``-dirty`` so a dirty stamp stays visible."""
+    if build.endswith("-dirty"):
+        return build[:12] + "-dirty"
+    return build[:12]
+
+
+def _breaking_lines(path: Path) -> list[str]:
+    if not path.is_file():
+        return []
+    return [line.strip() for line in path.read_text().splitlines() if line.strip()]
+
+
+def done_gates(r, h) -> list[str]:
+    """Require a contract diff for the final build when OpenAPI is configured.
+
+    Breaking lines must match ``## Breaking changes`` exactly and appear in the
+    handoff. A declared line the diff does not contain is a warning.
+    """
+    if not openapi_configured(r):
+        print("contract diff skipped: no OpenAPI configured")
+        return []
+
+    out_dir = r.dir / "verify" / "contract"
+    build = r.build_id()
+    stamped = ""
+    stamp_path = out_dir / "build.txt"
+    if stamp_path.is_file():
+        stamped = stamp_path.read_text().strip()
+    if stamped != build or not (out_dir / "breaking.txt").is_file():
+        detail = f" (stamped {_short_build(stamped)})" if stamped else ""
+        return [
+            f"no contract diff for the final build {_short_build(build)}{detail}: "
+            f"run `harness.py api contract-diff {r.key}`"
+        ]
+
+    breaking = _breaking_lines(out_dir / "breaking.txt")
+    declared = h.contract_section_lines(_contract_text(r), "breaking changes")
+    declared_set = set(declared)
+    breaking_set = set(breaking)
+    problems = [
+        f"undeclared breaking change: {line}"
+        for line in breaking
+        if line not in declared_set
+    ]
+    handoff_path = r.dir / "handoff.md"
+    handoff = handoff_path.read_text() if handoff_path.is_file() else ""
+    problems += [
+        f"declared break missing from handoff: {line}"
+        for line in h.handoff_omits(handoff, declared)
+    ]
+    for line in declared:
+        if line not in breaking_set:
+            print(f"WARN declared break not in diff: {line}")
+    return problems
 
 
 def doctor_checks(main: Path, cfg: dict, h) -> list:

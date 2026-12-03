@@ -11,7 +11,8 @@ import tomllib
 import unittest
 from pathlib import Path
 
-from support import HARNESS, Repo
+from support import CONTRACT, HARNESS, Repo
+from test_harness import INTENT, PASSING_TEST, PR_BODY
 
 sys.path.insert(0, str(HARNESS.parent))
 from adapters import api  # noqa: E402
@@ -2770,6 +2771,250 @@ redact_env = ["API_BEARER_TOKEN"]
         self.assertEqual(code, 0, out)
         self.assertIn("PROBE A6-noauth", out)
         self.assertTrue((r.run_dir / "verify" / "calls" / "A6-noauth.json").is_file())
+
+
+class ContractDoneGate(unittest.TestCase):
+    """Gap-closure 04: contract diff is a done gate; declared breaks must be listed."""
+
+    def _openapi_repo(
+        self, head_spec: dict, *, configure_openapi: bool = True, declarations: tuple[str, ...] = (),
+    ) -> Repo:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        spec_path = Path(tmp.name) / "head-openapi.json"
+        spec_path.write_text(json.dumps(head_spec))
+        server = (
+            f"{shlex.quote(sys.executable)} {shlex.quote(str(FAKE_SERVER))} "
+            f"--port {{port}} --openapi-file {shlex.quote(str(spec_path))} --require-auth"
+        )
+        contract = CONTRACT
+        if declarations:
+            contract = CONTRACT.rstrip() + "\n\n## Breaking changes\n" + "\n".join(declarations) + "\n"
+        r = Repo(contract=contract)
+        self.addCleanup(r.close)
+        lines = [
+            "[adapter]",
+            'name = "api"',
+            "",
+            "[api]",
+            f"server = {json.dumps(server)}",
+            'redact_env = ["API_BEARER_TOKEN"]',
+        ]
+        if configure_openapi:
+            lines.append('openapi = "/openapi.json"')
+        block = "\n".join(lines) + "\n"
+        cfg = r.main / ".harness" / "config.toml"
+        cfg.write_text(cfg.read_text().replace("[repo]", block + "\n[repo]"))
+        r.env = {**r.env, "API_BEARER_TOKEN": TOKEN}
+        code, out = r.h("init", "ABC-1")
+        self.assertEqual(code, 0, out)
+        return r
+
+    def _handoff(self, r: Repo, *lines: str) -> None:
+        decided = "\n".join(f"- {line}" for line in ("Kept the greeting lowercase.", *lines))
+        (r.run_dir / "handoff.md").write_text(
+            "# ABC-1 handoff\n\n"
+            "## Needs you\n"
+            "Nothing needs you. Good to ship.\n\n"
+            "## Decided for you\n"
+            f"{decided}\n"
+        )
+
+    def _diff(self, r: Repo, base: dict) -> tuple[int, str]:
+        base_file = Path(r.tmp.name) / "base-openapi.json"
+        base_file.write_text(json.dumps(base))
+        code, out = r.h("api", "server", "start", "ABC-1")
+        self.assertEqual(code, 0, out)
+        try:
+            return r.h("api", "contract-diff", "ABC-1", "--base", str(base_file))
+        finally:
+            r.h("api", "server", "stop", "ABC-1")
+
+    def _deliver(self, r: Repo, head: str) -> None:
+        self.assertEqual(r.h("review", "ABC-1", "record", "--file", r.review("fresh", head))[0], 0)
+        self.assertEqual(r.h("checks", "ABC-1")[0], 0)
+        self.assertEqual(
+            r.h("prove", "ABC-1", "A1", "--method", "unit", "--cmd", PASSING_TEST)[0], 0,
+        )
+        self.assertEqual(
+            r.h("prove", "ABC-1", "A2", "--method", "static", "--result", "pass", "--note", "README.md:2")[0],
+            0,
+        )
+        (r.run_dir / "pr-body.md").write_text(PR_BODY)
+        code, out = r.h(
+            "pr", "ABC-1", "--title", "ABC-1: greeting", "--body-file", str(r.run_dir / "pr-body.md"),
+        )
+        self.assertEqual(code, 0, out)
+        # The port ledger lands in the main checkout after init's tripwire snapshot.
+        self.assertEqual(r.h("tripwire", "ABC-1", "snapshot")[0], 0)
+
+    def test_no_contract_diff_for_final_build_fails_and_names_the_command(self):
+        r = self._openapi_repo(HEAD_COMPATIBLE)
+        code, out = r.h("done", "ABC-1")
+        self.assertEqual(code, 1, out)
+        self.assertIn("FAIL api adapter gates", out)
+        self.assertIn("no contract diff for the final build", out)
+        self.assertIn("harness.py api contract-diff ABC-1", out)
+
+    def test_undeclared_breaking_entry_fails_and_names_it(self):
+        r = self._openapi_repo(HEAD_BREAKING)
+        r.write("greet.py", "x = 1\n")
+        r.commit("greet.py")
+        code, out = self._diff(r, BASE_OPENAPI)
+        self.assertEqual(code, 1, out)
+        code, out = r.h("done", "ABC-1")
+        self.assertEqual(code, 1, out)
+        self.assertIn("FAIL api adapter gates", out)
+        self.assertIn("undeclared breaking change: removed POST /items", out)
+
+    def test_schema_breaks_must_be_declared_by_their_stable_lines(self):
+        removed = "GET /items response.200 name field removed"
+        changed = "GET /items response.200 id type changed"
+        base = _schema_op(response_props={"id": {"type": "string"}, "name": {"type": "string"}})
+        head = _schema_op(response_props={"id": {"type": "integer"}})
+        r = self._openapi_repo(head)
+        r.write("greet.py", "x = 1\n")
+        r.commit("greet.py")
+        self._diff(r, base)
+        code, out = r.h("done", "ABC-1")
+        self.assertEqual(code, 1, out)
+        self.assertIn(f"undeclared breaking change: {removed}", out)
+        self.assertIn(f"undeclared breaking change: {changed}", out)
+
+    def test_declared_breaks_listed_in_the_handoff_pass_done(self):
+        removed = "GET /items response.200 name field removed"
+        changed = "GET /items response.200 id type changed"
+        base = _schema_op(response_props={"id": {"type": "string"}, "name": {"type": "string"}})
+        head = _schema_op(response_props={"id": {"type": "integer"}})
+        r = self._openapi_repo(head, declarations=(f"- {removed}", f"- {changed}"))
+        (r.run_dir / "intent.md").write_text(INTENT)
+        r.write("greet.py", 'def greet():\n    return "hi"\n')
+        r.write("README.md", "demo\nSee greet.\n")
+        head_sha = r.commit("greet.py", "README.md")
+        code, out = self._diff(r, base)
+        self.assertEqual(code, 1, out)
+        stamp = r.run_dir / "verify" / "contract" / "build.txt"
+        self.assertTrue(stamp.is_file(), "contract-diff stamps the build it ran against")
+        # Written while the server's .harness-port file exists. That file is
+        # git-excluded, so the stamp is the clean HEAD, not HEAD-dirty.
+        self.assertEqual(stamp.read_text().strip(), head_sha)
+        self._deliver(r, head_sha)
+        self._handoff(r, removed, changed)
+        code, out = r.h("done", "ABC-1")
+        self.assertEqual(code, 0, out)
+        self.assertIn("PASS api adapter gates", out)
+        self.assertNotIn("undeclared breaking change", out)
+        self.assertNotIn("WARN declared break", out)
+
+    def test_declared_break_omitted_from_handoff_fails(self):
+        line = "removed POST /items"
+        r = self._openapi_repo(HEAD_BREAKING, declarations=(line,))
+        r.write("greet.py", "x = 1\n")
+        r.commit("greet.py")
+        self._diff(r, BASE_OPENAPI)
+        self._handoff(r)
+        code, out = r.h("done", "ABC-1")
+        self.assertEqual(code, 1, out)
+        self.assertIn("FAIL api adapter gates", out)
+        self.assertIn(f"declared break missing from handoff: {line}", out)
+
+    def test_longer_path_in_the_handoff_does_not_list_the_shorter_break(self):
+        short = "removed POST /items"
+        longer = "removed POST /items/{id}"
+        base = {
+            "openapi": "3.0.0",
+            "info": {"title": "demo", "version": "1"},
+            "paths": {
+                "/items": {"post": {"responses": {"201": {"description": "created"}}}},
+                "/items/{id}": {"post": {"responses": {"200": {"description": "ok"}}}},
+            },
+        }
+        head = {
+            "openapi": "3.0.0",
+            "info": {"title": "demo", "version": "2"},
+            "paths": {
+                "/items": {"get": {"responses": {"200": {"description": "ok"}}}},
+                "/items/{id}": {"get": {"responses": {"200": {"description": "ok"}}}},
+            },
+        }
+        r = self._openapi_repo(head, declarations=(short, longer))
+        r.write("greet.py", "x = 1\n")
+        r.commit("greet.py")
+        code, out = self._diff(r, base)
+        self.assertEqual(code, 1, out)
+        self._handoff(r, longer)
+        code, out = r.h("done", "ABC-1")
+        self.assertEqual(code, 1, out)
+        self.assertIn(f"declared break missing from handoff: {short}", out)
+        self.assertNotIn(f"declared break missing from handoff: {longer}", out)
+
+    def test_declared_break_missing_from_diff_is_a_warning(self):
+        line = "removed POST /items"
+        r = self._openapi_repo(HEAD_COMPATIBLE, declarations=(f"- {line}",))
+        r.write("greet.py", "x = 1\n")
+        r.commit("greet.py")
+        code, out = self._diff(r, BASE_OPENAPI)
+        self.assertEqual(code, 0, out)
+        self._handoff(r, line)
+        code, out = r.h("done", "ABC-1")
+        self.assertIn(f"WARN declared break not in diff: {line}", out)
+        self.assertIn("PASS api adapter gates", out)
+        self.assertNotIn("FAIL api adapter gates", out)
+
+    def test_diff_stamped_on_an_older_build_does_not_count(self):
+        r = self._openapi_repo(HEAD_COMPATIBLE)
+        r.write("greet.py", 'def greet():\n    return "hi"\n')
+        r.commit("greet.py")
+        code, out = self._diff(r, BASE_OPENAPI)
+        self.assertEqual(code, 0, out)
+        r.write("greet.py", 'def greet():\n    return "hi!"\n')
+        r.commit("greet.py", msg="edit")
+        code, out = r.h("done", "ABC-1")
+        self.assertEqual(code, 1, out)
+        self.assertIn("FAIL api adapter gates", out)
+        self.assertIn("no contract diff for the final build", out)
+        self.assertIn("harness.py api contract-diff ABC-1", out)
+
+    def test_clean_diff_with_no_declarations_passes_the_gate(self):
+        r = self._openapi_repo(HEAD_COMPATIBLE)
+        r.write("greet.py", "x = 1\n")
+        r.commit("greet.py")
+        code, out = self._diff(r, BASE_OPENAPI)
+        self.assertEqual(code, 0, out)
+        code, out = r.h("done", "ABC-1")
+        self.assertIn("PASS api adapter gates", out)
+        self.assertNotIn("FAIL api adapter gates", out)
+        self.assertNotIn("WARN declared break", out)
+
+    def test_repo_without_openapi_skips_the_gate(self):
+        r = self._openapi_repo(HEAD_COMPATIBLE, configure_openapi=False)
+        code, out = r.h("done", "ABC-1")
+        self.assertIn("contract diff skipped: no OpenAPI configured", out)
+        self.assertIn("PASS api adapter gates", out)
+        self.assertNotIn("FAIL api adapter gates", out)
+        self.assertNotIn("contract-diff", out)
+
+    def test_openapi_file_in_the_worktree_counts_as_configured(self):
+        r = self._openapi_repo(HEAD_COMPATIBLE, configure_openapi=False)
+        (r.root / "openapi.json").write_text(json.dumps(BASE_OPENAPI))
+        code, out = r.h("done", "ABC-1")
+        self.assertEqual(code, 1, out)
+        self.assertIn("FAIL api adapter gates", out)
+        self.assertIn("harness.py api contract-diff ABC-1", out)
+        self.assertNotIn("no OpenAPI configured", out)
+
+    def test_contract_base_counts_as_configured(self):
+        r = self._openapi_repo(HEAD_COMPATIBLE, configure_openapi=False)
+        cfg = r.main / ".harness" / "config.toml"
+        cfg.write_text(cfg.read_text().replace(
+            'redact_env = ["API_BEARER_TOKEN"]',
+            'redact_env = ["API_BEARER_TOKEN"]\ncontract_base = "base-openapi.json"',
+        ))
+        code, out = r.h("done", "ABC-1")
+        self.assertEqual(code, 1, out)
+        self.assertIn("FAIL api adapter gates", out)
+        self.assertIn("harness.py api contract-diff ABC-1", out)
+        self.assertNotIn("no OpenAPI configured", out)
 
 
 if __name__ == "__main__":

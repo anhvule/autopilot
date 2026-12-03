@@ -44,4 +44,11 @@ Rules:
 - Never pin a simulator or device model.
 - `## Open` must say `none` before a run starts. Anything else forces the full lane.
 - Name teams or roles, not people.
+- **Breaking changes** (optional). Omit `## Breaking changes` when there is nothing to declare. Every non-empty line under it is matched exactly against `harness api contract-diff` (a leading `-` or `*` is ignored) and must also appear in the handoff. A line the diff does not contain is a warning. On an OpenAPI repo, `harness done` allows a break only when it is listed here.
 - **Auto-merge tickets** also carry a default-off flag, a last acceptance item "Prod safety (flag off)" proven by `unit`, `## Touches`, and the line "mock-only — real proof owed by <integration T>".
+
+```markdown
+## Breaking changes
+- GET /items response.200 name field removed
+- removed POST /items
+```
