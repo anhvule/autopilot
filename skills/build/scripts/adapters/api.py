@@ -8,6 +8,7 @@ Core hooks: detect · count_tests · cleanup · register · redact (prove/checks
 · local DB migrate (`[api] migrate` before boot)
 · e2e DB seed (`[api] seed` via `harness api seed`; not on server start)
 · e2e coverage-map select + generate unmapped (`harness api coverage-map`)
+· e2e vitest runner (`harness api e2e`: select → ensure-dev → seed → vitest)
 · secrets-cmp warn (worktree vs main; never auto-resync)
 · OpenAPI health wait after boot (GET [api] openapi)
 · boot log at worktree `.harness-dev.log`.
@@ -49,6 +50,7 @@ _AUTH_PATTERNS = (
     (re.compile(r"(?i)(Authorization:\s+)\S+"), r"\1***"),
     (re.compile(r"(?i)\b(Bearer\s+)[^\s'\"\\]+"), r"\1***"),
 )
+_FLAKE_PASS_RE = re.compile(r"\(retry\s*x?\d+\)", re.I)
 
 
 def api_cfg(cfg: dict) -> dict:
@@ -57,6 +59,8 @@ def api_cfg(cfg: dict) -> dict:
         "migrate": "",
         "seed": "",
         "coverage_map": "e2e/coverage-map.yaml",
+        "e2e": "vitest",
+        "e2e_config": "e2e/vitest.config.ts",
         "redact_env": [],
         "openapi": "/openapi.json",
         "contract_base": "",
@@ -842,6 +846,149 @@ def cmd_coverage_map(a, h) -> int:
     return 0
 
 
+# ---------------------------------------------------------------- e2e vitest runner (deep-dive §8.3)
+
+def e2e_config_rel(cfg: dict) -> str:
+    return (api_cfg(cfg).get("e2e_config") or "e2e/vitest.config.ts").strip()
+
+
+def e2e_tag_regex(tags: list[str]) -> str:
+    """Vitest `-t` filter matching describe titles that carry any selected `[tag]`."""
+    parts = [re.escape(t) for t in tags if t]
+    if not parts:
+        parts = ["smoke"]
+    return r"\[(" + "|".join(parts) + r")\]"
+
+
+def detect_flake_pass(output: str) -> bool:
+    """True when vitest reports a pass that only succeeded after --retry."""
+    return bool(_FLAKE_PASS_RE.search(output or ""))
+
+
+def resolve_e2e_paths(r, a, h) -> list[str]:
+    """Union of --path and --changed-since paths (same defaults as coverage-map)."""
+    paths: list[str] = list(getattr(a, "path", None) or [])
+    changed_since = getattr(a, "changed_since", None)
+    if changed_since is None and not paths:
+        changed_since = _default_base_ref(r)
+    if changed_since:
+        paths = sorted(set(paths) | set(git_changed_paths(r.root, changed_since, h)))
+    return paths
+
+
+def select_e2e_tags_for_run(r, a, h) -> list[str]:
+    """Tags for this e2e run: coverage-map selection + optional --include-tags."""
+    rel = (api_cfg(r.config).get("coverage_map") or "e2e/coverage-map.yaml").strip()
+    map_path = r.root / rel
+    paths = resolve_e2e_paths(r, a, h)
+    include_upstream = bool(getattr(a, "include_upstream", False))
+    extra = [t for t in (getattr(a, "include_tags", None) or []) if t]
+    if map_path.is_file():
+        areas = load_coverage_map(map_path.read_text())
+        tags, _unmapped = select_coverage_tags(
+            areas, paths, include_upstream=include_upstream,
+        )
+    else:
+        tags = ["smoke"]
+    return sorted(set(tags) | set(extra))
+
+
+def build_vitest_argv(
+    r,
+    h,
+    *,
+    tags: list[str],
+    output_dir: Path,
+    spec: str | None = None,
+) -> list[str]:
+    """Build `vitest run …` argv (prefix from [api] e2e)."""
+    runner = (api_cfg(r.config).get("e2e") or "vitest").strip() or "vitest"
+    try:
+        prefix = shlex.split(runner)
+    except ValueError as e:
+        raise h.Usage(f"bad [api] e2e command: {e}") from e
+    if not prefix:
+        raise h.Usage("[api] e2e must name a vitest binary")
+    config = e2e_config_rel(r.config)
+    junit = output_dir / "junit.xml"
+    argv = [
+        *prefix,
+        "run",
+        "--config", config,
+        "--retry=1",
+        "--reporter=default",
+        "--reporter=junit",
+        "--outputFile", str(junit),
+        "-t", e2e_tag_regex(tags),
+    ]
+    if spec:
+        argv.append(spec)
+    return argv
+
+
+def run_e2e_vitest(r, h, *, tags: list[str], spec: str | None = None,
+                   output_dir: Path | None = None) -> list[str]:
+    """Run vitest for selected tags. Writes junit + redacted api-e2e.log."""
+    out_dir = output_dir or (r.dir / "verify" / "e2e")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    argv = build_vitest_argv(r, h, tags=tags, output_dir=out_dir, spec=spec)
+    port = (r.state().get("api_port") or "").strip()
+    if not port:
+        raise h.Fail("api e2e needs api_port after server start")
+    env = os.environ.copy()
+    env["BASE_URL"] = f"http://127.0.0.1:{port}"
+    log_path = r.dir / "logs" / "api-e2e.log"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    cmd_display = " ".join(shlex.quote(a) for a in argv)
+    try:
+        proc = subprocess.run(argv, cwd=str(r.root), capture_output=True, text=True, env=env)
+    except FileNotFoundError as e:
+        raise h.Fail(f"api e2e runner not found: {argv[0]}") from e
+    blob = f"$ {cmd_display}\n{proc.stdout}{proc.stderr}"
+    log_path.write_text(redact(blob, r))
+    lines = [f"E2E tags={' '.join(tags)} → {log_path}"]
+    if detect_flake_pass(proc.stdout + proc.stderr):
+        lines.append("FLAKE-PASS")
+    if proc.returncode != 0:
+        raise h.Fail(f"api e2e exited {proc.returncode} → {log_path}")
+    lines.append(f"E2E ok junit={out_dir / 'junit.xml'}")
+    return lines
+
+
+def _emit(lines: list[str], *more: str) -> None:
+    """Print step lines immediately so failures still show prior progress."""
+    for line in more:
+        if line:
+            print(line)
+            lines.append(line)
+
+
+def cmd_e2e(a, h) -> int:
+    """§8.3 path: select tags → ensure-dev → seed → vitest (refuse --remote)."""
+    if getattr(a, "remote", False):
+        raise h.Usage("api e2e refuses --remote (local worktree server only)")
+    r = h.Run(a.key).require()
+    cfg_rel = e2e_config_rel(r.config)
+    if not (r.root / cfg_rel).is_file():
+        print(f"E2E skipped (no config at {cfg_rel})")
+        return 0
+
+    tags = select_e2e_tags_for_run(r, a, h)
+    session = owner_session(getattr(a, "session", "") or "")
+    lines: list[str] = []
+    _emit(lines, f"TAGS {' '.join(tags)}")
+    # start_server prints its own lines immediately (visible on later Fail).
+    lines.extend(start_server(r, h, session=session))
+    for line in run_seed(r, h):
+        _emit(lines, line)
+    spec = (getattr(a, "spec", None) or "").strip() or None
+    out = getattr(a, "output_dir", None) or ""
+    output_dir = Path(out) if out else (r.dir / "verify" / "e2e")
+    for line in run_e2e_vitest(r, h, tags=tags, spec=spec, output_dir=output_dir):
+        _emit(lines, line)
+    return 0
+
+
 # ---------------------------------------------------------------- server lifecycle
 
 def _kill_pid(pid: str) -> bool:
@@ -1008,8 +1155,23 @@ def cmd_server(a, h) -> int:
         print("\n".join(stop_server(r)) or "SERVER not running")
         return 0
 
-    # start
     session = owner_session(getattr(a, "session", "") or "")
+    start_server(r, h, session=session)
+    return 0
+
+
+def start_server(r, h, session: str = "") -> list[str]:
+    """Ensure the run's localhost server is up. Prints status / warn lines as they happen.
+
+    Printing immediately keeps migrate / secrets-cmp visible if a later Fail aborts boot.
+    """
+    lines: list[str] = []
+
+    def note(line: str) -> None:
+        lines.append(line)
+        print(line)
+
+    s = r.state()
     if s.get("api_pid") and _pid_alive(s["api_pid"]) and s.get("api_port"):
         # Refresh session ownership when the same process is reused mid-session.
         # Also upgrade a pre-inspector binding so .harness-port never lacks the pair.
@@ -1020,11 +1182,11 @@ def cmd_server(a, h) -> int:
             if session:
                 update_ledger_pid(r.main, r.key, s["api_pid"], session=session)
             write_harness_port(r.root, port, inspector, s["api_pid"])
-            print(
+            note(
                 f"SERVER up port={port} inspector={inspector} "
                 f"pid={s['api_pid']} (already running)"
             )
-            return 0
+            return lines
 
     server = api_cfg(r.config)["server"]
     if not server:
@@ -1040,10 +1202,10 @@ def cmd_server(a, h) -> int:
     r.set(api_port=str(port), api_inspector=str(inspector))
     # Secrets drift vs main: warn only (cmp -s); never rewrite the worktree copy.
     for line in secrets_drift_warnings(r, h):
-        print(line)
+        note(line)
     # Local DB migrations (optional) after the pair is reserved, before boot.
     for line in run_migrate(r, h):
-        print(line)
+        note(line)
     cmd = h.expand(server, r)
     # Operators look next to `.harness-port`; keep the log at the worktree root.
     log_path = Path(r.root) / ".harness-dev.log"
@@ -1085,13 +1247,13 @@ def cmd_server(a, h) -> int:
     update_ledger_pid(r.main, r.key, str(proc.pid), session=session)
     write_harness_port(r.root, port, inspector, proc.pid)
     r.journal("decided", f"api server on port {port} inspector {inspector}")
-    print(f"SERVER up port={port} inspector={inspector} pid={proc.pid}")
+    note(f"SERVER up port={port} inspector={inspector} pid={proc.pid}")
     if not session:
-        print(
+        note(
             "WARN no owner session (set HARNESS_API_SESSION / CLAUDE_SESSION_ID "
             "or --session) — SessionEnd shutdown will not stop this server"
         )
-    return 0
+    return lines
 
 
 def cleanup(r, h) -> list[str]:
@@ -1411,6 +1573,45 @@ def register(sub, h) -> None:
         help="include areas marked upstream: true when selecting tags",
     )
     cm.set_defaults(fn=bind(cmd_coverage_map))
+
+    e2e = asub.add_parser(
+        "e2e",
+        help="select tags, ensure-dev, seed, then run vitest e2e (local only)",
+    )
+    e2e.add_argument("key")
+    e2e.add_argument(
+        "--path", action="append", default=[],
+        help="repo-relative changed path (repeatable); unioned with --changed-since",
+    )
+    e2e.add_argument(
+        "--changed-since", default=None,
+        help="git ref for changed paths (default: origin/<repo.base> when --path omitted)",
+    )
+    e2e.add_argument(
+        "--include-upstream", action="store_true",
+        help="include areas marked upstream: true when selecting tags",
+    )
+    e2e.add_argument(
+        "--include-tags", action="append", default=[],
+        help="extra e2e tag to include (repeatable)",
+    )
+    e2e.add_argument(
+        "--spec", default="",
+        help="limit vitest to this spec path (relative to the worktree)",
+    )
+    e2e.add_argument(
+        "--output-dir", default="",
+        help="junit output directory (default: task/<T>/verify/e2e)",
+    )
+    e2e.add_argument(
+        "--session", default="",
+        help="owner session id when starting the server (default: env)",
+    )
+    e2e.add_argument(
+        "--remote", action="store_true",
+        help="refused — e2e only targets the local worktree server",
+    )
+    e2e.set_defaults(fn=bind(cmd_e2e))
 
     c = asub.add_parser(
         "contract-diff",
