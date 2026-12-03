@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import signal
 import sys
 import time
@@ -40,6 +41,21 @@ class _Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Type", "text/plain")
             self.end_headers()
             self.wfile.write(body)
+            return
+        if path == "/shape":
+            # Fixed JSON for probe --schema selftests.
+            payload = {"ok": True, "id": 1, "name": "item"}
+            raw = json.dumps(payload).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(raw)
+            return
+        if path == "/shape-text":
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain")
+            self.end_headers()
+            self.wfile.write(b"not-json")
             return
         if path == self.openapi_path:
             if self.openapi_fail or (time.time() - self.started_at) < self.ready_after:

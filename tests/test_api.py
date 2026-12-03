@@ -1998,5 +1998,169 @@ redact_env = ["API_BEARER_TOKEN"]
         self.assertFalse((r.run_dir / "verify" / "calls" / "A1.json").exists())
 
 
+class ProbeResponseSchema(unittest.TestCase):
+    """Ticket 18: harness api probe --schema validates saved JSON body (deep-dive §8.4)."""
+
+    SHAPE_SCHEMA = {
+        "type": "object",
+        "required": ["ok", "id", "name"],
+        "properties": {
+            "ok": {"type": "boolean"},
+            "id": {"type": "integer"},
+            "name": {"type": "string"},
+        },
+        "additionalProperties": False,
+    }
+
+    def _repo(self) -> Repo:
+        r = Repo(test_cmd=_localhost_cmd())
+        self.addCleanup(r.close)
+        cfg = r.main / ".harness" / "config.toml"
+        server = (
+            f"{shlex.quote(sys.executable)} {shlex.quote(str(FAKE_SERVER))} "
+            f"--port {{port}} --echo-auth --require-auth"
+        )
+        api_block = f"""
+[adapter]
+name = "api"
+
+[api]
+server = {json.dumps(server)}
+redact_env = ["API_BEARER_TOKEN"]
+"""
+        cfg.write_text(cfg.read_text().replace("[repo]", api_block + "\n[repo]"))
+        r.env = {**r.env, "API_BEARER_TOKEN": TOKEN}
+        r.h("init", "ABC-1")
+        code, out = r.h("api", "server", "start", "ABC-1")
+        self.assertEqual(code, 0, out)
+        self.addCleanup(lambda: r.h("api", "server", "stop", "ABC-1"))
+        return r
+
+    def _write_schema(self, r: Repo, schema: dict, name: str = "shape.schema.json") -> Path:
+        path = r.root / name
+        path.write_text(json.dumps(schema) + "\n")
+        return path
+
+    def test_validate_json_schema_match_and_mismatch_unit(self):
+        errs = api.validate_json_schema({"ok": True, "id": 1, "name": "x"}, self.SHAPE_SCHEMA)
+        self.assertEqual(errs, [])
+        errs = api.validate_json_schema({"ok": True, "id": "nope", "name": "x"}, self.SHAPE_SCHEMA)
+        self.assertTrue(any("id" in e for e in errs), errs)
+        errs = api.validate_json_schema({"ok": True, "id": 1, "name": "x", "extra": 1}, self.SHAPE_SCHEMA)
+        self.assertTrue(any("additional" in e.lower() for e in errs), errs)
+        # Same-document $ref (OpenAPI components / definitions).
+        ref_schema = {
+            "components": {
+                "schemas": {
+                    "Item": {
+                        "type": "object",
+                        "required": ["id"],
+                        "properties": {"id": {"type": "integer"}},
+                    }
+                }
+            },
+            "$ref": "#/components/schemas/Item",
+        }
+        self.assertEqual(api.validate_json_schema({"id": 3}, ref_schema), [])
+        bad_ref = api.validate_json_schema({"id": "x"}, ref_schema)
+        self.assertTrue(any("id" in e for e in bad_ref), bad_ref)
+        # Unknown type names must not silently pass.
+        unk = api.validate_json_schema("x", {"type": "objet"})
+        self.assertTrue(any("unknown type" in e for e in unk), unk)
+        # Circular $ref must not recurse forever.
+        cyclic = {
+            "definitions": {
+                "A": {"$ref": "#/definitions/A"},
+            },
+            "$ref": "#/definitions/A",
+        }
+        cyc = api.validate_json_schema({}, cyclic)
+        self.assertTrue(any("circular" in e for e in cyc), cyc)
+        # items + enum.
+        self.assertEqual(
+            api.validate_json_schema(
+                ["a", "b"],
+                {"type": "array", "items": {"type": "string", "enum": ["a", "b"]}},
+            ),
+            [],
+        )
+        enum_errs = api.validate_json_schema(
+            ["a", "z"],
+            {"type": "array", "items": {"type": "string", "enum": ["a", "b"]}},
+        )
+        self.assertTrue(any("enum" in e for e in enum_errs), enum_errs)
+
+    def test_probe_schema_match_prints_ok(self):
+        r = self._repo()
+        schema = self._write_schema(r, self.SHAPE_SCHEMA)
+        code, out = r.h(
+            "api", "probe", "ABC-1", "/shape",
+            "--save", "A1", "--schema", str(schema.name),
+        )
+        self.assertEqual(code, 0, out)
+        self.assertIn("SCHEMA ok", out)
+        self.assertTrue((r.run_dir / "verify" / "calls" / "A1.json").is_file())
+        self.assertFalse((r.run_dir / "verify" / "calls" / "A1.schema.txt").exists())
+        md = (r.run_dir / "verify" / "calls.md").read_text()
+        self.assertIn("SCHEMA ok", md)
+
+    def test_probe_schema_mismatch_writes_errors_and_fails(self):
+        r = self._repo()
+        bad = {
+            "type": "object",
+            "required": ["ok", "missing_field"],
+            "properties": {
+                "ok": {"type": "boolean"},
+                "missing_field": {"type": "string"},
+            },
+        }
+        schema = self._write_schema(r, bad, "bad.schema.json")
+        code, out = r.h(
+            "api", "probe", "ABC-1", "/shape",
+            "--save", "A2", "--schema", str(schema.name),
+        )
+        self.assertNotEqual(code, 0, out)
+        self.assertRegex(out, r"SCHEMA", out)
+        err_path = r.run_dir / "verify" / "calls" / "A2.schema.txt"
+        self.assertTrue(err_path.is_file(), out)
+        err_text = err_path.read_text()
+        self.assertIn("missing_field", err_text)
+        self.assertNotIn(TOKEN, err_text)
+        self.assertNotIn(TOKEN, out)
+        # Call body still saved for evidence.
+        self.assertTrue((r.run_dir / "verify" / "calls" / "A2.json").is_file())
+        md = (r.run_dir / "verify" / "calls.md").read_text()
+        self.assertIn("SCHEMA fail", md)
+
+    def test_probe_schema_rejects_non_json_body(self):
+        r = self._repo()
+        schema = self._write_schema(r, self.SHAPE_SCHEMA)
+        code, out = r.h(
+            "api", "probe", "ABC-1", "/shape-text",
+            "--save", "A3", "--schema", str(schema.name),
+        )
+        self.assertNotEqual(code, 0, out)
+        err_path = r.run_dir / "verify" / "calls" / "A3.schema.txt"
+        self.assertTrue(err_path.is_file(), out)
+        self.assertRegex(err_path.read_text().lower(), r"json")
+
+    def test_probe_without_schema_unchanged(self):
+        r = self._repo()
+        code, out = r.h("api", "probe", "ABC-1", "/shape", "--save", "A4")
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("SCHEMA", out)
+        self.assertFalse((r.run_dir / "verify" / "calls" / "A4.schema.txt").exists())
+
+    def test_probe_missing_schema_file_fails_before_call_artifact(self):
+        r = self._repo()
+        code, out = r.h(
+            "api", "probe", "ABC-1", "/shape",
+            "--save", "A5", "--schema", "missing.schema.json",
+        )
+        self.assertNotEqual(code, 0, out)
+        self.assertRegex(out.lower(), r"schema not found|not found")
+        self.assertFalse((r.run_dir / "verify" / "calls" / "A5.json").exists())
+
+
 if __name__ == "__main__":
     unittest.main()

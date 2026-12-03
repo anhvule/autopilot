@@ -9,7 +9,8 @@ Core hooks: detect · count_tests · cleanup · register · redact (prove/checks
 · e2e DB seed (`[api] seed` via `harness api seed`; not on server start)
 · e2e coverage-map select + generate unmapped (`harness api coverage-map`)
 · e2e vitest runner (`harness api e2e`: select → ensure-dev → seed → vitest)
-· live upstream-probe (`harness api probe`: §8.4 calls with redacted auth)
+· live upstream-probe (`harness api probe`: §8.4 calls with redacted auth;
+  optional `--schema` JSON body validation)
 · secrets-cmp warn (worktree vs main; never auto-resync)
 · OpenAPI health wait after boot (GET [api] openapi)
 · boot log at worktree `.harness-dev.log` (cleared on stop / SessionEnd shutdown / cleanup)
@@ -1427,6 +1428,162 @@ def _default_base_ref(r) -> str:
 
 PROBE_BODY_LINES = 40
 _LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1", "[::1]"})
+_JSON_TYPES = {
+    "object": dict,
+    "array": list,
+    "string": str,
+    "boolean": bool,
+    "null": type(None),
+}
+
+
+_ALLOWED_REF_PREFIXES = ("#/definitions/", "#/components/schemas/")
+_KNOWN_JSON_TYPES = frozenset({"object", "array", "string", "number", "integer", "boolean", "null"})
+
+
+def validate_json_schema(
+    instance, schema: dict, *, root: dict | None = None, path: str = "$",
+    _refs: frozenset[str] | None = None,
+) -> list[str]:
+    """Stdlib-only JSON Schema subset for probe shape checks (deep-dive §8.4).
+
+    Supports ``type``, ``required``, ``properties``, ``items``, ``enum``,
+    ``additionalProperties`` (bool only), and same-document ``$ref`` to
+    ``#/definitions/…`` or ``#/components/schemas/…``. No format / $defs / oneOf.
+    """
+    if not isinstance(schema, dict):
+        return [f"{path}: schema must be an object"]
+    root = root if root is not None else schema
+    seen = _refs if _refs is not None else frozenset()
+    ref = schema.get("$ref")
+    if isinstance(ref, str):
+        if not any(ref.startswith(p) for p in _ALLOWED_REF_PREFIXES):
+            return [f"{path}: $ref must target #/definitions/… or #/components/schemas/… (got {ref})"]
+        if ref in seen:
+            return [f"{path}: circular $ref {ref}"]
+        target = _resolve_schema_ref(root, ref)
+        if target is None:
+            return [f"{path}: unresolved $ref {ref}"]
+        return validate_json_schema(
+            instance, target, root=root, path=path, _refs=seen | {ref},
+        )
+
+    errors: list[str] = []
+    expected = schema.get("type")
+    if expected is not None:
+        types = expected if isinstance(expected, list) else [expected]
+        for t in types:
+            if t not in _KNOWN_JSON_TYPES:
+                errors.append(f"{path}: unknown type {t!r}")
+                return errors
+        if not any(_json_type_matches(instance, t) for t in types):
+            errors.append(f"{path}: expected type {expected}, got {_json_type_name(instance)}")
+            return errors
+
+    if "enum" in schema and instance not in schema["enum"]:
+        errors.append(f"{path}: value not in enum")
+
+    if isinstance(instance, dict):
+        required = schema.get("required") or []
+        if isinstance(required, list):
+            for key in required:
+                if key not in instance:
+                    errors.append(f"{path}: missing required property {key}")
+        props = schema.get("properties") or {}
+        if isinstance(props, dict):
+            for key, sub in props.items():
+                if key in instance and isinstance(sub, dict):
+                    errors.extend(
+                        validate_json_schema(
+                            instance[key], sub, root=root, path=f"{path}.{key}",
+                            _refs=seen,
+                        )
+                    )
+        addl = schema.get("additionalProperties", True)
+        if addl is False:
+            allowed = set(props) if isinstance(props, dict) else set()
+            for key in instance:
+                if key not in allowed:
+                    errors.append(f"{path}: additional property not allowed: {key}")
+        elif addl is not True:
+            errors.append(f"{path}: additionalProperties must be a boolean in this subset")
+
+    if isinstance(instance, list) and "items" in schema:
+        items = schema["items"]
+        if isinstance(items, dict):
+            for i, val in enumerate(instance):
+                errors.extend(
+                    validate_json_schema(
+                        val, items, root=root, path=f"{path}[{i}]", _refs=seen,
+                    )
+                )
+    return errors
+
+
+def _json_type_name(value) -> str:
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "boolean"
+    if isinstance(value, int) and not isinstance(value, bool):
+        return "integer"
+    if isinstance(value, float):
+        return "number"
+    if isinstance(value, str):
+        return "string"
+    if isinstance(value, list):
+        return "array"
+    if isinstance(value, dict):
+        return "object"
+    return type(value).__name__
+
+
+def _json_type_matches(value, expected: str) -> bool:
+    if expected == "integer":
+        return isinstance(value, int) and not isinstance(value, bool)
+    if expected == "number":
+        return (isinstance(value, (int, float)) and not isinstance(value, bool))
+    if expected == "boolean":
+        return isinstance(value, bool)
+    py = _JSON_TYPES.get(expected)
+    if py is None:
+        return False
+    return isinstance(value, py)
+
+
+def _resolve_schema_ref(root: dict, ref: str) -> dict | None:
+    if not ref.startswith("#/"):
+        return None
+    cur: object = root
+    for part in ref[2:].split("/"):
+        part = part.replace("~1", "/").replace("~0", "~")
+        if not isinstance(cur, dict) or part not in cur:
+            return None
+        cur = cur[part]
+    return cur if isinstance(cur, dict) else None
+
+
+def load_probe_schema(r, schema_path: str, h) -> dict:
+    """Load a JSON Schema file from an absolute path or the worktree root."""
+    raw = (schema_path or "").strip()
+    if not raw:
+        raise h.Usage("api probe --schema needs a JSON Schema file path")
+    path = Path(raw)
+    if not path.is_absolute():
+        path = r.root / path
+    if not path.is_file():
+        raise h.Fail(f"api probe schema not found: {schema_path}")
+    try:
+        text = path.read_text()
+    except OSError as e:
+        raise h.Fail(f"cannot read api probe schema {schema_path}: {e}") from e
+    try:
+        data = json.loads(text.lstrip("\ufeff"))
+    except json.JSONDecodeError as e:
+        raise h.Fail(f"api probe schema is not JSON: {e}") from e
+    if not isinstance(data, dict):
+        raise h.Fail("api probe schema must be a JSON object")
+    return data
 
 
 def _probe_body_lines(body: str, limit: int = PROBE_BODY_LINES) -> str:
@@ -1496,8 +1653,15 @@ def _probe_opener() -> urllib.request.OpenerDirector:
 
 def run_probe(
     r, h, target: str, *, method: str = "GET", save: str = "A1", bearer_var: str = "",
+    schema_path: str = "",
 ) -> list[str]:
-    """Hit one live URL; write redacted calls/<save>.json + calls.md. Returns status lines."""
+    """Hit one live URL; write redacted calls/<save>.json + calls.md. Returns status lines.
+
+    When ``schema_path`` is set, validate the raw JSON body against that schema after
+    saving the call (shape items — deep-dive §8.4). Raises ``h.Fail`` on mismatch.
+    """
+    # Load schema before the HTTP call so a bad path never leaves partial call artifacts.
+    schema = load_probe_schema(r, schema_path, h) if schema_path else None
     url = resolve_probe_url(r, target, h)
     auth_header, secret = _probe_bearer(r, bearer_var)
     has_secret = bool(secret)
@@ -1561,12 +1725,40 @@ def run_probe(
     }
     (calls_dir / f"{item}.json").write_text(json.dumps(payload, indent=2) + "\n")
     md_body = _probe_body_lines(body_redacted)
-    entry = f"## {item}\n{request_line}\nstatus: {status}\n{md_body}".rstrip() + "\n\n"
+    entry = f"## {item}\n{request_line}\nstatus: {status}\n{md_body}".rstrip() + "\n"
+    probe_line = f"PROBE {item} {status} → {calls_dir / (item + '.json')}"
+    lines = [probe_line]
+
+    if schema is not None:
+        schema_errors: list[str] = []
+        try:
+            parsed = json.loads(body)
+        except json.JSONDecodeError as e:
+            schema_errors = [f"$: response body is not JSON: {e}"]
+        else:
+            schema_errors = validate_json_schema(parsed, schema)
+        err_path = calls_dir / f"{item}.schema.txt"
+        if schema_errors:
+            err_text = redact_auth("\n".join(schema_errors) + "\n", secrets)
+            err_path.write_text(err_text)
+            schema_note = f"SCHEMA fail → {err_path}"
+            entry += f"{schema_note}\n"
+            md_path = r.dir / "verify" / "calls.md"
+            with md_path.open("a") as f:
+                f.write(entry + "\n")
+            # Print PROBE first so stdout still shows the saved call on shape failure.
+            print(probe_line)
+            raise h.Fail(schema_note)
+        if err_path.exists():
+            err_path.unlink()
+        entry += "SCHEMA ok\n"
+        lines.append("SCHEMA ok")
+
     # Sibling of calls/ (deep-dive verify layout): verify/calls.md + verify/calls/A1.json
     md_path = r.dir / "verify" / "calls.md"
     with md_path.open("a") as f:
-        f.write(entry)
-    return [f"PROBE {item} {status} → {calls_dir / (item + '.json')}"]
+        f.write(entry + "\n")
+    return lines
 
 
 def cmd_probe(a, h) -> int:
@@ -1575,8 +1767,10 @@ def cmd_probe(a, h) -> int:
     method = getattr(a, "method", "") or "GET"
     save = getattr(a, "save", "") or "A1"
     bearer_var = getattr(a, "bearer_var", "") or ""
+    schema_path = getattr(a, "schema", "") or ""
     for line in run_probe(
         r, h, target, method=method, save=save, bearer_var=bearer_var,
+        schema_path=schema_path,
     ):
         print(line)
     return 0
@@ -1804,6 +1998,11 @@ def register(sub, h) -> None:
     p.add_argument(
         "--bearer-var", default="",
         help="env var holding the Bearer token (default: first set [api] redact_env); never pass the token on argv",
+    )
+    p.add_argument(
+        "--schema", default="",
+        help="JSON Schema file (worktree-relative or absolute) to validate the response body "
+        "(shape items; stdlib subset — type/required/properties/items/enum/additionalProperties/$ref)",
     )
     p.set_defaults(fn=bind(cmd_probe))
 
