@@ -18,6 +18,8 @@ class _Handler(BaseHTTPRequestHandler):
     openapi_fail = False
     ready_after = 0.0
     started_at = 0.0
+    redirect_to = ""
+    body_lines = 0
 
     def do_GET(self):  # noqa: N802
         auth = self.headers.get("Authorization", "")
@@ -27,6 +29,18 @@ class _Handler(BaseHTTPRequestHandler):
             self.wfile.write(b"unauthorized")
             return
         path = self.path.split("?", 1)[0]
+        if self.redirect_to and path == "/redirect":
+            self.send_response(302)
+            self.send_header("Location", self.redirect_to)
+            self.end_headers()
+            return
+        if path == "/long" and self.body_lines > 0:
+            body = ("\n".join(f"line-{i}" for i in range(self.body_lines)) + "\n").encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain")
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if path == self.openapi_path:
             if self.openapi_fail or (time.time() - self.started_at) < self.ready_after:
                 self.send_response(503)
@@ -68,12 +82,18 @@ def main() -> int:
                    help="always 503 on the OpenAPI path (selftests)")
     p.add_argument("--ready-after", type=float, default=0.0,
                    help="seconds after start before OpenAPI returns 200 (selftests)")
+    p.add_argument("--redirect", default="",
+                   help="302 Location for GET /redirect (selftests; probe must not follow)")
+    p.add_argument("--body-lines", type=int, default=0,
+                   help="GET /long returns this many text lines (selftests)")
     args = p.parse_args()
     _Handler.echo_auth = args.echo_auth
     _Handler.require_auth = args.require_auth
     _Handler.openapi_path = args.openapi_path
     _Handler.openapi_fail = args.openapi_fail
     _Handler.ready_after = args.ready_after
+    _Handler.redirect_to = args.redirect
+    _Handler.body_lines = args.body_lines
     _Handler.started_at = time.time()
     if args.openapi_file:
         _Handler.openapi_body = Path(args.openapi_file).read_bytes()

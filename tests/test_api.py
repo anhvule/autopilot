@@ -1896,17 +1896,34 @@ class E2eRunner(unittest.TestCase):
 class LiveUpstreamProbe(unittest.TestCase):
     """Ticket 17: harness api probe — deep-dive §8.4 live calls with redacted auth."""
 
-    def setUp(self):
-        self.r = ApiRepo()
-        self.addCleanup(self.r.close)
-        code, out = self.r.h("api", "server", "start", "ABC-1")
-        self.assertEqual(code, 0, out)
+    def _repo(self, *server_flags: str) -> Repo:
+        """ApiRepo whose fake server gets extra flags (redirect / long body)."""
+        flags = " ".join(server_flags)
+        r = Repo(test_cmd=_localhost_cmd())
+        self.addCleanup(r.close)
+        cfg = r.main / ".harness" / "config.toml"
+        server = (
+            f"{shlex.quote(sys.executable)} {shlex.quote(str(FAKE_SERVER))} "
+            f"--port {{port}} --echo-auth --require-auth{(' ' + flags) if flags else ''}"
+        )
+        api_block = f"""
+[adapter]
+name = "api"
 
-    def tearDown(self):
-        self.r.h("api", "server", "stop", "ABC-1")
+[api]
+server = {json.dumps(server)}
+redact_env = ["API_BEARER_TOKEN"]
+"""
+        cfg.write_text(cfg.read_text().replace("[repo]", api_block + "\n[repo]"))
+        r.env = {**r.env, "API_BEARER_TOKEN": TOKEN}
+        r.h("init", "ABC-1")
+        code, out = r.h("api", "server", "start", "ABC-1")
+        self.assertEqual(code, 0, out)
+        self.addCleanup(lambda: r.h("api", "server", "stop", "ABC-1"))
+        return r
 
     def test_probe_path_saves_json_and_calls_md_redacted(self):
-        r = self.r
+        r = self._repo()
         code, out = r.h("api", "probe", "ABC-1", "/", "--save", "A1")
         self.assertEqual(code, 0, out)
         self.assertIn("PROBE", out)
@@ -1918,14 +1935,14 @@ class LiveUpstreamProbe(unittest.TestCase):
         self.assertEqual(payload["status"], 200)
         self.assertIn("request", payload)
         self.assertNotIn(TOKEN, saved.read_text())
-        md = (calls_dir / "calls.md").read_text()
+        md = (r.run_dir / "verify" / "calls.md").read_text()
         self.assertIn("A1", md)
         self.assertIn("200", md)
         self.assertNotIn(TOKEN, md)
         self.assertIn("***", md)
 
     def test_probe_sends_bearer_from_redact_env(self):
-        r = self.r
+        r = self._repo()
         # Fake server echoes Authorization when --echo-auth is set.
         code, out = r.h("api", "probe", "ABC-1", "/", "--save", "A1")
         self.assertEqual(code, 0, out)
@@ -1936,7 +1953,7 @@ class LiveUpstreamProbe(unittest.TestCase):
         self.assertIn("***", body)
 
     def test_probe_refuses_secret_bearing_non_https_remote(self):
-        r = self.r
+        r = self._repo()
         code, out = r.h(
             "api", "probe", "ABC-1",
             "http://example.com/secret",
@@ -1947,7 +1964,7 @@ class LiveUpstreamProbe(unittest.TestCase):
         self.assertFalse((r.run_dir / "verify" / "calls" / "A1.json").exists())
 
     def test_probe_allows_explicit_localhost_url(self):
-        r = self.r
+        r = self._repo()
         port = r.h("state", "ABC-1", "--get", "api_port")[1].strip()
         code, out = r.h(
             "api", "probe", "ABC-1",
@@ -1958,15 +1975,27 @@ class LiveUpstreamProbe(unittest.TestCase):
         self.assertTrue((r.run_dir / "verify" / "calls" / "A2.json").is_file(), out)
 
     def test_probe_calls_md_truncates_body_to_40_lines(self):
-        r = self.r
-        # OpenAPI JSON is multi-line enough when pretty-printed by the probe path
-        # for /openapi.json — use a path that returns a long body via fake server.
-        code, out = r.h("api", "probe", "ABC-1", "/openapi.json", "--save", "A1")
+        r = self._repo("--body-lines", "60")
+        code, out = r.h("api", "probe", "ABC-1", "/long", "--save", "A1")
         self.assertEqual(code, 0, out)
-        # Unit-test the helper directly for the 40-line cap with a known long body.
-        long_body = "\n".join(f"line-{i}" for i in range(60))
-        clipped = api._probe_body_lines(long_body, limit=40)
-        self.assertEqual(len(clipped.splitlines()), 40)
+        md = (r.run_dir / "verify" / "calls.md").read_text()
+        # Header lines + status + at most 40 body lines.
+        body_section = md.split("status: 200\n", 1)[1].rstrip()
+        self.assertEqual(len(body_section.splitlines()), 40, md)
+        self.assertIn("line-0", md)
+        self.assertIn("line-39", md)
+        self.assertNotIn("line-40", md)
+        # Full body still in the JSON artifact (redacted), only calls.md is clipped.
+        full = json.loads((r.run_dir / "verify" / "calls" / "A1.json").read_text())["body"]
+        self.assertIn("line-59", full)
+
+    def test_probe_refuses_redirect_when_secret_present(self):
+        r = self._repo("--redirect", "http://example.com/leaked")
+        code, out = r.h("api", "probe", "ABC-1", "/redirect", "--save", "A1")
+        self.assertNotEqual(code, 0, out)
+        self.assertIn("redirect", out.lower())
+        self.assertNotIn(TOKEN, out)
+        self.assertFalse((r.run_dir / "verify" / "calls" / "A1.json").exists())
 
 
 if __name__ == "__main__":

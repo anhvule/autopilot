@@ -1480,6 +1480,20 @@ def _probe_bearer(r, bearer_var: str = "") -> tuple[str, str]:
     return "", ""
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Never follow redirects — Authorization would otherwise hop to a new host."""
+
+    def http_error_302(self, req, fp, code, msg, headers):
+        raise urllib.error.HTTPError(req.full_url, code, msg, headers, fp)
+
+    http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
+
+
+def _probe_opener() -> urllib.request.OpenerDirector:
+    # Default handlers minus redirect-following; keep https/http handlers.
+    return urllib.request.build_opener(_NoRedirect)
+
+
 def run_probe(
     r, h, target: str, *, method: str = "GET", save: str = "A1", bearer_var: str = "",
 ) -> list[str]:
@@ -1501,7 +1515,7 @@ def run_probe(
     status = 0
     body = ""
     try:
-        with urllib.request.urlopen(req, timeout=30) as resp:
+        with _probe_opener().open(req, timeout=30) as resp:
             status = int(getattr(resp, "status", 200))
             raw = resp.read()
             try:
@@ -1509,6 +1523,16 @@ def run_probe(
             except UnicodeDecodeError:
                 body = raw.decode("utf-8", errors="replace")
     except urllib.error.HTTPError as e:
+        # 3xx from _NoRedirect: do not save a partial call that "succeeded" via hop.
+        if 300 <= int(e.code) < 400:
+            loc = e.headers.get("Location", "") if e.headers else ""
+            try:
+                e.close()
+            except Exception:
+                pass
+            raise h.Fail(
+                f"api probe refuses redirects (would follow to {loc or 'unknown'})"
+            ) from e
         status = int(e.code)
         try:
             raw = e.read()
@@ -1538,7 +1562,8 @@ def run_probe(
     (calls_dir / f"{item}.json").write_text(json.dumps(payload, indent=2) + "\n")
     md_body = _probe_body_lines(body_redacted)
     entry = f"## {item}\n{request_line}\nstatus: {status}\n{md_body}".rstrip() + "\n\n"
-    md_path = calls_dir / "calls.md"
+    # Sibling of calls/ (deep-dive verify layout): verify/calls.md + verify/calls/A1.json
+    md_path = r.dir / "verify" / "calls.md"
     with md_path.open("a") as f:
         f.write(entry)
     return [f"PROBE {item} {status} → {calls_dir / (item + '.json')}"]
