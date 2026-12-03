@@ -4,12 +4,12 @@
 
 **Blocked by:** 01 (Green suite on macOS).
 
-**Status:** ready-for-agent
+**Status:** ready-for-review
 
-- [ ] Prove on a dirty tree, commit exactly those changes → `done` still counts the proof
-- [ ] Change any tracked file → the proof is stale
-- [ ] iOS: same tree, different destination → stale
-- [ ] A generic or API run without the hook works unchanged
-- [ ] Fake build outputs only; no Xcode needed
-- [ ] Tested through `harness done` on the `Repo` fixture (test point B)
+- [x] Prove on a dirty tree, commit exactly those changes → `done` still counts the proof
+- [x] Change any tracked file → the proof is stale
+- [x] iOS: same tree, different destination → stale
+- [x] A generic or API run without the hook works unchanged
+- [x] Fake build outputs only; no Xcode needed
+- [x] Tested through `harness done` on the `Repo` fixture (test point B)
 - [ ] `python3 selftest.py` passes

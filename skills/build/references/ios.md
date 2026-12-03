@@ -5,6 +5,7 @@ Read this when `.harness/config.toml` says `adapter = "ios"`. Below, `harness io
 ## Simulator: one per run
 
 - Run `harness ios sim claim <T>` before the first build. It creates and boots `harness-<T>` on the newest iOS runtime and records `sim_udid`. The commands in config use `{sim}`, so `checks` and `prove --cmd` always build for that concrete simulator. A generic destination picks x86_64 and fails at link on arm64-only libraries.
+- The build fingerprint mixes the worktree with the scheme (`[ios] scheme`, or `-scheme` in the build commands), the claimed simulator (`sim_udid`) and the Xcode version. A proof stays valid when that same tree is committed, and goes stale when the scheme, destination or Xcode version changes. Set `HARNESS_XCODE_VERSION` to name the version without running `xcodebuild`.
 - `checks` runs `build-for-testing` as the typecheck and `test-without-building` as the test. **0 tests executed is a failure.** A plain build doesn't compile the test target under a test plan.
 - `/harness:build-cleanup` releases the simulator and stops the mock. To do it mid-run: `harness ios sim release <T>`.
 - A device named in a spec is a preference. A simulator other than the named one is a proof, as long as the evidence names the simulator it ran on.

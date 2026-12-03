@@ -2449,7 +2449,7 @@ def _contract_text(r) -> str:
 
 
 def _short_build(build: str) -> str:
-    """12-char build id, keeping a trailing ``-dirty`` so a dirty stamp stays visible."""
+    """12-char fingerprint. A legacy ``-dirty`` suffix stays visible on old stamps."""
     if build.endswith("-dirty"):
         return build[:12] + "-dirty"
     return build[:12]

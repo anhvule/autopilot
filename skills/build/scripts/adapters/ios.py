@@ -1,6 +1,7 @@
 """iOS stack adapter: Xcode detection, one simulator per run, mock backend, tx arming, design and PR-media gates.
 
-Core hooks: detect · count_tests · done_gates · doctor_checks · cleanup · register (the `harness.py ios …` commands).
+Core hooks: detect · count_tests · done_gates · doctor_checks · cleanup · fingerprint_extra · register
+(the `harness.py ios …` commands).
 """
 from __future__ import annotations
 
@@ -34,7 +35,49 @@ def simctl() -> list[str]:
 
 def ios_cfg(cfg: dict) -> dict:
     return {"device_type": "", "ui_globs": DEFAULT_UI_GLOBS, "value_words": DEFAULT_VALUE_WORDS,
-            "pr_media": "branch", "mock_launch_args": "", **cfg.get("ios", {})}
+            "pr_media": "branch", "mock_launch_args": "", "scheme": "", **cfg.get("ios", {})}
+
+
+_XCODE_VERSION: str | None = None
+
+
+def xcode_version() -> str:
+    """Xcode version mixed into the build fingerprint.
+
+    ``HARNESS_XCODE_VERSION`` wins when set, so a run can name the version without
+    invoking ``xcodebuild``. With neither the variable nor the tool, the version is empty.
+    """
+    if "HARNESS_XCODE_VERSION" in os.environ:
+        return os.environ["HARNESS_XCODE_VERSION"].strip()
+    global _XCODE_VERSION
+    if _XCODE_VERSION is not None:
+        return _XCODE_VERSION
+    if not shutil.which("xcodebuild"):
+        _XCODE_VERSION = ""
+        return ""
+    p = subprocess.run(["xcodebuild", "-version"], capture_output=True, text=True)
+    line = p.stdout.splitlines()[0].strip() if p.returncode == 0 and p.stdout.strip() else ""
+    _XCODE_VERSION = line
+    return line
+
+
+def configured_scheme(cfg: dict) -> str:
+    """Scheme the build commands use: ``[ios] scheme``, else ``-scheme`` in typecheck or test."""
+    explicit = str(ios_cfg(cfg).get("scheme") or "").strip()
+    if explicit:
+        return explicit
+    commands = cfg.get("commands") or {}
+    for key in ("typecheck", "test"):
+        match = re.search(r"(?:^|\s)-scheme\s+(\S+)", str(commands.get(key) or ""))
+        if match:
+            return match.group(1).strip("'\"")
+    return ""
+
+
+def fingerprint_extra(r) -> str:
+    """Scheme, claimed simulator and Xcode version. Core mixes this into the build fingerprint."""
+    destination = str(r.state().get("sim_udid") or "").strip()
+    return f"scheme={configured_scheme(r.config)}\ndestination={destination}\nxcode={xcode_version()}"
 
 
 # ---------------------------------------------------------------- detect

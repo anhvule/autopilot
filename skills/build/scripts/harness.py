@@ -21,6 +21,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 import tomllib
 from pathlib import Path
 
@@ -175,7 +176,52 @@ class Run:
         return [l for l in out.splitlines() if l.strip()]
 
     def build_id(self) -> str:
-        return self.head() + ("-dirty" if self.dirty() else "")
+        """Fingerprint of the built tree, plus adapter inputs when the adapter provides them.
+
+        A clean tree is ``HEAD^{tree}``. A dirty tree is hashed through a temporary index,
+        so the same files match whether or not they have been committed. There is no path
+        ignore list. Adapters without ``fingerprint_extra(run)`` get that tree hash unchanged.
+        """
+        tree = self._tree_hash()
+        extra = self._fingerprint_extra()
+        if not extra:
+            return tree
+        return hashlib.sha256(f"{tree}\0{extra}".encode()).hexdigest()
+
+    def _tree_hash(self) -> str:
+        if not self.dirty():
+            return git(self.root, "rev-parse", "HEAD^{tree}")
+        fd, index = tempfile.mkstemp(prefix="harness-index-")
+        os.close(fd)
+        os.unlink(index)
+        env = os.environ.copy()
+        env["GIT_INDEX_FILE"] = index
+        try:
+            def g(*args: str) -> str:
+                p = subprocess.run(["git", "-C", str(self.root), *args], env=env,
+                                   capture_output=True, text=True)
+                if p.returncode != 0:
+                    raise Usage(f"git {' '.join(args)} failed: {p.stderr.strip() or p.stdout.strip()}")
+                return p.stdout.strip()
+
+            g("read-tree", "HEAD")
+            # Repo excludes only (info/exclude, gitignore). A private ignore list
+            # would let a stale proof survive; these are the rules a commit uses.
+            g("add", "-A")
+            return g("write-tree")
+        finally:
+            for path in (index, index + ".lock"):
+                try:
+                    os.unlink(path)
+                except OSError:
+                    pass
+
+    def _fingerprint_extra(self) -> str:
+        fn = getattr(adapter(self), "fingerprint_extra", None)
+        if not callable(fn):
+            return ""
+        extra = fn(self)
+        return "" if extra is None else str(extra)
 
     def contract(self) -> dict | None:
         path = self.state().get("contract")
