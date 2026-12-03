@@ -2162,5 +2162,189 @@ redact_env = ["API_BEARER_TOKEN"]
         self.assertFalse((r.run_dir / "verify" / "calls" / "A5.json").exists())
 
 
+class ProbeNegativesFromDiff(unittest.TestCase):
+    """Ticket 19: --negatives companion auth/validation calls gated by the diff (§8.4)."""
+
+    def _repo(self, *server_extra: str) -> Repo:
+        r = Repo(test_cmd=_localhost_cmd())
+        self.addCleanup(r.close)
+        cfg = r.main / ".harness" / "config.toml"
+        extra = " ".join(server_extra)
+        server = (
+            f"{shlex.quote(sys.executable)} {shlex.quote(str(FAKE_SERVER))} "
+            f"--port {{port}} --echo-auth --require-auth{extra}"
+        )
+        api_block = f"""
+[adapter]
+name = "api"
+
+[api]
+server = {json.dumps(server)}
+redact_env = ["API_BEARER_TOKEN"]
+"""
+        cfg.write_text(cfg.read_text().replace("[repo]", api_block + "\n[repo]"))
+        r.env = {**r.env, "API_BEARER_TOKEN": TOKEN}
+        r.h("init", "ABC-1")
+        code, out = r.h("api", "server", "start", "ABC-1")
+        self.assertEqual(code, 0, out)
+        self.addCleanup(lambda: r.h("api", "server", "stop", "ABC-1"))
+        return r
+
+    def test_classify_negative_paths_unit(self):
+        auth, validation = api.classify_negative_paths(["src/lib/auth/middleware.ts"])
+        self.assertTrue(auth)
+        self.assertFalse(validation)
+        auth, validation = api.classify_negative_paths(["src/lib/validateInput.ts"])
+        self.assertFalse(auth)
+        self.assertTrue(validation)
+        auth, validation = api.classify_negative_paths([
+            "src/auth/tokens.ts", "src/dto/user.dto.ts",
+        ])
+        self.assertTrue(auth)
+        self.assertTrue(validation)
+        auth, validation = api.classify_negative_paths(["README.md", "src/index.ts"])
+        self.assertFalse(auth)
+        self.assertFalse(validation)
+
+    def test_negatives_skipped_when_diff_unrelated(self):
+        r = self._repo()
+        code, out = r.h(
+            "api", "probe", "ABC-1", "/",
+            "--save", "A1", "--negatives", "--path", "README.md",
+        )
+        self.assertEqual(code, 0, out)
+        self.assertIn("PROBE A1", out)
+        self.assertRegex(out, r"NEGATIVES skipped", out)
+        self.assertTrue((r.run_dir / "verify" / "calls" / "A1.json").is_file())
+        self.assertFalse((r.run_dir / "verify" / "calls" / "A1-noauth.json").exists())
+        self.assertFalse((r.run_dir / "verify" / "calls" / "A1-bad.json").exists())
+
+    def test_auth_negative_saves_noauth_and_expects_401(self):
+        r = self._repo()
+        code, out = r.h(
+            "api", "probe", "ABC-1", "/",
+            "--save", "A1", "--negatives", "--path", "src/middleware/auth.ts",
+        )
+        self.assertEqual(code, 0, out)
+        self.assertIn("PROBE A1", out)
+        self.assertIn("PROBE A1-noauth", out)
+        noauth = json.loads((r.run_dir / "verify" / "calls" / "A1-noauth.json").read_text())
+        self.assertEqual(noauth["status"], 401)
+        self.assertNotIn("Authorization", noauth["request"])
+        self.assertNotIn(TOKEN, out)
+        self.assertNotIn(TOKEN, noauth["body"])
+        # Validation companion only for body methods.
+        self.assertFalse((r.run_dir / "verify" / "calls" / "A1-bad.json").exists())
+        md = (r.run_dir / "verify" / "calls.md").read_text()
+        self.assertIn("## A1-noauth", md)
+
+    def test_auth_negative_fails_when_endpoint_allows_anonymous(self):
+        # Server without --require-auth → noauth returns 200 → FAIL.
+        r = Repo(test_cmd=_localhost_cmd())
+        self.addCleanup(r.close)
+        cfg = r.main / ".harness" / "config.toml"
+        server = (
+            f"{shlex.quote(sys.executable)} {shlex.quote(str(FAKE_SERVER))} "
+            f"--port {{port}}"
+        )
+        api_block = f"""
+[adapter]
+name = "api"
+
+[api]
+server = {json.dumps(server)}
+redact_env = ["API_BEARER_TOKEN"]
+"""
+        cfg.write_text(cfg.read_text().replace("[repo]", api_block + "\n[repo]"))
+        r.env = {**r.env, "API_BEARER_TOKEN": TOKEN}
+        r.h("init", "ABC-1")
+        self.assertEqual(r.h("api", "server", "start", "ABC-1")[0], 0)
+        self.addCleanup(lambda: r.h("api", "server", "stop", "ABC-1"))
+        code, out = r.h(
+            "api", "probe", "ABC-1", "/",
+            "--save", "A1", "--negatives", "--path", "src/auth/guard.ts",
+        )
+        self.assertNotEqual(code, 0, out)
+        self.assertRegex(out.lower(), r"401|403|noauth|auth", out)
+        # Positive call still saved; noauth artifact saved for evidence.
+        self.assertTrue((r.run_dir / "verify" / "calls" / "A1.json").is_file())
+        self.assertTrue((r.run_dir / "verify" / "calls" / "A1-noauth.json").is_file())
+
+    def test_validation_negative_on_post_expects_422(self):
+        r = self._repo()
+        code, out = r.h(
+            "api", "probe", "ABC-1", "/items",
+            "--method", "POST",
+            "--save", "A2",
+            "--negatives",
+            "--path", "src/lib/validateBody.ts",
+        )
+        self.assertEqual(code, 0, out)
+        self.assertIn("PROBE A2", out)
+        self.assertIn("PROBE A2-bad", out)
+        bad = json.loads((r.run_dir / "verify" / "calls" / "A2-bad.json").read_text())
+        self.assertEqual(bad["status"], 422)
+        self.assertIn("__harness_invalid", bad["request"] + bad.get("body", ""))
+        self.assertFalse((r.run_dir / "verify" / "calls" / "A2-noauth.json").exists())
+
+    def test_validation_negative_skipped_for_get(self):
+        r = self._repo()
+        code, out = r.h(
+            "api", "probe", "ABC-1", "/",
+            "--save", "A3", "--negatives", "--path", "src/validators/input.ts",
+        )
+        self.assertEqual(code, 0, out)
+        self.assertRegex(out, r"NEGATIVES validation skipped", out)
+        self.assertFalse((r.run_dir / "verify" / "calls" / "A3-bad.json").exists())
+        self.assertFalse((r.run_dir / "verify" / "calls" / "A3-noauth.json").exists())
+
+    def test_both_auth_and_validation_negatives(self):
+        r = self._repo()
+        code, out = r.h(
+            "api", "probe", "ABC-1", "/items",
+            "--method", "POST",
+            "--save", "A4",
+            "--negatives",
+            "--path", "src/auth/requireAuth.ts",
+            "--path", "src/lib/validateInput.ts",
+        )
+        self.assertEqual(code, 0, out)
+        self.assertIn("PROBE A4-noauth", out)
+        self.assertIn("PROBE A4-bad", out)
+        self.assertEqual(
+            json.loads((r.run_dir / "verify" / "calls" / "A4-noauth.json").read_text())["status"],
+            401,
+        )
+        self.assertEqual(
+            json.loads((r.run_dir / "verify" / "calls" / "A4-bad.json").read_text())["status"],
+            422,
+        )
+
+    def test_without_negatives_flag_unchanged(self):
+        r = self._repo()
+        code, out = r.h(
+            "api", "probe", "ABC-1", "/",
+            "--save", "A5", "--path", "src/auth/x.ts",
+        )
+        # --path without --negatives is refused (or ignored); either way no companion.
+        # Prefer Usage so operators learn the flag pairing.
+        self.assertNotEqual(code, 0, out)
+        self.assertRegex(out.lower(), r"negatives")
+
+    def test_negatives_from_changed_since(self):
+        r = self._repo()
+        root = Path(r.h("state", "ABC-1", "--get", "worktree")[1].strip())
+        (root / "src" / "auth").mkdir(parents=True, exist_ok=True)
+        (root / "src" / "auth" / "guard.ts").write_text("export const g = 1\n")
+        r.commit("src/auth/guard.ts", msg="auth")
+        code, out = r.h(
+            "api", "probe", "ABC-1", "/",
+            "--save", "A6", "--negatives", "--changed-since", "origin/main",
+        )
+        self.assertEqual(code, 0, out)
+        self.assertIn("PROBE A6-noauth", out)
+        self.assertTrue((r.run_dir / "verify" / "calls" / "A6-noauth.json").is_file())
+
+
 if __name__ == "__main__":
     unittest.main()

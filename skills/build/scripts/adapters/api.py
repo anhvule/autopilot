@@ -10,7 +10,8 @@ Core hooks: detect · count_tests · cleanup · register · redact (prove/checks
 · e2e coverage-map select + generate unmapped (`harness api coverage-map`)
 · e2e vitest runner (`harness api e2e`: select → ensure-dev → seed → vitest)
 · live upstream-probe (`harness api probe`: §8.4 calls with redacted auth;
-  optional `--schema` JSON body validation)
+  optional `--schema` JSON body validation; optional `--negatives` auth/validation
+  companions gated by the diff)
 · secrets-cmp warn (worktree vs main; never auto-resync)
 · OpenAPI health wait after boot (GET [api] openapi)
 · boot log at worktree `.harness-dev.log` (cleared on stop / SessionEnd shutdown / cleanup)
@@ -1435,6 +1436,53 @@ _JSON_TYPES = {
     "boolean": bool,
     "null": type(None),
 }
+# Diff-path hints for §8.4 negative companions (auth / bad-input).
+# Auth uses path segments so `authors/` does not false-positive on `auth`.
+_AUTH_SEGMENTS = frozenset({
+    "auth", "authoriz", "authorization", "authenticate", "authentication",
+    "permission", "permissions", "rbac", "acl", "bearer", "jwt",
+    "requireauth",
+})
+_AUTH_SUBSTRINGS = ("authoriz", "require-auth", "require_auth", "requireauth")
+_VALIDATION_PATH_HINTS = (
+    "validat", "sanitize", "/zod", "zod.", "/joi", "joi.", "/yup", "yup.",
+    "request-schema", "request_schema", "/dto/", ".dto.", "_dto.", "dto/",
+)
+_BODY_METHODS = frozenset({"POST", "PUT", "PATCH"})
+_AUTH_NEGATIVE_STATUSES = frozenset({401, 403})
+_VALIDATION_NEGATIVE_STATUSES = frozenset({400, 422})
+_INVALID_BODY = b'{"__harness_invalid":true}'
+
+
+def _path_segments(path: str) -> set[str]:
+    return {s for s in re.split(r"[/\\._-]+", path.lower()) if s}
+
+
+def classify_negative_paths(paths: list[str] | tuple[str, ...]) -> tuple[bool, bool]:
+    """Return (auth_touched, validation_touched) for repo-relative changed paths."""
+    auth = False
+    validation = False
+    for raw in paths:
+        p = str(raw).replace("\\", "/").lower()
+        segs = _path_segments(p)
+        if not auth and (segs & _AUTH_SEGMENTS or any(h in p for h in _AUTH_SUBSTRINGS)):
+            auth = True
+        if not validation and any(h in p for h in _VALIDATION_PATH_HINTS):
+            validation = True
+        if auth and validation:
+            break
+    return auth, validation
+
+
+def resolve_negative_paths(r, a, h) -> list[str]:
+    """Union of --path and --changed-since (default origin/<repo.base>), like coverage-map."""
+    paths: list[str] = list(getattr(a, "path", None) or [])
+    changed_since = getattr(a, "changed_since", None)
+    if changed_since is None and not paths:
+        changed_since = _default_base_ref(r)
+    if changed_since:
+        paths = sorted(set(paths) | set(git_changed_paths(r.root, changed_since, h)))
+    return paths
 
 
 _ALLOWED_REF_PREFIXES = ("#/definitions/", "#/components/schemas/")
@@ -1654,17 +1702,26 @@ def _probe_opener() -> urllib.request.OpenerDirector:
 def run_probe(
     r, h, target: str, *, method: str = "GET", save: str = "A1", bearer_var: str = "",
     schema_path: str = "",
+    include_auth: bool = True,
+    body: bytes | None = None,
+    expect_statuses: set[int] | frozenset[int] | None = None,
 ) -> list[str]:
     """Hit one live URL; write redacted calls/<save>.json + calls.md. Returns status lines.
 
     When ``schema_path`` is set, validate the raw JSON body against that schema after
     saving the call (shape items — deep-dive §8.4). Raises ``h.Fail`` on mismatch.
+    ``include_auth=False`` omits Authorization (auth negatives). ``body`` is sent as the
+    request entity (validation negatives). ``expect_statuses`` fails when the status is
+    outside the set (after the call artifact is written).
     """
     # Load schema before the HTTP call so a bad path never leaves partial call artifacts.
     schema = load_probe_schema(r, schema_path, h) if schema_path else None
     url = resolve_probe_url(r, target, h)
-    auth_header, secret = _probe_bearer(r, bearer_var)
-    has_secret = bool(secret)
+    auth_header, secret = _probe_bearer(r, bearer_var) if include_auth else ("", "")
+    # Host refusal still keys off whether a secret *exists* for this run, even when
+    # the negative call omits the Authorization header.
+    _, secret_for_policy = _probe_bearer(r, bearer_var)
+    has_secret = bool(secret_for_policy)
     if not probe_host_allowed(url, has_secret=has_secret):
         raise h.Fail(
             "api probe refuses secret-bearing calls to non-localhost / non-https hosts "
@@ -1674,18 +1731,21 @@ def run_probe(
     headers = {"Accept": "application/json"}
     if auth_header:
         headers["Authorization"] = auth_header
+    data = body
+    if data is not None:
+        headers["Content-Type"] = "application/json"
     # Inject auth via Request headers (never argv) — mirrors deep-dive mode-0600 header file.
-    req = urllib.request.Request(url, headers=headers, method=method)
+    req = urllib.request.Request(url, data=data, headers=headers, method=method)
     status = 0
-    body = ""
+    resp_body = ""
     try:
         with _probe_opener().open(req, timeout=30) as resp:
             status = int(getattr(resp, "status", 200))
             raw = resp.read()
             try:
-                body = raw.decode("utf-8")
+                resp_body = raw.decode("utf-8")
             except UnicodeDecodeError:
-                body = raw.decode("utf-8", errors="replace")
+                resp_body = raw.decode("utf-8", errors="replace")
     except urllib.error.HTTPError as e:
         # 3xx from _NoRedirect: do not save a partial call that "succeeded" via hop.
         if 300 <= int(e.code) < 400:
@@ -1700,9 +1760,9 @@ def run_probe(
         status = int(e.code)
         try:
             raw = e.read()
-            body = raw.decode("utf-8", errors="replace")
+            resp_body = raw.decode("utf-8", errors="replace")
         except Exception:
-            body = ""
+            resp_body = ""
         try:
             e.close()
         except Exception:
@@ -1711,10 +1771,18 @@ def run_probe(
         raise h.Fail(f"api probe failed: {e}") from e
 
     secrets = secret_values(r)
+    if secret_for_policy and secret_for_policy not in secrets:
+        secrets = [*secrets, secret_for_policy]
     if secret and secret not in secrets:
         secrets = [*secrets, secret]
-    request_line = redact_auth(f"{method} {url}", secrets)
-    body_redacted = redact_auth(body, secrets)
+    req_note = f"{method} {url}"
+    if data is not None:
+        try:
+            req_note += " body=" + data.decode("utf-8")
+        except UnicodeDecodeError:
+            req_note += " body=<binary>"
+    request_line = redact_auth(req_note, secrets)
+    body_redacted = redact_auth(resp_body, secrets)
     item = Path(save).stem or "A1"
     calls_dir = r.dir / "verify" / "calls"
     calls_dir.mkdir(parents=True, exist_ok=True)
@@ -1732,7 +1800,7 @@ def run_probe(
     if schema is not None:
         schema_errors: list[str] = []
         try:
-            parsed = json.loads(body)
+            parsed = json.loads(resp_body)
         except json.JSONDecodeError as e:
             schema_errors = [f"$: response body is not JSON: {e}"]
         else:
@@ -1758,6 +1826,54 @@ def run_probe(
     md_path = r.dir / "verify" / "calls.md"
     with md_path.open("a") as f:
         f.write(entry + "\n")
+
+    if expect_statuses is not None and status not in expect_statuses:
+        wanted = ",".join(str(s) for s in sorted(expect_statuses))
+        raise h.Fail(
+            f"PROBE {item} expected status {{{wanted}}}, got {status} → "
+            f"{calls_dir / (item + '.json')}"
+        )
+    return lines
+
+
+def run_probe_negatives(
+    r, h, target: str, *, method: str, save: str, bearer_var: str, paths: list[str],
+) -> list[str]:
+    """Companion auth / bad-input calls when the diff touches those areas (§8.4)."""
+    auth_touched, validation_touched = classify_negative_paths(paths)
+    if not auth_touched and not validation_touched:
+        return ["NEGATIVES skipped (diff does not touch auth/validation)"]
+    lines: list[str] = []
+    stem = Path(save).stem or "A1"
+    method_u = (method or "GET").upper()
+    if auth_touched:
+        lines.extend(
+            run_probe(
+                r, h, target,
+                method=method_u,
+                save=f"{stem}-noauth",
+                bearer_var=bearer_var,
+                include_auth=False,
+                expect_statuses=_AUTH_NEGATIVE_STATUSES,
+            )
+        )
+    if validation_touched:
+        if method_u not in _BODY_METHODS:
+            lines.append(
+                "NEGATIVES validation skipped (method has no body; use POST/PUT/PATCH)"
+            )
+        else:
+            lines.extend(
+                run_probe(
+                    r, h, target,
+                    method=method_u,
+                    save=f"{stem}-bad",
+                    bearer_var=bearer_var,
+                    include_auth=True,
+                    body=_INVALID_BODY,
+                    expect_statuses=_VALIDATION_NEGATIVE_STATUSES,
+                )
+            )
     return lines
 
 
@@ -1768,11 +1884,22 @@ def cmd_probe(a, h) -> int:
     save = getattr(a, "save", "") or "A1"
     bearer_var = getattr(a, "bearer_var", "") or ""
     schema_path = getattr(a, "schema", "") or ""
+    do_negatives = bool(getattr(a, "negatives", False))
+    paths_arg = list(getattr(a, "path", None) or [])
+    changed_since = getattr(a, "changed_since", None)
+    if (paths_arg or changed_since is not None) and not do_negatives:
+        raise h.Usage("--path / --changed-since require --negatives")
     for line in run_probe(
         r, h, target, method=method, save=save, bearer_var=bearer_var,
         schema_path=schema_path,
     ):
         print(line)
+    if do_negatives:
+        paths = resolve_negative_paths(r, a, h)
+        for line in run_probe_negatives(
+            r, h, target, method=method, save=save, bearer_var=bearer_var, paths=paths,
+        ):
+            print(line)
     return 0
 
 
@@ -2003,6 +2130,21 @@ def register(sub, h) -> None:
         "--schema", default="",
         help="JSON Schema file (worktree-relative or absolute) to validate the response body "
         "(shape items; stdlib subset — type/required/properties/items/enum/additionalProperties/$ref)",
+    )
+    p.add_argument(
+        "--negatives", action="store_true",
+        help="after the positive call, run auth/validation companion probes when the diff "
+        "touches those areas (deep-dive §8.4); saves <save>-noauth / <save>-bad",
+    )
+    p.add_argument(
+        "--path", action="append", default=[],
+        help="with --negatives: repo-relative changed path (repeatable); unioned with "
+        "--changed-since",
+    )
+    p.add_argument(
+        "--changed-since", default=None,
+        help="with --negatives: git ref for changed paths (default: origin/<repo.base> when "
+        "no --path)",
     )
     p.set_defaults(fn=bind(cmd_probe))
 
