@@ -9,7 +9,7 @@ argument-hint: <TICKET> [--hub <slug>] [--unattended] [--fix]
 
 **Goal:** turn one ticket into a draft PR where every acceptance item is proven on the final tree, the change has been reviewed by an agent that did not write it, and the handoff asks the owner only what no source settles. **The run is finished when `harness done <T>` exits 0.** Nothing else counts as finished: not a green build, and not your own judgement.
 
-`harness` below means `python3 "<this skill's base directory>/scripts/harness.py"`. Write that full quoted path in every call, because shell variables don't persist between calls. `harness <cmd> --help` lists the arguments. Exit codes: 0 ok · 1 rule failed (read the output and fix it) · 2 usage error · 3 waiting on a question.
+`harness` below means `python3 "<this skill's base directory>/scripts/harness.py"`. Write that full quoted path in every call, because shell variables don't persist between calls. `harness <cmd> --help` lists the arguments. Exit codes: 0 ok · 1 rule failed (read the output and fix it) · 2 usage error · 3 waiting on a question or a retry cap.
 
 ## Hard limits
 

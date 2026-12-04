@@ -944,6 +944,137 @@ class FailureClasses(unittest.TestCase):
         code, out = r.h("handoff-check", "ABC-1")
         self.assertEqual(code, 0, out)
 
+    def test_known_red_does_not_reach_the_cap(self):
+        red = "import sys\nprint('Ran 2 tests')\nprint('FAIL: test_legacy_rounding')\nsys.exit(1)\n"
+        r = Repo(test_cmd="python3 red.py", files={"red.py": red})
+        self.addCleanup(r.close)
+        self.assertEqual(r.h("init", "abc-1")[0], 0)
+        (r.run_dir / "intent.md").write_text(NONE_INTENT)
+        self.assertEqual(r.h("checks", "ABC-1")[0], 1)
+        self.assertIn("fail_TEST_FAIL: 1", r.h("state", "ABC-1")[1])
+        code, out = r.h("checks", "ABC-1", "--baseline")
+        self.assertEqual(code, 0, out)
+        self.assertIn("KNOWN-RED", out)
+        self.assertNotIn("fail_TEST_FAIL: 1", r.h("state", "ABC-1")[1])
+        for _ in range(3):
+            code, out = r.h("checks", "ABC-1")
+            self.assertNotEqual(code, 3, out)
+            self.assertNotIn("waiting: owner", r.h("state", "ABC-1")[1])
+        self.assertNotIn("fail_TEST_FAIL: 3", r.h("state", "ABC-1")[1])
+
+    def test_env_blocked_prove_does_not_run_again(self):
+        r = self.open()
+        (r.run_dir / "intent.md").write_text(intent_of([
+            "- A1 [unit] greet fails closed",
+            "- A2 [unit] greet() returns hi",
+        ], "none"))
+        r.write("block_prove.py", (
+            "import sys\n"
+            "from pathlib import Path\n"
+            "p = Path('prove_runs.txt')\n"
+            "n = int(p.read_text()) if p.exists() else 0\n"
+            "p.write_text(str(n + 1))\n"
+            "print('failure-class: ENV_BLOCKED')\n"
+            "print('port closed')\n"
+            "sys.exit(1)\n"
+        ))
+        code, out = r.h("prove", "ABC-1", "A1", "--method", "unit", "--cmd", "python3 block_prove.py")
+        self.assertEqual(code, 1, out)
+        self.assertIn("port closed", r.h("state", "ABC-1")[1])
+        self.assertEqual((r.root / "prove_runs.txt").read_text(), "1")
+        code, out = r.h("prove", "ABC-1", "A1", "--method", "unit", "--cmd", "python3 block_prove.py")
+        self.assertNotEqual(code, 0, out)
+        self.assertIn("port closed", out)
+        self.assertEqual((r.root / "prove_runs.txt").read_text(), "1")
+        rows = [json.loads(line) for line in (r.run_dir / "verify" / "proofs.jsonl").read_text().splitlines() if line.strip()]
+        self.assertEqual(len([row for row in rows if row["item"] == "A1"]), 1)
+        code, out = r.h("prove", "ABC-1", "A2", "--method", "unit", "--cmd", PASSING_TEST)
+        self.assertEqual(code, 0, out)
+        self.assertIn("PROOF A2 pass", out)
+
+    def test_env_flaky_free_retry_is_per_step(self):
+        r = self.open()
+        r.write("flake.py", (
+            "import sys\n"
+            "print('failure-class: ENV_FLAKY')\n"
+            "print('network reset')\n"
+            "sys.exit(1)\n"
+        ))
+        write_commands(r, "python3 flake.py", lint="python3 flake.py")
+        for _ in range(2):
+            code, out = r.h("checks", "ABC-1")
+            self.assertEqual(code, 1, out)
+            state = r.h("state", "ABC-1")[1]
+            self.assertIn("fail_ENV_FLAKY: 0", state)
+            self.assertNotIn("waiting: owner", state)
+
+    def test_an_owner_wait_survives_a_later_pass(self):
+        r = self.open()
+        r.write("fail_test.py", 'import sys\nprint("evidence-line")\nsys.exit(1)\n')
+        write_commands(r, "python3 fail_test.py")
+        self.assertEqual(r.h("checks", "ABC-1")[0], 1)
+        self.assertEqual(r.h("checks", "ABC-1")[0], 1)
+        self.assertEqual(r.h("checks", "ABC-1")[0], 3)
+        code, out = r.h("wait", "ABC-1", "owner", "pick a colour for the empty state")
+        self.assertEqual(code, 3, out)
+        write_commands(r, PASSING_TEST)
+        self.assertEqual(r.h("checks", "ABC-1")[0], 0)
+        state = r.h("state", "ABC-1")[1]
+        self.assertIn("waiting: owner", state)
+        self.assertIn("pick a colour", state)
+
+    def test_a_pass_removes_the_cap_needs_you_entry(self):
+        r = self.open()
+        r.write("fail_test.py", 'import sys\nprint("evidence-line")\nsys.exit(1)\n')
+        write_commands(r, "python3 fail_test.py")
+        self.assertEqual(r.h("checks", "ABC-1")[0], 1)
+        self.assertEqual(r.h("checks", "ABC-1")[0], 1)
+        self.assertEqual(r.h("checks", "ABC-1")[0], 3)
+        self.assertIn("evidence-line", (r.run_dir / "handoff.md").read_text())
+        write_commands(r, PASSING_TEST)
+        self.assertEqual(r.h("checks", "ABC-1")[0], 0)
+        handoff = (r.run_dir / "handoff.md").read_text()
+        self.assertNotIn("evidence-line", handoff)
+        self.assertIn("Nothing needs you. Good to ship.", handoff)
+        self.assertNotIn("waiting: owner", r.h("state", "ABC-1")[1])
+
+    def test_a_pass_does_not_clear_a_different_class_cap(self):
+        r = self.open()
+        (r.run_dir / "intent.md").write_text(intent_of([
+            "- A1 [api] quote returns 422",
+            "- A2 [static] README mentions greet",
+        ], "none"))
+        fail = "python3 -c \"import sys; print('connection refused'); sys.exit(1)\""
+        for _ in range(3):
+            self.assertEqual(r.h("prove", "ABC-1", "A1", "--method", "api", "--cmd", fail)[0], 3 if _ == 2 else 1)
+        self.assertIn("fail_RUNTIME_BROKEN: 3", r.h("state", "ABC-1")[1])
+        r.write("fail_test.py", 'import sys\nprint("evidence-line")\nsys.exit(1)\n')
+        write_commands(r, "python3 fail_test.py")
+        self.assertEqual(r.h("checks", "ABC-1")[0], 1)
+        self.assertEqual(r.h("checks", "ABC-1")[0], 1)
+        self.assertEqual(r.h("checks", "ABC-1")[0], 3)
+        write_commands(r, PASSING_TEST)
+        self.assertEqual(r.h("checks", "ABC-1")[0], 0)
+        state = r.h("state", "ABC-1")[1]
+        self.assertIn("waiting: owner", state)
+        self.assertIn("fail_RUNTIME_BROKEN: 3", state)
+
+    def test_api_adapter_honours_the_failure_class_line(self):
+        r = self.open()
+        r.write("flake.py", (
+            "import sys\n"
+            "print('failure-class: ENV_FLAKY')\n"
+            "print('network reset')\n"
+            "sys.exit(1)\n"
+        ))
+        write_commands(r, "python3 flake.py")
+        path = r.main / ".harness" / "config.toml"
+        path.write_text(path.read_text() + '\n[adapter]\nname = "api"\n')
+        code, out = r.h("checks", "ABC-1")
+        self.assertEqual(code, 1, out)
+        self.assertIn("ENV_FLAKY", out)
+        self.assertNotIn("fail_TEST_FAIL:", r.h("state", "ABC-1")[1])
+
     def test_references_describe_failure_classes_and_caps(self):
         run_files = (PLUGIN / "skills" / "build" / "references" / "run-files.md").read_text()
         skill = (PLUGIN / "skills" / "build" / "SKILL.md").read_text()

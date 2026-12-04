@@ -23,4 +23,4 @@ A pass resets its class's count. At a cap the run sets `waiting: owner`, writes 
 - [x] An adapter hook that reclassifies a failure is honoured
 - [x] The handoff lists each class with its count
 - [x] Tested through the harness CLI (test point B)
-- [x] `python3 selftest.py` passes on Linux with Python 3.12: 464 tests, 0 failures
+- [x] `python3 selftest.py` passes on Linux with Python 3.12: 471 tests, 0 failures
