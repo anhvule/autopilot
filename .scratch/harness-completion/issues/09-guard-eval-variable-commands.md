@@ -4,11 +4,11 @@
 
 **Blocked by:** 03 (same guard code).
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Each form above is refused during an iOS run with a message
-- [ ] The same commands outside an iOS run are allowed
-- [ ] Ordinary commands that use variables as arguments (not as the command word) are allowed
-- [ ] The reference no longer lists `eval` as a stated limit
-- [ ] Tested through the hook command (test point A)
-- [ ] `python3 selftest.py` passes
+- [x] Each form above is refused during an iOS run with a message
+- [x] The same commands outside an iOS run are allowed. Plain `bash -c` and `sh -c` stay refused by the existing stall rule; `eval`, a variable command word, and the spellings that rule misses (`/bin/bash -c`, `bash -lc`) are allowed
+- [x] Ordinary commands that use variables as arguments (not as the command word) are allowed
+- [x] The reference no longer lists `eval` as a stated limit
+- [x] Tested through the hook command (test point A)
+- [x] `python3 selftest.py` passes on Linux with Python 3.12: 489 tests, 0 failures
