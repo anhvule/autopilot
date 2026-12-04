@@ -14,11 +14,11 @@ First step: check whether the Grep tool skips git-ignored files. If it does, onl
 
 **Blocked by:** 02 (One secret list).
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Each form above is refused with a message naming the file
-- [ ] The same commands on non-secret files are allowed (one test each)
-- [ ] Grep over a folder with no searchable secret file is allowed
-- [ ] The references list the remaining stated limits
-- [ ] Tested through the hook command (test point A)
-- [ ] `python3 selftest.py` passes
+- [x] Each form above is refused with a message naming the file
+- [x] The same commands on non-secret files are allowed (one test each)
+- [x] Grep over a folder with no searchable secret file is allowed
+- [x] The references list the remaining stated limits
+- [x] Tested through the hook command (test point A)
+- [x] `python3 selftest.py` passes on Linux with Python 3.12: 414 tests, 0 failures

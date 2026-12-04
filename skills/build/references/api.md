@@ -35,6 +35,18 @@ Read this when `.harness/config.toml` says `adapter = "api"`. Below, `harness ap
 - Scripts that need values source the copied file internally (or inherit env from the server command).
 - If you change the main checkout's secrets after init, `server start` warns that the worktree copy differs. Copy the file in your own terminal: settings deny `cp` of a secret path inside Claude, and the adapter will not overwrite either side.
 
+## Stated limits
+
+The guard refuses the secret reads that settings rules cannot express. A Grep over a folder, or with no path, is refused when that folder holds a secret file the Grep tool would search. `python` / `python2` / `python3 -c`, `node -e`, `ruby -e` and `perl -e` are refused when the one-liner names a secret file. `source` or `.` of a secret file is refused, and so is `<` redirection from one. `git show`, `git diff`, `git log -p` (and `--patch`) and `git cat-file` are refused when they name a secret path. `printenv`, `env` or `set` is refused in any command that also sources a secret file. The message names the file. These forms still get through:
+
+- A secret path held only in a variable (`f=.env; source "$f"`, `python -c 'open(os.environ["F"]).read()'`). The filename never appears, so the guard cannot see it.
+- `printenv`, `env` and `set` when that same command does not source a secret file. A process that already has secrets in its environment can still be dumped.
+- A folder Grep skips a gitignored file, and it skips a hidden file unless that file is the Grep `path`. Claude Code's Grep tool is ripgrep: it respects `.gitignore`, and it does not search hidden files by default (the tool has no hidden flag). Checked against the tools reference (https://code.claude.com/docs/en/tools-reference). Passing the secret file as `path` is still refused. An explicit path that is a hidden directory is searched, so a visible secret inside it is refused.
+- A pathless `git diff`, `git show` or `git log -p` when a secret file is tracked. The patch can include it without the command naming the path. Other history readers (`git stash show -p`, `git blame`) are not checked.
+- Interpreters other than the four above (`php -r`, `lua -e`, `node --eval`), and `python .env` run as a script with no `-c`.
+- A reader invoked by a path or builtin the verb check does not treat as the command word, such as `/bin/cat .env` or `builtin source .env`.
+- `Glob` of a folder. Glob does not skip gitignored files, and it returns names rather than contents. A Grep `path` that is the secret file is still refused, and so is a Glob whose pattern is itself a secret name.
+
 ## OpenAPI contract-diff
 
 - Start the run’s server, then run `harness api contract-diff <T> --base <url-or-path>` (or set `[api] contract_base`). Head is fetched from `http://127.0.0.1:{port}{openapi}` (default path `/openapi.json`; override with `[api] openapi`). If `[api] redact_env` lists a bearer env var, the first set value is sent as `Authorization` for that fetch (never written into contract artifacts).
