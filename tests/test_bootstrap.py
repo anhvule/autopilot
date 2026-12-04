@@ -1,10 +1,14 @@
 import json
+import re
+import subprocess
 import sys
 import tomllib
 import unittest
 from pathlib import Path
 
 from support import PLUGIN, Repo
+
+HUB = PLUGIN / "skills" / "hub" / "scripts" / "hub.py"
 
 sys.path.insert(0, str(PLUGIN / "skills" / "build" / "scripts"))
 import harness  # noqa: E402
@@ -224,6 +228,312 @@ class Backup(unittest.TestCase):
         code, out = self.r.h("backup", "--dest", self.dest)
         self.assertEqual(code, 1)
         self.assertIn("deploy.pem", out)
+
+
+class HubBackup(unittest.TestCase):
+    """When [hub] tasks_dir is set, snapshots live in the hub and are committed."""
+
+    def setUp(self):
+        self.product = Repo()
+        self.addCleanup(self.product.close)
+        self.home = Path(self.product.tmp.name) / "home"
+        self.home.mkdir()
+        self.product.env["HOME"] = str(self.home)
+        self.hub = Path(self.product.tmp.name).resolve() / "hub"
+        code, out = self.hb("init", str(self.hub), cwd=self.product.tmp.name)
+        self.assertEqual(code, 0, out)
+        code, out = self.product.h("bootstrap", "--policy", "team")
+        self.assertEqual(code, 0, out)
+        code, out = self.hb("repo", "add", "app", "--path", str(self.product.main), "--role", "the client app")
+        self.assertEqual(code, 0, out)
+        self.assertIn("LINKED app", out)
+
+    def hb(self, *args, cwd=None):
+        p = subprocess.run([sys.executable, str(HUB), *args], cwd=cwd or self.hub, env=self.product.env,
+                           capture_output=True, text=True)
+        return p.returncode, p.stdout + p.stderr
+
+    def git(self, repo, *args):
+        p = subprocess.run(["git", "-C", str(repo), *args], env=self.product.env,
+                           capture_output=True, text=True)
+        return p.returncode, (p.stdout + p.stderr).strip()
+
+    def snaps(self):
+        dest = self.hub / "backups" / self.product.main.name
+        if not dest.exists():
+            return []
+        return sorted(p for p in dest.iterdir() if (p / "MANIFEST.sha256").is_file())
+
+    def commits(self):
+        code, out = self.git(self.hub, "rev-list", "--count", "HEAD")
+        return int(out) if code == 0 else 0
+
+    def test_backup_commits_a_dated_snapshot_the_hub_does_not_ignore(self):
+        code, out = self.product.h("backup")
+        self.assertEqual(code, 0, out)
+        snaps = self.snaps()
+        self.assertEqual(len(snaps), 1, out)
+        self.assertRegex(snaps[0].name, r"^\d{4}-\d{2}-\d{2}-\d{6}$")
+        self.assertTrue((snaps[0] / ".harness" / "config.toml").is_file())
+        self.assertIn(str(snaps[0]), out)
+        self.assertIn("NOT PUSHED", out)
+        self.assertEqual(self.commits(), 1, out)
+        code, ignored = self.git(self.hub, "check-ignore", "-q", "--", "backups")
+        self.assertNotEqual(code, 0, ignored)
+        code, files = self.git(self.hub, "ls-files")
+        self.assertEqual(code, 0, files)
+        self.assertIn("MANIFEST.sha256", files)
+        self.assertTrue(files.splitlines()[0].startswith("backups/"))
+
+    def test_a_bare_remote_receives_the_commit(self):
+        bare = Path(self.product.tmp.name) / "hub.git"
+        self.assertEqual(subprocess.run(
+            ["git", "init", "-q", "--bare", "-b", "main", str(bare)], env=self.product.env).returncode, 0)
+        self.assertEqual(self.git(self.hub, "remote", "add", "origin", str(bare))[0], 0)
+        code, out = self.product.h("backup")
+        self.assertEqual(code, 0, out)
+        self.assertIn("PUSHED origin", out)
+        _, branch = self.git(self.hub, "branch", "--show-current")
+        code, files = self.git(bare, "ls-tree", "-r", "--name-only", branch)
+        self.assertEqual(code, 0, files)
+        self.assertIn("MANIFEST.sha256", files)
+        self.assertTrue(any(line.startswith("backups/") for line in files.splitlines()))
+
+    def test_backup_commit_leaves_other_staged_hub_files_staged(self):
+        stray = self.hub / "notes.txt"
+        stray.write_text("wip\n")
+        self.assertEqual(self.git(self.hub, "add", "notes.txt")[0], 0)
+        code, out = self.product.h("backup")
+        self.assertEqual(code, 0, out)
+        _, committed = self.git(self.hub, "show", "--name-only", "--pretty=format:", "HEAD")
+        self.assertNotIn("notes.txt", committed.splitlines())
+        self.assertTrue(any(line.startswith("backups/") for line in committed.splitlines()), committed)
+        _, staged = self.git(self.hub, "diff", "--cached", "--name-only")
+        self.assertIn("notes.txt", staged.splitlines())
+
+    def test_a_remote_added_later_receives_the_snapshot_without_a_new_commit(self):
+        code, out = self.product.h("backup")
+        self.assertEqual(code, 0, out)
+        self.assertEqual((len(self.snaps()), self.commits()), (1, 1), out)
+        bare = Path(self.product.tmp.name) / "hub.git"
+        self.assertEqual(subprocess.run(
+            ["git", "init", "-q", "--bare", "-b", "main", str(bare)], env=self.product.env).returncode, 0)
+        self.assertEqual(self.git(self.hub, "remote", "add", "origin", str(bare))[0], 0)
+        code, out = self.product.h("backup")
+        self.assertEqual(code, 0, out)
+        self.assertIn("SKIP unchanged", out)
+        self.assertIn("PUSHED origin", out)
+        self.assertEqual((len(self.snaps()), self.commits()), (1, 1), out)
+        _, branch = self.git(self.hub, "branch", "--show-current")
+        code, files = self.git(bare, "ls-tree", "-r", "--name-only", branch)
+        self.assertEqual(code, 0, files)
+        self.assertIn("MANIFEST.sha256", files)
+
+    def test_a_failed_push_leaves_no_snapshot_and_no_commit(self):
+        self.assertEqual(self.git(self.hub, "remote", "add", "origin", str(self.product.tmp.name) + "/missing.git")[0], 0)
+        code, out = self.product.h("backup")
+        self.assertEqual(code, 1, out)
+        self.assertIn("push", out.lower())
+        self.assertEqual(self.snaps(), [])
+        self.assertEqual(self.commits(), 0)
+
+    def test_a_failed_later_push_keeps_unrelated_hub_work(self):
+        code, out = self.product.h("backup")
+        self.assertEqual(code, 0, out)
+        claude = self.hub / "CLAUDE.md"
+        claude.write_text(claude.read_text() + "\nlocal edit\n")
+        stray = self.hub / "notes.txt"
+        stray.write_text("wip\n")
+        self.assertEqual(self.git(self.hub, "add", "notes.txt")[0], 0)
+        self.assertEqual(self.git(self.hub, "remote", "add", "origin", str(self.product.tmp.name) + "/missing.git")[0], 0)
+        (self.product.main / ".harness" / "review-checks.md").write_text("changed\n")
+        code, out = self.product.h("backup")
+        self.assertEqual(code, 1, out)
+        self.assertIn("push", out.lower())
+        self.assertEqual(len(self.snaps()), 1)
+        self.assertEqual(self.commits(), 1)
+        self.assertIn("local edit", claude.read_text())
+        self.assertEqual(stray.read_text(), "wip\n")
+        _, staged = self.git(self.hub, "diff", "--cached", "--name-only")
+        self.assertIn("notes.txt", staged.splitlines())
+
+    def test_hub_ignore_rules_do_not_drop_snapshot_files(self):
+        gitignore = self.hub / ".gitignore"
+        gitignore.write_text(gitignore.read_text() + "*.local.json\n")
+        pyc = self.product.main / ".harness" / "__pycache__"
+        pyc.mkdir()
+        (pyc / "x.pyc").write_bytes(b"pyc")
+        code, out = self.product.h("backup")
+        self.assertEqual(code, 0, out)
+        _, files = self.git(self.hub, "ls-files")
+        self.assertIn("settings.local.json", files)
+        self.assertIn("x.pyc", files)
+        manifest = self.snaps()[0] / "MANIFEST.sha256"
+        self.assertIn("settings.local.json", manifest.read_text())
+        self.assertIn("x.pyc", manifest.read_text())
+
+    def test_skip_push_failure_names_the_existing_snapshot(self):
+        code, out = self.product.h("backup")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.git(self.hub, "remote", "add", "origin", str(self.product.tmp.name) + "/missing.git")[0], 0)
+        code, out = self.product.h("backup")
+        self.assertEqual(code, 1, out)
+        self.assertIn("existing snapshot", out)
+        self.assertNotIn("snapshot committed but", out)
+        self.assertEqual((len(self.snaps()), self.commits()), (1, 1))
+
+    def test_a_failed_after_snapshot_does_not_keep_the_retro_record(self):
+        code, out = self.product.h("retro", "size")
+        self.assertEqual(code, 0, out)
+        prose = int(re.search(r"PROSE (\d+)", out).group(1))
+        self.assertEqual(self.git(self.hub, "remote", "add", "origin", str(self.product.tmp.name) + "/missing.git")[0], 0)
+        record = Path(self.product.tmp.name) / "retro.json"
+        record.write_text(json.dumps({"bytes_before": prose, "candidates": [
+            {"id": "C2", "kind": "core", "decision": "PROPOSE", "escape": "ABC-3 fix", "change": "gate X", "why": "y"}]}))
+        code, out = self.product.h("retro", "record", "--file", str(record))
+        self.assertEqual(code, 1, out)
+        self.assertNotIn("RETRO RECORDED", out)
+        self.assertFalse((self.product.main / ".harness" / "retro.json").exists(), out)
+        self.assertEqual(list((self.product.main / ".harness" / "retro").glob("proposals-*.md")), [])
+        self.assertEqual(len(self.snaps()), 1)
+        code, out = self.product.h("retro", "record", "--file", str(record))
+        self.assertEqual(code, 1, out)
+        self.assertFalse((self.product.main / ".harness" / "retro.json").exists(), out)
+        self.assertEqual(len(self.snaps()), 1)
+
+    def test_unchanged_backup_creates_no_folder_and_no_commit(self):
+        code, out = self.product.h("backup")
+        self.assertEqual(code, 0, out)
+        self.assertEqual((len(self.snaps()), self.commits()), (1, 1), out)
+        code, out = self.product.h("backup")
+        self.assertEqual(code, 0, out)
+        self.assertIn("SKIP unchanged", out)
+        self.assertEqual((len(self.snaps()), self.commits()), (1, 1), out)
+
+    def test_secret_file_and_content_still_refuse_and_leave_no_commit(self):
+        (self.product.main / ".harness" / "deploy.pem").write_text("x")
+        code, out = self.product.h("backup")
+        self.assertEqual(code, 1, out)
+        self.assertIn("deploy.pem", out)
+        self.assertNotIn("BACKED UP", out)
+        self.assertEqual((self.snaps(), self.commits()), ([], 0))
+        (self.product.main / ".harness" / "deploy.pem").unlink()
+        (self.product.main / ".harness" / "notes.md").write_text("API_TOKEN = abcdefghijklmnopqrstuvwxyz0123\n")
+        code, out = self.product.h("backup")
+        self.assertEqual(code, 1, out)
+        self.assertIn("secret-named value", out)
+        self.assertEqual((self.snaps(), self.commits()), ([], 0))
+
+    def test_dest_override_does_not_write_or_commit_in_the_hub(self):
+        dest = Path(self.product.tmp.name) / "elsewhere"
+        code, out = self.product.h("backup", "--dest", str(dest))
+        self.assertEqual(code, 0, out)
+        snaps = sorted(p for p in dest.glob("*") if (p / "MANIFEST.sha256").is_file())
+        self.assertEqual(len(snaps), 1, out)
+        self.assertIn(str(snaps[0]), out)
+        self.assertEqual(self.snaps(), [])
+        self.assertEqual(self.commits(), 0)
+
+    def test_restore_dry_runs_the_latest_snapshot(self):
+        code, out = self.product.h("backup")
+        self.assertEqual(code, 0, out)
+        (self.product.main / ".harness" / "review-checks.md").write_text("changed by hand\n")
+        code, out = self.product.h("backup")
+        self.assertEqual(code, 0, out)
+        snaps = self.snaps()
+        self.assertEqual(len(snaps), 2, out)
+        (self.product.main / ".harness" / "review-checks.md").write_text("dirty again\n")
+        code, out = self.product.h("restore")
+        self.assertEqual(code, 0, out)
+        self.assertIn(f"DRY RUN from {snaps[-1].name}", out)
+        self.assertIn("overwrite", out)
+        self.assertNotIn("RESTORED", out)
+        self.assertEqual((self.product.main / ".harness" / "review-checks.md").read_text(), "dirty again\n")
+
+    def test_doctor_warns_when_the_hub_has_no_remote(self):
+        code, out = self.product.h("doctor")
+        self.assertEqual(code, 0, out)
+        self.assertIn("DOCTOR OK", out)
+        self.assertIn("WARN hub remote", out)
+        self.assertIn("no remote", out)
+        bare = Path(self.product.tmp.name) / "hub.git"
+        self.assertEqual(subprocess.run(
+            ["git", "init", "-q", "--bare", "-b", "main", str(bare)], env=self.product.env).returncode, 0)
+        self.assertEqual(self.git(self.hub, "remote", "add", "origin", str(bare))[0], 0)
+        code, out = self.product.h("doctor")
+        self.assertEqual(code, 0, out)
+        self.assertIn("DOCTOR OK", out)
+        self.assertNotIn("WARN hub remote", out)
+
+    def test_retro_leaves_a_snapshot_before_and_after_a_change(self):
+        code, out = self.product.h("retro", "size")
+        self.assertEqual(code, 0, out)
+        before = self.snaps()
+        self.assertEqual(len(before), 1, out)
+        self.assertFalse((before[0] / ".harness" / "checks" / "extra.sh").exists())
+        checks = self.product.main / ".harness" / "checks"
+        checks.mkdir()
+        (checks / "extra.sh").write_text("echo ok\n")
+        prose = int(re.search(r"PROSE (\d+)", out).group(1))
+        record = Path(self.product.tmp.name) / "retro.json"
+        record.write_text(json.dumps({"bytes_before": prose, "candidates": []}))
+        code, out = self.product.h("retro", "record", "--file", str(record))
+        self.assertEqual(code, 0, out)
+        self.assertIn("RETRO RECORDED", out)
+        snaps = self.snaps()
+        self.assertEqual(len(snaps), 2, out)
+        self.assertEqual(self.commits(), 2, out)
+        self.assertTrue((snaps[-1] / ".harness" / "checks" / "extra.sh").is_file())
+        self.assertEqual((snaps[-1] / ".harness" / "checks" / "extra.sh").read_text(), "echo ok\n")
+        self.assertIn("extra.sh", (snaps[-1] / "MANIFEST.sha256").read_text())
+        self.assertNotIn("extra.sh", (snaps[0] / "MANIFEST.sha256").read_text())
+
+    def test_a_refused_retro_does_not_take_the_after_snapshot(self):
+        code, out = self.product.h("retro", "size")
+        self.assertEqual(code, 0, out)
+        prose = int(re.search(r"PROSE (\d+)", out).group(1))
+        self.assertEqual(len(self.snaps()), 1, out)
+        (self.product.main / ".harness" / "conventions.md").write_text("A new rule that adds bytes.\n" * 3)
+        record = Path(self.product.tmp.name) / "retro.json"
+        record.write_text(json.dumps({"bytes_before": prose, "candidates": []}))
+        code, out = self.product.h("retro", "record", "--file", str(record))
+        self.assertEqual(code, 1, out)
+        self.assertIn("prose grew", out)
+        self.assertEqual(len(self.snaps()), 1)
+        self.assertEqual(self.commits(), 1)
+
+
+class HomeBackup(unittest.TestCase):
+    def test_without_a_hub_backup_stays_under_home(self):
+        r = Repo()
+        self.addCleanup(r.close)
+        home = Path(r.tmp.name) / "home"
+        home.mkdir()
+        r.env["HOME"] = str(home)
+        code, out = r.h("bootstrap", "--policy", "team")
+        self.assertEqual(code, 0, out)
+        code, out = r.h("backup")
+        self.assertEqual(code, 0, out)
+        dest = home / ".harness" / "backups" / r.main.name
+        snaps = sorted(p for p in dest.glob("*") if (p / "MANIFEST.sha256").is_file())
+        self.assertEqual(len(snaps), 1, out)
+        self.assertIn(str(snaps[0]), out)
+
+    def test_retro_without_a_hub_does_not_write_a_home_backup(self):
+        r = Repo()
+        self.addCleanup(r.close)
+        home = Path(r.tmp.name) / "home"
+        home.mkdir()
+        r.env["HOME"] = str(home)
+        code, out = r.h("retro", "size")
+        self.assertEqual(code, 0, out)
+        prose = int(re.search(r"PROSE (\d+)", out).group(1))
+        record = Path(r.tmp.name) / "retro.json"
+        record.write_text(json.dumps({"bytes_before": prose, "candidates": []}))
+        code, out = r.h("retro", "record", "--file", str(record))
+        self.assertEqual(code, 0, out)
+        self.assertIn("RETRO RECORDED", out)
+        self.assertEqual(list(home.rglob("*")), [])
 
 
 if __name__ == "__main__":

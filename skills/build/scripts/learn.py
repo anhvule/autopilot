@@ -263,9 +263,18 @@ def prose_bytes(main: Path) -> int:
     return total
 
 
+def hub_snapshot(h) -> None:
+    """Bracket a retro with a hub snapshot. No hub: retro does not write to ~/.harness."""
+    import bootstrap
+    if bootstrap.hub_root(h.main_root(), h) is None:
+        return
+    bootstrap.take_snapshot(h)
+
+
 def cmd_retro(a, h) -> int:
     main = h.main_root()
     if a.action == "size":
+        hub_snapshot(h)  # before the retro changes anything
         n_checks = len(h.known_checks(main))
         print(f"PROSE {prose_bytes(main)} bytes · CHECKS {n_checks}/{MAX_CHECKS}")
         return 0
@@ -315,18 +324,35 @@ def cmd_retro(a, h) -> int:
     if problems:
         print("RETRO REFUSED:\n" + "\n".join(f"  - {p}" for p in problems))
         return 1
+    log_path = main / ".harness" / "retro.json"
+    previous_log = log_path.read_text() if log_path.exists() else None
     log = retro_log(main)
     log.append({"at": h.now(), "runs": runs, "bytes_before": before, "bytes_after": after,
                 "candidates": data.get("candidates", []), "escalations": data.get("escalations", [])})
-    (main / ".harness" / "retro.json").write_text(json.dumps(log, indent=2))
     proposals = [c for c in data.get("candidates", []) if c.get("decision") == "PROPOSE"]
-    if proposals:
-        out = main / ".harness" / "retro" / f"proposals-{dt.date.today()}.md"
-        out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_text("# Proposed core changes (owner decides)\n\n" + "\n".join(
-            f"## {c['id']}\n- escape: {c.get('escape', '')}\n- change: {c.get('change', '')}\n- why code-first: "
-            f"{c.get('why', '')}\n" for c in proposals))
-        print(f"PROPOSALS → {out}")
+    proposal_path = main / ".harness" / "retro" / f"proposals-{dt.date.today()}.md" if proposals else None
+    previous_proposal = proposal_path.read_text() if proposal_path is not None and proposal_path.exists() else None
+    try:
+        log_path.write_text(json.dumps(log, indent=2))
+        if proposal_path is not None:
+            proposal_path.parent.mkdir(parents=True, exist_ok=True)
+            proposal_path.write_text("# Proposed core changes (owner decides)\n\n" + "\n".join(
+                f"## {c['id']}\n- escape: {c.get('escape', '')}\n- change: {c.get('change', '')}\n- why code-first: "
+                f"{c.get('why', '')}\n" for c in proposals))
+            print(f"PROPOSALS → {proposal_path}")
+        hub_snapshot(h)  # after the retro's changes, including this record
+    except (h.Fail, h.Usage):
+        # A non-zero exit means the record did not stick, so a retry cannot append it twice.
+        if previous_log is None:
+            log_path.unlink(missing_ok=True)
+        else:
+            log_path.write_text(previous_log)
+        if proposal_path is not None:
+            if previous_proposal is None:
+                proposal_path.unlink(missing_ok=True)
+            else:
+                proposal_path.write_text(previous_proposal)
+        raise
     print(f"RETRO RECORDED · {len(runs)} runs · prose {before} → {after} bytes")
     return 0
 
