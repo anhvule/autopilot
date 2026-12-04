@@ -215,6 +215,223 @@ class HookLauncher(unittest.TestCase):
         self.assertRegex(out, r"(?i)hooks interpreter.*python")
 
 
+class SecretReadPaths(unittest.TestCase):
+    """Ticket 03: secret reads deny rules cannot express, through the hook (test point A)."""
+
+    def setUp(self):
+        self.r = Repo()
+        self.addCleanup(self.r.close)
+
+    def guard(self, tool, inp, cwd=None):
+        return self.r.guard(tool, inp, cwd=cwd or self.r.main)
+
+    def bash(self, cmd):
+        return self.guard("Bash", {"command": cmd})
+
+    def track(self, rel, text="secret\n"):
+        path = self.r.main / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+        self.r.sh("git", "add", "-f", rel)
+        self.r.sh("git", "commit", "-q", "-m", f"add {rel}")
+        return rel
+
+    def ignore(self, rel, text="secret\n"):
+        gi = self.r.main / ".gitignore"
+        prev = gi.read_text() if gi.exists() else ""
+        gi.write_text(prev + rel + "\n")
+        self.r.sh("git", "add", ".gitignore")
+        self.r.sh("git", "commit", "-q", "-m", f"ignore {rel}")
+        path = self.r.main / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+        return rel
+
+    def assert_refused(self, code, err, filename):
+        self.assertEqual(code, 2, err)
+        self.assertIn(filename, err)
+        self.assertIn("secret", err.lower())
+
+    def test_grep_of_a_folder_holding_a_searchable_secret_names_the_file(self):
+        self.track("id_rsa")
+        code, err = self.guard("Grep", {"pattern": "KEY", "path": str(self.r.main)})
+        self.assert_refused(code, err, "id_rsa")
+        code, err = self.guard("Grep", {"pattern": "KEY"})
+        self.assert_refused(code, err, "id_rsa")
+
+    def test_grep_of_a_folder_with_no_searchable_secret_is_allowed(self):
+        self.track("README.md", "hello\n")
+        self.ignore(".env")
+        self.track(".env.example", "EXAMPLE=1\n")
+        code, err = self.guard("Grep", {"pattern": "hello", "path": str(self.r.main)})
+        self.assertEqual(code, 0, err)
+        code, err = self.guard("Grep", {"pattern": "hello"})
+        self.assertEqual(code, 0, err)
+        code, err = self.guard("Grep", {"pattern": "KEY", "path": str(self.r.main / "README.md")})
+        self.assertEqual(code, 0, err)
+
+    def test_grep_refuses_an_unignored_hidden_secret(self):
+        self.track(".env", "SECRET=1\n")
+        code, err = self.guard("Grep", {"pattern": "SECRET", "path": str(self.r.main)})
+        self.assert_refused(code, err, ".env")
+        code, err = self.guard("Grep", {"pattern": "SECRET"})
+        self.assert_refused(code, err, ".env")
+        (self.r.main / ".dev.vars").write_text("TOKEN=1\n")
+        code, err = self.guard("Grep", {"pattern": "TOKEN"})
+        self.assert_refused(code, err, ".dev.vars")
+
+    def test_grep_of_a_hidden_directory_counts_a_secret_inside_it(self):
+        self.track(".private/id_rsa")
+        code, err = self.guard("Grep", {"pattern": "KEY"})
+        self.assert_refused(code, err, "id_rsa")
+        code, err = self.guard("Grep", {"pattern": "KEY", "path": str(self.r.main / ".private")})
+        self.assert_refused(code, err, "id_rsa")
+
+    def test_grep_refuses_an_untracked_secret_git_does_not_ignore(self):
+        (self.r.main / "id_rsa").write_text("secret\n")
+        code, err = self.guard("Grep", {"pattern": "KEY"})
+        self.assert_refused(code, err, "id_rsa")
+
+    def test_grep_outside_a_git_repo_refuses_a_visible_secret(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        folder = Path(tmp.name)
+        (folder / "id_rsa").write_text("secret\n")
+        (folder / "README.md").write_text("hi\n")
+        code, err = self.guard("Grep", {"pattern": "KEY", "path": str(folder)}, cwd=folder)
+        self.assert_refused(code, err, "id_rsa")
+        (folder / "id_rsa").unlink()
+        code, err = self.guard("Grep", {"pattern": "hi", "path": str(folder)}, cwd=folder)
+        self.assertEqual(code, 0, err)
+        (folder / ".env").write_text("SECRET=1\n")
+        code, err = self.guard("Grep", {"pattern": "SECRET", "path": str(folder)}, cwd=folder)
+        self.assert_refused(code, err, ".env")
+        (folder / ".env").unlink()
+        (folder / ".git").mkdir()
+        (folder / ".git" / "id_rsa").write_text("secret\n")
+        code, err = self.guard("Grep", {"pattern": "hi", "path": str(folder)}, cwd=folder)
+        self.assertEqual(code, 0, err)
+
+    def test_grep_skips_a_secret_its_glob_would_not_search(self):
+        self.track("server.pem", "secret\n")
+        code, err = self.guard("Grep", {"pattern": "KEY", "path": str(self.r.main), "glob": "*.md"})
+        self.assertEqual(code, 0, err)
+        for glob in ("*.{pem,key}", "*.pem,*.md"):
+            code, err = self.guard("Grep", {"pattern": "KEY", "path": str(self.r.main), "glob": glob})
+            self.assert_refused(code, err, "server.pem")
+
+    def test_interpreter_one_liners_naming_a_secret_are_refused(self):
+        for cmd in (
+            "python -c \"open('.env').read()\"",
+            "python3 -c 'open(\".dev.vars\").read()'",
+            "node -e \"require('fs').readFileSync('server.pem')\"",
+            "ruby -e 'File.read(\"id_rsa\")'",
+            "perl -e 'open F, \"secrets.json\"'",
+            "python3.12 -c \"open('.env').read()\"",
+            "python -c'open(\".env\").read()'",
+            "node -e'require(\"fs\").readFileSync(\".dev.vars\")'",
+        ):
+            code, err = self.bash(cmd)
+            name = ".env" if ".env" in cmd else (
+                ".dev.vars" if "dev.vars" in cmd else (
+                    "server.pem" if "server.pem" in cmd else (
+                        "id_rsa" if "id_rsa" in cmd else "secrets.json")))
+            self.assert_refused(code, err, name)
+
+    def test_interpreter_one_liner_naming_a_non_secret_is_allowed(self):
+        for cmd in (
+            "python -c \"open('README.md').read()\"",
+            "python3 -c 'print(1)'",
+            "node -e \"console.log('README.md')\"",
+            "ruby -e 'puts File.read(\"README.md\")'",
+            "perl -e 'print \"README.md\"'",
+        ):
+            code, err = self.bash(cmd)
+            self.assertEqual(code, 0, err)
+
+    def test_source_and_dot_of_a_secret_are_refused(self):
+        for cmd in ("source .env", ". ./.env.local", "source src/id_rsa",
+                    "source $'.env'", "source $\".env\"", r"source \.env"):
+            code, err = self.bash(cmd)
+            self.assertEqual(code, 2, err)
+            self.assertTrue(".env" in err or "id_rsa" in err, err)
+
+    def test_source_of_a_non_secret_is_allowed(self):
+        for cmd in ("source README.md", ". ./.env.example", "source ./script.sh"):
+            code, err = self.bash(cmd)
+            self.assertEqual(code, 0, err)
+
+    def test_redirection_from_a_secret_is_refused(self):
+        for cmd in ("wc < .env", "sort <'id_rsa'", "python -c 'print(1)' < .dev.vars"):
+            code, err = self.bash(cmd)
+            self.assertEqual(code, 2, err)
+            self.assertTrue(".env" in err or "id_rsa" in err or ".dev.vars" in err, err)
+
+    def test_redirection_from_a_non_secret_is_allowed(self):
+        for cmd in ("wc < README.md", "cat <<EOF\nhello\nEOF", "sort < .env.example"):
+            code, err = self.bash(cmd)
+            self.assertEqual(code, 0, err)
+
+    def test_git_history_readers_on_a_secret_path_are_refused(self):
+        for cmd, name in (
+            ("git show .env", ".env"),
+            ("git show HEAD:.dev.vars", ".dev.vars"),
+            ("git diff -- id_rsa", "id_rsa"),
+            ("git log -p -- server.pem", "server.pem"),
+            ("git log --patch -- secrets.json", "secrets.json"),
+            ("git cat-file -p HEAD:id_ed25519", "id_ed25519"),
+            ("git show :0:.env", ".env"),
+            ("git cat-file -p :0:.env", ".env"),
+        ):
+            code, err = self.bash(cmd)
+            self.assert_refused(code, err, name)
+
+    def test_git_history_readers_on_a_non_secret_path_are_allowed(self):
+        for cmd in (
+            "git show README.md",
+            "git diff -- README.md",
+            "git log -p -- README.md",
+            "git log -- README.md",
+            "git cat-file -t HEAD",
+            "git status",
+            "git diff",
+            "git log -p",
+            "git log -p -S .env",
+            "git log -p --grep=.env",
+        ):
+            code, err = self.bash(cmd)
+            self.assertEqual(code, 0, err)
+
+    def test_printenv_env_and_set_with_a_sourced_secret_are_refused(self):
+        for cmd in ("source .env && printenv", ". .env; env", "source id_rsa && set",
+                    "bash -c 'source .env && printenv'"):
+            code, err = self.bash(cmd)
+            self.assertEqual(code, 2, err)
+            self.assertTrue(".env" in err or "id_rsa" in err, err)
+
+    def test_printenv_env_and_set_alone_are_allowed(self):
+        for cmd in ("printenv", "env", "set -e", "source README.md && printenv"):
+            code, err = self.bash(cmd)
+            self.assertEqual(code, 0, err)
+
+    def test_custom_secret_pattern_is_refused_the_same_way(self):
+        cfg = self.r.main / ".harness" / "config.toml"
+        cfg.write_text(cfg.read_text() + "\n[secrets]\npatterns = [\"credentials.json\"]\n")
+        self.track("credentials.json", "{}\n")
+        code, err = self.guard("Grep", {"pattern": "KEY", "path": str(self.r.main)})
+        self.assert_refused(code, err, "credentials.json")
+        code, err = self.bash("python -c \"open('credentials.json').read()\"")
+        self.assert_refused(code, err, "credentials.json")
+        code, err = self.bash("python -c \"open('README.md').read()\"")
+        self.assertEqual(code, 0, err)
+
+    def test_references_list_the_remaining_stated_limits(self):
+        text = (PLUGIN / "skills" / "build" / "references" / "api.md").read_text()
+        self.assertIn("## Stated limits", text)
+        self.assertIn("printenv", text.lower())
+        self.assertIn("variable", text.lower())
+
+
 class HooksJson(unittest.TestCase):
     def test_hooks_json_uses_launcher_not_bare_python3_scripts(self):
         text = (PLUGIN / "hooks" / "hooks.json").read_text()
