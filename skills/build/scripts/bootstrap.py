@@ -499,17 +499,28 @@ def _hub_ignores_backups(hub: Path, h) -> None:
         raise h.Fail(f"cannot tell whether the hub ignores backups/: {check.stderr.strip() or check.stdout.strip()}")
 
 
+def _unstage_snapshot(hub: Path, rel: str, h) -> None:
+    """Unstage one snapshot path. Other staged files and dirty tracked files stay."""
+    if h.run(["git", "-C", str(hub), "rev-parse", "-q", "--verify", "HEAD"]).returncode == 0:
+        h.run(["git", "-C", str(hub), "reset", "-q", "--", rel])
+    else:
+        h.run(["git", "-C", str(hub), "rm", "-r", "--cached", "-q", "--ignore-unmatch", "--", rel])
+
+
 def _rollback_hub_commit(hub: Path, snap: Path, h) -> None:
+    """Drop the snapshot commit without touching unrelated hub work."""
+    rel = snap.relative_to(hub).as_posix()
     parent = h.run(["git", "-C", str(hub), "rev-parse", "-q", "--verify", "HEAD~1"])
     if parent.returncode == 0:
-        h.git(hub, "reset", "-q", "--hard", "HEAD~1")
+        h.git(hub, "reset", "-q", "--soft", "HEAD~1")
     else:
         h.git(hub, "update-ref", "-d", "HEAD")
+    _unstage_snapshot(hub, rel, h)
     if snap.exists():
         shutil.rmtree(snap)
 
 
-def _push_hub(hub: Path, h) -> str:
+def _push_hub(hub: Path, h, *, fresh: bool) -> str:
     """Push HEAD. Returns 'unpushed', 'pushed', or 'uptodate'. Does not roll back."""
     remotes = [name for name in h.git(hub, "remote", check=False).split() if name]
     if not remotes:
@@ -518,7 +529,9 @@ def _push_hub(hub: Path, h) -> str:
     pushed = h.run(["git", "-C", str(hub), "push", remote, "HEAD"])
     if pushed.returncode != 0:
         detail = pushed.stderr.strip() or pushed.stdout.strip()
-        raise h.Fail(f"snapshot committed but push to {remote} failed: {detail}")
+        if fresh:
+            raise h.Fail(f"snapshot committed but push to {remote} failed: {detail}")
+        raise h.Fail(f"existing snapshot could not be pushed to {remote}: {detail}")
     if "up-to-date" in (pushed.stderr + pushed.stdout):
         return "uptodate"
     print(f"PUSHED {remote}")
@@ -527,11 +540,18 @@ def _push_hub(hub: Path, h) -> str:
 
 def _publish_snapshot(hub: Path, snap: Path, repo: str, h) -> None:
     rel = snap.relative_to(hub).as_posix()
-    h.git(hub, "add", "--", rel)
+    # -f: a hub ignore such as __pycache__/ or *.local.json must not drop a file the manifest lists.
+    h.git(hub, "add", "-f", "--", rel)
+    staged = set(h.git(hub, "diff", "--cached", "--name-only", "--", rel).splitlines())
+    missing = [p.relative_to(hub).as_posix() for p in sorted(snap.rglob("*"))
+               if p.is_file() and p.relative_to(hub).as_posix() not in staged]
+    if missing:
+        _unstage_snapshot(hub, rel, h)
+        raise h.Fail(f"refused: {missing[0]} was not staged for the hub commit")
     h.git(hub, "commit", "-q", "-m", f"backup {repo} {snap.name}", "--", rel)
     try:
-        state = _push_hub(hub, h)
-    except Exception:
+        state = _push_hub(hub, h, fresh=True)
+    except (h.Fail, h.Usage):
         _rollback_hub_commit(hub, snap, h)
         raise
     if state == "unpushed":
@@ -558,7 +578,7 @@ def take_snapshot(h, dest: str | None = None) -> int:
     snaps = sorted(p for p in folder.glob("*") if (p / "MANIFEST.sha256").exists()) if folder.exists() else []
     if snaps and (snaps[-1] / "MANIFEST.sha256").read_text() == manifest:
         if hub is not None:
-            _push_hub(hub, h)  # a remote added after the last snapshot still receives it
+            _push_hub(hub, h, fresh=False)  # a remote added after the last snapshot still receives it
         print(f"SKIP unchanged since {snaps[-1].name}")
         return 0
     if hub is not None:
@@ -579,9 +599,9 @@ def take_snapshot(h, dest: str | None = None) -> int:
         except (h.Fail, h.Usage):
             # A failed commit leaves the copy untracked; a failed push already rolled the commit back.
             rel = snap.relative_to(hub).as_posix()
+            _unstage_snapshot(hub, rel, h)
             if snap.exists():
                 shutil.rmtree(snap)
-            h.run(["git", "-C", str(hub), "reset", "-q", "--", rel])
             raise
     print(f"BACKED UP {len(pairs)} file(s) → {snap}")
     return 0

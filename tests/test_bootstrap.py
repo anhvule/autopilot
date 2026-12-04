@@ -337,6 +337,70 @@ class HubBackup(unittest.TestCase):
         self.assertEqual(self.snaps(), [])
         self.assertEqual(self.commits(), 0)
 
+    def test_a_failed_later_push_keeps_unrelated_hub_work(self):
+        code, out = self.product.h("backup")
+        self.assertEqual(code, 0, out)
+        claude = self.hub / "CLAUDE.md"
+        claude.write_text(claude.read_text() + "\nlocal edit\n")
+        stray = self.hub / "notes.txt"
+        stray.write_text("wip\n")
+        self.assertEqual(self.git(self.hub, "add", "notes.txt")[0], 0)
+        self.assertEqual(self.git(self.hub, "remote", "add", "origin", str(self.product.tmp.name) + "/missing.git")[0], 0)
+        (self.product.main / ".harness" / "review-checks.md").write_text("changed\n")
+        code, out = self.product.h("backup")
+        self.assertEqual(code, 1, out)
+        self.assertIn("push", out.lower())
+        self.assertEqual(len(self.snaps()), 1)
+        self.assertEqual(self.commits(), 1)
+        self.assertIn("local edit", claude.read_text())
+        self.assertEqual(stray.read_text(), "wip\n")
+        _, staged = self.git(self.hub, "diff", "--cached", "--name-only")
+        self.assertIn("notes.txt", staged.splitlines())
+
+    def test_hub_ignore_rules_do_not_drop_snapshot_files(self):
+        gitignore = self.hub / ".gitignore"
+        gitignore.write_text(gitignore.read_text() + "*.local.json\n")
+        pyc = self.product.main / ".harness" / "__pycache__"
+        pyc.mkdir()
+        (pyc / "x.pyc").write_bytes(b"pyc")
+        code, out = self.product.h("backup")
+        self.assertEqual(code, 0, out)
+        _, files = self.git(self.hub, "ls-files")
+        self.assertIn("settings.local.json", files)
+        self.assertIn("x.pyc", files)
+        manifest = self.snaps()[0] / "MANIFEST.sha256"
+        self.assertIn("settings.local.json", manifest.read_text())
+        self.assertIn("x.pyc", manifest.read_text())
+
+    def test_skip_push_failure_names_the_existing_snapshot(self):
+        code, out = self.product.h("backup")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.git(self.hub, "remote", "add", "origin", str(self.product.tmp.name) + "/missing.git")[0], 0)
+        code, out = self.product.h("backup")
+        self.assertEqual(code, 1, out)
+        self.assertIn("existing snapshot", out)
+        self.assertNotIn("snapshot committed but", out)
+        self.assertEqual((len(self.snaps()), self.commits()), (1, 1))
+
+    def test_a_failed_after_snapshot_does_not_keep_the_retro_record(self):
+        code, out = self.product.h("retro", "size")
+        self.assertEqual(code, 0, out)
+        prose = int(re.search(r"PROSE (\d+)", out).group(1))
+        self.assertEqual(self.git(self.hub, "remote", "add", "origin", str(self.product.tmp.name) + "/missing.git")[0], 0)
+        record = Path(self.product.tmp.name) / "retro.json"
+        record.write_text(json.dumps({"bytes_before": prose, "candidates": [
+            {"id": "C2", "kind": "core", "decision": "PROPOSE", "escape": "ABC-3 fix", "change": "gate X", "why": "y"}]}))
+        code, out = self.product.h("retro", "record", "--file", str(record))
+        self.assertEqual(code, 1, out)
+        self.assertNotIn("RETRO RECORDED", out)
+        self.assertFalse((self.product.main / ".harness" / "retro.json").exists(), out)
+        self.assertEqual(list((self.product.main / ".harness" / "retro").glob("proposals-*.md")), [])
+        self.assertEqual(len(self.snaps()), 1)
+        code, out = self.product.h("retro", "record", "--file", str(record))
+        self.assertEqual(code, 1, out)
+        self.assertFalse((self.product.main / ".harness" / "retro.json").exists(), out)
+        self.assertEqual(len(self.snaps()), 1)
+
     def test_unchanged_backup_creates_no_folder_and_no_commit(self):
         code, out = self.product.h("backup")
         self.assertEqual(code, 0, out)
@@ -454,6 +518,22 @@ class HomeBackup(unittest.TestCase):
         snaps = sorted(p for p in dest.glob("*") if (p / "MANIFEST.sha256").is_file())
         self.assertEqual(len(snaps), 1, out)
         self.assertIn(str(snaps[0]), out)
+
+    def test_retro_without_a_hub_does_not_write_a_home_backup(self):
+        r = Repo()
+        self.addCleanup(r.close)
+        home = Path(r.tmp.name) / "home"
+        home.mkdir()
+        r.env["HOME"] = str(home)
+        code, out = r.h("retro", "size")
+        self.assertEqual(code, 0, out)
+        prose = int(re.search(r"PROSE (\d+)", out).group(1))
+        record = Path(r.tmp.name) / "retro.json"
+        record.write_text(json.dumps({"bytes_before": prose, "candidates": []}))
+        code, out = r.h("retro", "record", "--file", str(record))
+        self.assertEqual(code, 0, out)
+        self.assertIn("RETRO RECORDED", out)
+        self.assertEqual(list(home.rglob("*")), [])
 
 
 if __name__ == "__main__":

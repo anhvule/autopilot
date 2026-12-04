@@ -15,4 +15,4 @@
 - [x] `doctor` warns on a hub with no remote
 - [x] Without a hub, behaviour is unchanged
 - [x] Tested through the bootstrap and backup CLI (test point C)
-- [x] `python3 selftest.py` passes on Linux with Python 3.12: 428 tests, 0 failures
+- [x] `python3 selftest.py` passes on Linux with Python 3.12: 433 tests, 0 failures
