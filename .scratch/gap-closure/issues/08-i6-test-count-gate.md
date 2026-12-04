@@ -4,7 +4,7 @@
 
 **Blocked by:** 04 (Contract diff gates done; declared breaks).
 
-**Status:** ready-for-review
+**Status:** done
 
 - [x] Fewer tests than base, undeclared → `done` fails and shows both counts
 - [x] Fewer tests, declared with a reason and listed in the handoff → passes
@@ -13,4 +13,4 @@
 - [x] An adapter that cannot count → the gate says so and does not pass
 - [x] I6 and I7 appear in the build skill's rules
 - [x] Tested through `harness done` on the `Repo` fixture (test point B)
-- [ ] `python3 selftest.py` passes
+- [x] `python3 selftest.py` passes

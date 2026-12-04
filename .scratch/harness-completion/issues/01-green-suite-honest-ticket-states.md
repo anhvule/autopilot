@@ -4,12 +4,12 @@
 
 **Blocked by:** None (can start immediately).
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] `hub new <slug> --ask-file f "extra words"` exits 2 on Python 3.12 and on 3.9
-- [ ] A refused `hub new` leaves no `tasks/<slug>/` folder (asserted in the test)
-- [ ] `hub new` with only `--ask-file`, or only words, behaves as today
-- [ ] Gap-closure tickets 01–09 read `**Status:** done` with every box ticked that their PR delivered
-- [ ] The README has no `/Users/<name>` path; its deferred line points to `docs/plans/2026-12-harness-completion.md`
-- [ ] Tested through the hub CLI (test point D)
-- [ ] `python3 selftest.py` passes on macOS with Python 3.12
+- [x] `hub new <slug> --ask-file f "extra words"` exits 2 on Python 3.12 and on 3.9
+- [x] A refused `hub new` leaves no `tasks/<slug>/` folder (asserted in the test)
+- [x] `hub new` with only `--ask-file`, or only words, behaves as today
+- [x] Gap-closure tickets 01–09 read `**Status:** done` with every box ticked that their PR delivered
+- [x] The README has no `/Users/<name>` path; its deferred line points to `docs/plans/2026-12-harness-completion.md`
+- [x] Tested through the hub CLI (test point D)
+- [x] `python3 selftest.py` passes on macOS with Python 3.12

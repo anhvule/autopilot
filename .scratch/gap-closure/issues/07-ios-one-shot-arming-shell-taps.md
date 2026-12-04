@@ -4,12 +4,12 @@
 
 **Blocked by:** 02 (Hooks find Python 3.11+ and fail closed). Both change the guard.
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Arm, tap a value-moving control → allowed; a second tap → refused
-- [ ] Arm, wait past 15 minutes, tap → refused
-- [ ] Each shell tap tool is refused during an iOS run, armed or not
-- [ ] The same commands outside an iOS run are allowed
-- [ ] Each arming and each consumed tap is a journal line
-- [ ] Tested through the hook command as Claude Code runs it (test point A)
-- [ ] `python3 selftest.py` passes
+- [x] Arm, tap a value-moving control → allowed; a second tap → refused
+- [x] Arm, wait past 15 minutes, tap → refused
+- [x] Each shell tap tool is refused during an iOS run, armed or not
+- [x] The same commands outside an iOS run are allowed
+- [x] Each arming and each consumed tap is a journal line
+- [x] Tested through the hook command as Claude Code runs it (test point A)
+- [x] `python3 selftest.py` passes

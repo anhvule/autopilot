@@ -205,13 +205,17 @@ def cmd_new(a) -> int:
     hub = Hub()
     if not SLUG_RE.match(a.slug) or TICKET_RE.search(a.slug.upper()):
         raise h.Usage("slug: kebab-case, at most 4 words, no ticket ids (the tracker turns them into links)")
+    words = a.ask or []
+    # Trailing words are unrecognized leftovers on some Pythons and `ask` on others.
+    if a.ask_file and words:
+        raise h.Usage("--ask-file and trailing words are not both allowed; give the ask as one or the other")
+    ask = Path(a.ask_file).read_text() if a.ask_file else " ".join(words)
+    if not ask.strip():
+        raise h.Usage("give the ask verbatim: --ask-file <file> or trailing words")
     d = hub.tasks / a.slug
     if (d / "state.yaml").exists():
         raise h.Usage(f"task {a.slug} exists: resume it")
     d.mkdir(parents=True)
-    ask = Path(a.ask_file).read_text() if a.ask_file else " ".join(a.ask or [])
-    if not ask.strip():
-        raise h.Usage("give the ask verbatim: --ask-file <file> or trailing words")
     (d / "inputs.md").write_text(f"# {a.slug} inputs (verbatim, append-only)\n\n## {now()}\n{ask.strip()}\n")
     h.write_flat(d / "state.yaml", {"kind": a.kind, "status": "INVESTIGATE", "repos": "", "created": now(),
                                      "reported": ""})
@@ -496,9 +500,10 @@ def parser() -> argparse.ArgumentParser:
 def main(argv=None) -> int:
     # argparse stops `ask` (nargs='*') at the first option, so
     # `new <slug> --kind <kind> <ask…>` leaves the ask unrecognized.
+    # Later Pythons put those words in `ask` instead; `cmd_new` refuses either form.
     a, extra = parser().parse_known_args(argv)
     if extra:
-        if a.cmd == "new" and not a.ask_file and not any(x.startswith("-") for x in extra):
+        if a.cmd == "new" and not any(x.startswith("-") for x in extra):
             a.ask = [*(a.ask or []), *extra]
         else:
             parser().error("unrecognized arguments: " + " ".join(extra))

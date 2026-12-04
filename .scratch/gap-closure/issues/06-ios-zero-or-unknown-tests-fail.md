@@ -4,7 +4,7 @@
 
 **Blocked by:** 01 (Green suite on macOS).
 
-**Status:** ready-for-review
+**Status:** done
 
 - [x] "Executed 0 tests" fails
 - [x] Test output with no recognisable count fails
@@ -12,4 +12,4 @@
 - [x] Design, media and tx gate tests still fail in their failing cases
 - [x] No slot pool, OTA or perf skills, or staged router
 - [x] Tested through the harness CLI with a fake test command (test point B)
-- [ ] `python3 selftest.py` passes
+- [x] `python3 selftest.py` passes

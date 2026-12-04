@@ -4,11 +4,11 @@
 
 **Blocked by:** 01 (Green suite on macOS).
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] The gap analysis repro (remove a response field; change another from string to integer) gives two breaking entries
-- [ ] Each breaking kind has a test; each compatible kind lands in the changelog only
-- [ ] A cross-file `$ref` is reported as not compared, never silently passed
-- [ ] JSON only; no `oasdiff`, no YAML, no booting the base branch
-- [ ] Tested through `harness api contract-diff` against the fake API server (test point B)
-- [ ] `python3 selftest.py` passes
+- [x] The gap analysis repro (remove a response field; change another from string to integer) gives two breaking entries
+- [x] Each breaking kind has a test; each compatible kind lands in the changelog only
+- [x] A cross-file `$ref` is reported as not compared, never silently passed
+- [x] JSON only; no `oasdiff`, no YAML, no booting the base branch
+- [x] Tested through `harness api contract-diff` against the fake API server (test point B)
+- [x] `python3 selftest.py` passes
