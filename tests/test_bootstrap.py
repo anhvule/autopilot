@@ -1,9 +1,35 @@
 import json
+import sys
 import tomllib
 import unittest
 from pathlib import Path
 
-from support import Repo
+from support import PLUGIN, Repo
+
+sys.path.insert(0, str(PLUGIN / "skills" / "build" / "scripts"))
+import bootstrap  # noqa: E402
+import harness  # noqa: E402
+
+# The read verbs the settings rules name. Bash `*` matches any text, including spaces.
+READ_VERBS = (
+    "cat", "less", "head", "tail", "grep", "rg", "sed", "awk",
+    "cp", "mv", "echo", "tee", "xxd", "strings", "source",
+)
+
+
+def bash_rule(verb, pattern):
+    body = pattern if pattern.startswith("*") else f"*{pattern}"
+    if not body.endswith("*"):
+        body += "*"
+    return f"Bash({verb} {body})"
+
+
+def expected_deny(patterns):
+    rules = []
+    for pattern in patterns:
+        rules += [f"Read({pattern})", f"Read(**/{pattern})", f"Edit({pattern})", f"Edit(**/{pattern})"]
+        rules += [bash_rule(verb, pattern) for verb in READ_VERBS]
+    return rules
 
 
 class Bootstrap(unittest.TestCase):
@@ -61,6 +87,81 @@ class Bootstrap(unittest.TestCase):
         code, out = self.r.h("doctor")
         self.assertEqual(code, 1)
         self.assertIn("no .harness/config.toml", out)
+
+    def deny(self, policy):
+        name = "settings.local.json" if policy == "team" else "settings.json"
+        path = self.r.main / ".claude" / name
+        return json.loads(path.read_text())["permissions"]["deny"], path
+
+    def test_one_secret_list_writes_read_edit_and_bash_rules(self):
+        # Grep(path) is accepted by Claude Code and never matched; Read covers Grep.
+        self.assertFalse(hasattr(bootstrap, "DENY"))
+        for policy, other in (("team", "settings.json"), ("solo", "settings.local.json")):
+            r = Repo()
+            self.addCleanup(r.close)
+            path = r.main / ".harness" / "config.toml"
+            path.write_text(path.read_text() + '\n[secrets]\npatterns = ["credentials.json", ".env"]\n')
+            code, out = r.h("bootstrap", "--policy", policy)
+            self.assertEqual(code, 0, out)
+            name = "settings.local.json" if policy == "team" else "settings.json"
+            deny = json.loads((r.main / ".claude" / name).read_text())["permissions"]["deny"]
+            self.assertFalse((r.main / ".claude" / other).exists(), policy)
+            patterns = list(dict.fromkeys([*harness.SECRET_GLOBS, "credentials.json"]))
+            for rule in expected_deny(patterns):
+                self.assertIn(rule, deny, policy)
+            self.assertEqual(deny.count("Read(.env)"), 1, policy)
+            self.assertIn("Bash(cat *.env.*)", deny, policy)
+            self.assertIn("Bash(source *id_rsa*)", deny, policy)
+            self.assertFalse(any(rule.startswith("Grep(") for rule in deny), policy)
+
+    def test_rebootstrap_keeps_owner_rules_and_replaces_generated_ones(self):
+        r = self.r
+        cfg = r.main / ".harness" / "config.toml"
+        cfg.write_text(cfg.read_text() + '\n[secrets]\npatterns = ["credentials.json"]\n')
+        code, out = r.h("bootstrap", "--policy", "solo")
+        self.assertEqual(code, 0, out)
+        deny, path = self.deny("solo")
+        self.assertIn("Read(credentials.json)", deny)
+        data = json.loads(path.read_text())
+        data["permissions"]["deny"] = [rule for rule in deny if rule != "Edit(.env)"]
+        data["permissions"]["deny"].append("Bash(curl *)")
+        path.write_text(json.dumps(data, indent=2) + "\n")
+        text = cfg.read_text().replace('patterns = ["credentials.json"]', "patterns = []")
+        cfg.write_text(text)
+        code, out = r.h("bootstrap", "--policy", "solo")
+        self.assertEqual(code, 0, out)
+        deny, _ = self.deny("solo")
+        self.assertIn("Bash(curl *)", deny)
+        self.assertIn("Edit(.env)", deny)
+        self.assertIn("Bash(cat *.env*)", deny)
+        self.assertNotIn("Read(credentials.json)", deny)
+        self.assertNotIn("Bash(cat *credentials.json*)", deny)
+        self.assertIn("Bash(cat *.env.*)", deny)
+        self.assertEqual(deny.count("Read(.env)"), 1)
+        self.assertEqual(deny.count("Bash(curl *)"), 1)
+
+    def test_doctor_fails_when_a_generated_deny_rule_is_missing(self):
+        r = self.r
+        code, out = r.h("bootstrap", "--policy", "team")
+        self.assertEqual(code, 0, out)
+        code, out = r.h("doctor")
+        self.assertEqual(code, 0, out)
+        self.assertIn("DOCTOR OK", out)
+        deny, path = self.deny("team")
+        self.assertIn("Bash(source *.env*)", deny)
+        data = json.loads(path.read_text())
+        data["permissions"]["deny"] = [rule for rule in deny if rule != "Bash(source *.env*)"]
+        path.write_text(json.dumps(data, indent=2) + "\n")
+        code, out = r.h("doctor")
+        self.assertEqual(code, 1, out)
+        self.assertIn("FAIL secret deny rules", out)
+        self.assertIn("secret deny rule(s) missing", out)
+        self.assertIn("Bash(source *.env*)", out)
+        code, out = r.h("bootstrap", "--policy", "team")
+        self.assertEqual(code, 0, out)
+        code, out = r.h("doctor")
+        self.assertEqual(code, 0, out)
+        self.assertIn("DOCTOR OK", out)
 
 
 class WorktreePrep(unittest.TestCase):

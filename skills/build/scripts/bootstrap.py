@@ -31,8 +31,14 @@ def _hook_launch():
 MONEY_WORDS = r"(?i)\b(payment|wallet|transfer|withdraw|deposit|checkout|purchase|StoreKit|SKPayment|Stripe|balance|sign(ing)?Transaction)\b"
 IOS_MARKERS = ("*.xcodeproj", "*.xcworkspace", "Package.swift")
 GUIDES = ("CLAUDE.md", "AGENTS.md", "README.md", "CONTRIBUTING.md")
-DENY = ["Read(**/.env)", "Read(**/.env.*)", "Read(**/.dev.vars)", "Read(**/.dev.vars.*)",
-        "Read(**/*.pem)", "Read(**/*.key)", "Read(**/*.p12)", "Read(**/*.pfx)"]
+# Shell reads the settings rules can name. Checked against Claude Code's permission docs
+# (https://code.claude.com/docs/en/permissions): Bash `*` matches any text, including spaces,
+# so `Bash(cat *.env*)` denies `cat` when that pattern text appears. It does not match
+# `/bin/cat`, `sh -c`, or a name held only in a variable. `Grep(path)` rules are accepted and
+# never matched; `Read(path)` is what covers Grep and Glob. `.env.example` stays a guard
+# exception — a deny rule cannot carve it out of `.env.*`.
+READ_VERBS = ("cat", "less", "head", "tail", "grep", "rg", "sed", "awk", "cp", "mv", "echo",
+              "tee", "xxd", "strings", "source")
 SECRET_VALUES = [
     (r"-----BEGIN [A-Z ]*PRIVATE KEY-----", "a PEM private key"),
     (r"\bAKIA[0-9A-Z]{16}\b", "an AWS access key"),
@@ -88,6 +94,71 @@ def snapshot_sources(main: Path) -> list[Path]:
 
 def sha(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def secret_patterns(builtin, extra) -> list[str]:
+    """The one secret list: the guard's built-in globs, then `[secrets] patterns`."""
+    if extra is None:
+        extra = []
+    elif isinstance(extra, str):
+        extra = [extra]
+    patterns: list[str] = []
+    for raw in [*builtin, *extra]:
+        pattern = str(raw).strip()
+        if pattern and pattern not in patterns:
+            patterns.append(pattern)
+    return patterns
+
+
+def bash_secret_rule(verb: str, pattern: str) -> str:
+    """`Bash(cat *.env*)`. A pattern that already starts or ends with `*` is not doubled."""
+    body = pattern if pattern.startswith("*") else f"*{pattern}"
+    if not body.endswith("*"):
+        body += "*"
+    return f"Bash({verb} {body})"
+
+
+def secret_deny_rules(patterns: list[str]) -> list[str]:
+    """Read and Edit at the filename and at any depth, plus Bash rules for each read verb.
+
+    Bare `Read(.env)` and `Read(**/.env)` match the same files in current Claude Code;
+    both are written so a settings file still shows the any-depth form.
+    """
+    rules = []
+    for pattern in patterns:
+        rules += [f"Read({pattern})", f"Read(**/{pattern})", f"Edit({pattern})", f"Edit(**/{pattern})"]
+        rules += [bash_secret_rule(verb, pattern) for verb in READ_VERBS]
+    return rules
+
+
+def generated_deny_path(main: Path) -> Path:
+    return main / ".harness" / "secret-deny.json"
+
+
+def load_generated_deny(main: Path) -> list[str]:
+    path = generated_deny_path(main)
+    if not path.exists():
+        return []
+    try:
+        rules = json.loads(path.read_text()).get("rules", [])
+    except (json.JSONDecodeError, OSError):
+        return []
+    return [rule for rule in rules if isinstance(rule, str)] if isinstance(rules, list) else []
+
+
+def save_generated_deny(main: Path, rules: list[str]) -> None:
+    path = generated_deny_path(main)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"rules": rules}, indent=2) + "\n")
+
+
+def merge_secret_deny(existing: list[str], generated: list[str], previous: list[str]) -> list[str]:
+    """Keep owner rules. Drop generated rules that are no longer in the set, then add the rest."""
+    generated_set = set(generated)
+    previous_set = set(previous)
+    kept = [rule for rule in existing if rule not in previous_set or rule in generated_set]
+    have = set(kept)
+    return kept + [rule for rule in generated if rule not in have]
 
 
 # ---------------------------------------------------------------- inspect
@@ -181,10 +252,13 @@ def cmd_bootstrap(a, h) -> int:
     settings = main / ".claude" / ("settings.local.json" if a.policy == "team" else "settings.json")
     data = json.loads(settings.read_text()) if settings.exists() else {}
     deny = data.setdefault("permissions", {}).setdefault("deny", [])
-    added = [d for d in DENY if d not in deny]
-    deny += added
+    generated = secret_deny_rules(secret_patterns(h.SECRET_GLOBS, cfg.get("secrets", {}).get("patterns")))
+    merged = merge_secret_deny(list(deny), generated, load_generated_deny(main))
+    added = [rule for rule in merged if rule not in deny]
+    deny[:] = merged
     settings.parent.mkdir(parents=True, exist_ok=True)
     settings.write_text(json.dumps(data, indent=2) + "\n")
+    save_generated_deny(main, generated)
     print(f"MERGED {len(added)} secret deny rule(s) into {settings.relative_to(main)}")
     return 0
 
@@ -274,8 +348,11 @@ def cmd_doctor(a, h) -> int:
             p = main / ".claude" / name
             if p.exists():
                 rules += json.loads(p.read_text()).get("permissions", {}).get("deny", [])
-        miss = [d for d in DENY if d not in rules]
-        return f"{len(miss)} secret deny rule(s) missing (re-run bootstrap)" if miss else ""
+        want = secret_deny_rules(secret_patterns(h.SECRET_GLOBS, cfg.get("secrets", {}).get("patterns")))
+        miss = [d for d in want if d not in set(rules)]
+        if not miss:
+            return ""
+        return f"{len(miss)} secret deny rule(s) missing, including {miss[0]} (re-run bootstrap)"
 
     def leaked():
         tracked = [f for f in tracked_files(main) if h.is_secret(f, cfg["secrets"].get("patterns", []))]

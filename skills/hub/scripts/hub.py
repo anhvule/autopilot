@@ -119,7 +119,8 @@ def cmd_init(a) -> int:
     (root / "CLAUDE.md").write_text(HUB_CLAUDE)
     (root / ".gitignore").write_text(HUB_GITIGNORE)
     (root / "tasks").mkdir(exist_ok=True)
-    merge_json(root / ".claude" / "settings.json", ["permissions", "deny"], bootstrap.DENY)
+    merge_json(root / ".claude" / "settings.json", ["permissions", "deny"],
+               bootstrap.secret_deny_rules(bootstrap.secret_patterns(h.SECRET_GLOBS, [])))
     merge_json(root / ".claude" / "settings.json", ["permissions", "additionalDirectories"], [])
     if not (root / ".git").exists():
         subprocess.run(["git", "init", "-q", str(root)], check=True)

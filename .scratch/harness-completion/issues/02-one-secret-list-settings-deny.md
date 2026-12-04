@@ -6,13 +6,13 @@ First step: check the current Claude Code docs for the permission-rule syntax of
 
 **Blocked by:** 01 (Green suite).
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] There is one secret list; the old separate bootstrap deny constant is gone
-- [ ] Bootstrap on a team repo and a solo repo writes `Read`, `Edit` and `Bash` deny rules for every pattern, including `[secrets] patterns`
-- [ ] A `Grep` rule is written if the docs support it; the PR states which way it went
-- [ ] Re-running bootstrap keeps an owner-added deny rule and replaces generated ones
-- [ ] Hub `init` writes the same rules
-- [ ] `doctor` fails when one generated rule is removed from settings, and passes when all are present
-- [ ] Tested through the bootstrap and hub CLIs (test point C)
-- [ ] `python3 selftest.py` passes
+- [x] There is one secret list; the old separate bootstrap deny constant is gone
+- [x] Bootstrap on a team repo and a solo repo writes `Read`, `Edit` and `Bash` deny rules for every pattern, including `[secrets] patterns`
+- [x] No `Grep` rule. Claude Code accepts `Grep(path)` and never matches a search against it; `Read(path)` covers Grep and Glob. The PR records this
+- [x] Re-running bootstrap keeps an owner-added deny rule and replaces generated ones
+- [x] Hub `init` writes the same rules
+- [x] `doctor` fails when one generated rule is removed from settings, and passes when all are present
+- [x] Tested through the bootstrap and hub CLIs (test point C)
+- [x] `python3 selftest.py` passes on Linux with Python 3.12: 394 tests, 0 failures
