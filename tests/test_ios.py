@@ -37,7 +37,8 @@ Figma node 12:34
 ## Open
 none
 """
-INTENT = "## Acceptance\n- A1 [sim] Buy screen shows the fee\n- A2 [tx, risk] Buying moves funds\n"
+INTENT = ("Risk areas: transactions\n## Acceptance\n"
+          "- A1 [sim] Buy screen shows the fee\n- A2 [tx, risk:transactions] Buying moves funds\n")
 SNAPSHOT = {"content": [{"type": "text", "text": json.dumps({"elements": [
     {"ref": "e1", "role": "button", "label": "Settings"},
     {"ref": "e2", "role": "button", "label": "Buy now", "identifier": "buyButton"},

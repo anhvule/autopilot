@@ -7,9 +7,11 @@ Everything a run writes lives in `task/<T>/` in the main checkout. That folder i
 ```markdown
 # <T> intent
 
+Risk areas: auth
+
 ## Acceptance
 - A1 [unit] Quote endpoint returns 422 with code AMOUNT_TOO_LOW below the minimum
-- A2 [api, risk] Deposit quote is idempotent on the client's request id
+- A2 [api, risk:auth] Deposit quote is idempotent on the client's request id
 - A3 [device] Buy flow shows the new fee line on a real phone
 
 ## Steps
@@ -34,7 +36,9 @@ Everything a run writes lives in `task/<T>/` in the main checkout. That folder i
   | `device` | needs the owner's real device: record `not-verified` and list it as `[device]` in the handoff |
 
 - How a pass gets recorded: `unit`, `e2e` and `api` only through `prove --cmd` (exit code and log decide); `sim`, `mock` and `tx` only with an `--evidence` file; `static` only with a `--note` citing what was read.
-- **`risk`** marks money, auth, data loss or anything else an owner would page about. A risk item can't be proven `static`.
+- **`Risk areas:`** is one line: `transactions`, `auth`, `persistence`, `money`, `security`, or `none`. `harness intent` refuses a missing line. It also refuses a contract or an intent with fewer than 2 or more than 6 acceptance items.
+- **`risk:<area>`** tags the item that proves that area. A risk item can't be proven `static`. `transactions` needs a `tx` pass. The bare `risk` tag is refused; write `risk:<area>`.
+- A risk item recorded `not-verified` fails `done` unless the ticket contract has a `## Waivers` line for its id, with the owner's words in double quotes. The verify index, the PR `## Proof` line and the handoff show that item as `WAIVED`, not `PASS`.
 
 ## Reviewer output: `reports/review-<n>-<kind>.json`
 
@@ -56,6 +60,7 @@ Everything a run writes lives in `task/<T>/` in the main checkout. That folder i
 
 ## Proof
 - A1 unit — `QuoteTests.testMinimum` passes
+- A2 api — WAIVED: "no test wallet this week"
 - A3 device — not verified: needs the owner's phone (in handoff)
 
 ## Notes
@@ -81,7 +86,7 @@ Statements only: assumed decisions, deferrals, open P3s.
 - Needs-you items start with `[device]`, `[product]`, `[approval]` or `[risk]`, and each carries its own context, recommendation and one concrete ask.
 - With no items, the section is exactly: `Nothing needs you. Good to ship.`
 - Decided-for-you holds statements, never questions.
-- Every `not-verified` item must be named somewhere in the handoff.
+- Every `not-verified` item must be named somewhere in the handoff. A waived risk item is shown as `WAIVED` on the same line as its id, never as `PASS`.
 
 ## Clarify block (written by `harness clarify ask`)
 

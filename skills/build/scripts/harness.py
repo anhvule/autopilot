@@ -30,6 +30,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))  # adapters/ package
 TICKET_RE = re.compile(r"^[A-Za-z][A-Za-z0-9]*-[0-9]+$")
 SLUG_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+){0,3}$")
 METHODS = {"static", "unit", "e2e", "api", "sim", "mock", "tx", "device"}
+RISK_AREAS = ("transactions", "auth", "persistence", "money", "security")
+RISK_AREA_LINE = re.compile(r"(?m)^Risk areas:\s*(.*)$")
 CMD_METHODS = {"unit", "e2e", "api"}          # a pass is recorded only by running the command
 EVIDENCE_METHODS = {"sim", "mock", "tx"}      # a pass needs an evidence file
 SEVERITIES = ("P1", "P2", "P3")
@@ -347,12 +349,10 @@ def handoff_omits(handoff: str, lines: list[str]) -> list[str]:
 INTENT_ITEM_RE = re.compile(r"^-\s+(A\d+)\s+\[([^\]]+)\]\s+(.+)$")
 
 
-def parse_intent(path: Path) -> list[dict]:
-    """`- A1 [unit] text` or `- A2 [sim, risk] text`, under `## Acceptance` in intent.md."""
-    if not path.exists():
-        raise Usage(f"missing {path}: write the acceptance items there first (see references/run-files.md)")
+def parse_intent_items(text: str) -> list[dict]:
+    """`- A1 [unit] text` or `- A2 [tx, risk:transactions] text`, under `## Acceptance`."""
     items = []
-    for line in sections(path.read_text()).get("acceptance", "").splitlines():
+    for line in sections(text).get("acceptance", "").splitlines():
         m = INTENT_ITEM_RE.match(line.strip())
         if not m:
             continue
@@ -360,10 +360,227 @@ def parse_intent(path: Path) -> list[dict]:
         method = tags[0]
         if method.split(":")[0] not in METHODS:
             raise Fail(f"{m.group(1)}: unknown proof method '{method}' (use one of {sorted(METHODS)})")
-        items.append({"id": m.group(1), "method": method, "risk": "risk" in tags[1:], "text": m.group(3)})
+        areas = []
+        for tag in tags[1:]:
+            if tag == "risk":
+                raise Fail(f"{m.group(1)}: bare 'risk' is not a tag; write risk:<area> "
+                           f"({', '.join(RISK_AREAS)})")
+            if not tag.startswith("risk:"):
+                continue
+            area = tag.split(":", 1)[1].strip()
+            if area not in RISK_AREAS:
+                raise Fail(f"{m.group(1)}: unknown risk area '{area}' "
+                           f"(write risk:<area>, one of {', '.join(RISK_AREAS)})")
+            if area not in areas:
+                areas.append(area)
+        items.append({"id": m.group(1), "method": method, "risk": bool(areas),
+                      "areas": areas, "text": m.group(3)})
     if not items:
-        raise Fail(f"{path} has no acceptance items in `- A1 [method] text` form")
+        raise Fail("intent.md has no acceptance items in `- A1 [method] text` form")
     return items
+
+
+def parse_intent(path: Path) -> list[dict]:
+    if not path.exists():
+        raise Usage(f"missing {path}: write the acceptance items there first (see references/run-files.md)")
+    return parse_intent_items(path.read_text())
+
+
+def listed_areas(text: str) -> tuple[list[str] | None, list[str]]:
+    """The `Risk areas:` names, or None when the line is absent, plus line problems."""
+    matches = RISK_AREA_LINE.findall(text)
+    if not matches:
+        return None, ["intent.md has no `Risk areas:` line"]
+    problems = []
+    if len(matches) > 1:
+        problems.append("intent.md has more than one `Risk areas:` line")
+    names = [part.strip().lower() for part in matches[0].split(",") if part.strip()]
+    if not names:
+        problems.append("`Risk areas:` names nothing")
+        return [], problems
+    for name in names:
+        if name not in RISK_AREAS and name != "none":
+            problems.append(f"unknown risk area '{name}' (use {', '.join(RISK_AREAS)}, or none)")
+    if "none" in names and names != ["none"]:
+        problems.append("`Risk areas: none` cannot be combined with other areas")
+    return names, problems
+
+
+def _areas_usable(areas: list[str] | None, problems: list[str]) -> bool:
+    if not areas:
+        return False
+    bad = ("unknown risk area", "cannot be combined", "names nothing", "more than one")
+    return not any(any(token in problem for token in bad) for problem in problems)
+
+
+def tagged_by_area(items: list[dict]) -> dict[str, list[dict]]:
+    grouped: dict[str, list[dict]] = {}
+    for it in items:
+        for area in it.get("areas", []):
+            grouped.setdefault(area, []).append(it)
+    return grouped
+
+
+def tag_alignment_problems(areas: list[str], items: list[dict]) -> list[str]:
+    grouped = tagged_by_area(items)
+    if areas == ["none"]:
+        return [f"`Risk areas: none` but {it['id']} is tagged risk:{area}"
+                for area, group in grouped.items() for it in group]
+    problems = []
+    declared = [area for area in areas if area in RISK_AREAS]
+    for area in declared:
+        if area not in grouped:
+            problems.append(f"{area}: no item tagged risk:{area}")
+    declared_set = set(declared)
+    for area, group in grouped.items():
+        if area not in declared_set:
+            ids = ", ".join(it["id"] for it in group)
+            problems.append(f"{ids} tagged risk:{area}, which is not declared")
+    return problems
+
+
+def count_problem(where: str, n: int) -> str:
+    noun = "item" if n == 1 else "items"
+    return f"{where} has {n} acceptance {noun}; a run carries 2-6"
+
+
+def count_problems(r: Run, n: int) -> list[str]:
+    problems = []
+    if not 2 <= n <= 6:
+        problems.append(count_problem("intent.md", n))
+    c = r.contract()
+    if c is not None:
+        cn = len(c["acceptance"])
+        if not 2 <= cn <= 6:
+            problems.append(count_problem("contract", cn))
+    return problems
+
+
+def intent_problems(r: Run) -> list[str]:
+    path = r.dir / "intent.md"
+    if not path.exists():
+        return [f"missing {path}: write the acceptance items there first (see references/run-files.md)"]
+    text = path.read_text()
+    areas, problems = listed_areas(text)
+    try:
+        items = parse_intent_items(text)
+    except (Fail, Usage) as e:
+        return problems + [str(e)]
+    problems += count_problems(r, len(items))
+    if _areas_usable(areas, problems):
+        problems += tag_alignment_problems(areas, items)
+    return problems
+
+
+def cmd_intent(a) -> int:
+    r = Run(a.key).require()
+    problems = intent_problems(r)
+    if problems:
+        print("INTENT INVALID:\n" + "\n".join(f"  - {p}" for p in problems))
+        return 1
+    print("INTENT OK")
+    return 0
+
+
+def _waiver_line(line: str) -> tuple[str, str]:
+    """(item id, quote) for a `## Waivers` line. Quote is empty when the words are missing."""
+    head = re.match(r"^(A\d+)\b", line)
+    if not head:
+        return "", ""
+    quote = re.search(r'"([^"]+)"', line)
+    words = quote.group(1).strip() if quote else ""
+    return head.group(1), words
+
+
+def contract_waivers(text: str) -> dict[str, str]:
+    """Item id → owner's quoted words, from `## Waivers`.
+
+    The line starts with the item id. A quote may name another id without
+    waiving that other item.
+    """
+    found = {}
+    for line in contract_section_lines(text, "waivers"):
+        item, words = _waiver_line(line)
+        if item and words:
+            found[item] = words
+    return found
+
+
+def unquoted_waiver_ids(text: str) -> set[str]:
+    """Waiver lines that name an item but do not quote the owner's words."""
+    return {item for line in contract_section_lines(text, "waivers")
+            for item, words in [_waiver_line(line)] if item and not words}
+
+
+def _outside_quotes(line: str) -> str:
+    return re.sub(r'"[^"]*"', "", line)
+
+
+def line_says_pass(line: str) -> bool:
+    """`PASS` as a status word. The same word inside a quoted waiver does not count."""
+    return re.search(r"\bPASS\b", _outside_quotes(line)) is not None
+
+
+def run_waivers(r: Run) -> dict[str, str]:
+    c = r.contract()
+    return contract_waivers(c["text"]) if c else {}
+
+
+def proof_is_waived(it: dict, proof: dict | None, waivers: dict[str, str]) -> bool:
+    return bool(it.get("risk") and proof and proof.get("result") == "not-verified" and waivers.get(it["id"]))
+
+
+def waived_ids(r: Run) -> set[str]:
+    items = parse_intent(r.dir / "intent.md")
+    waivers = run_waivers(r)
+    build = r.build_id()
+    latest = {p["item"]: p for p in proofs(r) if p["build"] == build}
+    return {it["id"] for it in items if proof_is_waived(it, latest.get(it["id"]), waivers)}
+
+
+def area_covered(it: dict, proof: dict | None, area: str, waived: bool) -> bool:
+    method = it["method"].split(":")[0]
+    if method == "static" or (area == "transactions" and method != "tx"):
+        return False
+    if not proof:
+        return False
+    if proof["result"] == "pass":
+        return True
+    return proof["result"] == "not-verified" and waived
+
+
+def coverage_problems(areas: list[str], items: list[dict], latest: dict, waivers: dict[str, str]) -> list[str]:
+    if areas == ["none"]:
+        return []
+    grouped = tagged_by_area(items)
+    problems = []
+    for area in [a for a in areas if a in RISK_AREAS]:
+        group = grouped.get(area) or []
+        if not group:
+            continue
+        if any(area_covered(it, latest.get(it["id"]), area,
+                            proof_is_waived(it, latest.get(it["id"]), waivers)) for it in group):
+            continue
+        if area == "transactions":
+            detail = ", ".join(
+                f"{it['id']} is {it['method'].split(':')[0]} "
+                f"{(latest.get(it['id']) or {}).get('result', 'missing')}"
+                for it in group)
+            problems.append(f"transactions: needs a tx pass ({detail})")
+        else:
+            problems.append(f"{area}: needs a non-static pass on an item tagged risk:{area}")
+    return problems
+
+
+def declaration_problems(text: str, items: list[dict], latest: dict, waivers: dict[str, str]) -> list[str]:
+    """Coverage for a present `Risk areas:` line. A missing line is `intent`'s failure, not done's."""
+    areas, problems = listed_areas(text)
+    if areas is None:
+        return []
+    if not _areas_usable(areas, problems):
+        return problems
+    return (tag_alignment_problems(areas, items)
+            + coverage_problems(areas, items, latest, waivers))
 
 
 # ---------------------------------------------------------------- commands: run lifecycle
@@ -870,14 +1087,18 @@ def cmd_prove(a) -> int:
 
 def verify_problems(r: Run) -> tuple[list[str], list[str], list[dict]]:
     """(problems, lines of INDEX.md, item rows)."""
-    items = parse_intent(r.dir / "intent.md")
+    intent_path = r.dir / "intent.md"
+    items = parse_intent(intent_path)
+    text = intent_path.read_text()
+    c = r.contract()
+    waivers = contract_waivers(c["text"]) if c else {}
+    unquoted = unquoted_waiver_ids(c["text"]) if c else set()
     build = r.build_id()
     latest = {}
     for p in proofs(r):
         if p["build"] == build:
             latest[p["item"]] = p
     problems, rows = [], []
-    c = r.contract()
     if c and c["acceptance"] and len(c["acceptance"]) != len(items):
         problems.append(f"contract has {len(c['acceptance'])} acceptance items, intent.md has {len(items)}")
     for it in items:
@@ -889,18 +1110,29 @@ def verify_problems(r: Run) -> tuple[list[str], list[str], list[dict]]:
             state = "FAIL"
             problems.append(f"{it['id']}: proof failed ({p['note'] or p['evidence']})")
         elif p["result"] == "not-verified":
-            state = f"not verified: {p['note']}"
+            if proof_is_waived(it, p, waivers):
+                state = "WAIVED"
+            else:
+                state = f"not verified: {p['note']}"
+                if it["id"] in unquoted:
+                    problems.append(
+                        f"{it['id']}: waiver under ## Waivers needs the owner's words in double quotes")
+                elif it["risk"]:
+                    problems.append(f"{it['id']}: a risk item not verified needs an owner waiver under ## Waivers")
         else:
             state = "PASS"
-            if it["risk"] and p["method"] == "static":
+            if it["risk"] and p["method"].split(":")[0] == "static":
                 problems.append(f"{it['id']}: a risk item needs a non-static proof")
         rows.append({**it, "state": state, "proof": p})
+    problems += declaration_problems(text, items, latest, waivers)
     lines = [f"# {r.key} — final state · by item", "", f"Build `{build[:12]}`", "",
              "| Item | Method | State | Evidence | What |", "|---|---|---|---|---|"]
     for row in rows:
         ev = (row["proof"] or {}).get("evidence", "")
-        lines.append(f"| {row['id']}{' (risk)' if row['risk'] else ''} | {row['method']} | {row['state']} | "
-                     f"{ev} | {row['text']} |")
+        label = ""
+        if row.get("areas"):
+            label = " (" + ", ".join(f"risk:{area}" for area in row["areas"]) + ")"
+        lines.append(f"| {row['id']}{label} | {row['method']} | {row['state']} | {ev} | {row['text']} |")
     return problems, lines, rows
 
 
@@ -1045,7 +1277,13 @@ def handoff_problems(r: Run) -> list[str]:
     try:
         _, _, rows = verify_problems(r)
         for row in rows:
-            if row["state"].startswith("not verified") and row["id"] not in text:
+            if row["state"] == "WAIVED":
+                id_lines = [line for line in text.splitlines() if re.search(rf"\b{row['id']}\b", line)]
+                if not any(re.search(r"\bWAIVED\b", line) for line in id_lines):
+                    problems.append(f"{row['id']} is waived: the handoff must show it as WAIVED, not PASS")
+                if any(line_says_pass(line) for line in id_lines):
+                    problems.append(f"{row['id']} is waived: the handoff shows PASS; a waiver is WAIVED")
+            elif row["state"].startswith("not verified") and row["id"] not in text:
                 problems.append(f"{row['id']} is not verified but the handoff never mentions it")
     except (Fail, Usage):
         pass
@@ -1064,11 +1302,22 @@ def cmd_handoff_check(a) -> int:
 
 # ---------------------------------------------------------------- PR
 
-def pr_body_problems(body: str, items: list[dict]) -> list[str]:
+def pr_body_problems(body: str, items: list[dict], waived: set[str] | None = None) -> list[str]:
     sec = sections(body)
     problems = [f"PR body missing `## {s}`" for s in ("What", "Proof", "Notes") if s.lower() not in sec]
     proof = sec.get("proof", "")
-    problems += [f"`## Proof` has no line for {i['id']}" for i in items if not re.search(rf"\b{i['id']}\b", proof)]
+    waived = waived or set()
+    for i in items:
+        lines = [line for line in proof.splitlines() if re.search(rf"\b{i['id']}\b", line)]
+        if not lines:
+            problems.append(f"`## Proof` has no line for {i['id']}")
+            continue
+        if i["id"] not in waived:
+            continue
+        if not any(re.search(r"\bWAIVED\b", line) for line in lines):
+            problems.append(f"`## Proof` must show {i['id']} as WAIVED")
+        if any(line_says_pass(line) for line in lines):
+            problems.append(f"`## Proof` shows {i['id']} as PASS; a waiver is WAIVED")
     if re.search(r"(generated with|co-authored-by)", body, re.I):
         problems.append("PR body carries tool attribution; registry convention is none")
     return problems
@@ -1078,7 +1327,7 @@ def cmd_pr(a) -> int:
     r = Run(a.key).require()
     s = r.state()
     body = Path(a.body_file).read_text()
-    problems = pr_body_problems(body, parse_intent(r.dir / "intent.md"))
+    problems = pr_body_problems(body, parse_intent(r.dir / "intent.md"), waived_ids(r))
     if r.dirty():
         problems.append("worktree has uncommitted changes")
     if problems:
@@ -1273,7 +1522,7 @@ def cmd_done(a) -> int:
         out = [] if v.get("isDraft") else ["PR is not a draft"]
         if v.get("headRefOid") and v["headRefOid"] != r.head():
             out.append("PR head is not the final HEAD: push it")
-        return out + pr_body_problems(v.get("body", ""), parse_intent(r.dir / "intent.md"))
+        return out + pr_body_problems(v.get("body", ""), parse_intent(r.dir / "intent.md"), waived_ids(r))
 
     gate("tree clean", tree)
     gate("checks on final tree", checks)
@@ -1375,6 +1624,8 @@ def parser() -> argparse.ArgumentParser:
     s = keyed("wait", cmd_wait, "record a stop for the owner or the hub (exit 3), or clear it")
     s.add_argument("who", choices=["owner", "clarify", "clear"])
     s.add_argument("reason", nargs="?")
+
+    keyed("intent", cmd_intent, "check intent.md: risk areas, tags, and 2-6 acceptance items")
 
     s = keyed("lane", cmd_lane, "consequence test: decide quick or full")
     s.add_argument("--touches", help="comma list of consequence categories the change touches")
