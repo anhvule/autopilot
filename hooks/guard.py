@@ -4,8 +4,11 @@
 - secrets: refuse to read secret files, in every repo (scripts copy or source them instead).
 - shell, draft-only and main-tree rules: only in harness repos (a `.harness/config.toml`, or run folders).
 - tap guard: in a harness repo whose app moves value, a UI tap that reaches a value-moving control (or one the
-  guard cannot resolve to a label) is refused unless a [tx] proof is armed. PostToolUse caches elementRef →
-  label from every UI-driver response, so the guard reads the most recent live UI tree.
+  guard cannot resolve to a label) is refused unless a [tx] proof is armed. One arming allows one
+  value-moving tap, then the guard clears it. The 15-minute limit is only a ceiling. PostToolUse caches
+  elementRef → label from every UI-driver response, so the guard reads the most recent live UI tree.
+- shell taps: during an iOS run, Bash that invokes axe, `idb ui`, cliclick, or an osascript click is refused.
+  The UI driver is the only way to tap.
 - Tower free-text: when HARNESS_TOWER=1 or cwd has `.tower-session`, refuse every write and outbound action.
 - Tower Slack Send (M4): Slack write tools stay refused unless `.tower-slack-send` (or HARNESS_TOWER_SLACK_SEND=1) is armed by an owner Send tap.
 
@@ -31,6 +34,13 @@ def _run() -> None:
 
     TAP_TOOLS = re.compile(r"^mcp__.+__(tap|long_press|touch|batch)$")
     UI_TOOLS = re.compile(r"^mcp__.+__\w+$")
+    # Command position only: a mention of these names in arguments is not a tap.
+    SHELL_TAP = re.compile(
+        r"(?:^|[;&|(`]|&&|\|\|)\s*(?:(?:sudo|command|env|nice|nohup)\s+)*(?:\S*/)?(?:"
+        r"axe(?:\s|$)|idb\s+ui\b|cliclick(?:\s|$)|osascript\b[^;&|]*?\bclick\b)",
+        re.I)
+    SHELL_TAP_MSG = ("shell taps are refused during an iOS run. Use the UI driver, "
+                     "not axe, idb ui, cliclick, or osascript clicks.")
 
     READERS = r"(cat|less|more|head|tail|bat|grep|rg|ag|sed|awk|strings|xxd|od|base64|jq|yq|diff|open|code|vi|vim|nano)"
 
@@ -194,11 +204,27 @@ def _run() -> None:
             path.write_text(json.dumps(refs))
 
 
+    def in_ios_run(cwd: str, main_dir: Path | None) -> bool:
+        """True when cwd is inside a checkout that has an active iOS run."""
+        if not main_dir or harness.load_config(main_dir).get("adapter", {}).get("name") != "ios":
+            return False
+        if not harness.active_runs(main_dir):
+            return False
+        here, main = Path(cwd).resolve(), main_dir.resolve()
+        return here == main or here.is_relative_to(main)
+
+
+    def consume_tx(main_dir: Path, run: dict, label: str) -> None:
+        """Clear the arming that allowed this tap, and journal the tap."""
+        item = run.get("tx_armed") or ""
+        r = harness.Run(run["ticket"], main_dir)
+        r.set(tx_armed="", tx_armed_at="", tx_account="")
+        r.journal("decided", f"tx tap consumed for {item}: {label}")
+
+
     def tap_guard(tool: str, inp: dict, main_dir: Path | None) -> None:
         runs = value_runs(main_dir)
         if not runs or not TAP_TOOLS.match(tool):
-            return
-        if any(ios.tx_armed(run) for run in runs):
             return
         kind = tool.rsplit("__", 1)[-1]
         refs = [st.get("elementRef") for st in inp.get("steps", [])] if kind == "batch" else [inp.get("elementRef")]
@@ -211,13 +237,24 @@ def _run() -> None:
             if p.exists():
                 cache.update(json.loads(p.read_text()))
         words = ios.ios_cfg(harness.load_config(main_dir))["value_words"]
+        value_hits = []
         for ref in refs:
             el = cache.get(ref)
             if el is None:
                 block(f"unknown elementRef {ref}: take snapshot_ui first so the guard can read what it is.")
             if is_value(el, words):
-                block(f"'{el.get('label') or el.get('identifier')}' looks value-moving. Only a [tx] proof may tap it: "
-                      "`harness.py ios tx <T> arm A<n> --account <test account>`, on a test account only.")
+                value_hits.append(el)
+        if not value_hits:
+            return
+        armed = [run for run in runs if ios.tx_armed(run)]
+        if not armed:
+            el = value_hits[0]
+            block(f"'{el.get('label') or el.get('identifier')}' looks value-moving. Only a [tx] proof may tap it: "
+                  "`harness.py ios tx <T> arm A<n> --account <test account>`, on a test account only.")
+        if len(value_hits) > 1:
+            block("one arming allows one value-moving tap. Split the batch and arm again for the next one.")
+        el = value_hits[0]
+        consume_tx(main_dir, armed[0], el.get("label") or el.get("identifier") or "value-moving control")
 
 
     def main() -> None:
@@ -256,6 +293,8 @@ def _run() -> None:
 
         if tool == "Bash":
             cmd = inp.get("command", "")
+            if in_ios_run(cwd, main_dir) and SHELL_TAP.search(cmd):
+                block(SHELL_TAP_MSG)
             for pattern, msg in SHELL_RULES + DRAFT_RULES:
                 if re.search(pattern, cmd):
                     block(msg)

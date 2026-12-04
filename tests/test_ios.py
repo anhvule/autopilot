@@ -3,6 +3,7 @@ import re
 import shlex
 import sys
 import tempfile
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -237,6 +238,101 @@ class TapGuard(unittest.TestCase):
         cfg = self.r.main / ".harness" / "config.toml"
         cfg.write_text(cfg.read_text().replace("moves_value = true", "moves_value = false"))
         self.assertFalse(self.blocked(self.tap, {"elementRef": "e2"}))
+
+    def arm(self):
+        code, out = self.r.h("ios", "tx", "arm", "ABC-1", "A2", "--account", "test-wallet")
+        self.assertEqual(code, 0, out)
+        return out
+
+    def test_one_arming_allows_one_value_tap_then_refuses(self):
+        """One tx arming lets one value-moving tap through the hook, then the next is refused."""
+        self.post(SNAPSHOT)
+        self.arm()
+        code, err = self.r.guard(self.tap, {"elementRef": "e2"}, cwd=self.r.root)
+        self.assertEqual(code, 0, err)
+        code, err = self.r.guard(self.tap, {"elementRef": "e2"}, cwd=self.r.root)
+        self.assertEqual(code, 2, err)
+        self.assertIn("value-moving", err)
+        # A settings tap does not spend the arming, and a raw touch never does.
+        self.arm()
+        self.assertEqual(self.r.guard(self.tap, {"elementRef": "e1"}, cwd=self.r.root)[0], 0)
+        code, err = self.r.guard("mcp__mobilebuildmcp__touch", {"x": 10, "y": 10}, cwd=self.r.root)
+        self.assertEqual(code, 2, err)
+        code, err = self.r.guard(self.tap, {"elementRef": "e2"}, cwd=self.r.root)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.r.guard(self.tap, {"elementRef": "e3"}, cwd=self.r.root)[0], 2)
+        # One arming covers one value-moving control, including inside a batch with a safe tap.
+        self.arm()
+        code, err = self.r.guard(
+            "mcp__mobilebuildmcp__batch",
+            {"steps": [{"action": "tap", "elementRef": "e2"}, {"action": "tap", "elementRef": "e3"}]},
+            cwd=self.r.root)
+        self.assertEqual(code, 2, err)
+        self.assertNotEqual(self.r.h("state", "ABC-1", "--get", "tx_armed")[1].strip(), "")
+        code, err = self.r.guard(
+            "mcp__mobilebuildmcp__batch",
+            {"steps": [{"action": "tap", "elementRef": "e1"}, {"action": "tap", "elementRef": "e2"}]},
+            cwd=self.r.root)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.r.guard(self.tap, {"elementRef": "e2"}, cwd=self.r.root)[0], 2)
+
+    def test_arming_past_15_minutes_refuses_the_tap(self):
+        self.post(SNAPSHOT)
+        self.arm()
+        expired = time.time() - 15 * 60 - 1
+        code, out = self.r.h("state", "ABC-1", "--set", f"tx_armed_at={expired}")
+        self.assertEqual(code, 0, out)
+        code, err = self.r.guard(self.tap, {"elementRef": "e2"})
+        self.assertEqual(code, 2, err)
+        self.assertIn("value-moving", err)
+
+    def test_arming_and_consumed_tap_are_journal_lines(self):
+        self.post(SNAPSHOT)
+        self.arm()
+        journal = (self.r.run_dir / "journal.md").read_text()
+        self.assertIn("tx armed", journal)
+        self.assertIn("one tap", journal)
+        code, err = self.r.guard(self.tap, {"elementRef": "e2"})
+        self.assertEqual(code, 0, err)
+        journal = (self.r.run_dir / "journal.md").read_text()
+        self.assertIn("tx tap consumed", journal)
+        self.assertIn("Buy now", journal)
+        self.assertEqual(self.r.h("state", "ABC-1", "--get", "tx_armed")[1].strip(), "")
+
+    SHELL_TAPS = (
+        "axe tap 10 20",
+        "/usr/local/bin/axe button Buy",
+        "sudo axe tap 10 20",
+        "command cliclick c:1,2",
+        "idb ui tap --udid SIM 10 20",
+        "cliclick c:100,200",
+        "osascript -e 'tell application \"System Events\" to click at {20, 20}'",
+    )
+
+    def test_shell_tap_tools_refused_during_ios_run_armed_or_not(self):
+        for cmd in self.SHELL_TAPS:
+            code, err = self.r.guard("Bash", {"command": cmd}, cwd=self.r.root)
+            self.assertEqual(code, 2, cmd + "\n" + err)
+            self.assertIn("UI driver", err)
+        self.arm()
+        for cmd in self.SHELL_TAPS:
+            code, err = self.r.guard("Bash", {"command": cmd}, cwd=self.r.root)
+            self.assertEqual(code, 2, cmd + "\n" + err)
+            self.assertIn("UI driver", err)
+        # Not a tap: idb without ui, a notification, and the word axe as text stay allowed.
+        for cmd in ("idb list-targets", "osascript -e 'display notification \"done\"'", "echo axe is a tool"):
+            code, err = self.r.guard("Bash", {"command": cmd}, cwd=self.r.root)
+            self.assertEqual(code, 0, cmd + "\n" + err)
+
+    def test_shell_tap_tools_allowed_outside_an_ios_run(self):
+        other = Repo()
+        self.addCleanup(other.close)
+        other.h("init", "ABC-1")
+        for cmd in self.SHELL_TAPS:
+            code, err = other.guard("Bash", {"command": cmd})
+            self.assertEqual(code, 0, cmd + "\n" + err)
+        code, err = self.r.guard("Bash", {"command": "axe tap 10 20"}, cwd="/tmp")
+        self.assertEqual(code, 0, err)
 
 
 FINGERPRINT_CONTRACT = """# ABC-1 — Greeting

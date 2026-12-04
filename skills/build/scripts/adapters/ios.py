@@ -311,8 +311,8 @@ def cmd_tx(a, h) -> int:
     if not a.account:
         raise h.Usage("--account names the test account the value moves on")
     r.set(tx_armed=a.item, tx_armed_at=time.time(), tx_account=a.account)
-    r.journal("decided", f"tx armed for {a.item} on test account {a.account} ({TX_ARM_MINUTES} min)")
-    print(f"TX armed for {a.item} on {a.account} for {TX_ARM_MINUTES} minutes")
+    r.journal("decided", f"tx armed for {a.item} on test account {a.account} (one tap, {TX_ARM_MINUTES} min ceiling)")
+    print(f"TX armed for {a.item} on {a.account}: one tap, {TX_ARM_MINUTES} min ceiling")
     return 0
 
 
@@ -467,7 +467,7 @@ def register(sub, h) -> None:
     s.add_argument("scenario", nargs="?")
     s.set_defaults(fn=bind(cmd_mock))
 
-    s = isub.add_parser("tx", help="arm value-moving taps for one [tx] item on a test account, or disarm")
+    s = isub.add_parser("tx", help="arm one value-moving tap for a [tx] item on a test account, or disarm")
     s.add_argument("action", choices=["arm", "disarm"])
     s.add_argument("key")
     s.add_argument("item", nargs="?")
