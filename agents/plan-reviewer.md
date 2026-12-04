@@ -12,7 +12,7 @@ You check a plan before any code exists, which is when a wrong plan is cheapest 
 
 1. Read `RUN/intent.md`, the contract named in `RUN/state.yaml` (with its hub `INDEX.md` and `DECISIONS.md` when the contract lives in a hub), and the code that the steps name.
 2. Check every one of these:
-   - Each contract acceptance item maps to exactly one intent item, in order, with a method that can actually prove it (risk items never `static`; value-moving actions `tx` or `device`).
+   - Each contract acceptance item maps to exactly one intent item, in order, with a method that can actually prove it (a `risk:<area>` item is never `static`; `transactions` is `tx`). The `Risk areas:` line matches those tags.
    - Each step names real files, and together the steps cover every item.
    - The plan honors every applied decision and stays inside the contract's scope.
    - Migrations, schema and public-contract changes are forward-compatible, and existing clients keep working.

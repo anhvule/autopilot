@@ -12,13 +12,13 @@ Reuse the declared-in-contract parsing from gap-closure 04 and 08. Update the ru
 
 **Blocked by:** 01 (Green suite).
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] An intent without a `Risk areas:` line fails `intent`
-- [ ] A declared area with no tagged item fails `done`, naming the area
-- [ ] A `transactions` area proven only by `sim` fails `done`
-- [ ] A `not verified` risk item fails `done` without a waiver and passes with one, shown as WAIVED in the index, PR body and handoff
-- [ ] A contract with 1 or 7 items fails `intent`
-- [ ] `Risk areas: none` with no risk tags passes
-- [ ] Tested through the harness CLI with `done` as judge (test point B)
-- [ ] `python3 selftest.py` passes
+- [x] An intent without a `Risk areas:` line fails `intent`
+- [x] A declared area with no tagged item fails `done`, naming the area
+- [x] A `transactions` area proven only by `sim` fails `done`
+- [x] A `not verified` risk item fails `done` without a waiver and passes with one, shown as WAIVED in the index, PR body and handoff
+- [x] A contract with 1 or 7 items fails `intent`
+- [x] `Risk areas: none` with no risk tags passes
+- [x] Tested through the harness CLI with `done` as judge (test point B)
+- [x] `python3 selftest.py` passes on Linux with Python 3.12: 452 tests, 0 failures

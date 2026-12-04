@@ -512,5 +512,195 @@ class TestCountGate(unittest.TestCase):
         self.assertIn(REMOVAL, text)
 
 
+def contract_of(n: int, waivers: str = "") -> str:
+    items = "\n".join(f"{i}. item {i} holds" for i in range(1, n + 1))
+    extra = f"\n## Waivers\n{waivers.strip()}\n" if waivers else ""
+    return (f"# ABC-1 — Greeting\nRepo: demo · Size: S\n\n## Goal\nUsers see a greeting.\n\n"
+            f"## Acceptance\n{items}\n{extra}\n## Open\nnone\n")
+
+
+def intent_of(lines: list[str], areas: str | None = "none") -> str:
+    header = "" if areas is None else f"Risk areas: {areas}\n\n"
+    return f"# ABC-1 intent\n\n{header}## Acceptance\n" + "\n".join(lines) + "\n"
+
+
+NONE_INTENT = """\
+# ABC-1 intent
+
+Risk areas: none
+
+## Acceptance
+- A1 [unit] greet() returns "hi"
+- A2 [static] README mentions greet
+"""
+
+AUTH_INTENT = """\
+# ABC-1 intent
+
+Risk areas: auth
+
+## Acceptance
+- A1 [unit] greet() returns "hi"
+- A2 [device, risk:auth] Sign-in works on a phone
+"""
+
+WAIVER_LINE = '- A2: "no phone this week"'
+
+
+class RiskAreas(unittest.TestCase):
+    """Harness-completion 06: risk areas, waivers, and the 2-6 item count."""
+
+    def open(self, contract: str = CONTRACT):
+        r = Repo(contract=contract)
+        self.addCleanup(r.close)
+        code, out = r.h("init", "abc-1")
+        self.assertEqual(code, 0, out)
+        return r
+
+    def test_intent_without_a_risk_areas_line_fails(self):
+        r = self.open()
+        (r.run_dir / "intent.md").write_text(INTENT)
+        code, out = r.h("intent", "ABC-1")
+        self.assertEqual(code, 1, out)
+        self.assertIn("Risk areas:", out)
+
+    def test_declared_area_with_no_tagged_item_fails_done(self):
+        r = self.open()
+        (r.run_dir / "intent.md").write_text(intent_of([
+            '- A1 [unit] greet() returns "hi"',
+            "- A2 [static] README mentions greet",
+        ], "auth"))
+        code, out = r.h("done", "ABC-1")
+        self.assertEqual(code, 1, out)
+        self.assertIn("auth: no item tagged risk:auth", out)
+
+    def test_transactions_proven_only_by_sim_fails_done(self):
+        r = self.open()
+        (r.run_dir / "intent.md").write_text(intent_of([
+            "- A1 [sim, risk:transactions] Buying moves funds",
+            '- A2 [unit] greet() returns "hi"',
+        ], "transactions"))
+        evidence = r.run_dir / "verify" / "buy.txt"
+        evidence.write_text("sim dump\n")
+        code, out = r.h("prove", "ABC-1", "A1", "--method", "sim", "--result", "pass",
+                        "--evidence", str(evidence))
+        self.assertEqual(code, 0, out)
+        self.assertEqual(r.h("prove", "ABC-1", "A2", "--method", "unit", "--cmd", PASSING_TEST)[0], 0)
+        code, out = r.h("done", "ABC-1")
+        self.assertEqual(code, 1, out)
+        self.assertIn("transactions: needs a tx pass", out)
+        self.assertIn("A1 is sim", out)
+
+    def test_not_verified_risk_item_fails_done_without_a_waiver(self):
+        r = self.open()
+        (r.run_dir / "intent.md").write_text(AUTH_INTENT)
+        self.assertEqual(r.h("prove", "ABC-1", "A1", "--method", "unit", "--cmd", PASSING_TEST)[0], 0)
+        self.assertEqual(r.h("prove", "ABC-1", "A2", "--method", "device", "--result", "not-verified",
+                             "--note", "no phone")[0], 0)
+        code, out = r.h("done", "ABC-1")
+        self.assertEqual(code, 1, out)
+        self.assertIn("A2: a risk item not verified needs an owner waiver", out)
+        self.assertIn("## Waivers", out)
+
+    def test_waived_risk_item_passes_done_shown_as_waived(self):
+        r = self.open(contract_of(2, WAIVER_LINE))
+        (r.run_dir / "intent.md").write_text(AUTH_INTENT)
+        head = r.sh("git", "-C", str(r.root), "rev-parse", "HEAD")
+        self.assertEqual(r.h("review", "ABC-1", "record", "--file", r.review("fresh", head))[0], 0)
+        self.assertEqual(r.h("checks", "ABC-1")[0], 0)
+        self.assertEqual(r.h("prove", "ABC-1", "A1", "--method", "unit", "--cmd", PASSING_TEST)[0], 0)
+        self.assertEqual(r.h("prove", "ABC-1", "A2", "--method", "device", "--result", "not-verified",
+                             "--note", "no phone")[0], 0)
+        code, out = r.h("verify-index", "ABC-1")
+        self.assertEqual(code, 0, out)
+        a2 = next(line for line in out.splitlines() if line.startswith("| A2 "))
+        self.assertIn("WAIVED", a2)
+        self.assertNotIn("PASS", a2)
+
+        passed = PR_BODY.replace("- A2 static — README line", "- A2 device — PASS")
+        (r.run_dir / "pr-body.md").write_text(passed)
+        code, out = r.h("pr", "ABC-1", "--title", "ABC-1: greeting", "--body-file", str(r.run_dir / "pr-body.md"))
+        self.assertEqual(code, 1, out)
+        self.assertIn("WAIVED", out)
+        self.assertIn("PASS", out)
+
+        waived = PR_BODY.replace("- A2 static — README line", '- A2 device — WAIVED: "no phone this week"')
+        (r.run_dir / "pr-body.md").write_text(waived)
+        self.assertEqual(r.h("pr", "ABC-1", "--title", "ABC-1: greeting",
+                             "--body-file", str(r.run_dir / "pr-body.md"))[0], 0)
+        (r.run_dir / "handoff.md").write_text(
+            "# ABC-1 handoff\n\n## Needs you\nNothing needs you. Good to ship.\n\n"
+            "## Decided for you\n- A2 stays not verified until a phone is around.\n")
+        code, out = r.h("handoff-check", "ABC-1")
+        self.assertEqual(code, 1, out)
+        self.assertIn("WAIVED", out)
+        self.assertIn("A2", out)
+        (r.run_dir / "handoff.md").write_text(
+            "# ABC-1 handoff\n\n## Needs you\nNothing needs you. Good to ship.\n\n"
+            '## Decided for you\n- A2 WAIVED: owner said "no phone this week".\n')
+        code, out = r.h("done", "ABC-1")
+        self.assertEqual(code, 0, out)
+        self.assertIn("PASS every item proven", out)
+
+    def test_contract_with_1_or_7_items_fails_intent(self):
+        for n in (1, 7):
+            lines = [f"- A{i} [unit] item {i} holds" for i in range(1, n + 1)]
+            r = self.open(contract_of(n))
+            (r.run_dir / "intent.md").write_text(intent_of(lines, "none"))
+            code, out = r.h("intent", "ABC-1")
+            self.assertEqual(code, 1, out)
+            self.assertIn(f"has {n} acceptance", out)
+            self.assertIn("2-6", out)
+
+    def test_risk_areas_none_with_no_risk_tags_passes(self):
+        r = self.open()
+        (r.run_dir / "intent.md").write_text(NONE_INTENT)
+        code, out = r.h("intent", "ABC-1")
+        self.assertEqual(code, 0, out)
+        self.assertIn("INTENT OK", out)
+        head = r.sh("git", "-C", str(r.root), "rev-parse", "HEAD")
+        self.assertEqual(r.h("review", "ABC-1", "record", "--file", r.review("fresh", head))[0], 0)
+        self.assertEqual(r.h("checks", "ABC-1")[0], 0)
+        self.assertEqual(r.h("prove", "ABC-1", "A1", "--method", "unit", "--cmd", PASSING_TEST)[0], 0)
+        self.assertEqual(r.h("prove", "ABC-1", "A2", "--method", "static", "--result", "pass",
+                             "--note", "README.md:2")[0], 0)
+        (r.run_dir / "pr-body.md").write_text(PR_BODY)
+        self.assertEqual(r.h("pr", "ABC-1", "--title", "ABC-1: greeting",
+                             "--body-file", str(r.run_dir / "pr-body.md"))[0], 0)
+        (r.run_dir / "handoff.md").write_text(HANDOFF)
+        code, out = r.h("done", "ABC-1")
+        self.assertEqual(code, 0, out)
+
+    def test_waiver_quote_may_name_another_item(self):
+        r = self.open(contract_of(2, '- A2: "not A1; no phone this week"'))
+        (r.run_dir / "intent.md").write_text(AUTH_INTENT)
+        self.assertEqual(r.h("prove", "ABC-1", "A1", "--method", "unit", "--cmd", PASSING_TEST)[0], 0)
+        self.assertEqual(r.h("prove", "ABC-1", "A2", "--method", "device", "--result", "not-verified",
+                             "--note", "no phone")[0], 0)
+        code, out = r.h("verify-index", "ABC-1")
+        self.assertEqual(code, 0, out)
+        a2 = next(line for line in out.splitlines() if line.startswith("| A2 "))
+        self.assertIn("WAIVED", a2)
+
+    def test_bare_risk_tag_names_the_new_form(self):
+        r = self.open()
+        (r.run_dir / "intent.md").write_text(intent_of([
+            "- A1 [unit, risk] moving money",
+            "- A2 [static] README mentions greet",
+        ], "money"))
+        code, out = r.h("intent", "ABC-1")
+        self.assertEqual(code, 1, out)
+        self.assertIn("risk:<area>", out)
+
+    def test_references_describe_risk_areas_and_waivers(self):
+        run_files = (PLUGIN / "skills" / "build" / "references" / "run-files.md").read_text()
+        contract = (PLUGIN / "skills" / "build" / "references" / "ticket-contract.md").read_text()
+        self.assertIn("Risk areas:", run_files)
+        self.assertIn("risk:<area>", run_files)
+        self.assertIn("WAIVED", run_files)
+        self.assertIn("## Waivers", contract)
+        self.assertIn("WAIVED", contract)
+
+
 if __name__ == "__main__":
     unittest.main()

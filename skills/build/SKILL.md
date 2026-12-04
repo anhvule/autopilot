@@ -42,7 +42,7 @@ Pick your own depth inside this route. The done checker is the bar.
    - [ios.md](references/ios.md), when config says `adapter = "ios"`: simulator, UI driving, mock, tx, design and media rules.
    - [api.md](references/api.md), when config says `adapter = "api"`: per-run port-ledgered server (server+inspector pair; optional `[api] migrate` before boot; optional `[api] seed` for e2e fixtures; `coverage-map` tag select / `--generate` unmapped; `e2e` vitest runner; live `probe` calls with optional `--schema` / `--negatives`; secrets-cmp warn; OpenAPI health wait; `.harness-dev.log` cleared on stop/shutdown/cleanup; SessionEnd shutdown / gc), `{port}` / `{inspector}` in commands, OpenAPI contract-diff (done requires a diff for the final build when OpenAPI is configured; breaking lines must be declared under `## Breaking changes` and listed in the handoff). Secrets are copied by script (`worktree.copy`); never Read the secrets file.
 3. **Lane.** Run `harness lane <T> --touches <categories> --modules <n> --open-questions <n>`, where the categories are public-schema, migration, auth, keys, value-transfer and user-data. The script decides the lane. If a quick run finds more work than it planned, run `harness lane <T> --escalate "<why>"` and continue as full.
-4. **Intent.** Write `task/<T>/intent.md` ([run-files.md](references/run-files.md)). It holds one acceptance item per contract item, each with exactly one proof method, plus risk tags, steps and files. In the full lane, dispatch `harness:plan-reviewer` and record its findings before writing code.
+4. **Intent.** Write `task/<T>/intent.md` ([run-files.md](references/run-files.md)). It holds one acceptance item per contract item (2–6), each with exactly one proof method, a `Risk areas:` line, and `risk:<area>` tags where an area is declared. Run `harness intent <T>` before writing code; it refuses a missing line, a bare `risk` tag, and a count outside 2–6. In the full lane, dispatch `harness:plan-reviewer` and record its findings before writing code.
 5. **Questions.** A fork that changes meaning, where no source settles it, is **blocking**: `harness clarify <T> ask --blocking`. Attended runs ask the owner in one batch: each question self-contained, recommendation first. A small fork is decided by you (`--assumed`) and listed under Decided for you.
 6. **Build** in ROOT, committing in small steps. For focused checks, run `harness checks <T> --files <paths>`.
 7. **Review** the committed HEAD before verifying.
@@ -56,7 +56,7 @@ Pick your own depth inside this route. The done checker is the bar.
      - `unit`, `e2e` and `api` items: `harness prove <T> A<n> --method <m> --cmd "<the test or call>"`. The command's exit decides the result, and its log becomes the evidence.
      - `sim`, `mock` and `tx` items: `--result pass --evidence <file>`.
      - `static` items: `--result pass --note <file:line read>`.
-     - Anything you can't prove: `--result not-verified --note <why>`.
+     - Anything you can't prove: `--result not-verified --note <why>`. A risk item also needs the owner's words under `## Waivers` in the contract, and the verify index, the PR `## Proof` line and the handoff must say WAIVED, not PASS.
    - Run `harness verify-index <T>`.
    - Proofs belong to the build fingerprint: the tree's contents, plus on iOS the scheme, the claimed simulator, the pinned runtime and the Xcode version. Committing that same tree keeps them. Changing a tracked file, or those inputs, means proving again.
 9. **Deliver.**
