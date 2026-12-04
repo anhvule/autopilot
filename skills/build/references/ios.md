@@ -37,7 +37,7 @@ Read this when `.harness/config.toml` says `adapter = "ios"`. Below, `harness io
   1. Run `harness ios tx arm <T> A<n> --account "<test account>"`. One arming lets one value-moving tap through. It expires after 15 minutes if unused.
   2. Tap that one control through the UI driver. The guard clears the arming and writes a journal line. A second value-moving tap needs another arming.
   3. Run `harness ios tx disarm <T>` if the arming is still unused. `done` refuses while tx is still armed.
-- During an iOS run the guard also refuses shell taps (`axe`, `idb ui`, `cliclick`, `osascript` clicks), armed or not. Use the UI driver.
+- During an iOS run the guard also refuses shell taps (`axe`, `idb ui`, `cliclick`, `osascript` clicks), armed or not, including after `sudo`, `env`, assignments, and newlines. Use the UI driver. The guard does not run the shell, so `eval` or a command built in a variable can still hide a tap.
 - If there's no test account, record `not-verified` and add a `[device]` item in the handoff.
 
 ## Design review (contract has `## Design`)

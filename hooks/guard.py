@@ -18,6 +18,7 @@ from __future__ import annotations
 
 
 def _run() -> None:
+    import fcntl
     import fnmatch
     import json
     import os
@@ -34,13 +35,18 @@ def _run() -> None:
 
     TAP_TOOLS = re.compile(r"^mcp__.+__(tap|long_press|touch|batch)$")
     UI_TOOLS = re.compile(r"^mcp__.+__\w+$")
-    # Command position only: a mention of these names in arguments is not a tap.
-    SHELL_TAP = re.compile(
-        r"(?:^|[;&|(`]|&&|\|\|)\s*(?:(?:sudo|command|env|nice|nohup)\s+)*(?:\S*/)?(?:"
-        r"axe(?:\s|$)|idb\s+ui\b|cliclick(?:\s|$)|osascript\b[^;&|]*?\bclick\b)",
-        re.I)
+    _ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+    _WRAPPERS = {"sudo", "command", "env", "nice", "nohup", "exec"}
+    _WRAPPER_ARGS = {
+        "sudo": {"-u", "-g", "-h", "-p", "-C", "-T", "-D", "-R", "-U", "--user", "--group", "--host",
+                 "--prompt", "--chdir", "--role", "--type", "--close-from", "--command-timeout"},
+        "nice": {"-n", "--adjustment"},
+        "env": {"-u", "--unset", "-S", "--split-string", "-C", "--chdir"},
+    }
     SHELL_TAP_MSG = ("shell taps are refused during an iOS run. Use the UI driver, "
                      "not axe, idb ui, cliclick, or osascript clicks.")
+    VALUE_TAP_MSG = ("'{label}' looks value-moving. Only a [tx] proof may tap it: "
+                     "`harness.py ios tx arm <T> A<n> --account <test account>`, on a test account only.")
 
     READERS = r"(cat|less|more|head|tail|bat|grep|rg|ag|sed|awk|strings|xxd|od|base64|jq|yq|diff|open|code|vi|vim|nano)"
 
@@ -214,15 +220,190 @@ def _run() -> None:
         return here == main or here.is_relative_to(main)
 
 
-    def consume_tx(main_dir: Path, run: dict, label: str) -> None:
-        """Clear the arming that allowed this tap, and journal the tap."""
-        item = run.get("tx_armed") or ""
-        r = harness.Run(run["ticket"], main_dir)
-        r.set(tx_armed="", tx_armed_at="", tx_account="")
-        r.journal("decided", f"tx tap consumed for {item}: {label}")
+    def split_commands(cmd: str) -> list[str]:
+        """Simple commands split on unquoted newlines, ; & | && ||, and backticks."""
+        parts, buf, quote = [], [], None
+        i = 0
+        while i < len(cmd):
+            c = cmd[i]
+            if quote == "'":
+                buf.append(c)
+                if c == "'":
+                    quote = None
+                i += 1
+                continue
+            if quote == '"':
+                if c in ('"', '`'):
+                    if c == '`':
+                        parts.append("".join(buf))
+                        buf = []
+                    else:
+                        buf.append(c)
+                        quote = None
+                    i += 1
+                    continue
+                buf.append(c)
+                i += 1
+                continue
+            if c in ("'", '"'):
+                quote = c
+                buf.append(c)
+                i += 1
+                continue
+            if c == '`' or c in "\n;|&":
+                parts.append("".join(buf))
+                buf = []
+                if c in "&|" and i + 1 < len(cmd) and cmd[i + 1] == c:
+                    i += 2
+                else:
+                    i += 1
+                continue
+            buf.append(c)
+            i += 1
+        parts.append("".join(buf))
+        return parts
 
 
-    def tap_guard(tool: str, inp: dict, main_dir: Path | None) -> None:
+    def tokenize(segment: str) -> list[str]:
+        tokens, buf, quote = [], [], None
+        for c in segment:
+            if quote:
+                if c == quote:
+                    quote = None
+                else:
+                    buf.append(c)
+                continue
+            if c in ("'", '"'):
+                quote = c
+                continue
+            if c.isspace():
+                if buf:
+                    tokens.append("".join(buf))
+                    buf = []
+                continue
+            buf.append(c)
+        if buf:
+            tokens.append("".join(buf))
+        return tokens
+
+
+    def _basename(token: str) -> str:
+        return Path(token).name.lower()
+
+
+    def _peel_wrappers(tokens: list[str]) -> list[str]:
+        """Drop leading assignments and sudo/env/nice/command/nohup/exec, flags included."""
+        while tokens and (_ASSIGN.match(tokens[0]) or _basename(tokens[0]) in _WRAPPERS):
+            if _basename(tokens[0]) not in _WRAPPERS:
+                tokens = tokens[1:]
+                continue
+            name, i, takes = _basename(tokens[0]), 1, _WRAPPER_ARGS.get(_basename(tokens[0]), set())
+            while i < len(tokens):
+                tok = tokens[i]
+                if tok == "--":
+                    i += 1
+                    break
+                if name == "env" and _ASSIGN.match(tok):
+                    i += 1
+                    continue
+                if tok.startswith("-"):
+                    flag = tok.split("=", 1)[0]
+                    if flag in takes and "=" not in tok:
+                        i += 2
+                    else:
+                        i += 1
+                    continue
+                break
+            tokens = tokens[i:]
+        return tokens
+
+
+    def _osascript_taps(tokens: list[str], depth: int) -> bool:
+        source, i = [], 1
+        while i < len(tokens):
+            tok = tokens[i]
+            if tok in ("-e", "-l", "--language") and i + 1 < len(tokens):
+                if tok == "-e":
+                    source.append(tokens[i + 1])
+                i += 2
+                continue
+            if tok.startswith("-"):
+                i += 1
+                continue
+            source.append(tok)
+            i += 1
+        text = "\n".join(source)
+        for inner in re.findall(r"""do shell script\s+(?:"([^"]*)"|'([^']*)')""", text, re.I):
+            script = inner[0] or inner[1]
+            if command_invokes_tap(script, depth + 1):
+                return True
+        if re.search(r"\bAXPress\b", text):
+            return True
+        stripped = re.sub(r'"[^"]*"|\'[^\']*\'', '""', text)
+        return bool(re.search(r"\bclick\b", stripped, re.I))
+
+
+    def command_invokes_tap(segment: str, depth: int = 0) -> bool:
+        """True when this simple command invokes axe, idb ui, cliclick, or an osascript click."""
+        if depth > 3:
+            return False
+        tokens = _peel_wrappers(tokenize(segment))
+        if not tokens:
+            return False
+        name = _basename(tokens[0])
+        if name in ("axe", "cliclick"):
+            return True
+        if name == "idb" and any(t.lower() == "ui" for t in tokens[1:]):
+            return True
+        if name == "osascript" and _osascript_taps(tokens, depth):
+            return True
+        return False
+
+
+    def shell_invokes_tap(cmd: str) -> bool:
+        return any(command_invokes_tap(part) for part in split_commands(cmd))
+
+
+    def choose_armed(runs: list[dict], cwd: str):
+        """The one armed run this tap belongs to, or 'many' when that is ambiguous."""
+        armed = [run for run in runs if ios.tx_armed(run)]
+        if not armed:
+            return None
+        here = Path(cwd).resolve()
+        matched = []
+        for run in armed:
+            wt = run.get("worktree") or ""
+            if not wt:
+                continue
+            root = Path(wt).resolve()
+            if here == root or here.is_relative_to(root):
+                matched.append(run)
+        if len(matched) == 1:
+            return matched[0]
+        if len(matched) > 1 or len(armed) > 1:
+            return "many"
+        return armed[0]
+
+
+    def consume_tx(main_dir: Path, run: dict, label: str) -> bool:
+        """Clear the arming under a lock. False when it was already gone."""
+        ticket = run.get("ticket") or ""
+        path = main_dir / "task" / ticket / "state.yaml"
+        lock_path = path.with_name(".tx.lock")
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        with lock_path.open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            state = harness.read_flat(path) if path.exists() else {}
+            if not ios.tx_armed(state):
+                return False
+            item = state.get("tx_armed") or ""
+            r = harness.Run(ticket, main_dir)
+            r.set(tx_armed="", tx_armed_at="", tx_account="")
+            r.journal("decided", f"tx tap consumed for {item}: {label}")
+            return True
+
+
+    def tap_guard(tool: str, inp: dict, main_dir: Path | None, cwd: str) -> None:
         runs = value_runs(main_dir)
         if not runs or not TAP_TOOLS.match(tool):
             return
@@ -246,15 +427,16 @@ def _run() -> None:
                 value_hits.append(el)
         if not value_hits:
             return
-        armed = [run for run in runs if ios.tx_armed(run)]
+        armed = choose_armed(runs, cwd)
         if not armed:
-            el = value_hits[0]
-            block(f"'{el.get('label') or el.get('identifier')}' looks value-moving. Only a [tx] proof may tap it: "
-                  "`harness.py ios tx <T> arm A<n> --account <test account>`, on a test account only.")
+            block(VALUE_TAP_MSG.format(label=value_hits[0].get("label") or value_hits[0].get("identifier")))
+        if armed == "many":
+            block("more than one tx arming is active. Disarm the run you are not proving, then arm again.")
         if len(value_hits) > 1:
             block("one arming allows one value-moving tap. Split the batch and arm again for the next one.")
         el = value_hits[0]
-        consume_tx(main_dir, armed[0], el.get("label") or el.get("identifier") or "value-moving control")
+        if not consume_tx(main_dir, armed, el.get("label") or el.get("identifier") or "value-moving control"):
+            block(VALUE_TAP_MSG.format(label=el.get("label") or el.get("identifier")))
 
 
     def main() -> None:
@@ -269,7 +451,7 @@ def _run() -> None:
             post_tool(event, main_dir)
             return
         tower_readonly_guard(tool, cwd)
-        tap_guard(tool, inp, main_dir)
+        tap_guard(tool, inp, main_dir, cwd)
         remote_write_guard(tool, main_dir)
         extra = []
         if main_dir:
@@ -293,7 +475,7 @@ def _run() -> None:
 
         if tool == "Bash":
             cmd = inp.get("command", "")
-            if in_ios_run(cwd, main_dir) and SHELL_TAP.search(cmd):
+            if in_ios_run(cwd, main_dir) and shell_invokes_tap(cmd):
                 block(SHELL_TAP_MSG)
             for pattern, msg in SHELL_RULES + DRAFT_RULES:
                 if re.search(pattern, cmd):

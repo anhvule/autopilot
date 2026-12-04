@@ -285,6 +285,7 @@ class TapGuard(unittest.TestCase):
         code, err = self.r.guard(self.tap, {"elementRef": "e2"})
         self.assertEqual(code, 2, err)
         self.assertIn("value-moving", err)
+        self.assertEqual(self.r.h("state", "ABC-1", "--get", "tx_armed")[1].strip(), "A2")
 
     def test_arming_and_consumed_tap_are_journal_lines(self):
         self.post(SNAPSHOT)
@@ -303,10 +304,26 @@ class TapGuard(unittest.TestCase):
         "axe tap 10 20",
         "/usr/local/bin/axe button Buy",
         "sudo axe tap 10 20",
+        "sudo -n axe tap",
+        "sudo -- axe tap",
+        "/usr/bin/sudo axe tap",
         "command cliclick c:1,2",
+        "env -i axe tap",
+        "env PATH=/usr/bin axe tap",
+        "/usr/bin/env axe tap",
+        "nice -n 10 axe tap",
+        "A=1 axe tap 10 20",
+        "PATH=/usr/bin axe tap 10 20",
+        "cd /tmp\naxe tap 10 20",
+        '"axe" tap',
+        "'/usr/local/bin/axe' tap",
         "idb ui tap --udid SIM 10 20",
+        "idb --udid SIM ui tap 10 20",
+        "idb --log DEBUG ui tap 1 2",
         "cliclick c:100,200",
         "osascript -e 'tell application \"System Events\" to click at {20, 20}'",
+        "osascript -e 'perform action \"AXPress\"'",
+        "osascript -e 'do shell script \"axe tap 10 20\"'",
     )
 
     def test_shell_tap_tools_refused_during_ios_run_armed_or_not(self):
@@ -320,7 +337,8 @@ class TapGuard(unittest.TestCase):
             self.assertEqual(code, 2, cmd + "\n" + err)
             self.assertIn("UI driver", err)
         # Not a tap: idb without ui, a notification, and the word axe as text stay allowed.
-        for cmd in ("idb list-targets", "osascript -e 'display notification \"done\"'", "echo axe is a tool"):
+        for cmd in ("idb list-targets", "osascript -e 'display notification \"done\"'",
+                    "osascript -e 'display notification \"click me\"'", "echo axe is a tool"):
             code, err = self.r.guard("Bash", {"command": cmd}, cwd=self.r.root)
             self.assertEqual(code, 0, cmd + "\n" + err)
 
