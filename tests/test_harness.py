@@ -1,7 +1,8 @@
 import json
+import re
 import unittest
 
-from support import Repo
+from support import CONTRACT, PLUGIN, Repo
 
 INTENT = """\
 # ABC-1 intent
@@ -329,6 +330,139 @@ Users send a payment to a friend.
 ## Open
 none
 """
+
+COUNT_CMD = "python3 -c \"print(open('suite.txt').read())\""
+REMOVAL = "1: the greeting test guarded a contract this change replaces"
+
+
+class TestCountGate(unittest.TestCase):
+    """Gap-closure 08: done refuses a lower test count unless the contract declares it."""
+
+    def open_repo(self, removed_lines=()):
+        contract = CONTRACT
+        if removed_lines:
+            contract = CONTRACT.rstrip() + "\n\n## Removed tests\n" + "\n".join(removed_lines) + "\n"
+        r = Repo(contract=contract, test_cmd=COUNT_CMD, files={"suite.txt": "Ran 3 tests\n"})
+        self.addCleanup(r.close)
+        code, out = r.h("init", "abc-1")
+        self.assertEqual(code, 0, out)
+        (r.run_dir / "intent.md").write_text(INTENT)
+        return r
+
+    def ship(self, r, count=None, handoff_lines=(), extra=None):
+        if count is not None:
+            r.write("suite.txt", f"Ran {count} tests\n")
+        r.write("greet.py", 'def greet():\n    return "hi"\n')
+        r.write("README.md", "demo\nSee greet.\n")
+        paths = ["greet.py", "README.md"]
+        if count is not None:
+            paths.append("suite.txt")
+        for rel, text in (extra or {}).items():
+            r.write(rel, text)
+            paths.append(rel)
+        head = r.commit(*paths)
+        self.assertEqual(r.h("review", "ABC-1", "record", "--file", r.review("fresh", head))[0], 0)
+        code, out = r.h("checks", "ABC-1")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(r.h("prove", "ABC-1", "A1", "--method", "unit", "--cmd", PASSING_TEST)[0], 0)
+        self.assertEqual(
+            r.h("prove", "ABC-1", "A2", "--method", "static", "--result", "pass", "--note", "README.md:2")[0], 0)
+        (r.run_dir / "pr-body.md").write_text(PR_BODY)
+        code, out = r.h("pr", "ABC-1", "--title", "ABC-1: greeting", "--body-file", str(r.run_dir / "pr-body.md"))
+        self.assertEqual(code, 0, out)
+        decided = ["- Kept the greeting lowercase.", *(f"- {line}" for line in handoff_lines)]
+        (r.run_dir / "handoff.md").write_text(
+            "# ABC-1 handoff\n\n## Needs you\nNothing needs you. Good to ship.\n\n## Decided for you\n"
+            + "\n".join(decided) + "\n")
+        return head
+
+    def test_fewer_tests_than_base_undeclared_fails_and_shows_both_counts(self):
+        r = self.open_repo()
+        self.ship(r, count=2)
+        code, out = r.h("done", "ABC-1")
+        self.assertEqual(code, 1, out)
+        self.assertIn("FAIL test count", out)
+        self.assertIn("test count 2 is below base 3", out)
+        self.assertFalse((r.main / ".worktrees" / "_count-base-ABC-1").exists())
+
+    def test_fewer_tests_declared_with_a_reason_and_listed_in_the_handoff_passes(self):
+        r = self.open_repo((f"- {REMOVAL}",))
+        self.ship(r, count=2, handoff_lines=(REMOVAL,))
+        code, out = r.h("done", "ABC-1")
+        self.assertEqual(code, 0, out)
+        self.assertIn("PASS test count", out)
+        self.assertNotIn("is below base", out)
+
+    def test_declared_removal_without_a_reason_fails(self):
+        r = self.open_repo(("- 1",))
+        self.ship(r, count=2, handoff_lines=("1",))
+        code, out = r.h("done", "ABC-1")
+        self.assertEqual(code, 1, out)
+        self.assertIn("FAIL test count", out)
+        self.assertIn("removed tests declared without a reason: 1", out)
+
+    def test_declared_removal_omitted_from_the_handoff_fails(self):
+        r = self.open_repo((f"- {REMOVAL}",))
+        self.ship(r, count=2)
+        code, out = r.h("done", "ABC-1")
+        self.assertEqual(code, 1, out)
+        self.assertIn(f"declared test removal missing from handoff: {REMOVAL}", out)
+
+    def test_same_test_count_passes(self):
+        r = self.open_repo()
+        self.ship(r)
+        code, out = r.h("done", "ABC-1")
+        self.assertEqual(code, 0, out)
+        self.assertIn("PASS test count", out)
+
+    def test_more_tests_passes(self):
+        r = self.open_repo()
+        self.ship(r, count=4)
+        code, out = r.h("done", "ABC-1")
+        self.assertEqual(code, 0, out)
+        self.assertIn("PASS test count", out)
+
+    def test_base_output_with_no_count_does_not_pass(self):
+        r = Repo(contract=CONTRACT, test_cmd="python3 -c \"print(open('count.py').read())\"")
+        self.addCleanup(r.close)
+        code, out = r.h("init", "abc-1")
+        self.assertEqual(code, 0, out)
+        (r.run_dir / "intent.md").write_text(INTENT)
+        self.ship(r, extra={"count.py": "Ran 3 tests\n"})
+        code, out = r.h("done", "ABC-1")
+        self.assertEqual(code, 1, out)
+        self.assertIn("FAIL test count", out)
+        self.assertIn("adapter cannot count tests", out)
+        self.assertNotIn("PASS test count", out)
+        self.assertNotIn("is below base", out)
+
+    def test_adapter_that_cannot_count_does_not_pass(self):
+        r = self.open_repo()
+        cfg = r.main / ".harness" / "config.toml"
+        text = re.sub(r"(?m)^tests_ran_regex = .*$", 'tests_ran_regex = ""', cfg.read_text())
+        self.assertNotIn("Ran (", text)
+        cfg.write_text(text)
+        self.ship(r)
+        self.assertEqual(r.h("tripwire", "ABC-1", "snapshot")[0], 0)
+        code, out = r.h("done", "ABC-1")
+        self.assertEqual(code, 1, out)
+        self.assertIn("FAIL test count", out)
+        self.assertIn("adapter cannot count tests", out)
+        self.assertNotIn("PASS test count", out)
+
+    def test_build_skill_rules_state_i6_and_i7(self):
+        rules = (PLUGIN / "skills" / "build" / "SKILL.md").read_text().split("## Route", 1)[0].lower()
+        self.assertIn("i6", rules)
+        self.assertIn("never weaken, skip or delete a test to get green", rules)
+        self.assertIn("i7", rules)
+        self.assertIn("never fabricate a result, proof or output", rules)
+
+    def test_ticket_contract_documents_removed_tests(self):
+        text = (PLUGIN / "skills" / "build" / "references" / "ticket-contract.md").read_text()
+        self.assertIn("## Removed tests", text)
+        self.assertIn("without a reason", text)
+        self.assertIn(REMOVAL, text)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -4,13 +4,13 @@
 
 **Blocked by:** 04 (Contract diff gates done; declared breaks).
 
-**Status:** ready-for-agent
+**Status:** ready-for-review
 
-- [ ] Fewer tests than base, undeclared → `done` fails and shows both counts
-- [ ] Fewer tests, declared with a reason and listed in the handoff → passes
-- [ ] Declared without a reason → fails
-- [ ] Same or more tests → passes
-- [ ] An adapter that cannot count → the gate says so and does not pass
-- [ ] I6 and I7 appear in the build skill's rules
-- [ ] Tested through `harness done` on the `Repo` fixture (test point B)
+- [x] Fewer tests than base, undeclared → `done` fails and shows both counts
+- [x] Fewer tests, declared with a reason and listed in the handoff → passes
+- [x] Declared without a reason → fails
+- [x] Same or more tests → passes
+- [x] An adapter that cannot count → the gate says so and does not pass
+- [x] I6 and I7 appear in the build skill's rules
+- [x] Tested through `harness done` on the `Repo` fixture (test point B)
 - [ ] `python3 selftest.py` passes
