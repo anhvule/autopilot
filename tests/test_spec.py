@@ -306,6 +306,13 @@ class BreakIt(SpecCase):
         self.assertIn("B1", out)
         self.assertIn("disposition is empty", out)
 
+    def test_a_pipe_inside_a_finding_refuses_ready(self):
+        self.write_break_it(["| B1 | owner | unit is | fixed |  |  |\n"])
+        code, out = self.check()
+        self.assertEqual(code, 1, out)
+        self.assertIn("B1", out)
+        self.assertIn("cells", out)
+
     def test_names_only_the_findings_that_are_still_open(self):
         self.write_break_it([
             "| B1 | owner | Fee unit is not pinned |  |  |\n",
@@ -342,6 +349,9 @@ class BreakItAgent(unittest.TestCase):
         for word in ("fixed", "asked", "rejected", "handed"):
             self.assertIn(word, section)
         self.assertIn("| id | stance | finding | disposition | reason |", section)
+        self.assertIn("break-it/<T>-owner.md", section)
+        self.assertIn("break-it/<T>-partner.md", section)
+        self.assertIn("appends", section)
 
 
 if __name__ == "__main__":

@@ -322,8 +322,12 @@ def break_it_problems(text: str) -> list[str]:
         return cells[at].strip() if at is not None and at < len(cells) else ""
 
     problems = []
+    width = len(header)
     for n, cells in enumerate(rows, 1):
         finding_id = cell(cells, id_at) or f"row {n}"
+        if len(cells) != width:
+            problems.append(f"break-it {finding_id}: row has {len(cells)} cells, the header has {width}")
+            continue
         disposition = cell(cells, disposition_at)
         if not disposition:
             problems.append(f"break-it {finding_id}: disposition is empty")

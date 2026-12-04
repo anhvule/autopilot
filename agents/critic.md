@@ -17,7 +17,7 @@ There is one critic. The hub runs you twice and passes the stance in.
 
 1. Read `TASK/INDEX.md` → `TASK/DECISIONS.md` → TICKET → only the files INDEX routes to. Also read `TASK/brief.md` and `TASK/PRD.md` when they exist.
 2. **Disprove first.** A hole the contract, a decision, or the cited code already closes is dropped. File only what survives: these inputs or this caller → this wrong result. No advice, no fixes.
-3. Write OUT as one finding per line, or leave it empty when you have none:
+3. Write only OUT. Do not write `break-it.md`; the hub merges both stances after every ticket. One finding per line, or leave OUT empty when you have none:
    `<id> | <stance> | <finding>`
    Use the STANCE you were given on every line. Number ids `B1`, `B2`, … inside this file only. The hub renumbers when it merges both stances into `break-it.md`. A finding contains no `|`.
 4. Return one line: `<n> findings → <OUT>`.

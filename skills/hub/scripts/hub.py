@@ -498,7 +498,7 @@ def main(argv=None) -> int:
     # `new <slug> --kind <kind> <ask…>` leaves the ask unrecognized.
     a, extra = parser().parse_known_args(argv)
     if extra:
-        if a.cmd == "new" and not any(x.startswith("-") for x in extra):
+        if a.cmd == "new" and not a.ask_file and not any(x.startswith("-") for x in extra):
             a.ask = [*(a.ask or []), *extra]
         else:
             parser().error("unrecognized arguments: " + " ".join(extra))

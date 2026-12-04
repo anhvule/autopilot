@@ -74,15 +74,15 @@ Pull each repo once with `hub pull <repo> --slug <slug>`. Then dispatch everythi
 
 One pass on the ticket contracts, before READY. Not every task kind gets one: a task with no `break-it.md` is checked exactly as before, and `spec-check` does not require the file.
 
-1. For each ticket contract, dispatch `harness:critic` twice in one message. Both get the same TICKET and TASK. One gets STANCE `owner`, the other STANCE `partner`. There is one critic definition; the stance is an input.
-2. Write one `break-it.md` in the task folder. Merge both stances into one table. A stance that found nothing adds no rows.
+1. For each ticket contract, dispatch `harness:critic` twice in one message. Both get the same TICKET and TASK. One gets STANCE `owner` and OUT `break-it/<T>-owner.md`. The other gets STANCE `partner` and OUT `break-it/<T>-partner.md`. There is one critic definition; the stance is an input. Each call writes only its own OUT, never `break-it.md`.
+2. After every ticket, merge those files into one `break-it.md` in the task folder. A later ticket appends rows and does not replace the file. Renumber ids `B1`, `B2`, … across the whole file. A stance that found nothing adds no rows. Put the ticket id in the finding text so a disposition still names the contract.
 
    | id | stance | finding | disposition | reason |
    |---|---|---|---|---|
-   | B1 | owner | Fee unit is not pinned |  |  |
+   | B1 | owner | CHK-1: Fee unit is not pinned |  |  |
 
-   Ids are `B1`, `B2`, … across the file. Stance is `owner` or `partner`. A finding does not contain `|`.
-3. Every finding needs a disposition before READY: `fixed` (the contract now closes it), `asked` (it became a product question), `rejected` with a reason, or `handed` (another team's fix). Leave the reason blank except for `rejected`, which must have one. `spec-check` exits non-zero while any disposition is empty, unknown, or `rejected` without a reason.
+   Stance is `owner` or `partner`. A finding does not contain `|`.
+3. Every finding needs a disposition before READY: `fixed` (the contract now closes it), `asked` (it became a product question), `rejected` with a reason, or `handed` (another team's fix). Leave the reason blank except for `rejected`, which must have one. `spec-check` exits non-zero while any disposition is empty, unknown, or `rejected` without a reason, and when a row's cell count does not match the header.
 4. Fill the disposition when the contract, a decision, or the owner settles it. Do not drop a row.
 
 ## READY
