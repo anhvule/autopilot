@@ -26,6 +26,8 @@ TX_ARM_MINUTES = 15
 DEFAULT_UI_GLOBS = ["*View.swift", "*Screen.swift", "*ViewController.swift", "*.xib", "*.storyboard", "*.xcassets/*"]
 DEFAULT_VALUE_WORDS = ["buy", "sell", "send", "pay", "confirm", "sign", "withdraw", "transfer", "deposit",
                        "swap", "approve", "purchase", "checkout", "subscribe", "place order", "submit order"]
+DEFAULT_SECRET_WORDS = ["seed", "recovery phrase", "private key", "mnemonic", "otp"]
+DEV_MENU_WORDS = ["dev menu", "developer menu", "debug menu"]
 MOCK_SERVER = Path(__file__).resolve().parent / "ios_mock.py"
 
 
@@ -466,14 +468,132 @@ def cmd_design(a, h) -> int:
 
 # ---------------------------------------------------------------- PR media (screenshots on a media branch)
 
+def _word_list(raw) -> list[str]:
+    if raw is None:
+        return []
+    if isinstance(raw, str):
+        raw = [raw]
+    return [str(word).strip() for word in raw if str(word).strip()]
+
+
+def secret_screen_words(cfg: dict) -> list[str]:
+    """Built-in secret-screen words, then `[ios] secret_words`. Order is the refusal order."""
+    words, seen = [], set()
+    for word in [*DEFAULT_SECRET_WORDS, *_word_list((cfg.get("ios") or {}).get("secret_words"))]:
+        key = word.casefold()
+        if key not in seen:
+            seen.add(key)
+            words.append(word)
+    return words
+
+
+def word_in_labels(word: str, labels: list) -> bool:
+    """True when a snapshot label shows this word, not as part of a longer token.
+
+    "seed" does not match "seedling", and "private key" does not match "private keychain".
+    A phrase still matches inside a sentence ("your private key is").
+    """
+    text = "\n".join(str(label) for label in labels)
+    return re.search(rf"(?<![0-9A-Za-z]){re.escape(word)}(?![0-9A-Za-z])", text, re.IGNORECASE) is not None
+
+
+def matching_word(words: list[str], labels: list) -> str | None:
+    for word in words:
+        if word_in_labels(word, labels):
+            return word
+    return None
+
+
+def _labels_path(main: Path, ticket: str) -> Path:
+    return main / "task" / ticket / "verify" / "ui-labels.json"
+
+
+def _captures_path(main: Path, ticket: str) -> Path:
+    return main / "task" / ticket / "verify" / "captures.json"
+
+
+def write_snapshot_labels(main: Path, ticket: str, labels: list[str]) -> None:
+    path = _labels_path(main, ticket)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(list(labels)))
+
+
+def read_snapshot_labels(main: Path, ticket: str) -> list[str] | None:
+    """Labels from the latest UI snapshot, or None when this run has not snapshotted yet."""
+    path = _labels_path(main, ticket)
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text())
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(data, list):
+        return None
+    return [str(label) for label in data]
+
+
+def record_capture(main: Path, ticket: str, image: Path, labels: list[str]) -> None:
+    """Remember one simulator screenshot and the labels of the snapshot it was taken with."""
+    path = _captures_path(main, ticket)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    entries = []
+    if path.is_file():
+        try:
+            loaded = json.loads(path.read_text())
+        except json.JSONDecodeError:
+            loaded = []
+        if isinstance(loaded, list):
+            entries = [entry for entry in loaded if isinstance(entry, dict)]
+    key = str(image.resolve())
+    entries = [entry for entry in entries if entry.get("path") != key]
+    entries.append({"path": key, "labels": list(labels)})
+    path.write_text(json.dumps(entries))
+
+
+def capture_for(main: Path, ticket: str, image: Path) -> dict | None:
+    path = _captures_path(main, ticket)
+    if not path.is_file():
+        return None
+    try:
+        entries = json.loads(path.read_text())
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(entries, list):
+        return None
+    key = str(image.resolve())
+    for entry in reversed(entries):
+        if isinstance(entry, dict) and entry.get("path") == key and isinstance(entry.get("labels"), list):
+            return entry
+    return None
+
+
 def github_slug(url: str) -> str:
     m = re.search(r"github\.com[:/]([^/]+/[^/]+?)(?:\.git)?$", url.strip())
     return m.group(1) if m else ""
 
 
 def cmd_media(a, h) -> int:
-    """Commit screenshots to `harness-media/<t>` (never the PR branch) and print image markdown for the PR body."""
+    """Commit screenshots to `harness-media/<t>` (never the PR branch) and print image markdown for the PR body.
+
+    A file must already be in the run's capture log, recorded with the UI snapshot that was on screen.
+    A snapshot label that matches a secret word refuses the push. A dev-menu word is printed and still pushed.
+    """
     r = h.Run(a.key).require()
+    flags = []
+    for f in a.files:
+        p = Path(f)
+        if not p.is_file() or p.suffix.lower() not in (".png", ".jpg", ".jpeg", ".gif", ".mp4", ".mov"):
+            raise h.Usage(f"{f}: only existing image or video files")
+        entry = capture_for(r.main, r.key, p)
+        if entry is None:
+            raise h.Fail(f"{p.name} is not in the capture log: take snapshot_ui, then a simulator screenshot, and pass that file")
+        labels = entry["labels"]
+        word = matching_word(secret_screen_words(r.config), labels)
+        if word:
+            raise h.Fail(f"{p.name} is a secret screen: its snapshot matches '{word}'")
+        dev = matching_word(DEV_MENU_WORDS, labels)
+        if dev:
+            flags.append(f"FLAG dev-menu: {p.name} matches '{dev}'")
     remote = r.config["repo"]["remote"]
     ref = f"refs/heads/harness-media/{r.key.lower()}"
     env = {**os.environ, "GIT_INDEX_FILE": str(r.dir / "media.index")}
@@ -493,8 +613,6 @@ def cmd_media(a, h) -> int:
     names = []
     for f in a.files:
         p = Path(f)
-        if not p.is_file() or p.suffix.lower() not in (".png", ".jpg", ".jpeg", ".gif", ".mp4", ".mov"):
-            raise h.Usage(f"{f}: only existing image or video files")
         blob = g("hash-object", "-w", str(p))
         name = f"{r.key}/{p.name}"
         g("update-index", "--add", "--cacheinfo", f"100644,{blob},{name}")
@@ -508,6 +626,8 @@ def cmd_media(a, h) -> int:
         raise h.Usage(f"pushing media failed: {push.stderr.strip()}")
     slug = github_slug(subprocess.run(["git", "-C", str(r.main), "remote", "get-url", remote],
                                       capture_output=True, text=True).stdout)
+    for flag in flags:
+        print(flag)
     for name in names:
         url = f"https://github.com/{slug}/blob/{commit}/{name}?raw=true" if slug else f"{ref}:{name}"
         print(f"![{Path(name).stem}]({url})")

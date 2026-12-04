@@ -7,6 +7,7 @@
   guard cannot resolve to a label) is refused unless a [tx] proof is armed. One arming allows one
   value-moving tap, then the guard clears it. The 15-minute limit is only a ceiling. PostToolUse caches
   elementRef → label from every UI-driver response, so the guard reads the most recent live UI tree.
+  On an iOS run it also records each simulator screenshot with that snapshot's labels in the capture log.
 - shell taps: during an iOS run, Bash that invokes axe, `idb ui`, cliclick, or an osascript click is refused.
   The UI driver is the only way to tap.
 - Tower free-text: when HARNESS_TOWER=1 or cwd has `.tower-session`, refuse every write and outbound action.
@@ -185,6 +186,41 @@ def _run() -> None:
         return refs
 
 
+    def snapshot_labels(response) -> list[str] | None:
+        """Labels of elements in a UI snapshot, or None when this response has none.
+
+        None leaves the previous snapshot in place. An element with a nested frame
+        still counts: a flat `{...}` scan drops it.
+        """
+        found: list[str] = []
+
+        def walk(node) -> None:
+            if isinstance(node, dict):
+                ref = node.get("ref") if isinstance(node.get("ref"), str) else node.get("elementRef")
+                if isinstance(ref, str) and re.fullmatch(r"e\d+", ref):
+                    found.append(str(node.get("label") or ""))
+                for child in node.values():
+                    walk(child)
+            elif isinstance(node, list):
+                for child in node:
+                    walk(child)
+            elif isinstance(node, str):
+                text = node.strip()
+                if text[:1] in "[{":
+                    try:
+                        walk(json.loads(text))
+                    except json.JSONDecodeError:
+                        return
+
+        walk(response)
+        if found:
+            return found
+        refs = parse_refs(response)
+        if not refs:
+            return None
+        return [el.get("label", "") for el in refs.values()]
+
+
     def value_runs(main_dir: Path | None) -> list[dict]:
         if not main_dir or not harness.load_config(main_dir).get("app", {}).get("moves_value"):
             return []
@@ -200,15 +236,71 @@ def _run() -> None:
         return any(re.search(rf"\b{re.escape(w)}\b", label) or w.replace(" ", "") in ident for w in words)
 
 
+    _IMAGE_PATH = re.compile(
+        r"(?<![\w./])((?:/|\.{1,2}/)[^\s'\"`<>]+?\.(?:png|jpe?g|gif|mp4|mov))", re.I)
+
+    def active_ios_runs(main: Path | None) -> list[dict]:
+        if not main or harness.load_config(main).get("adapter", {}).get("name") != "ios":
+            return []
+        return harness.active_runs(main)
+
+    def image_paths(response) -> list[str]:
+        """Screenshot files named by a UI-driver response: a screenshotPath field, or a path in its text."""
+        found = []
+
+        def add(raw) -> None:
+            if isinstance(raw, str) and raw and raw not in found:
+                found.append(raw)
+
+        def walk(node, key=None) -> None:
+            if isinstance(node, str):
+                if key == "screenshotPath":
+                    add(node)
+                for match in _IMAGE_PATH.finditer(node):
+                    add(match.group(1))
+            elif isinstance(node, dict):
+                for child_key, child in node.items():
+                    walk(child, child_key)
+            elif isinstance(node, list):
+                for child in node:
+                    walk(child)
+
+        walk(response)
+        return found
+
     def post_tool(event: dict, main_dir: Path | None) -> None:
-        if not UI_TOOLS.match(event.get("tool_name", "")):
+        tool = event.get("tool_name", "")
+        if not UI_TOOLS.match(tool):
             return
+        response = event.get("tool_response")
         runs = value_runs(main_dir)
-        refs = parse_refs(event.get("tool_response")) if runs else {}
+        ios_runs = active_ios_runs(main_dir)
+        refs = parse_refs(response) if (runs or ios_runs) else {}
         for run in runs if refs else []:
             path = ref_cache(main_dir, run)
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(json.dumps(refs))
+        leaf = tool.rsplit("__", 1)[-1]
+        # Only a snapshot_ui that actually names elements replaces the stored labels.
+        # An empty or unrelated tool response must not wipe a secret screen.
+        if ios_runs and leaf == "snapshot_ui":
+            labels = snapshot_labels(response)
+            if labels is not None:
+                for run in ios_runs:
+                    ios.write_snapshot_labels(main_dir, run["ticket"], labels)
+        if not ios_runs or leaf != "screenshot":
+            return
+        cwd = Path(event.get("cwd") or ".")
+        fresh = snapshot_labels(response)
+        for run in ios_runs:
+            labels = fresh if fresh is not None else ios.read_snapshot_labels(main_dir, run["ticket"])
+            if labels is None:
+                continue
+            for raw in image_paths(response):
+                image = Path(raw)
+                if not image.is_absolute():
+                    image = cwd / image
+                ios.record_capture(main_dir, run["ticket"], image, labels)
 
 
     def in_ios_run(cwd: str, main_dir: Path | None) -> bool:

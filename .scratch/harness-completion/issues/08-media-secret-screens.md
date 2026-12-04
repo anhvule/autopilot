@@ -10,12 +10,12 @@ Upload stays the `harness-media` branch.
 
 **Blocked by:** 01 (Green suite).
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] A screenshot taken after a snapshot whose labels include "Recovery phrase" is refused by `media`
-- [ ] An image never captured through the simulator tools is refused
-- [ ] An ordinary capture is accepted and pushed as today
-- [ ] A word in `[ios] secret_words` is refused
-- [ ] A dev-menu capture is accepted with a flag line
-- [ ] Tested through the hook command for the capture log (A) and the harness CLI for `media` (B)
-- [ ] `python3 selftest.py` passes
+- [x] A screenshot taken after a snapshot whose labels include "Recovery phrase" is refused by `media`
+- [x] An image never captured through the simulator tools is refused
+- [x] An ordinary capture is accepted and pushed as today
+- [x] A word in `[ios] secret_words` is refused
+- [x] A dev-menu capture is accepted with a flag line
+- [x] Tested through the hook command for the capture log (A) and the harness CLI for `media` (B)
+- [x] `python3 selftest.py` passes on Linux with Python 3.12: 484 tests, 0 failures
