@@ -318,6 +318,18 @@ def removal_has_reason(line: str) -> bool:
     return bool(sep) and bool(subject.strip()) and bool(reason.strip())
 
 
+def removal_covers(line: str) -> int:
+    """How many removed tests one declaration line accounts for.
+
+    A bare integer is that many. Any other subject is one name, or several
+    names separated by commas.
+    """
+    subject = line.split(":", 1)[0].strip()
+    if subject.isdigit():
+        return int(subject)
+    return len([name for name in subject.split(",") if name.strip()])
+
+
 def handoff_omits(handoff: str, lines: list[str]) -> list[str]:
     """Declarations that do not appear as their own token in the handoff.
 
@@ -687,7 +699,7 @@ def run_command(cmd: str, cwd: Path, log: Path, regex: str = "", count_tests=Non
     p = subprocess.run(cmd, shell=True, cwd=cwd, capture_output=True, text=True)
     out = p.stdout + p.stderr
     log.write_text(redact(out) if redact else out)
-    res = {"cmd": cmd, "exit": p.returncode, "log": str(log)}
+    res = {"cmd": cmd, "exit": p.returncode, "raw_exit": p.returncode, "log": str(log)}
     if regex and count_tests:
         res["tests_ran"] = count_tests(regex, out)
         if res["tests_ran"] == 0:
@@ -1111,8 +1123,21 @@ def final_test_count(r: Run) -> tuple[int | None, str]:
     return None, "adapter cannot count tests"
 
 
+def _expand_at(cmd: str, r: Run, root: Path) -> str:
+    """Like expand(), but `{root}` is this worktree, not the feature one."""
+    expanded = expand(cmd, r)
+    feature = shlex.quote(str(r.root))
+    if feature:
+        expanded = expanded.replace(feature, shlex.quote(str(root)))
+    return expanded
+
+
 def base_test_count(r: Run) -> tuple[int | None, str]:
-    """Run the configured test command at the base commit and count it."""
+    """Run typecheck, then the test command, at the base commit and count it.
+
+    iOS tests are `xcodebuild test-without-building`, so the count is only real
+    after the typecheck build, the same order `checks` uses.
+    """
     cmds = r.config["commands"]
     cmd = (cmds.get("test") or "").strip()
     regex = (cmds.get("tests_ran_regex") or "").strip()
@@ -1126,16 +1151,26 @@ def base_test_count(r: Run) -> tuple[int | None, str]:
     try:
         git(r.main, "worktree", "add", "--quiet", "--detach", str(base_root), r.state()["base_sha"])
         prepare_worktree(r.main, r.config, base_root, r.dir / "logs" / "setup-count-base.log")
+        scrub = adapter_redact(ad, r)
+        typecheck = (cmds.get("typecheck") or "").strip()
+        if typecheck:
+            run_command(
+                _expand_at(typecheck, r, base_root), base_root,
+                r.dir / "logs" / "check-typecheck-base.log", redact=scrub)
         log = r.dir / "logs" / "check-test-base.log"
         res = run_command(
-            expand(cmd, r), base_root, log, regex, counter, redact=adapter_redact(ad, r))
+            _expand_at(cmd, r, base_root), base_root, log, regex, counter, redact=scrub)
         logged = log.read_text()
     finally:
         git(r.main, "worktree", "remove", "--force", str(base_root), check=False)
         git(r.main, "worktree", "prune", check=False)
     count = _usable_count(res.get("tests_ran"))
-    # A crash with no count line is not a real zero: that would let any head pass.
-    if count is None or (count == 0 and not re.findall(regex, logged)):
+    # A crash, or a zero printed by a command that already failed, is not a real
+    # zero: a fake base of zero would let every head pass. A clean exit that
+    # prints zero is an empty suite. A positive count is trusted even if the
+    # command failed, because those tests did run.
+    matched = bool(re.findall(regex, logged))
+    if count is None or (count == 0 and (not matched or res.get("raw_exit", 0) != 0)):
         return None, "adapter cannot count tests"
     return count, ""
 
@@ -1143,8 +1178,9 @@ def base_test_count(r: Run) -> tuple[int | None, str]:
 def test_count_problems(r: Run) -> list[str]:
     """I6: the final build's test count must be at least the base commit's.
 
-    A lower count passes only when `## Removed tests` declares it with a reason
-    and the handoff quotes that line. An adapter that cannot count does not pass.
+    A lower count passes only when `## Removed tests` lines, each with a reason
+    and quoted in the handoff, cover the drop: a bare integer covers that many,
+    a name covers one. An adapter that cannot count does not pass.
     """
     text = (r.contract() or {}).get("text") or ""
     declared = contract_section_lines(text, "removed tests")
@@ -1165,8 +1201,15 @@ def test_count_problems(r: Run) -> list[str]:
     base, problem = base_test_count(r)
     if problem:
         return problems + [problem]
-    if head < base and not valid:
-        problems.append(f"test count {head} is below base {base}")
+    if head < base:
+        drop = base - head
+        covered = sum(removal_covers(line) for line in valid)
+        if covered < drop:
+            detail = f"; declared removal covers {covered}" if valid else ""
+            problems.append(f"test count {head} is below base {base}{detail}")
+    else:
+        for line in valid:
+            print(f"WARN declared test removal but count did not drop: {line}")
     return problems
 
 

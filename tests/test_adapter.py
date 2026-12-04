@@ -36,12 +36,13 @@ class Detect(unittest.TestCase):
                          ("pnpm test", "pnpm lint", "pnpm typecheck"))
         self.assertEqual(found["runner"], "vitest")
         self.assertEqual(generic.count_tests(found["tests_ran_regex"], " Tests  12 passed (12)"), 12)
+        self.assertEqual(generic.count_tests(found["tests_ran_regex"], " Tests  1 failed | 12 passed (13)"), 13)
 
     def test_node_npm_without_typecheck_script_uses_tsc(self):
         found = self.detect({"package.json": json.dumps({"scripts": {"test": "jest"}}), "tsconfig.json": "{}"})
         self.assertEqual(found["typecheck"], "npx tsc --noEmit")
         self.assertEqual(found["test"], "npm run test")
-        self.assertEqual(generic.count_tests(found["tests_ran_regex"], "Tests:       1 failed, 7 passed, 8 total"), 7)
+        self.assertEqual(generic.count_tests(found["tests_ran_regex"], "Tests:       1 failed, 7 passed, 8 total"), 8)
 
     def test_python_uv_pytest_ruff_mypy(self):
         found = self.detect({"pyproject.toml": "[tool.ruff]\n[tool.mypy]\n[tool.pytest.ini_options]\n", "uv.lock": ""})
@@ -49,6 +50,7 @@ class Detect(unittest.TestCase):
         self.assertEqual(found["lint"], "uv run ruff check .")
         self.assertEqual(found["typecheck"], "uv run mypy .")
         self.assertEqual(generic.count_tests(found["tests_ran_regex"], "==== 5 passed in 0.2s ===="), 5)
+        self.assertEqual(generic.count_tests(found["tests_ran_regex"], "==== 2 failed, 5 passed in 0.2s ===="), 7)
 
     def test_python_without_uv_runs_pytest_as_a_module(self):
         # The bare `pytest` binary leaves the repo root off sys.path, so `from calc import x` fails.
@@ -58,9 +60,12 @@ class Detect(unittest.TestCase):
     def test_go_and_rust(self):
         go = self.detect({"go.mod": "module x\n"})
         self.assertEqual(generic.count_tests(go["tests_ran_regex"], "=== RUN A\n--- PASS: A\n    --- PASS: A/b\nok x"), 2)
+        self.assertEqual(generic.count_tests(go["tests_ran_regex"], "=== RUN A\n--- PASS: A\n--- FAIL: B\nok x"), 2)
         rust = self.detect({"Cargo.toml": "[package]\n"})
         self.assertEqual(generic.count_tests(rust["tests_ran_regex"],
                                              "test result: ok. 3 passed; 0 failed\ntest result: ok. 1 passed;"), 4)
+        self.assertEqual(generic.count_tests(rust["tests_ran_regex"],
+                                             "test result: FAILED. 3 passed; 2 failed; 0 ignored\n"), 5)
 
     def test_unknown_repo_detects_nothing(self):
         self.assertEqual(self.detect({"notes.txt": "x"})["test"], "")

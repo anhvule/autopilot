@@ -385,6 +385,15 @@ class TestCountGate(unittest.TestCase):
         self.assertIn("test count 2 is below base 3", out)
         self.assertFalse((r.main / ".worktrees" / "_count-base-ABC-1").exists())
 
+    def test_declared_count_smaller_than_the_drop_fails(self):
+        r = self.open_repo((f"- {REMOVAL}",))
+        self.ship(r, count=1, handoff_lines=(REMOVAL,))
+        code, out = r.h("done", "ABC-1")
+        self.assertEqual(code, 1, out)
+        self.assertIn("FAIL test count", out)
+        self.assertIn("test count 1 is below base 3", out)
+        self.assertIn("declared removal covers 1", out)
+
     def test_fewer_tests_declared_with_a_reason_and_listed_in_the_handoff_passes(self):
         r = self.open_repo((f"- {REMOVAL}",))
         self.ship(r, count=2, handoff_lines=(REMOVAL,))
@@ -435,6 +444,45 @@ class TestCountGate(unittest.TestCase):
         self.assertIn("adapter cannot count tests", out)
         self.assertNotIn("PASS test count", out)
         self.assertNotIn("is below base", out)
+
+    def test_base_count_runs_typecheck_before_tests(self):
+        typecheck = "python3 -c \"open('.built','w').write('ok')\""
+        test = "python3 -c \"open('.built').read(); print('Ran 3 tests')\""
+        r = Repo(contract=CONTRACT, test_cmd=test, files={".gitignore": ".built\n"})
+        self.addCleanup(r.close)
+        cfg = r.main / ".harness" / "config.toml"
+        cfg.write_text(cfg.read_text().replace("[commands]\n", "[commands]\ntypecheck = " + json.dumps(typecheck) + "\n", 1))
+        code, out = r.h("init", "abc-1")
+        self.assertEqual(code, 0, out)
+        (r.run_dir / "intent.md").write_text(INTENT)
+        self.ship(r)
+        code, out = r.h("done", "ABC-1")
+        self.assertEqual(code, 0, out)
+        self.assertIn("PASS test count", out)
+
+    def test_failed_base_command_that_prints_zero_does_not_pass(self):
+        r = Repo(
+            contract=CONTRACT,
+            test_cmd="python3 count.py",
+            files={"count.py": "print('Ran 0 tests')\nraise SystemExit(1)\n"},
+        )
+        self.addCleanup(r.close)
+        code, out = r.h("init", "abc-1")
+        self.assertEqual(code, 0, out)
+        (r.run_dir / "intent.md").write_text(INTENT)
+        self.ship(r, extra={"count.py": "print('Ran 3 tests')\n"})
+        code, out = r.h("done", "ABC-1")
+        self.assertEqual(code, 1, out)
+        self.assertIn("adapter cannot count tests", out)
+        self.assertNotIn("PASS test count", out)
+
+    def test_declared_removal_when_the_count_did_not_drop_warns(self):
+        r = self.open_repo((f"- {REMOVAL}",))
+        self.ship(r, handoff_lines=(REMOVAL,))
+        code, out = r.h("done", "ABC-1")
+        self.assertEqual(code, 0, out)
+        self.assertIn("PASS test count", out)
+        self.assertIn(f"WARN declared test removal but count did not drop: {REMOVAL}", out)
 
     def test_adapter_that_cannot_count_does_not_pass(self):
         r = self.open_repo()
