@@ -9,7 +9,7 @@
   elementRef → label from every UI-driver response, so the guard reads the most recent live UI tree.
   On an iOS run it also records each simulator screenshot with that snapshot's labels in the capture log.
 - shell taps: during an iOS run, Bash that invokes axe, `idb ui`, cliclick, or an osascript click is refused.
-  The UI driver is the only way to tap.
+  The UI driver is the only way to tap. eval, a variable as the command word, and bash -c or sh -c are refused too.
 - Tower free-text: when HARNESS_TOWER=1 or cwd has `.tower-session`, refuse every write and outbound action.
 - Tower Slack Send (M4): Slack write tools stay refused unless `.tower-slack-send` (or HARNESS_TOWER_SLACK_SEND=1) is armed by an owner Send tap.
 
@@ -47,6 +47,8 @@ def _run() -> None:
     }
     SHELL_TAP_MSG = ("shell taps are refused during an iOS run. Use the UI driver, "
                      "not axe, idb ui, cliclick, or osascript clicks.")
+    INDIRECT_SHELL_MSG = ("indirect shell commands are refused during an iOS run. "
+                          "eval, a variable as the command word, and bash -c or sh -c can hide a tap.")
     VALUE_TAP_MSG = ("'{label}' looks value-moving. Only a [tx] proof may tap it: "
                      "`harness.py ios tx arm <T> A<n> --account <test account>`, on a test account only.")
 
@@ -457,6 +459,135 @@ def _run() -> None:
         return any(command_invokes_tap(part) for part in split_commands(cmd))
 
 
+    def _command_basename(token: str) -> str:
+        return _basename(token).lstrip("\\")
+
+
+    def _starts_expansion(text: str, i: int) -> bool:
+        """True when text[i] begins a parameter expansion ($X, ${X}, $1, $@), not $(...)."""
+        if i >= len(text) or text[i] != "$" or i + 1 >= len(text):
+            return False
+        nxt = text[i + 1]
+        return nxt == "{" or nxt in "@*#?!-" or nxt.isdigit() or nxt.isalpha() or nxt == "_"
+
+
+    def _shell_tokens(segment: str) -> list[tuple[str, bool]]:
+        """Words as the shell splits them, and whether each word expands a parameter.
+
+        Quote characters are removed. A backslash keeps the next character literal, so
+        a leading backslash on `$cmd` is the command named `$cmd` and does not expand.
+        A word expands when an unquoted or double-quoted part of it holds a parameter
+        expansion. Single quotes do not expand, which is how '$cmd' stays a literal command word.
+        """
+        tokens: list[tuple[str, bool]] = []
+        buf: list[str] = []
+        expands = False
+        quote = None
+        i = 0
+        while i < len(segment):
+            c = segment[i]
+            if quote == "'":
+                if c == "'":
+                    quote = None
+                else:
+                    buf.append(c)
+                i += 1
+                continue
+            if quote == '"':
+                if c == '"':
+                    quote = None
+                elif c == "\\" and i + 1 < len(segment) and segment[i + 1] in "$`\"\\":
+                    buf.append(segment[i + 1])
+                    i += 2
+                    continue
+                else:
+                    if c == "$":
+                        expands = expands or _starts_expansion(segment, i)
+                    buf.append(c)
+                i += 1
+                continue
+            if c == "\\" and i + 1 < len(segment):
+                buf.append(segment[i + 1])
+                i += 2
+                continue
+            if c in "'\"":
+                quote = c
+                i += 1
+                continue
+            if c.isspace():
+                if buf:
+                    tokens.append(("".join(buf), expands))
+                    buf, expands = [], False
+                i += 1
+                continue
+            if c == "$":
+                expands = expands or _starts_expansion(segment, i)
+            buf.append(c)
+            i += 1
+        if buf:
+            tokens.append(("".join(buf), expands))
+        return tokens
+
+
+    def _has_c_flag(args: list[str]) -> bool:
+        """True when bash/sh is reading a command string: -c, or a short cluster that contains c."""
+        for tok in args:
+            if tok == "--":
+                return False
+            if tok.startswith("--"):
+                continue
+            body = tok.split("=", 1)[0]
+            if body == "-c" or (body.startswith("-") and "c" in body[1:]):
+                return True
+        return False
+
+
+    def _indirect_words(words: list[tuple[str, bool]]) -> bool:
+        """True when this already-unwrapped command uses eval, a variable command word, or bash/sh -c."""
+        if not words:
+            return False
+        text, expands = words[0]
+        name = _command_basename(text)
+        if expands or name == "eval":
+            return True
+        if name in ("bash", "sh") and _has_c_flag([word for word, _exp in words[1:]]):
+            return True
+        if name != "builtin":
+            return False
+        rest = list(words[1:])
+        while rest and rest[0][0].startswith("-"):
+            rest = rest[1:]
+        if not rest:
+            return False
+        plain = [word for word, _exp in rest]
+        peeled = _peel_wrappers(list(plain))
+        if not peeled:
+            return False
+        dropped = len(plain) - len(peeled)
+        if plain[dropped:] != list(peeled):
+            return True
+        return _indirect_words(rest[dropped:])
+
+
+    def command_is_indirect(segment: str) -> bool:
+        """True when this simple command hides its real command behind indirection."""
+        words = _shell_tokens(segment)
+        if not words:
+            return False
+        plain = [word for word, _exp in words]
+        peeled = _peel_wrappers(list(plain))
+        if not peeled:
+            return False
+        dropped = len(plain) - len(peeled)
+        if plain[dropped:] != list(peeled):
+            return True
+        return _indirect_words(words[dropped:])
+
+
+    def shell_is_indirect(cmd: str) -> bool:
+        return any(command_is_indirect(part) for part in split_commands(cmd))
+
+
     def choose_armed(runs: list[dict], cwd: str):
         """The one armed run this tap belongs to, or 'many' when that is ambiguous."""
         armed = [run for run in runs if ios.tx_armed(run)]
@@ -851,8 +982,11 @@ def _run() -> None:
 
         if tool == "Bash":
             cmd = inp.get("command", "")
-            if in_ios_run(cwd, main_dir) and shell_invokes_tap(cmd):
-                block(SHELL_TAP_MSG)
+            if in_ios_run(cwd, main_dir):
+                if shell_is_indirect(cmd):
+                    block(INDIRECT_SHELL_MSG)
+                if shell_invokes_tap(cmd):
+                    block(SHELL_TAP_MSG)
             for pattern, msg in SHELL_RULES + DRAFT_RULES:
                 if re.search(pattern, cmd):
                     block(msg)

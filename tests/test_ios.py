@@ -539,6 +539,92 @@ class TapGuard(unittest.TestCase):
         code, err = self.r.guard("Bash", {"command": "axe tap 10 20"}, cwd="/tmp")
         self.assertEqual(code, 0, err)
 
+    # Forms that hide a command: eval, a variable command word, bash -c / sh -c.
+    # Plain `bash -c` and `sh -c` are already refused in every harness repo; the
+    # paths, flag clusters and backslash spellings below are the ones that slip past.
+    INDIRECT = (
+        'eval "echo hi"',
+        "eval echo hi",
+        '/usr/bin/eval "echo hi"',
+        'sudo eval "echo hi"',
+        'command eval "echo hi"',
+        'A=1 eval "echo hi"',
+        'builtin eval "echo hi"',
+        'builtin command eval "echo hi"',
+        'nice -n 10 eval "echo hi"',
+        'echo ready; eval "echo hi"',
+        'echo ready\neval "echo hi"',
+        '\\eval "echo hi"',
+        "$cmd",
+        "${cmd}",
+        '"$cmd"',
+        '"${cmd}"',
+        "sudo $cmd",
+        "env $cmd",
+        'A=1 "$cmd"',
+        "echo ready && ${cmd}",
+        '/bin/bash -c "echo hi"',
+        '/bin/sh -c "echo hi"',
+        'bash -lc "echo hi"',
+        'sh -lc "echo hi"',
+        'bash --posix -c "echo hi"',
+        '\\bash -c "echo hi"',
+        'bash -c "echo hi"',
+        'sh -c "echo hi"',
+        'sudo bash -c "echo hi"',
+    )
+
+    def test_indirect_shell_refused_during_ios_run(self):
+        for cmd in self.INDIRECT:
+            code, err = self.r.guard("Bash", {"command": cmd}, cwd=self.r.root)
+            self.assertEqual(code, 2, cmd + "\n" + err)
+            self.assertIn("indirect shell", err)
+
+    def test_indirect_shell_allowed_outside_an_ios_run(self):
+        other = Repo()
+        self.addCleanup(other.close)
+        other.h("init", "ABC-1")
+        # The global stall rule still refuses a plain inline shell. Everything the
+        # iOS rule adds stays allowed when this is not an iOS run.
+        for cmd in ('bash -c "echo hi"', 'sh -c "echo hi"', 'sudo bash -c "echo hi"'):
+            code, err = other.guard("Bash", {"command": cmd})
+            self.assertEqual(code, 2, cmd + "\n" + err)
+            self.assertIn("inline `sh -c`", err)
+            self.assertNotIn("indirect shell", err)
+        for cmd in self.INDIRECT:
+            if cmd in ('bash -c "echo hi"', 'sh -c "echo hi"', 'sudo bash -c "echo hi"'):
+                continue
+            code, err = other.guard("Bash", {"command": cmd})
+            self.assertEqual(code, 0, cmd + "\n" + err)
+        code, err = self.r.guard("Bash", {"command": 'eval "echo hi"'}, cwd="/tmp")
+        self.assertEqual(code, 0, err)
+
+    def test_variable_arguments_stay_allowed_during_ios_run(self):
+        for cmd in (
+            "echo $HOME",
+            "echo ${HOME}",
+            'echo "$HOME"',
+            'echo "${HOME}"',
+            'ls "$PWD"',
+            'echo hi # eval "$cmd"',
+            "echo 'the word eval'",
+            "'$cmd'",
+            '\\$cmd',
+            '"\\$cmd"',
+            "bash ./build.sh",
+            "sh ./build.sh",
+            "CMD=$HOME echo hi",
+        ):
+            code, err = self.r.guard("Bash", {"command": cmd}, cwd=self.r.root)
+            self.assertEqual(code, 0, cmd + "\n" + err)
+
+
+class IosReference(unittest.TestCase):
+    def test_eval_is_not_listed_as_a_stated_limit(self):
+        text = (Path(__file__).resolve().parents[1] / "skills" / "build" / "references" / "ios.md").read_text()
+        self.assertNotIn("can still hide a tap", text)
+        self.assertIn("refuses indirect shell commands", text)
+
 
 FINGERPRINT_CONTRACT = """# ABC-1 — Greeting
 ## Goal
