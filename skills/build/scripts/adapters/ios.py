@@ -488,10 +488,12 @@ def secret_screen_words(cfg: dict) -> list[str]:
 
 
 def word_in_labels(word: str, labels: list) -> bool:
-    """True when a snapshot label shows this word. Phrases match inside the label; single words do not match a longer token."""
+    """True when a snapshot label shows this word, not as part of a longer token.
+
+    "seed" does not match "seedling", and "private key" does not match "private keychain".
+    A phrase still matches inside a sentence ("your private key is").
+    """
     text = "\n".join(str(label) for label in labels)
-    if " " in word:
-        return word.casefold() in text.casefold()
     return re.search(rf"(?<![0-9A-Za-z]){re.escape(word)}(?![0-9A-Za-z])", text, re.IGNORECASE) is not None
 
 

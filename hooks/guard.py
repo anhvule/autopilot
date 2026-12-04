@@ -186,6 +186,41 @@ def _run() -> None:
         return refs
 
 
+    def snapshot_labels(response) -> list[str] | None:
+        """Labels of elements in a UI snapshot, or None when this response has none.
+
+        None leaves the previous snapshot in place. An element with a nested frame
+        still counts: a flat `{...}` scan drops it.
+        """
+        found: list[str] = []
+
+        def walk(node) -> None:
+            if isinstance(node, dict):
+                ref = node.get("ref") if isinstance(node.get("ref"), str) else node.get("elementRef")
+                if isinstance(ref, str) and re.fullmatch(r"e\d+", ref):
+                    found.append(str(node.get("label") or ""))
+                for child in node.values():
+                    walk(child)
+            elif isinstance(node, list):
+                for child in node:
+                    walk(child)
+            elif isinstance(node, str):
+                text = node.strip()
+                if text[:1] in "[{":
+                    try:
+                        walk(json.loads(text))
+                    except json.JSONDecodeError:
+                        return
+
+        walk(response)
+        if found:
+            return found
+        refs = parse_refs(response)
+        if not refs:
+            return None
+        return [el.get("label", "") for el in refs.values()]
+
+
     def value_runs(main_dir: Path | None) -> list[dict]:
         if not main_dir or not harness.load_config(main_dir).get("app", {}).get("moves_value"):
             return []
@@ -201,7 +236,8 @@ def _run() -> None:
         return any(re.search(rf"\b{re.escape(w)}\b", label) or w.replace(" ", "") in ident for w in words)
 
 
-    _IMAGE_PATH = re.compile(r"(?<![\w./])((?:/|\.{1,2}/)[^\s'\"`<>]+?\.(?:png|jpe?g|gif))", re.I)
+    _IMAGE_PATH = re.compile(
+        r"(?<![\w./])((?:/|\.{1,2}/)[^\s'\"`<>]+?\.(?:png|jpe?g|gif|mp4|mov))", re.I)
 
     def active_ios_runs(main: Path | None) -> list[dict]:
         if not main or harness.load_config(main).get("adapter", {}).get("name") != "ios":
@@ -245,15 +281,19 @@ def _run() -> None:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(json.dumps(refs))
         leaf = tool.rsplit("__", 1)[-1]
-        if ios_runs and (refs or leaf == "snapshot_ui"):
-            labels = [el.get("label", "") for el in refs.values()]
-            for run in ios_runs:
-                ios.write_snapshot_labels(main_dir, run["ticket"], labels)
+        # Only a snapshot_ui that actually names elements replaces the stored labels.
+        # An empty or unrelated tool response must not wipe a secret screen.
+        if ios_runs and leaf == "snapshot_ui":
+            labels = snapshot_labels(response)
+            if labels is not None:
+                for run in ios_runs:
+                    ios.write_snapshot_labels(main_dir, run["ticket"], labels)
         if not ios_runs or leaf != "screenshot":
             return
         cwd = Path(event.get("cwd") or ".")
+        fresh = snapshot_labels(response)
         for run in ios_runs:
-            labels = ios.read_snapshot_labels(main_dir, run["ticket"])
+            labels = fresh if fresh is not None else ios.read_snapshot_labels(main_dir, run["ticket"])
             if labels is None:
                 continue
             for raw in image_paths(response):

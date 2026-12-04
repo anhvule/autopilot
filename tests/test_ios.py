@@ -316,6 +316,53 @@ class SecretScreens(unittest.TestCase):
         self.assertIn("secret screen", out)
         self.assertIn("vault code", out)
 
+    def test_empty_snapshot_keeps_the_secret_screen(self):
+        self.snapshot("Recovery phrase")
+        self.post("mcp__mobilebuildmcp__snapshot_ui",
+                  {"content": [{"type": "text", "text": "no elements"}]})
+        shot = self.shoot("still.png", structured=True)
+        code, out = self.r.h("ios", "media", "ABC-1", str(shot))
+        self.assertEqual(code, 1, out)
+        self.assertIn("secret screen", out)
+        self.assertIn("recovery phrase", out)
+
+    def test_another_tool_does_not_clear_secret_labels(self):
+        self.snapshot("Recovery phrase")
+        self.post("mcp__mobilebuildmcp__tap",
+                  {"content": [{"type": "text", "text": json.dumps({"ref": "e1", "label": "Close"})}]})
+        shot = self.shoot("aftertap.png", structured=True)
+        code, out = self.r.h("ios", "media", "ABC-1", str(shot))
+        self.assertEqual(code, 1, out)
+        self.assertIn("recovery phrase", out)
+
+    def test_framed_secret_snapshot_is_refused(self):
+        elements = [{"ref": "e1", "role": "text", "label": "Recovery phrase",
+                     "frame": {"x": 0, "y": 0, "width": 10, "height": 10}}]
+        self.post("mcp__mobilebuildmcp__snapshot_ui",
+                  {"content": [{"type": "text", "text": json.dumps({"elements": elements})}]})
+        shot = self.shoot("framed.png", structured=True)
+        code, out = self.r.h("ios", "media", "ABC-1", str(shot))
+        self.assertEqual(code, 1, out)
+        self.assertIn("recovery phrase", out)
+
+    def test_private_keychain_is_not_a_secret_screen(self):
+        self.snapshot("Private keychain")
+        shot = self.shoot("keychain.png")
+        code, out = self.r.h("ios", "media", "ABC-1", str(shot))
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("secret screen", out)
+
+    def test_a_recorded_video_is_pushed(self):
+        self.snapshot("Buy screen")
+        path = self.r.run_dir / "verify" / "walk.mp4"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"\x00mp4")
+        self.post("mcp__mobilebuildmcp__screenshot",
+                  {"content": [{"type": "text", "text": f"Recording\n{path}"}]})
+        code, out = self.r.h("ios", "media", "ABC-1", str(path))
+        self.assertEqual(code, 0, out)
+        self.assertIn("![walk](", out)
+
     def test_dev_menu_is_accepted_with_a_flag(self):
         r = self.r
         self.snapshot("Dev menu", "Feature flags")
