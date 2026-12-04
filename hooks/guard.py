@@ -405,8 +405,11 @@ def _run() -> None:
 
 
     # Interpreter one-liners. Basenames, so /usr/bin/python is the same door as python.
-    _INTERP_FLAG = {"python": "-c", "python2": "-c", "python3": "-c", "node": "-e", "ruby": "-e", "perl": "-e"}
+    # python3.12 and node20 are the same interpreters as python3 and node.
     _GIT_OPT_ARG = {"-C", "-c", "--git-dir", "--work-tree"}
+    _GIT_VALUE_OPT = {"-S", "-G", "--grep"}
+    _NESTED_SHELLS = {"bash", "sh", "dash", "zsh", "ksh", "ash"}
+    _VCS_DIRS = {".git", ".svn", ".hg", ".bzr", ".jj", ".sl"}
     # A path-like piece: .env, src/id_rsa, server.pem. The leading boundary keeps this off
     # ordinary words. A colon (HEAD:.env) is a boundary, so the path is its own piece.
     _PATH_PIECE = re.compile(
@@ -421,6 +424,20 @@ def _run() -> None:
                 return Path(piece).name
         return None
 
+    def shell_path(tok: str) -> str:
+        """The path bash would open. Quote stripping already happened in tokenize.
+
+        `\\.env` is `.env`. `$'.env'` and `$".env"` both survive tokenize as `$.env`.
+        `$FILE` stays a variable: the guard cannot see a path that was never written out.
+        """
+        if "\\" in tok:
+            tok = re.sub(r"\\(.)", r"\1", tok)
+        if len(tok) > 1 and tok.startswith("$") and not tok.startswith("${") and not tok.startswith("$("):
+            rest = tok[1:]
+            if rest[:1] in (".", "/") or "/" in rest:
+                return rest
+        return tok
+
     def _first_operand(tokens: list[str]) -> str | None:
         for tok in tokens[1:]:
             if tok != "--" and not tok.startswith("-"):
@@ -432,8 +449,11 @@ def _run() -> None:
         if not tokens or tokens[0] not in ("source", "."):
             return None
         operand = _first_operand(tokens)
-        if operand and is_secret(operand, extra):
-            return operand
+        if not operand:
+            return None
+        path = shell_path(operand)
+        if is_secret(path, extra):
+            return path
         return None
 
     def redirect_secret(tokens: list[str], extra: list[str]) -> str | None:
@@ -447,18 +467,45 @@ def _run() -> None:
                 continue
             if not path and i + 1 < len(tokens):
                 path = tokens[i + 1]
-            if path and is_secret(path, extra):
+            if not path:
+                continue
+            path = shell_path(path)
+            if is_secret(path, extra):
                 return path
+        return None
+
+    def _interp_flag(name: str) -> str | None:
+        base = _basename(name)
+        if re.fullmatch(r"python\d*(?:\.\d+)?", base):
+            return "-c"
+        if base in {"node", "ruby", "perl"} or re.fullmatch(r"node\d+(?:\.\d+)?", base):
+            return "-e"
         return None
 
     def interpreter_secret(tokens: list[str], extra: list[str]) -> str | None:
         if not tokens:
             return None
-        flag = _INTERP_FLAG.get(_basename(tokens[0]))
-        if not flag or flag not in tokens[1:]:
+        flag = _interp_flag(tokens[0])
+        if not flag:
             return None
-        code = " ".join(tokens[tokens.index(flag) + 1:])
-        return mentioned_secret(code, extra)
+        for i, tok in enumerate(tokens[1:], 1):
+            if tok == flag:
+                return mentioned_secret(" ".join(tokens[i + 1:]), extra)
+            # `python -c'open(".env")'` tokenizes as one word, `-c` glued to the program.
+            if tok.startswith(flag) and not tok.startswith("--"):
+                return mentioned_secret(tok[len(flag):] + " " + " ".join(tokens[i + 1:]), extra)
+        return None
+
+    def nested_script(tokens: list[str]) -> str | None:
+        """The script argument of `bash -c` / `sh -c`, so a nested source is still a source."""
+        if not tokens or _basename(tokens[0]) not in _NESTED_SHELLS:
+            return None
+        for i, tok in enumerate(tokens[1:], 1):
+            if tok == "-c":
+                return " ".join(tokens[i + 1:])
+            if tok.startswith("-c") and not tok.startswith("--"):
+                return tok[2:] + " " + " ".join(tokens[i + 1:])
+        return None
 
     def _git_args(tokens: list[str]) -> list[str]:
         """Drop git's leading options (`-C dir`, `--no-pager`) so the next word is the subcommand."""
@@ -485,23 +532,43 @@ def _run() -> None:
             return None
         if sub not in ("show", "diff", "log", "cat-file"):
             return None
-        for tok in rest:
-            if tok == "--" or tok.startswith("-"):
+        i = 0
+        while i < len(rest):
+            tok = rest[i]
+            # `-S .env` searches for the string. It does not read the file `.env`.
+            if tok in _GIT_VALUE_OPT:
+                i += 2
                 continue
-            if is_secret(tok, extra):
-                return Path(tok).name
-            if ":" in tok:
-                tail = tok.split(":", 1)[1]
+            if tok.startswith("--grep=") or (tok.startswith("-S") and tok != "-S") or (
+                    tok.startswith("-G") and tok != "-G" and not tok.startswith("--")):
+                i += 1
+                continue
+            if tok == "--" or tok.startswith("-"):
+                i += 1
+                continue
+            path = shell_path(tok)
+            if is_secret(path, extra):
+                return Path(path).name
+            if ":" in path:
+                tail = shell_path(path.rsplit(":", 1)[1])
                 if tail and is_secret(tail, extra):
                     return Path(tail).name
+            i += 1
         return None
 
-    def secret_shell(cmd: str, extra: list[str]) -> str | None:
+    def secret_shell(cmd: str, extra: list[str], depth: int = 0) -> str | None:
         """A secret file one of the shell forms above would read, or None."""
+        if depth > 3:
+            return None
         for segment in split_commands(cmd):
             tokens = _peel_wrappers(tokenize(segment))
             if not tokens:
                 continue
+            script = nested_script(tokens)
+            if script:
+                hit = secret_shell(script, extra, depth + 1)
+                if hit:
+                    return hit
             hit = source_secret(tokens, extra)
             if hit:
                 return f"`source {hit}` would load {Path(hit).name}, a secret file. Scripts source it without printing values."
@@ -516,17 +583,45 @@ def _run() -> None:
                 return f"`git` would show {hit}, a secret file. Do not read a secret path from git history."
         return None
 
-    def _hidden_rel(rel: str) -> bool:
-        """Ripgrep skips hidden files and directories unless the search path is that file."""
-        return any(part.startswith(".") and part not in (".", "..") for part in Path(rel).parts)
+    def _split_globs(raw: str) -> list[str]:
+        """Comma-separated glob pieces. A comma inside `{pem,key}` stays in the piece."""
+        pieces = []
+        for word in raw.split():
+            buf, depth = [], 0
+            for ch in word:
+                if ch == "{":
+                    depth += 1
+                elif ch == "}" and depth:
+                    depth -= 1
+                if ch == "," and depth == 0:
+                    pieces.append("".join(buf))
+                    buf = []
+                    continue
+                buf.append(ch)
+            if buf:
+                pieces.append("".join(buf))
+        return [piece for piece in pieces if piece]
+
+    def _expand_braces(pat: str) -> list[str]:
+        match = re.search(r"\{([^{}]*)\}", pat)
+        if not match:
+            return [pat]
+        out = []
+        for alt in match.group(1).split(","):
+            out.extend(_expand_braces(pat[:match.start()] + alt.strip() + pat[match.end():]))
+        return out
 
     def _glob_covers(rel: str, pattern: str) -> bool:
         rel = rel.replace("\\", "/")
         name = Path(rel).name
-        pats = [pattern]
-        if pattern.startswith("**/"):
-            pats.append(pattern[3:])
-        return any(fnmatch.fnmatch(rel, pat) or fnmatch.fnmatch(name, pat) for pat in pats)
+        for piece in _split_globs(pattern):
+            for pat in _expand_braces(piece):
+                pats = [pat]
+                if pat.startswith("**/"):
+                    pats.append(pat[3:])
+                if any(fnmatch.fnmatch(rel, item) or fnmatch.fnmatch(name, item) for item in pats):
+                    return True
+        return False
 
     def _git_visible(directory: Path) -> list[str] | None:
         """Paths git does not ignore, relative to directory. None when directory is not a work tree."""
@@ -540,14 +635,15 @@ def _run() -> None:
         return [part.decode("utf-8", "surrogateescape") for part in proc.stdout.split(b"\0") if part]
 
     def _walk_visible(directory: Path) -> tuple[list[str], bool]:
-        """Non-hidden files under directory. The bool is true when the walk stopped early."""
+        """Files under directory, hidden ones included. The bool is true when the walk stopped early.
+
+        VCS directories are skipped. Grep excludes them, and a `.git` object must not look like a secret file.
+        """
         found = []
         for dirpath, dirnames, filenames in os.walk(directory):
-            dirnames[:] = [name for name in dirnames if not name.startswith(".")]
+            dirnames[:] = [name for name in dirnames if name not in _VCS_DIRS]
             base = Path(dirpath)
             for name in filenames:
-                if name.startswith("."):
-                    continue
                 found.append(name if base == directory else str((base / name).relative_to(directory)))
                 if len(found) >= 20000:
                     return found, True
@@ -556,8 +652,9 @@ def _run() -> None:
     def grep_folder_secret(inp: dict, cwd: str, extra: list[str]) -> str | None:
         """A secret file a folder Grep would search, or None.
 
-        Claude Code's Grep is ripgrep: it skips gitignored files and hidden files, and it has
-        no flag to turn either back on. An explicit path to a secret file is refused separately.
+        Claude Code's Grep skips gitignored files. Hidden files still count: an unignored `.env`
+        is a secret the folder rule exists to catch. An explicit path to a secret file is refused
+        by the path check above this one.
         """
         raw = inp.get("path")
         folder = Path(raw) if raw else Path(cwd)
@@ -575,8 +672,6 @@ def _run() -> None:
             rels, truncated = _walk_visible(folder)
         glob = inp.get("glob") or ""
         for rel in rels:
-            if _hidden_rel(rel):
-                continue
             if glob and not _glob_covers(rel, glob):
                 continue
             if is_secret(rel, extra):

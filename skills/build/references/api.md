@@ -41,9 +41,9 @@ The guard refuses the secret reads that settings rules cannot express. A Grep ov
 
 - A secret path held only in a variable (`f=.env; source "$f"`, `python -c 'open(os.environ["F"]).read()'`). The filename never appears, so the guard cannot see it.
 - `printenv`, `env` and `set` when that same command does not source a secret file. A process that already has secrets in its environment can still be dumped.
-- A folder Grep skips a gitignored file, and it skips a hidden file unless that file is the Grep `path`. Claude Code's Grep tool is ripgrep: it respects `.gitignore`, and it does not search hidden files by default (the tool has no hidden flag). Checked against the tools reference (https://code.claude.com/docs/en/tools-reference). Passing the secret file as `path` is still refused. An explicit path that is a hidden directory is searched, so a visible secret inside it is refused.
-- A pathless `git diff`, `git show` or `git log -p` when a secret file is tracked. The patch can include it without the command naming the path. Other history readers (`git stash show -p`, `git blame`) are not checked.
-- Interpreters other than the four above (`php -r`, `lua -e`, `node --eval`), and `python .env` run as a script with no `-c`.
+- A folder Grep skips a gitignored file. Claude Code's Grep tool respects `.gitignore` (https://code.claude.com/docs/en/tools-reference), so only a secret git does not ignore counts, hidden names included. An unignored `.env` is refused. Passing the secret file as `path` is still refused. Files inside a VCS directory (`.git` and the like) do not count.
+- Any `git show`, `git diff`, or `git log -p` that does not name the secret path (`git show HEAD`, `git diff HEAD`, `git log -1 -p`) when a secret file is tracked. The patch can include the file without the command naming it. Other history readers (`git stash show -p`, `git blame`) are not checked.
+- Interpreters other than python (any `python3.x`), node, ruby, and perl (`php -r`, `lua -e`, `node --eval`), and `python .env` run as a script with no `-c`.
 - A reader invoked by a path or builtin the verb check does not treat as the command word, such as `/bin/cat .env` or `builtin source .env`.
 - `Glob` of a folder. Glob does not skip gitignored files, and it returns names rather than contents. A Grep `path` that is the secret file is still refused, and so is a Glob whose pattern is itself a secret name.
 

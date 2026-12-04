@@ -21,4 +21,4 @@ First step: check whether the Grep tool skips git-ignored files. If it does, onl
 - [x] Grep over a folder with no searchable secret file is allowed
 - [x] The references list the remaining stated limits
 - [x] Tested through the hook command (test point A)
-- [x] `python3 selftest.py` passes on Linux with Python 3.12: 414 tests, 0 failures
+- [x] `python3 selftest.py` passes on Linux with Python 3.12: 415 tests, 0 failures

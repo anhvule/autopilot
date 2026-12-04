@@ -269,18 +269,21 @@ class SecretReadPaths(unittest.TestCase):
         self.assertEqual(code, 0, err)
         code, err = self.guard("Grep", {"pattern": "KEY", "path": str(self.r.main / "README.md")})
         self.assertEqual(code, 0, err)
-        # A tracked .env is not gitignored, but Grep is ripgrep and skips hidden files
-        # unless the path is that file. Passing the file as path stays refused.
+
+    def test_grep_refuses_an_unignored_hidden_secret(self):
         self.track(".env", "SECRET=1\n")
         code, err = self.guard("Grep", {"pattern": "SECRET", "path": str(self.r.main)})
-        self.assertEqual(code, 0, err)
-        code, err = self.guard("Grep", {"pattern": "SECRET", "path": str(self.r.main / ".env")})
         self.assert_refused(code, err, ".env")
+        code, err = self.guard("Grep", {"pattern": "SECRET"})
+        self.assert_refused(code, err, ".env")
+        (self.r.main / ".dev.vars").write_text("TOKEN=1\n")
+        code, err = self.guard("Grep", {"pattern": "TOKEN"})
+        self.assert_refused(code, err, ".dev.vars")
 
-    def test_grep_of_an_explicit_hidden_directory_searches_its_visible_files(self):
+    def test_grep_of_a_hidden_directory_counts_a_secret_inside_it(self):
         self.track(".private/id_rsa")
         code, err = self.guard("Grep", {"pattern": "KEY"})
-        self.assertEqual(code, 0, err)
+        self.assert_refused(code, err, "id_rsa")
         code, err = self.guard("Grep", {"pattern": "KEY", "path": str(self.r.main / ".private")})
         self.assert_refused(code, err, "id_rsa")
 
@@ -300,11 +303,22 @@ class SecretReadPaths(unittest.TestCase):
         (folder / "id_rsa").unlink()
         code, err = self.guard("Grep", {"pattern": "hi", "path": str(folder)}, cwd=folder)
         self.assertEqual(code, 0, err)
+        (folder / ".env").write_text("SECRET=1\n")
+        code, err = self.guard("Grep", {"pattern": "SECRET", "path": str(folder)}, cwd=folder)
+        self.assert_refused(code, err, ".env")
+        (folder / ".env").unlink()
+        (folder / ".git").mkdir()
+        (folder / ".git" / "id_rsa").write_text("secret\n")
+        code, err = self.guard("Grep", {"pattern": "hi", "path": str(folder)}, cwd=folder)
+        self.assertEqual(code, 0, err)
 
     def test_grep_skips_a_secret_its_glob_would_not_search(self):
-        self.track("id_rsa")
+        self.track("server.pem", "secret\n")
         code, err = self.guard("Grep", {"pattern": "KEY", "path": str(self.r.main), "glob": "*.md"})
         self.assertEqual(code, 0, err)
+        for glob in ("*.{pem,key}", "*.pem,*.md"):
+            code, err = self.guard("Grep", {"pattern": "KEY", "path": str(self.r.main), "glob": glob})
+            self.assert_refused(code, err, "server.pem")
 
     def test_interpreter_one_liners_naming_a_secret_are_refused(self):
         for cmd in (
@@ -313,6 +327,9 @@ class SecretReadPaths(unittest.TestCase):
             "node -e \"require('fs').readFileSync('server.pem')\"",
             "ruby -e 'File.read(\"id_rsa\")'",
             "perl -e 'open F, \"secrets.json\"'",
+            "python3.12 -c \"open('.env').read()\"",
+            "python -c'open(\".env\").read()'",
+            "node -e'require(\"fs\").readFileSync(\".dev.vars\")'",
         ):
             code, err = self.bash(cmd)
             name = ".env" if ".env" in cmd else (
@@ -333,7 +350,8 @@ class SecretReadPaths(unittest.TestCase):
             self.assertEqual(code, 0, err)
 
     def test_source_and_dot_of_a_secret_are_refused(self):
-        for cmd in ("source .env", ". ./.env.local", "source src/id_rsa"):
+        for cmd in ("source .env", ". ./.env.local", "source src/id_rsa",
+                    "source $'.env'", "source $\".env\"", r"source \.env"):
             code, err = self.bash(cmd)
             self.assertEqual(code, 2, err)
             self.assertTrue(".env" in err or "id_rsa" in err, err)
@@ -362,6 +380,8 @@ class SecretReadPaths(unittest.TestCase):
             ("git log -p -- server.pem", "server.pem"),
             ("git log --patch -- secrets.json", "secrets.json"),
             ("git cat-file -p HEAD:id_ed25519", "id_ed25519"),
+            ("git show :0:.env", ".env"),
+            ("git cat-file -p :0:.env", ".env"),
         ):
             code, err = self.bash(cmd)
             self.assert_refused(code, err, name)
@@ -376,12 +396,15 @@ class SecretReadPaths(unittest.TestCase):
             "git status",
             "git diff",
             "git log -p",
+            "git log -p -S .env",
+            "git log -p --grep=.env",
         ):
             code, err = self.bash(cmd)
             self.assertEqual(code, 0, err)
 
     def test_printenv_env_and_set_with_a_sourced_secret_are_refused(self):
-        for cmd in ("source .env && printenv", ". .env; env", "source id_rsa && set"):
+        for cmd in ("source .env && printenv", ". .env; env", "source id_rsa && set",
+                    "bash -c 'source .env && printenv'"):
             code, err = self.bash(cmd)
             self.assertEqual(code, 2, err)
             self.assertTrue(".env" in err or "id_rsa" in err, err)
