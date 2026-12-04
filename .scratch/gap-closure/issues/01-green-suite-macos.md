@@ -4,7 +4,7 @@
 
 **Blocked by:** None (can start immediately).
 
-**Status:** ready-for-review
+**Status:** done
 
 - [x] The "already running, unhealthy, restarts" API test passes on macOS ten runs in a row
 - [x] A test makes the process-group signal raise a permission error and the server counts as stopped (the one lower-level test in the spec)

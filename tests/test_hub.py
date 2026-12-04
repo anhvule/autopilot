@@ -61,14 +61,71 @@ class Tasks(HubCase):
         self.assertIn("ASK", self.hb("find", "quote", "question")[1])
 
     def test_slug_rules(self):
-        self.assertEqual(self.hb("new", "abc-12-fix", "--kind", "answer", "x")[0], 2)
-        self.assertEqual(self.hb("new", "one-two-three-four-five", "--kind", "answer", "x")[0], 2)
-        self.assertEqual(self.hb("new", "ok-slug", "--kind", "answer")[0], 2)  # no ask
+        code, out = self.hb("new", "abc-12-fix", "--kind", "answer", "x")
+        self.assertEqual(code, 2, out)
+        self.assertFalse((self.hub / "tasks" / "abc-12-fix").exists(), out)
+        code, out = self.hb("new", "one-two-three-four-five", "--kind", "answer", "x")
+        self.assertEqual(code, 2, out)
+        self.assertFalse((self.hub / "tasks" / "one-two-three-four-five").exists(), out)
+
+    def test_refused_new_leaves_no_task_folder(self):
+        code, out = self.hb("new", "ok-slug", "--kind", "answer")  # no ask
+        self.assertEqual(code, 2, out)
+        self.assertFalse((self.hub / "tasks" / "ok-slug").exists(), out)
+        blank = self.hub / "blank.md"
+        blank.write_text("   \n")
+        code, out = self.hb("new", "blank-ask", "--kind", "answer", "--ask-file", str(blank))
+        self.assertEqual(code, 2, out)
+        self.assertFalse((self.hub / "tasks" / "blank-ask").exists(), out)
+
+    def test_ask_file_with_trailing_words_is_refused(self):
         ask = self.hub / "ask.md"
         ask.write_text("the ask\n")
         code, out = self.hb("new", "from-file", "--kind", "answer", "--ask-file", str(ask), "extra words")
         self.assertEqual(code, 2, out)
-        self.assertFalse((self.hub / "tasks" / "from-file" / "state.yaml").exists())
+        self.assertNotIn("unrecognized arguments", out)
+        self.assertIn("not both", out)
+        self.assertFalse((self.hub / "tasks" / "from-file").exists(), out)
+        # The command refuses before it reads the file, so a missing file is the same error.
+        code, out = self.hb("new", "missing-file", "--kind", "answer", "--ask-file",
+                            str(self.hub / "no-such-ask.md"), "extra words")
+        self.assertEqual(code, 2, out)
+        self.assertNotIn("unrecognized arguments", out)
+        self.assertNotIn("Traceback", out)
+        self.assertFalse((self.hub / "tasks" / "missing-file").exists(), out)
+        # Words before the options land in `ask` on every Python; still the command's refusal.
+        code, out = self.hb("new", "words-first", "extra", "words", "--kind", "answer", "--ask-file", str(ask))
+        self.assertEqual(code, 2, out)
+        self.assertIn("not both", out)
+        self.assertFalse((self.hub / "tasks" / "words-first").exists(), out)
+
+    def test_missing_ask_file_is_a_usage_error(self):
+        code, out = self.hb("new", "missing-only", "--kind", "answer", "--ask-file", str(self.hub / "no-such.md"))
+        self.assertEqual(code, 2, out)
+        self.assertNotIn("Traceback", out)
+        self.assertIn("ask-file", out)
+        self.assertFalse((self.hub / "tasks" / "missing-only").exists(), out)
+
+    def test_existing_task_says_resume_even_when_the_new_ask_is_bad(self):
+        self.assertEqual(self.hb("new", "fees", "--kind", "answer", "fees?")[0], 0)
+        code, out = self.hb("new", "fees", "--kind", "answer")
+        self.assertEqual(code, 2, out)
+        self.assertIn("resume", out)
+        code, out = self.hb("new", "fees", "--kind", "answer", "--ask-file", str(self.hub / "no-such.md"))
+        self.assertEqual(code, 2, out)
+        self.assertIn("resume", out)
+        self.assertNotIn("Traceback", out)
+
+    def test_ask_file_alone_or_words_alone_create_the_task(self):
+        code, out = self.hb("new", "from-words", "--kind", "answer", "why do quotes expire")
+        self.assertEqual(code, 0, out)
+        self.assertIn("why do quotes expire", (self.hub / "tasks" / "from-words" / "inputs.md").read_text())
+        ask = self.hub / "ask.md"
+        ask.write_text("the ask from the file\n")
+        code, out = self.hb("new", "from-file", "--kind", "answer", "--ask-file", str(ask))
+        self.assertEqual(code, 0, out)
+        self.assertIn("the ask from the file", (self.hub / "tasks" / "from-file" / "inputs.md").read_text())
+        self.assertNotIn("extra", (self.hub / "tasks" / "from-file" / "inputs.md").read_text())
 
     def test_decisions_are_numbered_and_sourced(self):
         self.hb("new", "fees", "--kind", "answer", "fees?")

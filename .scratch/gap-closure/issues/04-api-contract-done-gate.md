@@ -4,13 +4,13 @@
 
 **Blocked by:** 03 (Contract diff sees fields, types and enums).
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] No contract diff for the final build → `done` fails and names the command to run
-- [ ] An undeclared breaking entry → `done` fails and names it
-- [ ] Every breaking entry declared and listed in the handoff → the gate passes
-- [ ] A declared break the handoff leaves out → `done` fails
-- [ ] A declared break missing from the diff → warning only
-- [ ] A repo with no OpenAPI configured → the gate is skipped and says so
-- [ ] Tested through `harness done` on the `Repo` fixture (test point B)
-- [ ] `python3 selftest.py` passes
+- [x] No contract diff for the final build → `done` fails and names the command to run
+- [x] An undeclared breaking entry → `done` fails and names it
+- [x] Every breaking entry declared and listed in the handoff → the gate passes
+- [x] A declared break the handoff leaves out → `done` fails
+- [x] A declared break missing from the diff → warning only
+- [x] A repo with no OpenAPI configured → the gate is skipped and says so
+- [x] Tested through `harness done` on the `Repo` fixture (test point B)
+- [x] `python3 selftest.py` passes

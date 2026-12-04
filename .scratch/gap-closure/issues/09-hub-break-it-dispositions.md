@@ -4,7 +4,7 @@
 
 **Blocked by:** 04 (Contract diff gates done; declared breaks), 06 (iOS: zero or unknown tests fail). This is the roadmap's order (break-it after both adapters), not a code dependency.
 
-**Status:** ready-for-review
+**Status:** done
 
 - [x] One critic agent definition; the stance is passed in
 - [x] `spec-check` exits non-zero on an undecided finding, and on "rejected" without a reason
