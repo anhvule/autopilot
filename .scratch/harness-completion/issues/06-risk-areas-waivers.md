@@ -21,4 +21,4 @@ Reuse the declared-in-contract parsing from gap-closure 04 and 08. Update the ru
 - [x] A contract with 1 or 7 items fails `intent`
 - [x] `Risk areas: none` with no risk tags passes
 - [x] Tested through the harness CLI with `done` as judge (test point B)
-- [x] `python3 selftest.py` passes on Linux with Python 3.12: 452 tests, 0 failures
+- [x] `python3 selftest.py` passes on Linux with Python 3.12: 454 tests, 0 failures

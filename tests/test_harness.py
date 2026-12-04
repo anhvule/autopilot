@@ -649,7 +649,8 @@ class RiskAreas(unittest.TestCase):
             (r.run_dir / "intent.md").write_text(intent_of(lines, "none"))
             code, out = r.h("intent", "ABC-1")
             self.assertEqual(code, 1, out)
-            self.assertIn(f"has {n} acceptance", out)
+            self.assertIn(f"intent.md has {n} acceptance", out)
+            self.assertIn(f"contract has {n} acceptance", out)
             self.assertIn("2-6", out)
 
     def test_risk_areas_none_with_no_risk_tags_passes(self):
@@ -670,6 +671,36 @@ class RiskAreas(unittest.TestCase):
         (r.run_dir / "handoff.md").write_text(HANDOFF)
         code, out = r.h("done", "ABC-1")
         self.assertEqual(code, 0, out)
+
+    def test_unquoted_waiver_line_names_the_missing_quote(self):
+        r = self.open(contract_of(2, "- A2: no phone this week"))
+        (r.run_dir / "intent.md").write_text(AUTH_INTENT)
+        self.assertEqual(r.h("prove", "ABC-1", "A2", "--method", "device", "--result", "not-verified",
+                             "--note", "no phone")[0], 0)
+        code, out = r.h("verify-index", "ABC-1")
+        self.assertEqual(code, 1, out)
+        self.assertIn("A2: waiver under ## Waivers needs the owner's words in double quotes", out)
+
+    def test_pass_inside_a_waiver_quote_is_not_the_status(self):
+        quote = 'cannot PASS the wallet check'
+        r = self.open(contract_of(2, f'- A2: "{quote}"'))
+        (r.run_dir / "intent.md").write_text(AUTH_INTENT)
+        self.assertEqual(r.h("prove", "ABC-1", "A1", "--method", "unit", "--cmd", PASSING_TEST)[0], 0)
+        self.assertEqual(r.h("prove", "ABC-1", "A2", "--method", "device", "--result", "not-verified",
+                             "--note", "no phone")[0], 0)
+        body = PR_BODY.replace("- A2 static — README line", f'- A2 device — WAIVED: "{quote}"')
+        (r.run_dir / "pr-body.md").write_text(body)
+        code, out = r.h("pr", "ABC-1", "--title", "ABC-1: greeting", "--body-file", str(r.run_dir / "pr-body.md"))
+        self.assertEqual(code, 0, out)
+        (r.run_dir / "handoff.md").write_text(
+            "# ABC-1 handoff\n\n## Needs you\nNothing needs you. Good to ship.\n\n"
+            "## Decided for you\n"
+            f'- A2 WAIVED: "{quote}"\n'
+            "- A2 PASS until a phone is around.\n")
+        code, out = r.h("handoff-check", "ABC-1")
+        self.assertEqual(code, 1, out)
+        self.assertIn("PASS", out)
+        self.assertIn("A2", out)
 
     def test_waiver_quote_may_name_another_item(self):
         r = self.open(contract_of(2, '- A2: "not A1; no phone this week"'))

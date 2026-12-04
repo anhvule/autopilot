@@ -482,6 +482,16 @@ def cmd_intent(a) -> int:
     return 0
 
 
+def _waiver_line(line: str) -> tuple[str, str]:
+    """(item id, quote) for a `## Waivers` line. Quote is empty when the words are missing."""
+    head = re.match(r"^(A\d+)\b", line)
+    if not head:
+        return "", ""
+    quote = re.search(r'"([^"]+)"', line)
+    words = quote.group(1).strip() if quote else ""
+    return head.group(1), words
+
+
 def contract_waivers(text: str) -> dict[str, str]:
     """Item id → owner's quoted words, from `## Waivers`.
 
@@ -490,11 +500,25 @@ def contract_waivers(text: str) -> dict[str, str]:
     """
     found = {}
     for line in contract_section_lines(text, "waivers"):
-        head = re.match(r"^(A\d+)\b", line)
-        quote = re.search(r'"([^"]+)"', line)
-        if head and quote and quote.group(1).strip():
-            found[head.group(1)] = quote.group(1).strip()
+        item, words = _waiver_line(line)
+        if item and words:
+            found[item] = words
     return found
+
+
+def unquoted_waiver_ids(text: str) -> set[str]:
+    """Waiver lines that name an item but do not quote the owner's words."""
+    return {item for line in contract_section_lines(text, "waivers")
+            for item, words in [_waiver_line(line)] if item and not words}
+
+
+def _outside_quotes(line: str) -> str:
+    return re.sub(r'"[^"]*"', "", line)
+
+
+def line_says_pass(line: str) -> bool:
+    """`PASS` as a status word. The same word inside a quoted waiver does not count."""
+    return re.search(r"\bPASS\b", _outside_quotes(line)) is not None
 
 
 def run_waivers(r: Run) -> dict[str, str]:
@@ -538,7 +562,10 @@ def coverage_problems(areas: list[str], items: list[dict], latest: dict, waivers
                             proof_is_waived(it, latest.get(it["id"]), waivers)) for it in group):
             continue
         if area == "transactions":
-            detail = ", ".join(f"{it['id']} is {it['method'].split(':')[0]}" for it in group)
+            detail = ", ".join(
+                f"{it['id']} is {it['method'].split(':')[0]} "
+                f"{(latest.get(it['id']) or {}).get('result', 'missing')}"
+                for it in group)
             problems.append(f"transactions: needs a tx pass ({detail})")
         else:
             problems.append(f"{area}: needs a non-static pass on an item tagged risk:{area}")
@@ -1063,14 +1090,15 @@ def verify_problems(r: Run) -> tuple[list[str], list[str], list[dict]]:
     intent_path = r.dir / "intent.md"
     items = parse_intent(intent_path)
     text = intent_path.read_text()
-    waivers = run_waivers(r)
+    c = r.contract()
+    waivers = contract_waivers(c["text"]) if c else {}
+    unquoted = unquoted_waiver_ids(c["text"]) if c else set()
     build = r.build_id()
     latest = {}
     for p in proofs(r):
         if p["build"] == build:
             latest[p["item"]] = p
     problems, rows = [], []
-    c = r.contract()
     if c and c["acceptance"] and len(c["acceptance"]) != len(items):
         problems.append(f"contract has {len(c['acceptance'])} acceptance items, intent.md has {len(items)}")
     for it in items:
@@ -1086,7 +1114,10 @@ def verify_problems(r: Run) -> tuple[list[str], list[str], list[dict]]:
                 state = "WAIVED"
             else:
                 state = f"not verified: {p['note']}"
-                if it["risk"]:
+                if it["id"] in unquoted:
+                    problems.append(
+                        f"{it['id']}: waiver under ## Waivers needs the owner's words in double quotes")
+                elif it["risk"]:
                     problems.append(f"{it['id']}: a risk item not verified needs an owner waiver under ## Waivers")
         else:
             state = "PASS"
@@ -1247,10 +1278,11 @@ def handoff_problems(r: Run) -> list[str]:
         _, _, rows = verify_problems(r)
         for row in rows:
             if row["state"] == "WAIVED":
-                shown = any(re.search(rf"\b{row['id']}\b", line) and re.search(r"\bWAIVED\b", line)
-                            for line in text.splitlines())
-                if not shown:
+                id_lines = [line for line in text.splitlines() if re.search(rf"\b{row['id']}\b", line)]
+                if not any(re.search(r"\bWAIVED\b", line) for line in id_lines):
                     problems.append(f"{row['id']} is waived: the handoff must show it as WAIVED, not PASS")
+                if any(line_says_pass(line) for line in id_lines):
+                    problems.append(f"{row['id']} is waived: the handoff shows PASS; a waiver is WAIVED")
             elif row["state"].startswith("not verified") and row["id"] not in text:
                 problems.append(f"{row['id']} is not verified but the handoff never mentions it")
     except (Fail, Usage):
@@ -1284,7 +1316,7 @@ def pr_body_problems(body: str, items: list[dict], waived: set[str] | None = Non
             continue
         if not any(re.search(r"\bWAIVED\b", line) for line in lines):
             problems.append(f"`## Proof` must show {i['id']} as WAIVED")
-        if any(re.search(r"\bPASS\b", line) for line in lines):
+        if any(line_says_pass(line) for line in lines):
             problems.append(f"`## Proof` shows {i['id']} as PASS; a waiver is WAIVED")
     if re.search(r"(generated with|co-authored-by)", body, re.I):
         problems.append("PR body carries tool attribution; registry convention is none")
