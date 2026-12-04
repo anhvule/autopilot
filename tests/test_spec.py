@@ -3,6 +3,7 @@ import json
 import threading
 import unittest
 
+from support import PLUGIN
 from test_hub import HubCase
 
 CHK1 = """# CHK-1 — Fee line on the quote screen
@@ -228,6 +229,119 @@ class Evidence(SpecCase):
         self.assertNotIn('"abc"', saved)
         self.assertIn("0.50", saved)
         self.assertEqual(self.hb("probe", "quote-fees", "x", "--url", "http://example.com/a")[0], 1)
+
+
+BREAK_IT_TABLE = """# Break-it
+
+| id | stance | finding | disposition | reason |
+|---|---|---|---|---|
+"""
+
+
+class BreakIt(SpecCase):
+    def write_break_it(self, rows):
+        (self.d / "break-it.md").write_text(BREAK_IT_TABLE + "".join(rows))
+
+    def test_no_break_it_record_is_ready_as_today(self):
+        self.assertFalse((self.d / "break-it.md").exists())
+        code, out = self.check()
+        self.assertEqual(code, 0, out)
+        self.assertIn("SPEC READY", out)
+        self.assertNotIn("break-it", out)
+
+    def test_undecided_finding_refuses_ready(self):
+        self.write_break_it(["| B1 | owner | Fee unit is not pinned |  |  |\n"])
+        code, out = self.check()
+        self.assertEqual(code, 1, out)
+        self.assertIn("SPEC NOT READY", out)
+        self.assertIn("B1", out)
+        self.assertIn("disposition is empty", out)
+        self.assertNotIn("stage: READY", self.hb("state", "quote-fees")[1])
+
+    def test_rejected_without_a_reason_refuses_ready(self):
+        self.write_break_it([
+            "| B2 | partner | 409 already returns a code | rejected |  |\n",
+            "| B3 | owner | Timeout is already specified | rejected |    |\n",
+        ])
+        code, out = self.check()
+        self.assertEqual(code, 1, out)
+        self.assertIn("B2", out)
+        self.assertIn("B3", out)
+        self.assertIn("rejected without a reason", out)
+
+    def test_unknown_disposition_refuses_ready(self):
+        self.write_break_it(["| B1 | owner | Fee unit is not pinned | later |  |\n"])
+        code, out = self.check()
+        self.assertEqual(code, 1, out)
+        self.assertIn("B1", out)
+        self.assertIn("later", out)
+
+    def test_file_without_a_findings_table_refuses_ready(self):
+        (self.d / "break-it.md").write_text("# Break-it\n\nStill writing.\n")
+        code, out = self.check()
+        self.assertEqual(code, 1, out)
+        self.assertIn("no findings table", out)
+
+    def test_valid_dispositions_are_ready(self):
+        self.write_break_it([
+            "| B1 | owner | Fee unit is not pinned | fixed | Contract now says dollars |\n",
+            "| B2 | partner | 409 already returns a code | rejected | Partner docs already specify the code |\n",
+            "| B3 | owner | Who owns the timeout | asked |  |\n",
+            "| B4 | partner | Retry policy lives in payments | handed |  |\n",
+        ])
+        code, out = self.check()
+        self.assertEqual(code, 0, out)
+        self.assertIn("SPEC READY", out)
+        self.assertIn("stage: READY", self.hb("state", "quote-fees")[1])
+
+    def test_empty_findings_table_is_ready(self):
+        self.write_break_it([])
+        code, out = self.check()
+        self.assertEqual(code, 0, out)
+
+    def test_one_ticket_check_still_sees_an_undecided_finding(self):
+        self.write_break_it(["| B1 | owner | Fee unit is not pinned |  |  |\n"])
+        code, out = self.hb("spec-check", "quote-fees", "--ticket", "CHK-1")
+        self.assertEqual(code, 1, out)
+        self.assertIn("B1", out)
+        self.assertIn("disposition is empty", out)
+
+    def test_names_only_the_findings_that_are_still_open(self):
+        self.write_break_it([
+            "| B1 | owner | Fee unit is not pinned |  |  |\n",
+            "| B2 | partner | 409 already returns a code | rejected |  |\n",
+            "| B3 | owner | Copy is already decided | fixed |  |\n",
+        ])
+        code, out = self.check()
+        self.assertEqual(code, 1, out)
+        self.assertIn("B1", out)
+        self.assertIn("B2", out)
+        self.assertNotIn("B3", out)
+
+
+class BreakItAgent(unittest.TestCase):
+    def test_one_critic_takes_the_stance_as_input(self):
+        critics = sorted(p.name for p in (PLUGIN / "agents").glob("*critic*"))
+        self.assertEqual(critics, ["critic.md"])
+        text = (PLUGIN / "agents" / "critic.md").read_text()
+        self.assertIn("name: critic", text)
+        self.assertIn("model: claude-opus-5-5", text)
+        self.assertIn("effort: high", text)
+        self.assertIn("STANCE", text)
+        for stance in ("owner", "partner"):
+            self.assertIn(stance, text)
+
+    def test_hub_skill_runs_the_critic_twice_into_break_it(self):
+        spec = (PLUGIN / "skills" / "hub" / "references" / "spec.md").read_text()
+        self.assertIn("## BREAK-IT", spec)
+        section = spec.split("## BREAK-IT", 1)[1].split("\n## ", 1)[0]
+        self.assertIn("harness:critic", section)
+        self.assertIn("owner", section)
+        self.assertIn("partner", section)
+        self.assertIn("break-it.md", section)
+        for word in ("fixed", "asked", "rejected", "handed"):
+            self.assertIn(word, section)
+        self.assertIn("| id | stance | finding | disposition | reason |", section)
 
 
 if __name__ == "__main__":

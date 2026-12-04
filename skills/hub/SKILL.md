@@ -33,7 +33,7 @@ The hub owns knowledge, decisions and answers. **It never builds tickets.** Tick
      - Dispatch `harness:repo-reader` agents, one per repo, all in one message. Each gets the question, the repo row, the pulled sha and an output path `tasks/<slug>/findings/<repo>.md`.
      - You synthesize `findings.md`. Keep the judgement to yourself, because the readers only bring facts.
      - Run `hub check <slug>` until it prints `READY`.
-   - **spec** ("build feature X", which becomes several tickets): create the task with `--kind spec`, then follow [spec.md](references/spec.md) stage by stage. The spec is done when `hub spec-check <slug>` exits 0. Add `--unattended` and the run never stops for the owner.
+   - **spec** ("build feature X", which becomes several tickets): create the task with `--kind spec`, then follow [spec.md](references/spec.md) stage by stage. On a ticket contract, that pass runs `harness:critic` twice in one message — once with STANCE `owner`, once with STANCE `partner` — and writes `break-it.md`. The spec is done when `hub spec-check <slug>` exits 0. A recorded finding with an empty disposition, or `rejected` without a reason, keeps it from READY. A task with no break-it record is unchanged. Add `--unattended` and the run never stops for the owner.
    - **clarify:** see below.
 3. **Deliver.** `findings.md` opens with the box below, and every reply says what the files now contain.
 

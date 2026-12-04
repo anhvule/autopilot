@@ -494,7 +494,14 @@ def parser() -> argparse.ArgumentParser:
 
 
 def main(argv=None) -> int:
-    a = parser().parse_args(argv)
+    # argparse stops `ask` (nargs='*') at the first option, so
+    # `new <slug> --kind <kind> <ask…>` leaves the ask unrecognized.
+    a, extra = parser().parse_known_args(argv)
+    if extra:
+        if a.cmd == "new" and not any(x.startswith("-") for x in extra):
+            a.ask = [*(a.ask or []), *extra]
+        else:
+            parser().error("unrecognized arguments: " + " ".join(extra))
     try:
         return a.fn(a)
     except h.Fail as e:

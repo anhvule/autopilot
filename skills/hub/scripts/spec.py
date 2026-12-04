@@ -282,7 +282,57 @@ def spec_problems(m, d: Path, only: str | None = None) -> list[str]:
         prd = m.h.sections((d / "PRD.md").read_text()) if (d / "PRD.md").exists() else {}
         if not prd.get("security", "").strip():
             problems.append("the spec touches money, auth, keys or personal data: PRD.md needs a `## Security` section")
+    record = d / "break-it.md"
+    if record.exists():
+        problems += break_it_problems(record.read_text())
     return list(dict.fromkeys(problems))
+
+
+DISPOSITIONS = {"fixed", "asked", "rejected", "handed"}
+
+
+def break_it_problems(text: str) -> list[str]:
+    """A break-it record refuses READY while a finding is undecided, or rejected without a reason.
+
+    No record at all is not a problem: the caller skips this when break-it.md is absent.
+    """
+    header, rows = None, []
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped.startswith("|"):
+            continue
+        cells = [c.strip() for c in stripped.strip("|").split("|")]
+        if cells and all(re.fullmatch(r":?-{2,}:?", c) for c in cells):
+            continue
+        if header is None:
+            header = [c.lower() for c in cells]
+            continue
+        rows.append(cells)
+    if header is None:
+        return ["break-it.md has no findings table"]
+
+    def column(name: str) -> int | None:
+        return header.index(name) if name in header else None
+
+    id_at, disposition_at, reason_at = column("id"), column("disposition"), column("reason")
+    if disposition_at is None:
+        return ["break-it.md findings table is missing a disposition column"]
+
+    def cell(cells: list[str], at: int | None) -> str:
+        return cells[at].strip() if at is not None and at < len(cells) else ""
+
+    problems = []
+    for n, cells in enumerate(rows, 1):
+        finding_id = cell(cells, id_at) or f"row {n}"
+        disposition = cell(cells, disposition_at)
+        if not disposition:
+            problems.append(f"break-it {finding_id}: disposition is empty")
+        elif disposition.lower() not in DISPOSITIONS:
+            problems.append(
+                f"break-it {finding_id}: disposition '{disposition}' is not fixed, asked, rejected or handed")
+        elif disposition.lower() == "rejected" and not cell(cells, reason_at):
+            problems.append(f"break-it {finding_id}: rejected without a reason")
+    return problems
 
 
 def cmd_spec_check(a, m) -> int:
