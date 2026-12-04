@@ -58,7 +58,7 @@ Pick your own depth inside this route. The done checker is the bar.
      - `static` items: `--result pass --note <file:line read>`.
      - Anything you can't prove: `--result not-verified --note <why>`.
    - Run `harness verify-index <T>`.
-   - Proofs belong to the build fingerprint: the tree's contents, plus on iOS the scheme, the claimed simulator and the Xcode version. Committing that same tree keeps them. Changing a tracked file, or those inputs, means proving again.
+   - Proofs belong to the build fingerprint: the tree's contents, plus on iOS the scheme, the claimed simulator, the pinned runtime and the Xcode version. Committing that same tree keeps them. Changing a tracked file, or those inputs, means proving again.
 9. **Deliver.**
    - Write `task/<T>/pr-body.md`, then run `harness pr <T> --title "<T>: <title>" --body-file task/<T>/pr-body.md`.
    - Write `task/<T>/handoff.md`. Quote each `## Removed tests` line and each declared break in it.

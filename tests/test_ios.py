@@ -1,6 +1,7 @@
 import json
 import re
 import shlex
+import subprocess
 import sys
 import tempfile
 import time
@@ -88,8 +89,9 @@ class Simulator(unittest.TestCase):
         self.r = IOSRepo(test_cmd="echo 'build for {sim}' && echo 'Ran 3 tests'")
         self.addCleanup(self.r.close)
 
-    def test_claim_picks_newest_runtime_pro_iphone_and_feeds_commands(self):
+    def test_claim_boots_the_pinned_device_and_feeds_commands(self):
         r = self.r
+        write_pin(r, "t.iPhone-17-Pro", NEWER_RUNTIME)
         code, out = r.h("checks", "ABC-1")
         self.assertEqual(code, 2)
         self.assertIn("ios sim <T> claim", out)
@@ -190,6 +192,7 @@ class Gates(unittest.TestCase):
 
     def test_cleanup_releases_simulator(self):
         r = self.r
+        write_pin(r, "t.iPhone-17-Pro", NEWER_RUNTIME)
         r.h("ios", "sim", "claim", "ABC-1")
         r.h("state", "ABC-1", "--set", "pr=https://github.com/acme/repo/pull/1")
         r.gh_state.write_text(json.dumps({"state": "MERGED", "url": "u", "isDraft": True, "body": ""}))
@@ -540,6 +543,108 @@ class TestCount(unittest.TestCase):
         code, out = self.check("Ran 2 tests\n" + UNKNOWN_LOG, r"Ran (\d+) tests")
         self.assertEqual(code, 0, out)
         self.assertIn("PASS test", out)
+
+
+OLDER_RUNTIME = "com.apple.CoreSimulator.SimRuntime.iOS-18-0"
+NEWER_RUNTIME = "com.apple.CoreSimulator.SimRuntime.iOS-26-5"
+PIN_REL = ".harness/simulator-pin.json"
+
+
+def write_pin(r, device: str, runtime: str) -> None:
+    (r.main / PIN_REL).write_text(json.dumps({"device": device, "runtime": runtime}) + "\n")
+
+
+class SimulatorPin(unittest.TestCase):
+    """The simulator comes from a per-machine pin, never from the newest runtime."""
+
+    def setUp(self):
+        self.r = IOSRepo(test_cmd="echo 'build for {sim}' && echo 'Ran 3 tests'")
+        self.addCleanup(self.r.close)
+
+    def test_claim_uses_the_older_pinned_runtime(self):
+        r = self.r
+        write_pin(r, "t.iPhone-16", OLDER_RUNTIME)
+        code, out = r.h("ios", "sim", "claim", "ABC-1")
+        self.assertEqual(code, 0, out)
+        (udid, dev), = r.sims().items()
+        self.assertEqual(dev["runtime"], OLDER_RUNTIME)
+        self.assertEqual(dev["type"], "t.iPhone-16")
+        self.assertNotEqual(dev["runtime"], NEWER_RUNTIME)
+
+    def test_environment_overrides_beat_the_pin_file(self):
+        r = self.r
+        write_pin(r, "t.iPhone-17-Pro", NEWER_RUNTIME)
+        r.env["HARNESS_SIM_DEVICE"] = "t.iPhone-16"
+        r.env["HARNESS_SIM_RUNTIME"] = OLDER_RUNTIME
+        code, out = r.h("ios", "sim", "claim", "ABC-1")
+        self.assertEqual(code, 0, out)
+        (_udid, dev), = r.sims().items()
+        self.assertEqual(dev["runtime"], OLDER_RUNTIME)
+        self.assertEqual(dev["type"], "t.iPhone-16")
+
+    def test_missing_pin_refuses_claim_and_doctor_with_a_suggested_pin(self):
+        r = self.r
+        code, out = r.h("ios", "sim", "claim", "ABC-1")
+        self.assertNotEqual(code, 0, out)
+        self.assertIn("Suggested pin", out)
+        self.assertIn(NEWER_RUNTIME, out)
+        self.assertIn("t.iPhone-17-Pro", out)
+        code, out = r.h("doctor")
+        self.assertNotEqual(code, 0, out)
+        self.assertIn("Suggested pin", out)
+        self.assertIn(NEWER_RUNTIME, out)
+        self.assertIn("t.iPhone-17-Pro", out)
+
+    def test_claim_refuses_a_simulator_on_a_different_runtime_than_the_pin(self):
+        r = self.r
+        write_pin(r, "t.iPhone-16", OLDER_RUNTIME)
+        code, out = r.h("ios", "sim", "claim", "ABC-1")
+        self.assertEqual(code, 0, out)
+        write_pin(r, "t.iPhone-17-Pro", NEWER_RUNTIME)
+        code, out = r.h("ios", "sim", "claim", "ABC-1")
+        self.assertNotEqual(code, 0, out)
+        self.assertIn("release", out)
+        (_udid, dev), = r.sims().items()
+        self.assertEqual(dev["runtime"], OLDER_RUNTIME)
+
+    def test_pin_naming_a_runtime_that_is_not_installed_fails(self):
+        r = self.r
+        missing = "com.apple.CoreSimulator.SimRuntime.iOS-99-0"
+        write_pin(r, "t.iPhone-16", missing)
+        code, out = r.h("ios", "sim", "claim", "ABC-1")
+        self.assertNotEqual(code, 0, out)
+        self.assertIn(missing, out)
+        self.assertIn("not installed", out)
+
+    def test_changing_the_pinned_runtime_stales_proofs_at_done(self):
+        r = IOSRepo(test_cmd=PASSING_TEST, contract=FINGERPRINT_CONTRACT)
+        self.addCleanup(r.close)
+        (r.run_dir / "intent.md").write_text(FINGERPRINT_INTENT)
+        r.write("greet.py", 'def greet():\n    return "hi"\n')
+        r.commit("greet.py")
+        write_pin(r, "t.iPhone-16", OLDER_RUNTIME)
+        r.h("state", "ABC-1", "--set", "sim_udid=SIM-A")
+        self.assertEqual(r.h("checks", "ABC-1")[0], 0)
+        self.assertEqual(r.h("prove", "ABC-1", "A1", "--method", "unit", "--cmd", PASSING_TEST)[0], 0)
+        code, out = r.h("verify-index", "ABC-1")
+        self.assertEqual(code, 0, out)
+        code, out = r.h("done", "ABC-1")
+        self.assertNotIn("no proof on build", out)
+        write_pin(r, "t.iPhone-17-Pro", NEWER_RUNTIME)
+        code, out = r.h("done", "ABC-1")
+        self.assertEqual(code, 1, out)
+        self.assertIn("no proof on build", out)
+
+    def test_bootstrap_ignores_the_pin_file_on_a_solo_repo(self):
+        r = Repo()
+        self.addCleanup(r.close)
+        code, out = r.h("bootstrap", "--policy", "solo")
+        self.assertEqual(code, 0, out)
+        (r.main / PIN_REL).write_text("{}\n")
+        ignored = subprocess.run(
+            ["git", "-C", str(r.main), "check-ignore", "-q", "--", PIN_REL],
+            env=r.env, capture_output=True, text=True)
+        self.assertEqual(ignored.returncode, 0, ignored.stderr)
 
 
 if __name__ == "__main__":
