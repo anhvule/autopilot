@@ -51,8 +51,9 @@ Read this when `.harness/config.toml` says `adapter = "ios"`. Below, `harness io
 
 When the diff touches UI files (`[ios] ui_globs`), `done` needs an image in the PR body.
 
-1. Run `harness ios media <T> <screenshots…>`. It pushes the files to the `harness-media/<t>` branch, never the PR branch, and prints the image markdown.
-2. Paste that markdown under `## Proof`.
-3. Re-run `harness pr`.
+1. Take `snapshot_ui`, then a simulator `screenshot` with `returnFormat` `path` (a base64 screenshot leaves no file to record). The guard records that file with the snapshot's labels in the run's capture log. A screenshot with no snapshot before it is not recorded.
+2. Run `harness ios media <T> <screenshots…>`. It accepts only files in that log. A label matching a secret word (`seed`, `recovery phrase`, `private key`, `mnemonic`, `otp`, plus `[ios] secret_words`) refuses the whole push and names the word. A dev-menu label (`dev menu`, `developer menu`, `debug menu`) is accepted and printed as `FLAG dev-menu`. Anything it accepts is pushed to the `harness-media/<t>` branch, never the PR branch, and printed as image markdown.
+3. Paste that markdown under `## Proof`.
+4. Re-run `harness pr`.
 
 Set `[ios] pr_media = "off"` for repos where a media branch isn't wanted.

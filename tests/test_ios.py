@@ -10,7 +10,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from support import HARNESS, Repo
+from support import GUARD, HARNESS, LAUNCH, Repo
 
 sys.path.insert(0, str(HARNESS.parent))
 from adapters import ios  # noqa: E402
@@ -43,6 +43,26 @@ SNAPSHOT = {"content": [{"type": "text", "text": json.dumps({"elements": [
     {"ref": "e1", "role": "button", "label": "Settings"},
     {"ref": "e2", "role": "button", "label": "Buy now", "identifier": "buyButton"},
     {"ref": "e3", "role": "button", "label": "Next", "identifier": "confirmPaymentButton"}]})}]}
+
+
+def capture_screen(r, path: Path, *labels: str) -> None:
+    """Record a simulator screenshot the way an iOS run does: snapshot_ui, then screenshot."""
+    elements = [{"ref": f"e{i}", "role": "text", "label": label} for i, label in enumerate(labels, 1)]
+
+    def post(tool, response):
+        event = {"hook_event_name": "PostToolUse", "tool_name": tool, "tool_input": {},
+                 "tool_response": response, "cwd": str(r.main)}
+        p = subprocess.run([sys.executable, "-I", str(LAUNCH), str(GUARD)],
+                           input=json.dumps(event), env=r.env, capture_output=True, text=True)
+        if p.returncode:
+            raise AssertionError(p.stderr)
+
+    post("mcp__mobilebuildmcp__snapshot_ui",
+         {"content": [{"type": "text", "text": json.dumps({"elements": elements})}]})
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"\x89PNG fake")
+    post("mcp__mobilebuildmcp__screenshot",
+         {"content": [{"type": "text", "text": f"Screenshot captured\n{path}"}]})
 
 
 class IOSRepo(Repo):
@@ -176,7 +196,7 @@ class Gates(unittest.TestCase):
         r.commit("App/BuyView.swift")
         self.assertIn("no screenshot", r.h("done", "ABC-1")[1])
         shot = r.run_dir / "verify" / "A1.png"
-        shot.write_bytes(b"\x89PNG fake")
+        capture_screen(r, shot, "Buy screen")
         code, out = r.h("ios", "media", "ABC-1", str(shot))
         self.assertEqual(code, 0, out)
         self.assertIn("![A1](", out)
@@ -186,7 +206,7 @@ class Gates(unittest.TestCase):
         self.assertEqual(r.sh("git", "-C", str(r.root), "ls-tree", "-r", "--name-only", branch).count("A1.png"), 0)
         # a second upload builds on the first commit (fast-forward, no force)
         shot2 = r.run_dir / "verify" / "A2.png"
-        shot2.write_bytes(b"\x89PNG two")
+        capture_screen(r, shot2, "Fee line")
         self.assertEqual(r.h("ios", "media", "ABC-1", str(shot2))[0], 0)
         tree = r.sh("git", "ls-tree", "-r", "--name-only", "refs/heads/harness-media/abc-1")
         self.assertEqual(sorted(tree.split()), ["ABC-1/A1.png", "ABC-1/A2.png"])
@@ -201,6 +221,122 @@ class Gates(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertIn("RELEASED simulator", out)
         self.assertEqual(r.sims(), {})
+
+
+class SecretScreens(unittest.TestCase):
+    def setUp(self):
+        self.r = IOSRepo()
+        self.addCleanup(self.r.close)
+
+    def post(self, tool, response):
+        event = {"hook_event_name": "PostToolUse", "tool_name": tool, "tool_input": {},
+                 "tool_response": response, "cwd": str(self.r.main)}
+        p = subprocess.run([sys.executable, "-I", str(LAUNCH), str(GUARD)],
+                           input=json.dumps(event), env=self.r.env, capture_output=True, text=True)
+        self.assertEqual(p.returncode, 0, p.stderr)
+
+    def snapshot(self, *labels):
+        elements = [{"ref": f"e{i}", "role": "text", "label": label} for i, label in enumerate(labels, 1)]
+        self.post("mcp__mobilebuildmcp__snapshot_ui",
+                  {"content": [{"type": "text", "text": json.dumps({"elements": elements})}]})
+
+    def shoot(self, name, *, structured=False):
+        path = self.r.run_dir / "verify" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"\x89PNG fake")
+        if structured:
+            response = {"artifacts": {"screenshotPath": str(path)}}
+        else:
+            response = {"content": [{"type": "text", "text": f"Screenshot captured\n{path}"}]}
+        self.post("mcp__mobilebuildmcp__screenshot", response)
+        return path
+
+    def test_recovery_phrase_is_logged_and_refused(self):
+        r = self.r
+        self.snapshot("Recovery phrase", "Copy")
+        shot = self.shoot("phrase.png", structured=True)
+        log = json.loads((r.run_dir / "verify" / "captures.json").read_text())
+        self.assertEqual(log, [{"path": str(shot.resolve()), "labels": ["Recovery phrase", "Copy"]}])
+        code, out = r.h("ios", "media", "ABC-1", str(shot))
+        self.assertEqual(code, 1, out)
+        self.assertIn("secret screen", out)
+        self.assertIn("recovery phrase", out)
+        self.assertNotIn("harness-media", r.sh("git", "ls-remote", str(r.origin)))
+
+    def test_each_builtin_secret_word_is_refused(self):
+        for word in ("seed", "private key", "mnemonic", "OTP"):
+            with self.subTest(word=word):
+                self.snapshot(word)
+                shot = self.shoot(f"{word.split()[0]}.png")
+                code, out = self.r.h("ios", "media", "ABC-1", str(shot))
+                self.assertEqual(code, 1, out)
+                self.assertIn("secret screen", out)
+                self.assertIn(word.lower(), out.lower())
+
+    def test_image_never_captured_is_refused(self):
+        shot = self.r.run_dir / "verify" / "loose.png"
+        shot.parent.mkdir(parents=True, exist_ok=True)
+        shot.write_bytes(b"\x89PNG fake")
+        code, out = self.r.h("ios", "media", "ABC-1", str(shot))
+        self.assertEqual(code, 1, out)
+        self.assertIn("capture log", out)
+        self.assertNotIn("harness-media", self.r.sh("git", "ls-remote", str(self.r.origin)))
+
+    def test_screenshot_without_a_snapshot_is_not_a_capture(self):
+        shot = self.shoot("nosnap.png")
+        self.assertFalse((self.r.run_dir / "verify" / "captures.json").exists())
+        code, out = self.r.h("ios", "media", "ABC-1", str(shot))
+        self.assertEqual(code, 1, out)
+        self.assertIn("capture log", out)
+
+    def test_ordinary_capture_is_pushed(self):
+        r = self.r
+        self.snapshot("Recovery phrase")
+        self.snapshot("Settings", "Buy now")
+        shot = self.shoot("A1.png")
+        log = json.loads((r.run_dir / "verify" / "captures.json").read_text())
+        self.assertEqual(log[-1]["labels"], ["Settings", "Buy now"])
+        code, out = r.h("ios", "media", "ABC-1", str(shot))
+        self.assertEqual(code, 0, out)
+        self.assertIn("![A1](", out)
+        self.assertNotIn("FLAG", out)
+        self.assertNotIn("secret screen", out)
+        heads = r.sh("git", "ls-remote", str(r.origin))
+        self.assertIn("refs/heads/harness-media/abc-1", heads)
+        branch = r.sh("git", "-C", str(r.root), "branch", "--show-current")
+        self.assertEqual(r.sh("git", "-C", str(r.root), "ls-tree", "-r", "--name-only", branch).count("A1.png"), 0)
+
+    def test_configured_secret_word_is_refused(self):
+        cfg = self.r.main / ".harness" / "config.toml"
+        cfg.write_text(cfg.read_text().replace("[ios]\n", '[ios]\nsecret_words = ["vault code"]\n'))
+        self.snapshot("Vault code")
+        shot = self.shoot("vault.png")
+        code, out = self.r.h("ios", "media", "ABC-1", str(shot))
+        self.assertEqual(code, 1, out)
+        self.assertIn("secret screen", out)
+        self.assertIn("vault code", out)
+
+    def test_dev_menu_is_accepted_with_a_flag(self):
+        r = self.r
+        self.snapshot("Dev menu", "Feature flags")
+        shot = self.shoot("debug.png")
+        code, out = r.h("ios", "media", "ABC-1", str(shot))
+        self.assertEqual(code, 0, out)
+        self.assertIn("FLAG dev-menu", out)
+        self.assertIn("dev menu", out)
+        self.assertIn("![debug](", out)
+        self.assertIn("refs/heads/harness-media/abc-1", r.sh("git", "ls-remote", str(r.origin)))
+
+    def test_one_secret_file_blocks_the_whole_push(self):
+        self.snapshot("Settings")
+        ok = self.shoot("ok.png")
+        self.snapshot("Recovery phrase")
+        secret = self.shoot("secret.png", structured=True)
+        code, out = self.r.h("ios", "media", "ABC-1", str(ok), str(secret))
+        self.assertEqual(code, 1, out)
+        self.assertIn("secret.png", out)
+        self.assertIn("recovery phrase", out)
+        self.assertNotIn("harness-media", self.r.sh("git", "ls-remote", str(self.r.origin)))
 
 
 class TapGuard(unittest.TestCase):

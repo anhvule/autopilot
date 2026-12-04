@@ -7,6 +7,7 @@
   guard cannot resolve to a label) is refused unless a [tx] proof is armed. One arming allows one
   value-moving tap, then the guard clears it. The 15-minute limit is only a ceiling. PostToolUse caches
   elementRef → label from every UI-driver response, so the guard reads the most recent live UI tree.
+  On an iOS run it also records each simulator screenshot with that snapshot's labels in the capture log.
 - shell taps: during an iOS run, Bash that invokes axe, `idb ui`, cliclick, or an osascript click is refused.
   The UI driver is the only way to tap.
 - Tower free-text: when HARNESS_TOWER=1 or cwd has `.tower-session`, refuse every write and outbound action.
@@ -200,15 +201,66 @@ def _run() -> None:
         return any(re.search(rf"\b{re.escape(w)}\b", label) or w.replace(" ", "") in ident for w in words)
 
 
+    _IMAGE_PATH = re.compile(r"(?<![\w./])((?:/|\.{1,2}/)[^\s'\"`<>]+?\.(?:png|jpe?g|gif))", re.I)
+
+    def active_ios_runs(main: Path | None) -> list[dict]:
+        if not main or harness.load_config(main).get("adapter", {}).get("name") != "ios":
+            return []
+        return harness.active_runs(main)
+
+    def image_paths(response) -> list[str]:
+        """Screenshot files named by a UI-driver response: a screenshotPath field, or a path in its text."""
+        found = []
+
+        def add(raw) -> None:
+            if isinstance(raw, str) and raw and raw not in found:
+                found.append(raw)
+
+        def walk(node, key=None) -> None:
+            if isinstance(node, str):
+                if key == "screenshotPath":
+                    add(node)
+                for match in _IMAGE_PATH.finditer(node):
+                    add(match.group(1))
+            elif isinstance(node, dict):
+                for child_key, child in node.items():
+                    walk(child, child_key)
+            elif isinstance(node, list):
+                for child in node:
+                    walk(child)
+
+        walk(response)
+        return found
+
     def post_tool(event: dict, main_dir: Path | None) -> None:
-        if not UI_TOOLS.match(event.get("tool_name", "")):
+        tool = event.get("tool_name", "")
+        if not UI_TOOLS.match(tool):
             return
+        response = event.get("tool_response")
         runs = value_runs(main_dir)
-        refs = parse_refs(event.get("tool_response")) if runs else {}
+        ios_runs = active_ios_runs(main_dir)
+        refs = parse_refs(response) if (runs or ios_runs) else {}
         for run in runs if refs else []:
             path = ref_cache(main_dir, run)
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(json.dumps(refs))
+        leaf = tool.rsplit("__", 1)[-1]
+        if ios_runs and (refs or leaf == "snapshot_ui"):
+            labels = [el.get("label", "") for el in refs.values()]
+            for run in ios_runs:
+                ios.write_snapshot_labels(main_dir, run["ticket"], labels)
+        if not ios_runs or leaf != "screenshot":
+            return
+        cwd = Path(event.get("cwd") or ".")
+        for run in ios_runs:
+            labels = ios.read_snapshot_labels(main_dir, run["ticket"])
+            if labels is None:
+                continue
+            for raw in image_paths(response):
+                image = Path(raw)
+                if not image.is_absolute():
+                    image = cwd / image
+                ios.record_capture(main_dir, run["ticket"], image, labels)
 
 
     def in_ios_run(cwd: str, main_dir: Path | None) -> bool:
