@@ -134,6 +134,7 @@ Under [`agents/`](../agents/):
 | `fresh-eyes-reviewer` | `claude-sonnet-5-5` | Adversarial cold review, no checklist |
 | `ui-probe` | `claude-sonnet-5-5` | Drive one simulator state; leave evidence on disk |
 | `lookup` | `claude-sonnet-5-5` | Settle one parked question from settled sources |
+| `critic` | `claude-opus-5-5` | Hub spec: break one ticket contract from a stance passed in (`owner` or `partner`) |
 | `cold-reader` | `claude-sonnet-5-5` | Hub spec: questions a builder would ask |
 | `sweeper` | `claude-sonnet-5-5` | Gather linked threads/docs/PRs into facts |
 | `figma-cataloger` | `claude-sonnet-5-5` | Catalog one Figma shard for specs |
@@ -198,7 +199,7 @@ python3 selftest.py
 From the README (core already exposes interfaces via `--unattended`, `waiting:` state, clarify files, scorecards). Autopilot and Tower are present — see §9.
 
 - Auto-merge **chains**
-- Break-it critics and lenses
+- Lenses (security, privacy, analytics)
 - Second brain
 - Codex adapters
 - Simulator slot pool

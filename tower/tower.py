@@ -412,9 +412,13 @@ _USER_ID = re.compile(r"[UW][A-Z0-9]+")
 
 
 def keychain_slack_token(service: str = "harness-tower-slack") -> str:
-    return subprocess.run(
-        ["security", "find-generic-password", "-s", service, "-w"],
-        capture_output=True, text=True).stdout.strip()
+    """macOS Keychain lookup. No `security` tool (Linux, CI) means no token."""
+    try:
+        return subprocess.run(
+            ["security", "find-generic-password", "-s", service, "-w"],
+            capture_output=True, text=True).stdout.strip()
+    except FileNotFoundError:
+        return ""
 
 
 def mention_query(target: str, oldest: str | None = None) -> str:

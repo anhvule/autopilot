@@ -166,6 +166,8 @@ class HookLauncher(unittest.TestCase):
                 return None
 
         finder = BlockHarness()
+        saved = {name: sys.modules.pop(name) for name in list(sys.modules)
+                 if name == "harness" or name.startswith("harness.")}
         sys.meta_path.insert(0, finder)
         try:
             try:
@@ -180,6 +182,7 @@ class HookLauncher(unittest.TestCase):
                 code = 2
         finally:
             sys.meta_path.remove(finder)
+            sys.modules.update(saved)
         self.assertEqual(code, 2)
         self.assertIn("forced missing harness", err)
         footer = GUARD.read_text().split('if __name__')[-1]

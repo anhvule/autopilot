@@ -13,7 +13,7 @@ A Claude Code plugin that turns one ticket into one worktree and one proven draf
 | `/harness:hub`: optional planning repo for multi-repo projects (registry, answer, investigate, clarify) | `skills/hub/SKILL.md`, `skills/hub/scripts/hub.py` |
 | `/harness:hub` spec pipeline: feature → cold-read ticket contracts, gated by `spec-check` | [references/spec.md](skills/hub/references/spec.md), `skills/hub/scripts/spec.py` |
 | `/harness:retro`: scorecards → escapes → fix ladder (code → replay-gated review check → prose), no net prose growth; core changes only proposed | `skills/retro/SKILL.md`, `skills/build/scripts/learn.py` |
-| Agents: plan, code and design reviewers and repo-reader (Opus); fresh-eyes reviewer, ui-probe, lookup, cold-reader, sweeper and figma-cataloger (Sonnet) | `agents/` |
+| Agents: plan, code and design reviewers, repo-reader and critic (Opus); fresh-eyes reviewer, ui-probe, lookup, cold-reader, sweeper and figma-cataloger (Sonnet) | `agents/` |
 | Guard hook: secrets, shell hygiene, draft-only, main-tree edits, iOS tap guard | `hooks/` |
 | Generic adapter: detects typecheck/lint/test commands and test counts (node, python, go, rust, swift, make) | `skills/build/scripts/adapters/generic.py` |
 | API adapter: per-run port-ledgered local server (server+inspector pair; optional local `[api] migrate` / `seed`; coverage-map select/generate; vitest `e2e` runner; live `probe` calls with optional `--schema` / `--negatives`; secrets-cmp warn; OpenAPI health wait; `.harness-dev.log` cleared on stop/shutdown/cleanup; SessionEnd shutdown / gc) + OpenAPI contract-diff (`harness api …`; `done` requires the stamped diff when OpenAPI is configured); secrets copied by script, never read | `skills/build/scripts/adapters/api.py`, [references/api.md](skills/build/references/api.md) |
@@ -21,7 +21,7 @@ A Claude Code plugin that turns one ticket into one worktree and one proven draf
 | Autopilot: Owner's-edit → draft-PR loop | `autopilot/`, `skills/autopilot/` |
 | Tower: owner phone channel | `tower/` |
 
-Deferred by design: auto-merge chains, break-it critics and lenses, second brain, Codex adapters, simulator slot pool, and a hub-level retro. The core already writes the interfaces they need: `--unattended`, `waiting:` state, clarify files, and scorecards.
+Deferred by design: auto-merge chains, lenses, second brain, Codex adapters, simulator slot pool, and a hub-level retro. The core already writes the interfaces they need: `--unattended`, `waiting:` state, clarify files, and scorecards.
 
 ## Try it in a repo
 

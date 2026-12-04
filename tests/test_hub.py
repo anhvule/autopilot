@@ -64,6 +64,11 @@ class Tasks(HubCase):
         self.assertEqual(self.hb("new", "abc-12-fix", "--kind", "answer", "x")[0], 2)
         self.assertEqual(self.hb("new", "one-two-three-four-five", "--kind", "answer", "x")[0], 2)
         self.assertEqual(self.hb("new", "ok-slug", "--kind", "answer")[0], 2)  # no ask
+        ask = self.hub / "ask.md"
+        ask.write_text("the ask\n")
+        code, out = self.hb("new", "from-file", "--kind", "answer", "--ask-file", str(ask), "extra words")
+        self.assertEqual(code, 2, out)
+        self.assertFalse((self.hub / "tasks" / "from-file" / "state.yaml").exists())
 
     def test_decisions_are_numbered_and_sourced(self):
         self.hb("new", "fees", "--kind", "answer", "fees?")
