@@ -24,6 +24,8 @@ argument-hint: <TICKET> [--hub <slug>] [--unattended] [--fix]
 9. **Remote belongs to CI and humans.** No deploys, no remote migrations, and no writes to trackers or chat.
 10. **A ticket id comes from the owner, either typed or by an Owner's edit.** Without one, the run is `--adhoc <slug>`.
 11. **Unattended runs never open a dialog.** Questions go to `harness clarify`, and owner stops go to `harness wait`.
+12. **Never weaken, skip or delete a test to get green (I6).** `harness done` fails when the final build ran fewer tests than the base commit, unless `## Removed tests` declares that drop with a reason (a bare integer covers that many, a name covers one) and the handoff quotes each line.
+13. **Never fabricate a result, proof or output (I7).** A missing input means stop or ask. Do not invent a count, a proof, or a command's output.
 
 ## Route
 
@@ -59,7 +61,7 @@ Pick your own depth inside this route. The done checker is the bar.
    - Proofs belong to the build fingerprint: the tree's contents, plus on iOS the scheme, the claimed simulator and the Xcode version. Committing that same tree keeps them. Changing a tracked file, or those inputs, means proving again.
 9. **Deliver.**
    - Write `task/<T>/pr-body.md`, then run `harness pr <T> --title "<T>: <title>" --body-file task/<T>/pr-body.md`.
-   - Write `task/<T>/handoff.md`.
+   - Write `task/<T>/handoff.md`. Quote each `## Removed tests` line and each declared break in it.
    - Run `harness done <T>` until it exits 0, then report the PR link and the Needs-you items. When `done` prints `RETRO DUE`, add a line suggesting `/harness:retro`.
 
 **Waiting on the owner** (an approval, a device step, a decision): run `harness wait <T> owner "<reason>"`. That ends the turn. On resume, run `harness wait <T> clear`.

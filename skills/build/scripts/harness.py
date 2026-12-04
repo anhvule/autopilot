@@ -300,8 +300,8 @@ def contract_section_lines(text: str, section: str) -> list[str]:
     """Non-empty lines under `## <section>`, with one leading bullet marker removed.
 
     Done gates that require a declaration to be quoted in the handoff share this
-    (breaking changes now; removed tests later). The remainder is kept verbatim
-    so a contract can quote a checker line exactly.
+    (breaking changes and removed tests). The remainder is kept verbatim so a
+    contract can quote a checker line exactly.
     """
     body = sections(text).get(section.strip().lower(), "")
     lines = []
@@ -310,6 +310,24 @@ def contract_section_lines(text: str, section: str) -> list[str]:
         if line:
             lines.append(line)
     return lines
+
+
+def removal_has_reason(line: str) -> bool:
+    """A `## Removed tests` line is `<count or name>: <reason>`, both sides set."""
+    subject, sep, reason = line.partition(":")
+    return bool(sep) and bool(subject.strip()) and bool(reason.strip())
+
+
+def removal_covers(line: str) -> int:
+    """How many removed tests one declaration line accounts for.
+
+    A bare integer is that many. Any other subject is one name, or several
+    names separated by commas.
+    """
+    subject = line.split(":", 1)[0].strip()
+    if subject.isdigit():
+        return int(subject)
+    return len([name for name in subject.split(",") if name.strip()])
 
 
 def handoff_omits(handoff: str, lines: list[str]) -> list[str]:
@@ -681,7 +699,7 @@ def run_command(cmd: str, cwd: Path, log: Path, regex: str = "", count_tests=Non
     p = subprocess.run(cmd, shell=True, cwd=cwd, capture_output=True, text=True)
     out = p.stdout + p.stderr
     log.write_text(redact(out) if redact else out)
-    res = {"cmd": cmd, "exit": p.returncode, "log": str(log)}
+    res = {"cmd": cmd, "exit": p.returncode, "raw_exit": p.returncode, "log": str(log)}
     if regex and count_tests:
         res["tests_ran"] = count_tests(regex, out)
         if res["tests_ran"] == 0:
@@ -1081,6 +1099,120 @@ def pr_view(r: Run) -> dict | None:
 
 # ---------------------------------------------------------------- done
 
+def _usable_count(value) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        return None
+    return value
+
+
+def final_test_count(r: Run) -> tuple[int | None, str]:
+    """Count recorded by `checks` on this fingerprint, or a problem string."""
+    path = r.dir / "verify" / "checks.json"
+    if not path.is_file():
+        return None, "no test count for the final build"
+    data = json.loads(path.read_text())
+    if data.get("build") != r.build_id():
+        return None, "no test count for the final build"
+    for res in data.get("results", []):
+        if res.get("name") != "test":
+            continue
+        count = _usable_count(res.get("tests_ran"))
+        if count is None:
+            return None, "adapter cannot count tests"
+        return count, ""
+    return None, "adapter cannot count tests"
+
+
+def _expand_at(cmd: str, r: Run, root: Path) -> str:
+    """Like expand(), but `{root}` is this worktree, not the feature one."""
+    expanded = expand(cmd, r)
+    feature = shlex.quote(str(r.root))
+    if feature:
+        expanded = expanded.replace(feature, shlex.quote(str(root)))
+    return expanded
+
+
+def base_test_count(r: Run) -> tuple[int | None, str]:
+    """Run typecheck, then the test command, at the base commit and count it.
+
+    iOS tests are `xcodebuild test-without-building`, so the count is only real
+    after the typecheck build, the same order `checks` uses.
+    """
+    cmds = r.config["commands"]
+    cmd = (cmds.get("test") or "").strip()
+    regex = (cmds.get("tests_ran_regex") or "").strip()
+    ad = adapter(r)
+    counter = getattr(ad, "count_tests", None)
+    if not cmd or not regex or not callable(counter):
+        return None, "adapter cannot count tests"
+    base_root = r.main / ".worktrees" / f"_count-base-{r.key}"
+    if base_root.exists():
+        git(r.main, "worktree", "remove", "--force", str(base_root))
+    try:
+        git(r.main, "worktree", "add", "--quiet", "--detach", str(base_root), r.state()["base_sha"])
+        prepare_worktree(r.main, r.config, base_root, r.dir / "logs" / "setup-count-base.log")
+        scrub = adapter_redact(ad, r)
+        typecheck = (cmds.get("typecheck") or "").strip()
+        if typecheck:
+            run_command(
+                _expand_at(typecheck, r, base_root), base_root,
+                r.dir / "logs" / "check-typecheck-base.log", redact=scrub)
+        log = r.dir / "logs" / "check-test-base.log"
+        res = run_command(
+            _expand_at(cmd, r, base_root), base_root, log, regex, counter, redact=scrub)
+        logged = log.read_text()
+    finally:
+        git(r.main, "worktree", "remove", "--force", str(base_root), check=False)
+        git(r.main, "worktree", "prune", check=False)
+    count = _usable_count(res.get("tests_ran"))
+    # A crash, or a zero printed by a command that already failed, is not a real
+    # zero: a fake base of zero would let every head pass. A clean exit that
+    # prints zero is an empty suite. A positive count is trusted even if the
+    # command failed, because those tests did run.
+    matched = bool(re.findall(regex, logged))
+    if count is None or (count == 0 and (not matched or res.get("raw_exit", 0) != 0)):
+        return None, "adapter cannot count tests"
+    return count, ""
+
+
+def test_count_problems(r: Run) -> list[str]:
+    """I6: the final build's test count must be at least the base commit's.
+
+    A lower count passes only when `## Removed tests` lines, each with a reason
+    and quoted in the handoff, cover the drop: a bare integer covers that many,
+    a name covers one. An adapter that cannot count does not pass.
+    """
+    text = (r.contract() or {}).get("text") or ""
+    declared = contract_section_lines(text, "removed tests")
+    problems = [
+        f"removed tests declared without a reason: {line}"
+        for line in declared if not removal_has_reason(line)
+    ]
+    valid = [line for line in declared if removal_has_reason(line)]
+    handoff_path = r.dir / "handoff.md"
+    handoff = handoff_path.read_text() if handoff_path.is_file() else ""
+    problems += [
+        f"declared test removal missing from handoff: {line}"
+        for line in handoff_omits(handoff, valid)
+    ]
+    head, problem = final_test_count(r)
+    if problem:
+        return problems + [problem]
+    base, problem = base_test_count(r)
+    if problem:
+        return problems + [problem]
+    if head < base:
+        drop = base - head
+        covered = sum(removal_covers(line) for line in valid)
+        if covered < drop:
+            detail = f"; declared removal covers {covered}" if valid else ""
+            problems.append(f"test count {head} is below base {base}{detail}")
+    else:
+        for line in valid:
+            print(f"WARN declared test removal but count did not drop: {line}")
+    return problems
+
+
 def cmd_done(a) -> int:
     r = Run(a.key).require()
     gates: list[tuple[str, list[str]]] = []
@@ -1131,6 +1263,7 @@ def cmd_done(a) -> int:
 
     gate("tree clean", tree)
     gate("checks on final tree", checks)
+    gate("test count", lambda: test_count_problems(r))
     gate("every item proven", verify)
     gate("review covers HEAD, no open P1/P2", lambda: review_problems(r))
     gate("no blocking question open", questions)

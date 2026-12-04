@@ -45,10 +45,14 @@ Rules:
 - `## Open` must say `none` before a run starts. Anything else forces the full lane.
 - Name teams or roles, not people.
 - **Breaking changes** (optional). Omit `## Breaking changes` when there is nothing to declare. Every non-empty line under it is matched exactly against `harness api contract-diff` (a leading `-` or `*` is ignored) and must also appear in the handoff. A line the diff does not contain is a warning. On an OpenAPI repo, `harness done` allows a break only when it is listed here.
+- **Removed tests** (optional). Omit `## Removed tests` when the suite does not shrink. Each line is a count or a test name, a colon, and the reason. A bare integer covers that many tests; any other subject is one name, or several names separated by commas. The lines together must cover the drop. A line without a reason fails `harness done`. Every line must also appear in the handoff. A declared line that the count does not reflect is a warning.
 - **Auto-merge tickets** also carry a default-off flag, a last acceptance item "Prod safety (flag off)" proven by `unit`, `## Touches`, and the line "mock-only — real proof owed by <integration T>".
 
 ```markdown
 ## Breaking changes
 - GET /items response.200 name field removed
 - removed POST /items
+
+## Removed tests
+- 1: the greeting test guarded a contract this change replaces
 ```

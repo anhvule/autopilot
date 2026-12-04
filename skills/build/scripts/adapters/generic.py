@@ -9,14 +9,16 @@ import json
 import re
 from pathlib import Path
 
-# How each runner reports the number of tests that ran. One capture group: the count.
+# How each runner reports the number of tests that ran, failures included.
+# A deleted failing test must move this number. One or more capture groups; empty
+# optional groups are skipped. A pattern with no group counts matching lines.
 TEST_COUNT = {
-    "vitest": r"Tests\s+(\d+) passed",
-    "jest": r"Tests:\s+(?:\d+ failed, )?(?:\d+ skipped, )?(\d+) passed",
-    "pytest": r"(\d+) passed",
+    "vitest": r"Tests[^\n]*\((\d+)\)",
+    "jest": r"Tests:[^\n]*?(\d+) total",
+    "pytest": r"(\d+) (?:passed|failed|errors|error|skipped|xfailed|xpassed)",
     "unittest": r"Ran (\d+) tests?",
-    "go": r"(?m)^\s*--- PASS",  # needs `go test -v`; no group, so each line counts 1
-    "cargo": r"test result: \w+\. (\d+) passed",
+    "go": r"(?m)^\s*--- (?:PASS|FAIL|SKIP)",  # needs `go test -v`; each line counts 1
+    "cargo": r"test result: \w+\. (\d+) passed(?:; (\d+) failed)?(?:; (\d+) ignored)?",
     "xctest": r"Executed (\d+) tests?",
     "swift": r"Executed (\d+) tests?",
 }
@@ -112,4 +114,10 @@ def count_tests(regex: str, output: str) -> int:
     found = re.findall(regex, output)
     if not found:
         return 0
-    return sum(int(x) for x in found) if re.compile(regex).groups else len(found)
+    if not re.compile(regex).groups:
+        return len(found)
+    nums = []
+    for item in found:
+        parts = item if isinstance(item, tuple) else (item,)
+        nums.extend(part for part in parts if part != "")
+    return sum(int(x) for x in nums)
