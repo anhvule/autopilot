@@ -4,15 +4,15 @@
 
 **Blocked by:** 01 (Green suite).
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] With a hub configured, `backup` creates a dated snapshot folder and one hub commit
-- [ ] With a bare git remote on the hub, the commit is pushed
-- [ ] A second `backup` with no changes creates no folder and no commit
-- [ ] A secret file or secret-looking content still refuses the snapshot
-- [ ] `retro` applying a change leaves a snapshot before and one after
-- [ ] `restore` with no argument dry-runs the latest snapshot
-- [ ] `doctor` warns on a hub with no remote
-- [ ] Without a hub, behaviour is unchanged
-- [ ] Tested through the bootstrap and backup CLI (test point C)
-- [ ] `python3 selftest.py` passes
+- [x] With a hub configured, `backup` creates a dated snapshot folder and one hub commit
+- [x] With a bare git remote on the hub, the commit is pushed
+- [x] A second `backup` with no changes creates no folder and no commit
+- [x] A secret file or secret-looking content still refuses the snapshot
+- [x] `retro` applying a change leaves a snapshot before and one after
+- [x] `restore` with no argument dry-runs the latest snapshot
+- [x] `doctor` warns on a hub with no remote
+- [x] Without a hub, behaviour is unchanged
+- [x] Tested through the bootstrap and backup CLI (test point C)
+- [x] `python3 selftest.py` passes on Linux with Python 3.12: 428 tests, 0 failures

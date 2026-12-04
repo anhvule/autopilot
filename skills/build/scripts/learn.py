@@ -263,9 +263,18 @@ def prose_bytes(main: Path) -> int:
     return total
 
 
+def hub_snapshot(h) -> None:
+    """Bracket a retro with a hub snapshot. No hub: retro does not write to ~/.harness."""
+    import bootstrap
+    if bootstrap.hub_root(h.main_root(), h) is None:
+        return
+    bootstrap.take_snapshot(h)
+
+
 def cmd_retro(a, h) -> int:
     main = h.main_root()
     if a.action == "size":
+        hub_snapshot(h)  # before the retro changes anything
         n_checks = len(h.known_checks(main))
         print(f"PROSE {prose_bytes(main)} bytes · CHECKS {n_checks}/{MAX_CHECKS}")
         return 0
@@ -327,6 +336,7 @@ def cmd_retro(a, h) -> int:
             f"## {c['id']}\n- escape: {c.get('escape', '')}\n- change: {c.get('change', '')}\n- why code-first: "
             f"{c.get('why', '')}\n" for c in proposals))
         print(f"PROPOSALS → {out}")
+    hub_snapshot(h)  # after the retro's changes, including this record
     print(f"RETRO RECORDED · {len(runs)} runs · prose {before} → {after} bytes")
     return 0
 

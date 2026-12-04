@@ -12,7 +12,7 @@ disable-model-invocation: true
 
 ## Steps
 
-1. **Measure first.** Run `harness retro size` and keep the byte count. Then run `harness retro status` and `harness scoreboard --since-retro`. Compare runs only within one version; a version line with `unknown` data is unknown, not zero.
+1. **Measure first.** Run `harness retro size` and keep the byte count. When the repo is linked to a hub, `retro size` also takes the before snapshot in the hub. Then run `harness retro status` and `harness scoreboard --since-retro`. Compare runs only within one version; a version line with `unknown` data is unknown, not zero.
 2. **Start from escapes.** For each `ESCAPE` line, read that run's folder (`task/<T>/` or `task/_archive/<T>/`): its journal, reviews, verify index and handoff. Name **the layer that missed it** and the concrete signal it would have needed. Then scan for repeats: the same cause across runs, Needs-you items a standing flag could answer, `not verified` items that keep recurring, and lesson-floor raises.
 3. **Climb the fix ladder.** For each cause, take the first rung that holds:
    1. **Code, repo-local:** a script under `.harness/checks/` wired into `[done] extra`, a lint rule, a nav-doc fix, or an adapter config value. Apply it.
@@ -32,7 +32,7 @@ disable-model-invocation: true
                     "fired_on_escape": true, "misfires": 0, "check": "RC-n", "change": "...", "why": "..."}],
     "escalations": []}
    ```
-   When it prints `RETRO REFUSED`, fix what it names (usually prose growth or an ungated check) and record again.
+   When it prints `RETRO REFUSED`, fix what it names (usually prose growth or an ungated check) and record again. A recorded retro takes the after snapshot in the hub, so the before snapshot from step 1 can roll the change back. A refusal takes no after snapshot.
 7. **Escalate to the owner only for** safety, product policy or external authority (`escalations`), plus any `PROPOSE` candidates. The script writes the proposals to `.harness/retro/proposals-<date>.md`.
 8. **Report** with this box:
    ```

@@ -394,6 +394,17 @@ def cmd_doctor(a, h) -> int:
         tracked = [f for f in tracked_files(main) if h.is_secret(f, cfg["secrets"].get("patterns", []))]
         return f"secret-looking files are tracked by git: {', '.join(tracked[:5])}" if tracked else ""
 
+    def hub_remote():
+        tasks = str(cfg.get("hub", {}).get("tasks_dir") or "").strip()
+        if not tasks:
+            return ""
+        hub = hub_root(main, h)
+        if hub is None:
+            return "hub tasks_dir is set but no hub.toml was found; backups stay on this machine"
+        if not h.git(hub, "remote", check=False).strip():
+            return "hub has no remote; backups stay on this machine"
+        return ""
+
     def round_trip():
         if not a.full:
             return ""
@@ -434,6 +445,7 @@ def cmd_doctor(a, h) -> int:
     check("secret deny rules", deny)
     check("no tracked secret files", leaked)
     check("worktree round trip: setup + tests on base" + ("" if a.full else " (skipped; --full)"), round_trip)
+    hub_warn = hub_remote()
     try:
         ad = importlib.import_module(f"adapters.{cfg['adapter']['name']}")
     except ModuleNotFoundError:
@@ -448,17 +460,85 @@ def cmd_doctor(a, h) -> int:
             detail = f" — {hooks_py}"
         print(f"{'PASS' if not problem else 'FAIL'} {name}{'' if not problem else ' — ' + problem}{detail}")
         failed |= bool(problem)
+    if hub_warn:
+        print(f"WARN hub remote — {hub_warn}")
     print("DOCTOR FAIL" if failed else "DOCTOR OK")
     return 1 if failed else 0
 
 
 # ---------------------------------------------------------------- backup and restore
 
-def backup_dest(main: Path, dest: str | None) -> Path:
-    return Path(dest).expanduser() if dest else Path.home() / ".harness" / "backups" / main.name
+def hub_root(main: Path, h) -> Path | None:
+    """The hub that owns `[hub] tasks_dir`, or None when this repo has no hub."""
+    raw = str((h.load_config(main).get("hub") or {}).get("tasks_dir") or "").strip()
+    if not raw:
+        return None
+    start = Path(raw).expanduser()
+    start = start.resolve() if start.is_absolute() else (main / start).resolve()
+    for d in (start, *start.parents):
+        if (d / "hub.toml").exists():
+            return d
+    return None
 
 
-def cmd_backup(a, h) -> int:
+def backup_location(main: Path, dest: str | None, h) -> tuple[Path, Path | None]:
+    """Snapshot directory, and the hub to commit into. `--dest` stays a plain folder."""
+    if dest:
+        return Path(dest).expanduser(), None
+    hub = hub_root(main, h)
+    if hub is not None:
+        return hub / "backups" / main.name, hub
+    return Path.home() / ".harness" / "backups" / main.name, None
+
+
+def _hub_ignores_backups(hub: Path, h) -> None:
+    check = h.run(["git", "-C", str(hub), "check-ignore", "-q", "--", "backups"])
+    if check.returncode == 0:
+        raise h.Fail("refused: the hub gitignore ignores backups/; snapshots must be committed")
+    if check.returncode != 1:
+        raise h.Fail(f"cannot tell whether the hub ignores backups/: {check.stderr.strip() or check.stdout.strip()}")
+
+
+def _rollback_hub_commit(hub: Path, snap: Path, h) -> None:
+    parent = h.run(["git", "-C", str(hub), "rev-parse", "-q", "--verify", "HEAD~1"])
+    if parent.returncode == 0:
+        h.git(hub, "reset", "-q", "--hard", "HEAD~1")
+    else:
+        h.git(hub, "update-ref", "-d", "HEAD")
+    if snap.exists():
+        shutil.rmtree(snap)
+
+
+def _push_hub(hub: Path, h) -> str:
+    """Push HEAD. Returns 'unpushed', 'pushed', or 'uptodate'. Does not roll back."""
+    remotes = [name for name in h.git(hub, "remote", check=False).split() if name]
+    if not remotes:
+        return "unpushed"
+    remote = "origin" if "origin" in remotes else remotes[0]
+    pushed = h.run(["git", "-C", str(hub), "push", remote, "HEAD"])
+    if pushed.returncode != 0:
+        detail = pushed.stderr.strip() or pushed.stdout.strip()
+        raise h.Fail(f"snapshot committed but push to {remote} failed: {detail}")
+    if "up-to-date" in (pushed.stderr + pushed.stdout):
+        return "uptodate"
+    print(f"PUSHED {remote}")
+    return "pushed"
+
+
+def _publish_snapshot(hub: Path, snap: Path, repo: str, h) -> None:
+    rel = snap.relative_to(hub).as_posix()
+    h.git(hub, "add", "--", rel)
+    h.git(hub, "commit", "-q", "-m", f"backup {repo} {snap.name}", "--", rel)
+    try:
+        state = _push_hub(hub, h)
+    except Exception:
+        _rollback_hub_commit(hub, snap, h)
+        raise
+    if state == "unpushed":
+        print("NOT PUSHED hub has no remote")
+
+
+def take_snapshot(h, dest: str | None = None) -> int:
     main = h.main_root()
     files = snapshot_sources(main)
     exclude = Path(h.git(main, "rev-parse", "--path-format=absolute", "--git-path", "info/exclude"))
@@ -474,23 +554,46 @@ def cmd_backup(a, h) -> int:
             if re.search(pattern, text):
                 raise h.Fail(f"refused: {rel} contains what looks like {what}; remove it and retry")
     manifest = "".join(f"{sha(src)}  {rel}\n" for src, rel in pairs)
-    dest = backup_dest(main, a.dest)
-    snaps = sorted(p for p in dest.glob("*") if (p / "MANIFEST.sha256").exists()) if dest.exists() else []
+    folder, hub = backup_location(main, dest, h)
+    snaps = sorted(p for p in folder.glob("*") if (p / "MANIFEST.sha256").exists()) if folder.exists() else []
     if snaps and (snaps[-1] / "MANIFEST.sha256").read_text() == manifest:
+        if hub is not None:
+            _push_hub(hub, h)  # a remote added after the last snapshot still receives it
         print(f"SKIP unchanged since {snaps[-1].name}")
         return 0
-    snap = dest / dt.datetime.now().strftime("%Y-%m-%d-%H%M%S")
+    if hub is not None:
+        _hub_ignores_backups(hub, h)
+    stamp = dt.datetime.now().strftime("%Y-%m-%d-%H%M%S")
+    snap = folder / stamp
+    n = 2
+    while snap.exists():
+        snap = folder / f"{stamp}-{n}"
+        n += 1
     for src, rel in pairs:
         (snap / rel).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(src, snap / rel)
     (snap / "MANIFEST.sha256").write_text(manifest)
+    if hub is not None:
+        try:
+            _publish_snapshot(hub, snap, main.name, h)
+        except (h.Fail, h.Usage):
+            # A failed commit leaves the copy untracked; a failed push already rolled the commit back.
+            rel = snap.relative_to(hub).as_posix()
+            if snap.exists():
+                shutil.rmtree(snap)
+            h.run(["git", "-C", str(hub), "reset", "-q", "--", rel])
+            raise
     print(f"BACKED UP {len(pairs)} file(s) → {snap}")
     return 0
 
 
+def cmd_backup(a, h) -> int:
+    return take_snapshot(h, a.dest)
+
+
 def cmd_restore(a, h) -> int:
     main = h.main_root()
-    dest = backup_dest(main, a.dest)
+    dest = backup_location(main, a.dest, h)[0]
     snaps = sorted(p for p in dest.glob("*") if (p / "MANIFEST.sha256").exists()) if dest.exists() else []
     if not snaps:
         raise h.Usage(f"no snapshots in {dest}")
@@ -550,7 +653,7 @@ def register(sub, h) -> None:
     s.add_argument("--full", action="store_true", help="also do a worktree round trip with setup + tests on base")
     s.set_defaults(fn=bind(cmd_doctor))
 
-    s = sub.add_parser("backup", help="snapshot the repo's local harness files (secret tripwire, hash-skip)")
+    s = sub.add_parser("backup", help="snapshot local harness files (hub backups/<repo>/<date>/ when linked; else ~/.harness)")
     s.add_argument("--dest")
     s.set_defaults(fn=bind(cmd_backup))
 

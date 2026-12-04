@@ -41,7 +41,7 @@ disable-model-invocation: true
      - When `ROOT/docs/navigation-*.md` doesn't exist, say in the report that nav docs pay off on every UI run.
 5. **Prove it.** Run `harness doctor --full`. For each FAIL you can fix by changing config (a wrong command, a missing copy file, a regex that captures nothing), re-run `bootstrap` with the corrected `--set` and run doctor again. A FAIL that needs the owner, such as a missing tool, `gh auth login` or a red test suite on base, goes in the report.
 6. **Secure it.**
-   - Team repo: run `harness backup` and report the snapshot path.
+   - Team repo: run `harness backup` and report the snapshot path. When the repo is linked to a hub, that path is the hub's `backups/<repo>/<date>/`; the snapshot is committed there and pushed when the hub has a remote. Otherwise it stays under `~/.harness/backups`.
    - Solo repo: list the files the owner should commit (`.harness/`, `.claude/settings.json`). Committing them is the owner's call.
 7. **Report** with this box:
    ```
