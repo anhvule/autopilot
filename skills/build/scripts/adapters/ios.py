@@ -264,9 +264,36 @@ def claimed_device(cfg: dict, main: Path) -> tuple[str, str, str]:
     pin = load_pin(main)
     if not pin:
         raise RuntimeError(f"no simulator pin ({PIN_REL})")
-    match = next(rt for rt in installed_runtimes() if rt.get("identifier") == pin["runtime"])
-    dev = next(d for d in match.get("supportedDeviceTypes") or [] if d.get("identifier") == pin["device"])
+    match = next((rt for rt in installed_runtimes() if rt.get("identifier") == pin["runtime"]), None)
+    if match is None:
+        raise RuntimeError(f"simulator pin runtime {pin['runtime']} is not installed")
+    dev = next((d for d in match.get("supportedDeviceTypes") or []
+                if d.get("identifier") == pin["device"]), None)
+    if dev is None:
+        raise RuntimeError(
+            f"simulator pin device {pin['device']} is not supported by runtime {pin['runtime']}")
     return pin["runtime"], pin["device"], str(dev.get("name") or pin["device"])
+
+
+def claimed_sim_problem(r) -> str:
+    """Empty, or why checks, prove and done must not treat this simulator as the pin's runtime."""
+    udid = str(r.state().get("sim_udid") or "").strip()
+    if not udid:
+        return ""
+    try:
+        actual = simulator_runtime(udid)
+    except RuntimeError as e:
+        return f"cannot read claimed simulator {udid}: {e}"
+    if not actual:
+        return ""
+    try:
+        pin = load_pin(r.main)
+    except ValueError as e:
+        return str(e)
+    if not pin or actual == pin["runtime"]:
+        return ""
+    return (f"claimed simulator is on {actual}, pin says {pin['runtime']}; "
+            f"`harness ios sim release {r.key}` and claim again")
 
 
 def sim_exists(udid: str) -> bool:
@@ -294,15 +321,9 @@ def cmd_sim(a, h) -> int:
             print(line)
         return 0
     if s.get("sim_udid") and sim_exists(s["sim_udid"]):
-        problem = pin_problem(r.config, r.main)
+        problem = pin_problem(r.config, r.main) or claimed_sim_problem(r)
         if problem:
             raise h.Fail(problem)
-        pin = load_pin(r.main)
-        actual = simulator_runtime(s["sim_udid"])
-        if pin and actual and actual != pin["runtime"]:
-            raise h.Fail(
-                f"claimed simulator is on {actual}, pin says {pin['runtime']}; "
-                f"`harness ios sim release {r.key}` and claim again")
         subprocess.run([*simctl(), "boot", s["sim_udid"]], capture_output=True)
         print(f"SIM {s['sim_udid']} {s.get('sim_name', '')} (already claimed)")
         return 0
@@ -503,6 +524,9 @@ def ui_changed(r, h) -> list[str]:
 
 def done_gates(r, h) -> list[str]:
     problems = []
+    conflict = claimed_sim_problem(r)
+    if conflict:
+        problems.append(conflict)
     c = r.contract()
     design = (c or {}).get("sections", {}).get("design", "").strip()
     if design and design.lower() not in ("none", "n/a"):

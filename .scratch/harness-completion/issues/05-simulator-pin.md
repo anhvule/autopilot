@@ -13,4 +13,4 @@
 - [x] Changing the pinned runtime makes existing proofs stale at `done`
 - [x] The pin file is ignored after bootstrap on a solo repo
 - [x] Tested through the harness CLI with `fake_simctl` (test point B)
-- [x] `python3 selftest.py` passes on Linux with Python 3.12: 440 tests, 0 failures
+- [x] `python3 selftest.py` passes on Linux with Python 3.12: 442 tests, 0 failures

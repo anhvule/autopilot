@@ -724,8 +724,19 @@ def failure_signature(text: str, root: Path) -> str:
     return hashlib.sha256("\n".join(norm).encode()).hexdigest()[:16]
 
 
+def claimed_sim_problem(r: Run) -> str:
+    """Adapter hook: the claimed simulator is not the one the pin names."""
+    fn = getattr(adapter(r), "claimed_sim_problem", None)
+    if not callable(fn):
+        return ""
+    return str(fn(r) or "")
+
+
 def cmd_checks(a) -> int:
     r = Run(a.key).require()
+    problem = claimed_sim_problem(r)
+    if problem:
+        raise Fail(problem)
     cmds, root, ad = r.config["commands"], r.root, adapter(r)
     scrub = adapter_redact(ad, r)
     results = []
@@ -808,6 +819,9 @@ def proofs(r: Run) -> list[dict]:
 
 def cmd_prove(a) -> int:
     r = Run(a.key).require()
+    problem = claimed_sim_problem(r)
+    if problem:
+        raise Fail(problem)
     items = {i["id"]: i for i in parse_intent(r.dir / "intent.md")}
     if a.item not in items:
         raise Usage(f"{a.item} is not an acceptance item in intent.md ({', '.join(items)})")

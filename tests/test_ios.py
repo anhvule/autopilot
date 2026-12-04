@@ -607,6 +607,31 @@ class SimulatorPin(unittest.TestCase):
         (_udid, dev), = r.sims().items()
         self.assertEqual(dev["runtime"], OLDER_RUNTIME)
 
+    def test_checks_prove_and_done_refuse_a_simulator_on_another_runtime(self):
+        r = IOSRepo(test_cmd=PASSING_TEST, contract=FINGERPRINT_CONTRACT)
+        self.addCleanup(r.close)
+        (r.run_dir / "intent.md").write_text(FINGERPRINT_INTENT)
+        r.write("greet.py", 'def greet():\n    return "hi"\n')
+        r.commit("greet.py")
+        write_pin(r, "t.iPhone-16", OLDER_RUNTIME)
+        code, out = r.h("ios", "sim", "claim", "ABC-1")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(r.h("checks", "ABC-1")[0], 0)
+        self.assertEqual(r.h("prove", "ABC-1", "A1", "--method", "unit", "--cmd", PASSING_TEST)[0], 0)
+        write_pin(r, "t.iPhone-17-Pro", NEWER_RUNTIME)
+        code, out = r.h("checks", "ABC-1")
+        self.assertNotEqual(code, 0, out)
+        self.assertIn("release", out)
+        self.assertIn(OLDER_RUNTIME, out)
+        code, out = r.h("prove", "ABC-1", "A1", "--method", "unit", "--cmd", PASSING_TEST)
+        self.assertNotEqual(code, 0, out)
+        self.assertIn("release", out)
+        code, out = r.h("done", "ABC-1")
+        self.assertEqual(code, 1, out)
+        self.assertIn("release", out)
+        (_udid, dev), = r.sims().items()
+        self.assertEqual(dev["runtime"], OLDER_RUNTIME)
+
     def test_pin_naming_a_runtime_that_is_not_installed_fails(self):
         r = self.r
         missing = "com.apple.CoreSimulator.SimRuntime.iOS-99-0"
