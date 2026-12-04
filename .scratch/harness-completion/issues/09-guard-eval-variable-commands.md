@@ -11,4 +11,4 @@
 - [x] Ordinary commands that use variables as arguments (not as the command word) are allowed
 - [x] The reference no longer lists `eval` as a stated limit
 - [x] Tested through the hook command (test point A)
-- [x] `python3 selftest.py` passes on Linux with Python 3.12: 488 tests, 0 failures
+- [x] `python3 selftest.py` passes on Linux with Python 3.12: 489 tests, 0 failures
