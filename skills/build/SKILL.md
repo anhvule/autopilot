@@ -9,7 +9,7 @@ argument-hint: <TICKET> [--hub <slug>] [--unattended] [--fix]
 
 **Goal:** turn one ticket into a draft PR where every acceptance item is proven on the final tree, the change has been reviewed by an agent that did not write it, and the handoff asks the owner only what no source settles. **The run is finished when `harness done <T>` exits 0.** Nothing else counts as finished: not a green build, and not your own judgement.
 
-`harness` below means `python3 "<this skill's base directory>/scripts/harness.py"`. Write that full quoted path in every call, because shell variables don't persist between calls. `harness <cmd> --help` lists the arguments. Exit codes: 0 ok · 1 rule failed (read the output and fix it) · 2 usage error · 3 waiting on a question.
+`harness` below means `python3 "<this skill's base directory>/scripts/harness.py"`. Write that full quoted path in every call, because shell variables don't persist between calls. `harness <cmd> --help` lists the arguments. Exit codes: 0 ok · 1 rule failed (read the output and fix it) · 2 usage error · 3 waiting on a question or a retry cap.
 
 ## Hard limits
 
@@ -51,7 +51,7 @@ Pick your own depth inside this route. The done checker is the bar.
    - Record each review with `harness review <T> record --file <json>`. Fix P1/P2 findings, then `review resolve <id> --how fixed|rejected --note`, then send the reviewers the delta at the new HEAD.
    - A third round only happens for an unresolved P1/P2. A P3 never opens a round.
 8. **Verify once on the final candidate.**
-   - Run `harness checks <T>` on the clean tree. If a failure looks like it already happens on base, run `harness checks <T> --baseline`: an identical failure on base counts as known-red and must be named in the handoff. Any other failure is yours to fix.
+   - Run `harness checks <T>` on the clean tree. If a failure looks like it already happens on base, run `harness checks <T> --baseline`: an identical failure on base counts as known-red and must be named in the handoff. Any other failure is yours to fix. Each failure is recorded with a failure class and a retry cap: `BUILD_FAIL`, `TEST_FAIL` and `RUNTIME_BROKEN` wait on the owner at the third in a row (exit 3, a Needs-you entry with the last evidence line). `LINT` has no cap. An adapter `failure_class(step, output, run)` hook may refine the class; the generic adapter honours a `failure-class: NAME` line (`ENV_FLAKY` one free retry that does not count, `ENV_BLOCKED` stops that step only, `UNVERIFIABLE` records the item `not-verified`). A pass resets that class's count. The handoff lists each class with its count (`TEST_FAIL 2`).
    - Prove each item by its method:
      - `unit`, `e2e` and `api` items: `harness prove <T> A<n> --method <m> --cmd "<the test or call>"`. The command's exit decides the result, and its log becomes the evidence.
      - `sim`, `mock` and `tx` items: `--result pass --evidence <file>`.

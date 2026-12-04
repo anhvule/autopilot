@@ -18,7 +18,7 @@ import sys
 import time
 from pathlib import Path
 
-from adapters.generic import count_tests  # noqa: F401  (core calls adapter.count_tests)
+from adapters.generic import count_tests, failure_class  # noqa: F401  (core calls these hooks)
 
 UI_DRIVER = "mobilebuildmcp@2.7.1"   # pinned; bump deliberately, then re-run the UI proofs once
 UI_DRIVER_NAME = "mobilebuildmcp"

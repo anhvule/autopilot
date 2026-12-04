@@ -737,13 +737,13 @@ def cmd_note(a) -> int:
 def cmd_wait(a) -> int:
     r = Run(a.key).require()
     if a.who == "clear":
-        r.set(waiting="", waiting_reason="", waiting_since="")
+        r.set(waiting="", waiting_reason="", waiting_since="", waiting_cap="")
         r.journal("resumed", "waiting cleared")
         print(f"RESUMED {a.key}")
         return 0
     if not a.reason:
         raise Usage("a waiting state needs a reason")
-    r.set(waiting=a.who, waiting_reason=a.reason, waiting_since=now())
+    r.set(waiting=a.who, waiting_reason=a.reason, waiting_since=now(), waiting_cap="")
     r.journal("blocked", f"waiting on {a.who}: {a.reason}")
     print(f"WAITING-{a.who.upper()} {a.key} {a.reason}")
     return 3
@@ -932,6 +932,18 @@ def scrub_result_cmd(res: dict, scrub) -> dict:
     return {**res, "cmd": scrub(res["cmd"])}
 
 
+# Third failure in a row stops. LINT has no cap. ENV_FLAKY's free retry does not count;
+# once that retry is spent, ENV_FLAKY uses this same cap. ENV_BLOCKED and UNVERIFIABLE never do.
+FAILURE_CLASSES = (
+    "BUILD_FAIL", "TEST_FAIL", "RUNTIME_BROKEN", "LINT",
+    "ENV_FLAKY", "ENV_BLOCKED", "UNVERIFIABLE",
+)
+RETRY_CAP = {"BUILD_FAIL": 2, "TEST_FAIL": 2, "RUNTIME_BROKEN": 2, "ENV_FLAKY": 2}
+CHECK_STEP = {"typecheck": "build", "lint": "lint", "test": "test"}
+STEP_CLASS = {"build": "BUILD_FAIL", "lint": "LINT", "test": "TEST_FAIL", "server": "RUNTIME_BROKEN"}
+METHOD_STEP = {"unit": "test", "e2e": "test", "api": "server"}
+
+
 def failure_signature(text: str, root: Path) -> str:
     """Normalized failing lines, so the same failure on base and branch compares equal."""
     text = text.replace(str(root), "ROOT")
@@ -939,6 +951,196 @@ def failure_signature(text: str, root: Path) -> str:
     lines = lines or text.splitlines()[-30:]
     norm = sorted({re.sub(r"\b[0-9a-f]{7,40}\b|\d+(\.\d+)?\s*m?s\b|\d+", "#", l).strip() for l in lines})
     return hashlib.sha256("\n".join(norm).encode()).hexdigest()[:16]
+
+
+def failure_evidence(output: str, why: str = "") -> str:
+    """Last evidence line of a failed command, skipping a `failure-class:` directive."""
+    lines = []
+    for raw in (output or "").splitlines():
+        line = re.sub(r"\s+", " ", raw.strip())
+        if not line or line.lower().startswith("failure-class:"):
+            continue
+        lines.append(line)
+    if not lines:
+        return (why or "no output")[:240]
+    return lines[-1][:240]
+
+
+def classify_failure(ad, step: str, output: str, r: Run) -> str:
+    """Step default, refined by an optional adapter `failure_class(step, output, run)` hook."""
+    fn = getattr(ad, "failure_class", None)
+    if callable(fn):
+        try:
+            got = fn(step, output, r)
+        except Exception as e:
+            print(f"WARN failure_class hook failed: {e}")
+            got = None
+        if isinstance(got, str) and got in FAILURE_CLASSES:
+            return got
+    return STEP_CLASS[step]
+
+
+def _failure_count(state: dict, klass: str) -> int:
+    raw = state.get(f"fail_{klass}", "")
+    return int(raw) if raw.isdigit() else 0
+
+
+def apply_failure(r: Run, klass: str, step: str, evidence: str, blocked_name: str = "") -> tuple[int, str]:
+    """Record one failure. Returns `(count, kind)` with kind free, blocked, unverifiable, capped, or record.
+
+    ENV_FLAKY: the first failure and its one retry leave the count unchanged. Later failures
+    count, and the third counted one stops. The free retry is per step. A pass resets the
+    count and that step's free retry.
+    """
+    state = r.state()
+    key = f"fail_{klass}"
+    current = _failure_count(state, klass)
+    updates: dict = {f"fail_step_{step}": klass}
+    if klass == "ENV_BLOCKED":
+        updates[key] = current + 1
+        if blocked_name:
+            updates[f"blocked_{blocked_name}"] = evidence
+        r.set(**updates)
+        r.journal("blocked", f"ENV_BLOCKED {blocked_name or step}: {evidence}")
+        return current + 1, "blocked"
+    if klass == "UNVERIFIABLE":
+        updates[key] = current + 1
+        r.set(**updates)
+        r.journal("failed", f"UNVERIFIABLE {step}: {evidence}")
+        return current + 1, "unverifiable"
+    free_key = f"fail_free_{step}"
+    if klass == "ENV_FLAKY" and state.get(free_key, "") != "used":
+        phase = state.get(free_key, "")
+        updates[key] = current
+        updates[free_key] = "used" if phase == "pending" else "pending"
+        r.set(**updates)
+        r.journal("failed", f"ENV_FLAKY {step}: {evidence} (does not count)")
+        return current, "free"
+    count = current + 1
+    updates[key] = count
+    r.set(**updates)
+    r.journal("failed", f"{klass} {step}: {evidence}")
+    cap = RETRY_CAP.get(klass)
+    if cap is not None and count > cap:
+        return count, "capped"
+    return count, "record"
+
+
+def reset_failure(r: Run, step: str) -> None:
+    """A pass resets the count of the step's class and of the class it last failed as."""
+    state = r.state()
+    klasses = []
+    for klass in (STEP_CLASS[step], state.get(f"fail_step_{step}", "")):
+        if klass and klass not in klasses and state.get(f"fail_{klass}", "").isdigit():
+            klasses.append(klass)
+    if not klasses:
+        return
+    updates: dict = {f"fail_{klass}": 0 for klass in klasses}
+    if "ENV_FLAKY" in klasses:
+        updates[f"fail_free_{step}"] = ""
+    caps = [c for c in state.get("waiting_cap", "").split(",") if c]
+    cleared = [k for k in klasses if k in caps]
+    if cleared:
+        left = [c for c in caps if c not in klasses]
+        if left:
+            updates["waiting_cap"] = ",".join(left)
+        else:
+            updates.update(waiting="", waiting_reason="", waiting_since="", waiting_cap="")
+            r.journal("resumed", f"{step} passed; {', '.join(cleared)} count reset")
+    r.set(**updates)
+    if cleared:
+        _drop_cap_needs(r, cleared)
+
+
+def _insert_needs(text: str, entry: str, klass: str) -> str:
+    lines = text.splitlines()
+    start = next((i for i, line in enumerate(lines) if re.match(r"^##\s+Needs you\s*$", line, re.I)), None)
+    if start is None:
+        extra = f"\n## Needs you\n{entry}\n"
+        if not re.search(r"(?m)^##\s+Decided for you\s*$", text, re.I):
+            extra += "\n## Decided for you\n- Stopped for a retry cap.\n"
+        return text.rstrip() + "\n" + extra
+    end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith("## ")), len(lines))
+    kept = []
+    for line in lines[start + 1:end]:
+        stripped = line.strip()
+        if stripped == NOTHING_LINE:
+            continue
+        if stripped.startswith("- [risk]") and f"{klass} " in stripped and "in a row" in stripped:
+            continue
+        kept.append(line)
+    while kept and not kept[-1].strip():
+        kept.pop()
+    body = (kept + ["", entry]) if kept else [entry]
+    # A replaced Needs-you section must not keep a blank that glues it to the next heading.
+    merged = lines[:start + 1] + body + ([""] if end < len(lines) else []) + lines[end:]
+    return "\n".join(merged).rstrip() + "\n"
+
+
+def _drop_cap_needs(r: Run, klasses: list[str]) -> None:
+    """Remove the cap's Needs-you lines. An empty section becomes the nothing-needs-you line."""
+    path = r.dir / "handoff.md"
+    if not path.exists():
+        return
+    text = path.read_text()
+    for klass in klasses:
+        text = _remove_cap_line(text, klass)
+    path.write_text(text)
+
+
+def _remove_cap_line(text: str, klass: str) -> str:
+    lines = text.splitlines()
+    start = next((i for i, line in enumerate(lines) if re.match(r"^##\s+Needs you\s*$", line, re.I)), None)
+    if start is None:
+        return text
+    end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith("## ")), len(lines))
+    kept = []
+    for line in lines[start + 1:end]:
+        stripped = line.strip()
+        if stripped.startswith("- [risk]") and f"{klass} " in stripped and "in a row" in stripped:
+            continue
+        if stripped:
+            kept.append(line)
+    body = kept if any(line.strip().startswith("-") for line in kept) else [NOTHING_LINE]
+    merged = lines[:start + 1] + body + ([""] if end < len(lines) else []) + lines[end:]
+    return "\n".join(merged).rstrip() + "\n"
+
+
+def write_needs_you(r: Run, klass: str, count: int, evidence: str) -> None:
+    """At a retry cap: waiting on the owner, and one Needs-you entry quoting the last evidence line."""
+    entry = (f"- [risk] {klass} {count} in a row. Last evidence: {evidence}. "
+             f"The run is waiting on you.")
+    reason = f"{klass} {count} in a row. Last evidence: {evidence}"
+    caps = [c for c in r.state().get("waiting_cap", "").split(",") if c]
+    if klass not in caps:
+        caps.append(klass)
+    r.set(waiting="owner", waiting_reason=reason, waiting_since=now(), waiting_cap=",".join(caps))
+    r.journal("blocked", f"waiting on owner: {reason}")
+    path = r.dir / "handoff.md"
+    if path.exists():
+        path.write_text(_insert_needs(path.read_text(), entry, klass))
+    else:
+        path.write_text(
+            f"# {r.key} handoff\n\n## Needs you\n{entry}\n\n"
+            "## Decided for you\n"
+            f"- Stopped at the {klass} retry cap.\n")
+    print(f"NEEDS-YOU {entry[2:]}")
+    print(f"WAITING-OWNER {r.key} {reason}")
+
+
+def failure_history_problems(r: Run, text: str) -> list[str]:
+    """Each recorded class must appear with its current count, including 0 after a pass."""
+    missing = []
+    state = r.state()
+    for klass in FAILURE_CLASSES:
+        raw = state.get(f"fail_{klass}", "")
+        if not raw.isdigit():
+            continue
+        if re.search(rf"(?<![A-Za-z_]){klass} {int(raw)}(?!\d)", text) is None:
+            missing.append(f"{klass} {int(raw)}")
+    if not missing:
+        return []
+    return ["handoff must list failure history: " + ", ".join(missing)]
 
 
 def claimed_sim_problem(r: Run) -> str:
@@ -957,16 +1159,27 @@ def cmd_checks(a) -> int:
     cmds, root, ad = r.config["commands"], r.root, adapter(r)
     scrub = adapter_redact(ad, r)
     results = []
+    state = r.state()
     for name in ("typecheck", "lint", "test"):
         cmd = (cmds.get(name) or "").strip()
         if not cmd:
+            continue
+        blocked = state.get(f"blocked_{name}", "")
+        if blocked:
+            results.append({
+                "name": name, "cmd": cmd, "exit": 1, "log": "",
+                "class": "ENV_BLOCKED", "kind": "blocked", "why": blocked, "skipped": True,
+            })
             continue
         files = " ".join(shlex.quote(f) for f in a.files) if a.files else ""
         cmd = cmd.replace("{files}", files)
         res = run_command(expand(cmd, r), root, r.dir / "logs" / f"check-{name}.log",
                           cmds.get("tests_ran_regex", "") if name == "test" else "", ad.count_tests,
                           redact=scrub)
-        results.append({"name": name, **res})
+        res = {"name": name, **res}
+        if res["exit"] == 0:
+            reset_failure(r, CHECK_STEP[name])
+        results.append(res)
     if not results:
         print("FAIL no check commands configured in .harness/config.toml [commands] (try `harness.py detect`)")
         return 1
@@ -974,18 +1187,55 @@ def cmd_checks(a) -> int:
     if a.baseline and not a.files:
         baseline_known_red(r, results)
 
+    capped = []
+    for res in results:
+        if res["exit"] == 0 or res.get("skipped"):
+            continue
+        step = CHECK_STEP[res["name"]]
+        log = Path(res["log"]) if res.get("log") else None
+        output = log.read_text() if log and log.is_file() else ""
+        if res.get("known_red"):
+            if output:
+                r.set(**{f"known_red_{res['name']}": failure_signature(output, r.root)})
+            reset_failure(r, step)
+            continue
+        if output and r.state().get(f"known_red_{res['name']}") == failure_signature(output, r.root):
+            continue
+        evidence = failure_evidence(output, res.get("why", ""))
+        klass = classify_failure(ad, step, output, r)
+        count, kind = apply_failure(r, klass, step, evidence, res["name"])
+        res["class"], res["count"], res["kind"] = klass, count, kind
+        if kind == "blocked":
+            res["why"] = evidence
+        if kind == "capped":
+            capped.append((klass, count, evidence))
+
     ok = all(res["exit"] == 0 or res.get("known_red") for res in results)
     for res in results:
-        state = "PASS" if res["exit"] == 0 else "KNOWN-RED" if res.get("known_red") else "FAIL"
-        why = f" ({res['why']})" if "why" in res else ""
-        tail = f"  → tail -50 {res['log']}" if state == "FAIL" else ""
-        print(f"{state} {res['name']}{why}{tail}")
-    if not ok and not a.baseline and any(res["exit"] and "why" not in res for res in results):
+        if res.get("kind") == "blocked" or res.get("skipped"):
+            print(f"BLOCKED {res['name']}: {res.get('why', '')}")
+            continue
+        label = "PASS" if res["exit"] == 0 else "KNOWN-RED" if res.get("known_red") else "FAIL"
+        why = f" ({res['why']})" if res.get("why") and label == "FAIL" else ""
+        klass = ""
+        if label == "FAIL" and res.get("class"):
+            klass = f" {res['class']} {res['count']}"
+            if res.get("kind") == "free":
+                klass += " free"
+        tail = f"  → tail -50 {res['log']}" if label == "FAIL" and res.get("log") else ""
+        print(f"{label} {res['name']}{why}{klass}{tail}")
+    if not ok and not a.baseline and any(
+            res["exit"] and "why" not in res and res.get("kind") not in ("blocked",) and not res.get("skipped")
+            for res in results):
         print("If these failures also happen on base, re-run with --baseline to prove them known-red.")
+    for klass, count, evidence in capped:
+        write_needs_you(r, klass, count, evidence)
     if not a.files:
         persisted = [scrub_result_cmd(res, scrub) for res in results]
         (r.dir / "verify" / "checks.json").write_text(json.dumps(
             {"build": r.build_id(), "at": now(), "ok": ok, "results": persisted}, indent=2))
+    if capped:
+        return 3
     return 0 if ok else 1
 
 
@@ -1056,16 +1306,41 @@ def cmd_prove(a) -> int:
     ad = adapter(r)
     scrub = adapter_redact(ad, r)
     stored_cmd = a.cmd or ""
+    class_note, capped = "", None
     if a.cmd:
         if result == "not-verified":
             raise Usage("--cmd decides the result itself; drop --result not-verified")
+        blocked = r.state().get(f"blocked_item_{a.item}", "")
+        if blocked:
+            print(f"BLOCKED {a.item}: {blocked}")
+            return 1
         regex = r.config["commands"].get("tests_ran_regex", "") if base_method in ("unit", "e2e") else ""
         log = r.dir / "verify" / f"{a.item}-{build[:12]}.log"
         res = run_command(expand(a.cmd, r), r.root, log, regex, ad.count_tests, redact=scrub)
-        result, evidence = ("pass" if res["exit"] == 0 else "fail"), str(log)
+        evidence = str(log)
         stored_cmd = scrub(res["cmd"]) if scrub else res["cmd"]
-        if "why" in res:
-            a.note = res["why"]
+        step = METHOD_STEP.get(base_method, "test")
+        if res["exit"] == 0:
+            result = "pass"
+            reset_failure(r, step)
+        else:
+            output = log.read_text()
+            line = failure_evidence(output, res.get("why", ""))
+            klass = classify_failure(ad, step, output, r)
+            blocked_name = f"item_{a.item}" if klass == "ENV_BLOCKED" else ""
+            count, kind = apply_failure(r, klass, step, line, blocked_name)
+            class_note = f"{klass} {count}" + (" free" if kind == "free" else "")
+            if klass == "UNVERIFIABLE":
+                result = "not-verified"
+                a.note = line
+            else:
+                result = "fail"
+                if "why" in res:
+                    a.note = res["why"]
+                elif not a.note:
+                    a.note = line
+            if kind == "capped":
+                capped = (klass, count, line)
     elif result is None:
         raise Usage("give --cmd (the run decides pass/fail) or --result")
     elif result == "pass":
@@ -1081,7 +1356,10 @@ def cmd_prove(a) -> int:
     with (r.dir / "verify" / "proofs.jsonl").open("a") as f:
         f.write(json.dumps(row) + "\n")
     print(f"PROOF {a.item} {result} [{a.method}] on {build[:12]}{' · ' + note if note else ''}"
-          f"{' → ' + evidence if evidence else ''}")
+          f"{' · ' + class_note if class_note else ''}{' → ' + evidence if evidence else ''}")
+    if capped:
+        write_needs_you(r, *capped)
+        return 3
     return 0 if result != "fail" else 1
 
 
@@ -1287,6 +1565,7 @@ def handoff_problems(r: Run) -> list[str]:
                 problems.append(f"{row['id']} is not verified but the handoff never mentions it")
     except (Fail, Usage):
         pass
+    problems += failure_history_problems(r, text)
     return problems
 
 

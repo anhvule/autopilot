@@ -36,7 +36,7 @@ import urllib.request
 from contextlib import contextmanager
 from pathlib import Path
 
-from adapters.generic import count_tests  # noqa: F401  (core calls adapter.count_tests)
+from adapters.generic import count_tests, failure_class  # noqa: F401  (core calls these hooks)
 
 BASE_PORT = 8800
 BASE_INSPECTOR = 9300
