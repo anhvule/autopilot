@@ -87,6 +87,7 @@ Statements only: assumed decisions, deferrals, open P3s.
 - With no items, the section is exactly: `Nothing needs you. Good to ship.`
 - Decided-for-you holds statements, never questions.
 - Every `not-verified` item must be named somewhere in the handoff. A waived risk item is shown as `WAIVED` on the same line as its id, never as `PASS`.
+- A failed `checks` step or `prove --cmd` records a **failure class** in `state.yaml` as `fail_<CLASS>: <count>`. The class is the step's (`BUILD_FAIL` for build, `TEST_FAIL` for test, `LINT` for lint, `RUNTIME_BROKEN` for server), unless the adapter's `failure_class` hook refines it (`ENV_FLAKY`, `ENV_BLOCKED`, `UNVERIFIABLE`). `BUILD_FAIL`, `TEST_FAIL`, `RUNTIME_BROKEN`, and a counted `ENV_FLAKY` stop on the third failure in a row. `LINT` has no cap. `ENV_FLAKY` gets one free retry that does not count (the failure and that retry leave the count at 0). `ENV_BLOCKED` stops that step, records why, and the other steps still run. The reason is kept on `blocked_typecheck`, `blocked_lint`, or `blocked_test`; clear that state value to run the step again. `UNVERIFIABLE` records the item as `not verified`. A pass resets that class's count to 0. The handoff lists every recorded class with its current count, including 0: `TEST_FAIL 2`.
 
 ## Clarify block (written by `harness clarify ask`)
 

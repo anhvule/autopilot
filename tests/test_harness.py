@@ -733,5 +733,226 @@ class RiskAreas(unittest.TestCase):
         self.assertIn("WAIVED", contract)
 
 
+def write_commands(repo, test, lint="", typecheck=""):
+    lines = [
+        "[repo]",
+        'base = "main"',
+        'branch_prefix = "harness/"',
+        "",
+        "[commands]",
+        f"test = {json.dumps(test)}",
+        'tests_ran_regex = "Ran (\\\\d+) tests"',
+    ]
+    if typecheck:
+        lines.append(f"typecheck = {json.dumps(typecheck)}")
+    if lint:
+        lines.append(f"lint = {json.dumps(lint)}")
+    (repo.main / ".harness" / "config.toml").write_text("\n".join(lines) + "\n")
+
+
+class FailureClasses(unittest.TestCase):
+    """Harness-completion 07: a class on every failed check, and a retry cap per class."""
+
+    def open(self):
+        r = Repo()
+        self.addCleanup(r.close)
+        code, out = r.h("init", "abc-1")
+        self.assertEqual(code, 0, out)
+        (r.run_dir / "intent.md").write_text(NONE_INTENT)
+        return r
+
+    def test_third_test_failure_in_a_row_waits_on_the_owner(self):
+        r = self.open()
+        r.write("fail_test.py", 'import sys\nprint("evidence-line")\nsys.exit(1)\n')
+        write_commands(r, "python3 fail_test.py")
+        for n in (1, 2):
+            code, out = r.h("checks", "ABC-1")
+            self.assertEqual(code, 1, out)
+            self.assertIn(f"TEST_FAIL {n}", out)
+            self.assertNotIn("waiting: owner", r.h("state", "ABC-1")[1])
+        code, out = r.h("checks", "ABC-1")
+        self.assertEqual(code, 3, out)
+        self.assertIn("evidence-line", out)
+        state = r.h("state", "ABC-1")[1]
+        self.assertIn("waiting: owner", state)
+        self.assertIn("fail_TEST_FAIL: 3", state)
+        handoff = (r.run_dir / "handoff.md").read_text()
+        self.assertIn("## Needs you", handoff)
+        self.assertIn("evidence-line", handoff)
+        self.assertIn("TEST_FAIL 3", handoff)
+
+    def test_fail_pass_fail_does_not_reach_the_cap(self):
+        r = self.open()
+        r.write("mode_test.py", (
+            "import sys\n"
+            "from pathlib import Path\n"
+            "mode = Path('mode.txt').read_text().strip()\n"
+            "if mode == 'pass':\n"
+            "    print('Ran 1 tests')\n"
+            "    sys.exit(0)\n"
+            "print('evidence-line')\n"
+            "sys.exit(1)\n"
+        ))
+        write_commands(r, "python3 mode_test.py")
+        r.write("mode.txt", "fail\n")
+        self.assertEqual(r.h("checks", "ABC-1")[0], 1)
+        self.assertIn("fail_TEST_FAIL: 1", r.h("state", "ABC-1")[1])
+        r.write("mode.txt", "pass\n")
+        code, out = r.h("checks", "ABC-1")
+        self.assertEqual(code, 0, out)
+        self.assertIn("fail_TEST_FAIL: 0", r.h("state", "ABC-1")[1])
+        r.write("mode.txt", "fail\n")
+        code, out = r.h("checks", "ABC-1")
+        self.assertEqual(code, 1, out)
+        state = r.h("state", "ABC-1")[1]
+        self.assertIn("fail_TEST_FAIL: 1", state)
+        self.assertNotIn("waiting: owner", state)
+
+    def test_lint_failures_never_stop_the_run(self):
+        r = self.open()
+        r.write("fail_lint.py", 'import sys\nprint("lint-broke")\nsys.exit(1)\n')
+        write_commands(r, PASSING_TEST, lint="python3 fail_lint.py")
+        for n in range(1, 6):
+            code, out = r.h("checks", "ABC-1")
+            self.assertEqual(code, 1, out)
+            self.assertIn(f"LINT {n}", out)
+            self.assertNotIn("waiting: owner", r.h("state", "ABC-1")[1])
+        self.assertIn("fail_LINT: 5", r.h("state", "ABC-1")[1])
+
+    def test_env_flaky_retry_does_not_count_toward_the_cap(self):
+        r = self.open()
+        r.write("flake.py", (
+            "import sys\n"
+            "print('failure-class: ENV_FLAKY')\n"
+            "print('network reset')\n"
+            "sys.exit(1)\n"
+        ))
+        write_commands(r, "python3 flake.py")
+        for _ in range(2):
+            code, out = r.h("checks", "ABC-1")
+            self.assertEqual(code, 1, out)
+            self.assertIn("ENV_FLAKY", out)
+            state = r.h("state", "ABC-1")[1]
+            self.assertNotIn("waiting: owner", state)
+            self.assertNotIn("fail_TEST_FAIL:", state)
+            self.assertIn("fail_ENV_FLAKY: 0", state)
+        r.write("fail_test.py", 'import sys\nprint("evidence-line")\nsys.exit(1)\n')
+        write_commands(r, "python3 fail_test.py")
+        code, out = r.h("checks", "ABC-1")
+        self.assertEqual(code, 1, out)
+        self.assertIn("TEST_FAIL 1", out)
+        self.assertNotIn("waiting: owner", r.h("state", "ABC-1")[1])
+
+    def test_adapter_hook_reclassifies_a_failure(self):
+        r = self.open()
+        r.write("broken_runtime.py", (
+            "import sys\n"
+            "print('failure-class: RUNTIME_BROKEN')\n"
+            "print('server down')\n"
+            "sys.exit(1)\n"
+        ))
+        write_commands(r, "python3 broken_runtime.py")
+        code, out = r.h("checks", "ABC-1")
+        self.assertEqual(code, 1, out)
+        self.assertIn("RUNTIME_BROKEN", out)
+        state = r.h("state", "ABC-1")[1]
+        self.assertIn("fail_RUNTIME_BROKEN: 1", state)
+        self.assertNotIn("fail_TEST_FAIL:", state)
+
+    def test_env_blocked_stops_that_step_and_other_steps_run(self):
+        r = self.open()
+        r.write("block_lint.py", (
+            "import sys\n"
+            "from pathlib import Path\n"
+            "p = Path('lint_runs.txt')\n"
+            "n = int(p.read_text()) if p.exists() else 0\n"
+            "p.write_text(str(n + 1))\n"
+            "print('failure-class: ENV_BLOCKED')\n"
+            "print('disk is full')\n"
+            "sys.exit(1)\n"
+        ))
+        write_commands(r, PASSING_TEST, lint="python3 block_lint.py")
+        code, out = r.h("checks", "ABC-1")
+        self.assertEqual(code, 1, out)
+        self.assertIn("BLOCKED lint", out)
+        self.assertIn("disk is full", out)
+        self.assertIn("PASS test", out)
+        self.assertNotIn("waiting: owner", r.h("state", "ABC-1")[1])
+        code, out = r.h("checks", "ABC-1")
+        self.assertIn("PASS test", out)
+        self.assertIn("disk is full", out)
+        self.assertEqual((r.root / "lint_runs.txt").read_text(), "1")
+        self.assertNotIn("waiting: owner", r.h("state", "ABC-1")[1])
+
+    def test_unverifiable_command_is_not_verified_and_a_risk_item_needs_a_waiver(self):
+        r = self.open()
+        (r.run_dir / "intent.md").write_text(intent_of([
+            "- A1 [unit, risk:auth] sign-in rejects a bad code",
+            "- A2 [static] README mentions greet",
+        ], "auth"))
+        cmd = 'python3 -c "import sys; print(\'failure-class: UNVERIFIABLE\'); print(\'no runner here\'); sys.exit(1)"'
+        code, out = r.h("prove", "ABC-1", "A1", "--method", "unit", "--cmd", cmd)
+        self.assertEqual(code, 0, out)
+        self.assertIn("PROOF A1 not-verified", out)
+        self.assertIn("no runner here", out)
+        self.assertNotIn("waiting: owner", r.h("state", "ABC-1")[1])
+        self.assertEqual(r.h("prove", "ABC-1", "A2", "--method", "static", "--result", "pass",
+                             "--note", "README.md:2")[0], 0)
+        code, out = r.h("verify-index", "ABC-1")
+        self.assertEqual(code, 1, out)
+        self.assertIn("A1: a risk item not verified needs an owner waiver", out)
+        (r.main / "tickets" / "ABC-1.md").write_text(contract_of(2, '- A1: "no runner in ci"'))
+        code, out = r.h("verify-index", "ABC-1")
+        self.assertEqual(code, 0, out)
+        a1 = next(line for line in out.splitlines() if line.startswith("| A1 "))
+        self.assertIn("WAIVED", a1)
+        self.assertNotIn("PASS", a1)
+
+    def test_build_failure_and_server_proof_use_their_step_class(self):
+        r = self.open()
+        r.write("fail_build.py", 'import sys\nprint("compile error")\nsys.exit(1)\n')
+        write_commands(r, PASSING_TEST, typecheck="python3 fail_build.py")
+        code, out = r.h("checks", "ABC-1")
+        self.assertEqual(code, 1, out)
+        self.assertIn("BUILD_FAIL 1", out)
+        self.assertIn("PASS test", out)
+        (r.run_dir / "intent.md").write_text(intent_of([
+            "- A1 [api] quote returns 422",
+            "- A2 [static] README mentions greet",
+        ], "none"))
+        code, out = r.h("prove", "ABC-1", "A1", "--method", "api",
+                        "--cmd", "python3 -c \"import sys; print('connection refused'); sys.exit(1)\"")
+        self.assertEqual(code, 1, out)
+        self.assertIn("RUNTIME_BROKEN 1", out)
+        self.assertIn("PROOF A1 fail", out)
+
+    def test_handoff_lists_each_class_with_its_count(self):
+        r = self.open()
+        r.write("fail_test.py", 'import sys\nprint("evidence-line")\nsys.exit(1)\n')
+        r.write("fail_lint.py", 'import sys\nprint("lint-broke")\nsys.exit(1)\n')
+        write_commands(r, "python3 fail_test.py", lint="python3 fail_lint.py")
+        self.assertEqual(r.h("checks", "ABC-1")[0], 1)
+        (r.run_dir / "handoff.md").write_text(HANDOFF)
+        code, out = r.h("handoff-check", "ABC-1")
+        self.assertEqual(code, 1, out)
+        self.assertIn("TEST_FAIL 1", out)
+        self.assertIn("LINT 1", out)
+        text = HANDOFF.replace(
+            "## Decided for you\n- Kept the greeting lowercase.\n",
+            "## Decided for you\n- Kept the greeting lowercase.\n- TEST_FAIL 1\n- LINT 1\n")
+        (r.run_dir / "handoff.md").write_text(text)
+        code, out = r.h("handoff-check", "ABC-1")
+        self.assertEqual(code, 0, out)
+
+    def test_references_describe_failure_classes_and_caps(self):
+        run_files = (PLUGIN / "skills" / "build" / "references" / "run-files.md").read_text()
+        skill = (PLUGIN / "skills" / "build" / "SKILL.md").read_text()
+        self.assertIn("failure class", run_files.lower())
+        self.assertIn("TEST_FAIL", run_files)
+        self.assertIn("ENV_FLAKY", run_files)
+        self.assertIn("retry cap", skill.lower())
+        self.assertIn("failure_class", skill)
+
+
 if __name__ == "__main__":
     unittest.main()

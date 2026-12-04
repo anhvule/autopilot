@@ -121,3 +121,14 @@ def count_tests(regex: str, output: str) -> int:
         parts = item if isinstance(item, tuple) else (item,)
         nums.extend(part for part in parts if part != "")
     return sum(int(x) for x in nums)
+
+
+def failure_class(step: str, output: str, run=None) -> str | None:
+    """Refine the step's failure class. A `failure-class: NAME` line in the command output wins.
+
+    `step` is `build`, `test`, `lint`, or `server`. Return None to keep the step default.
+    Stack adapters override this with their own detection. The core ignores a name that
+    is not a known failure class.
+    """
+    match = re.search(r"(?m)^failure-class:\s*([A-Z_]+)\s*$", output or "")
+    return match.group(1) if match else None

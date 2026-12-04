@@ -14,13 +14,13 @@ A pass resets its class's count. At a cap the run sets `waiting: owner`, writes 
 
 **Blocked by:** 06 (Risk areas and waivers): `UNVERIFIABLE` feeds its waiver rule, and both change the verify path.
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] A fake test command failing three times in a row sets `waiting: owner` with a Needs-you entry on the third
-- [ ] Fail, pass, fail does not reach the cap
-- [ ] A lint failure repeated five times never stops the run
-- [ ] An `ENV_FLAKY` failure retried once does not count toward the cap
-- [ ] An adapter hook that reclassifies a failure is honoured
-- [ ] The handoff lists each class with its count
-- [ ] Tested through the harness CLI (test point B)
-- [ ] `python3 selftest.py` passes
+- [x] A fake test command failing three times in a row sets `waiting: owner` with a Needs-you entry on the third
+- [x] Fail, pass, fail does not reach the cap
+- [x] A lint failure repeated five times never stops the run
+- [x] An `ENV_FLAKY` failure retried once does not count toward the cap
+- [x] An adapter hook that reclassifies a failure is honoured
+- [x] The handoff lists each class with its count
+- [x] Tested through the harness CLI (test point B)
+- [x] `python3 selftest.py` passes on Linux with Python 3.12: 464 tests, 0 failures
