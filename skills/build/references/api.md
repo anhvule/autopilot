@@ -28,12 +28,12 @@ Read this when `.harness/config.toml` says `adapter = "api"`. Below, `harness ap
 
 ## Secrets (copy/source by script only)
 
-- Put the untracked secrets file (`.env`, `.dev.vars`, …) in the **main** checkout. Never `Read` or `cat` it — the guard deny-list blocks those tools in every repo, including API runs. Examples (`.env.example`) are not secrets. Names outside the built-in globs go in `[secrets] patterns`.
+- Put the untracked secrets file (`.env`, `.dev.vars`, …) in the **main** checkout. Never `Read`, `Edit`, or shell-read it (`cat`, `head`, `grep`, and the other verbs bootstrap denies) — settings deny those even if the guard hook does not start, and the guard deny-list blocks them in every repo, including API runs. Examples (`.env.example`) are not secrets. Names outside the built-in globs go in `[secrets] patterns`.
 - Commit a `.gitignore` rule for each of those files on the base branch. `harness doctor` fails an API repo until that rule is on the base commit. A local `.git/info/exclude` entry is only a backstop so `git add` from a worktree does not stage the file.
 - `harness bootstrap --adapter api` wires untracked root secret files (built-in globs plus `[secrets] patterns`) into `worktree.copy` when that list is empty, and appends them to `.git/info/exclude`. Pass `--copy .env` yourself to replace the list (`--copy` does not union). `harness init` then **copies** them into the run worktree by script. It does not print values.
 - `harness doctor` fails when a root secret file is missing from `worktree.copy`.
 - Scripts that need values source the copied file internally (or inherit env from the server command).
-- If you change the main checkout's secrets after init, `server start` warns that the worktree copy differs — fix it yourself with an allowed `cp` (never Read/cat). The adapter will not overwrite either side.
+- If you change the main checkout's secrets after init, `server start` warns that the worktree copy differs. Copy the file in your own terminal: settings deny `cp` of a secret path inside Claude, and the adapter will not overwrite either side.
 
 ## OpenAPI contract-diff
 

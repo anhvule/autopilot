@@ -468,7 +468,7 @@ def _run() -> None:
             for m in re.finditer(rf"(^|[\s;&|(]){READERS}\b([^;&|]*)", cmd):
                 for tok in m.group(3).split():
                     if not tok.startswith("-") and is_secret(tok.strip("'\""), extra):
-                        block(f"`{m.group(2)} {tok}` would print a secret file: copy it (`cp`) or source it inside a script instead")
+                        block(f"`{m.group(2)} {tok}` would print a secret file. The harness copies secrets by script; do not read them from the shell.")
 
         if not main_dir:
             return
