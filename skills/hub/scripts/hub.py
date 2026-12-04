@@ -209,12 +209,15 @@ def cmd_new(a) -> int:
     # Trailing words are unrecognized leftovers on some Pythons and `ask` on others.
     if a.ask_file and words:
         raise h.Usage("--ask-file and trailing words are not both allowed; give the ask as one or the other")
-    ask = Path(a.ask_file).read_text() if a.ask_file else " ".join(words)
-    if not ask.strip():
-        raise h.Usage("give the ask verbatim: --ask-file <file> or trailing words")
     d = hub.tasks / a.slug
     if (d / "state.yaml").exists():
         raise h.Usage(f"task {a.slug} exists: resume it")
+    try:
+        ask = Path(a.ask_file).read_text() if a.ask_file else " ".join(words)
+    except OSError as e:
+        raise h.Usage(f"cannot read --ask-file: {e.strerror or e}") from e
+    if not ask.strip():
+        raise h.Usage("give the ask verbatim: --ask-file <file> or trailing words")
     d.mkdir(parents=True)
     (d / "inputs.md").write_text(f"# {a.slug} inputs (verbatim, append-only)\n\n## {now()}\n{ask.strip()}\n")
     h.write_flat(d / "state.yaml", {"kind": a.kind, "status": "INVESTIGATE", "repos": "", "created": now(),

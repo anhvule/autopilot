@@ -99,6 +99,23 @@ class Tasks(HubCase):
         self.assertIn("not both", out)
         self.assertFalse((self.hub / "tasks" / "words-first").exists(), out)
 
+    def test_missing_ask_file_is_a_usage_error(self):
+        code, out = self.hb("new", "missing-only", "--kind", "answer", "--ask-file", str(self.hub / "no-such.md"))
+        self.assertEqual(code, 2, out)
+        self.assertNotIn("Traceback", out)
+        self.assertIn("ask-file", out)
+        self.assertFalse((self.hub / "tasks" / "missing-only").exists(), out)
+
+    def test_existing_task_says_resume_even_when_the_new_ask_is_bad(self):
+        self.assertEqual(self.hb("new", "fees", "--kind", "answer", "fees?")[0], 0)
+        code, out = self.hb("new", "fees", "--kind", "answer")
+        self.assertEqual(code, 2, out)
+        self.assertIn("resume", out)
+        code, out = self.hb("new", "fees", "--kind", "answer", "--ask-file", str(self.hub / "no-such.md"))
+        self.assertEqual(code, 2, out)
+        self.assertIn("resume", out)
+        self.assertNotIn("Traceback", out)
+
     def test_ask_file_alone_or_words_alone_create_the_task(self):
         code, out = self.hb("new", "from-words", "--kind", "answer", "why do quotes expire")
         self.assertEqual(code, 0, out)

@@ -6,10 +6,11 @@
 
 **Status:** done
 
-- [x] `hub new <slug> --ask-file f "extra words"` exits 2 on Python 3.12 and on 3.9
+- [x] `hub new <slug> --ask-file f "extra words"` exits 2 for both argparse shapes: leftovers (Python 3.9 and this 3.12) and words already in `ask`. `hub.py` itself does not run on 3.9 (`tomllib`)
 - [x] A refused `hub new` leaves no `tasks/<slug>/` folder (asserted in the test)
 - [x] `hub new` with only `--ask-file`, or only words, behaves as today
-- [x] Gap-closure tickets 01–09 read `**Status:** done` with every box ticked that their PR delivered
+- [x] Gap-closure tickets 01–09 read `**Status:** done` with every box ticked that their PR delivered, except 01's macOS suite box, which this environment cannot re-run
 - [x] The README has no `/Users/<name>` path; its deferred line points to `docs/plans/2026-12-harness-completion.md`
 - [x] Tested through the hub CLI (test point D)
-- [x] `python3 selftest.py` passes on macOS with Python 3.12
+- [x] `python3 selftest.py` passes on Linux with Python 3.12: 389 tests, 0 failures
+- [ ] `python3 selftest.py` passes on macOS with Python 3.12
