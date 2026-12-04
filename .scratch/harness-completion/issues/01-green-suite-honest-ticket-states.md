@@ -12,5 +12,5 @@
 - [x] Gap-closure tickets 01–09 read `**Status:** done` with every box ticked that their PR delivered, except 01's macOS suite box, which this environment cannot re-run
 - [x] The README has no `/Users/<name>` path; its deferred line points to `docs/plans/2026-12-harness-completion.md`
 - [x] Tested through the hub CLI (test point D)
-- [x] `python3 selftest.py` passes on Linux with Python 3.12: 389 tests, 0 failures
+- [x] `python3 selftest.py` passes on Linux with Python 3.12: 391 tests, 0 failures
 - [ ] `python3 selftest.py` passes on macOS with Python 3.12
