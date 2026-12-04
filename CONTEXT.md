@@ -116,7 +116,7 @@ One of transactions, auth, persistence, money or security, declared in a run's i
 The owner's quoted words under `## Waivers` in a ticket contract, letting one risk item stay not verified. It is reported as WAIVED, never PASS.
 
 **Build fingerprint**:
-The content hash that identifies a build: the tree that was built, plus whatever the stack adapter adds (for iOS: scheme, destination, Xcode version). A proof stays valid while the fingerprint is unchanged, even if HEAD moves.
+The content hash that identifies a build: the tree that was built, plus whatever the stack adapter adds (for iOS: scheme, destination, pinned runtime, Xcode version). A proof stays valid while the fingerprint is unchanged, even if HEAD moves.
 _Avoid_: build id (as HEAD), commit
 
 **Simulator pin**:

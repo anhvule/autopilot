@@ -4,13 +4,13 @@
 
 **Blocked by:** 01 (Green suite).
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] With a pin naming the older of two fake runtimes, the sim claim uses that runtime
-- [ ] The environment overrides beat the file
-- [ ] With no pin, the sim claim and `doctor` exit non-zero and print a suggested pin
-- [ ] A pin naming a runtime that is not installed fails with a clear message
-- [ ] Changing the pinned runtime makes existing proofs stale at `done`
-- [ ] The pin file is ignored after bootstrap on a solo repo
-- [ ] Tested through the harness CLI with `fake_simctl` (test point B)
-- [ ] `python3 selftest.py` passes
+- [x] With a pin naming the older of two fake runtimes, the sim claim uses that runtime
+- [x] The environment overrides beat the file
+- [x] With no pin, the sim claim and `doctor` exit non-zero and print a suggested pin
+- [x] A pin naming a runtime that is not installed fails with a clear message
+- [x] Changing the pinned runtime makes existing proofs stale at `done`
+- [x] The pin file is ignored after bootstrap on a solo repo
+- [x] Tested through the harness CLI with `fake_simctl` (test point B)
+- [x] `python3 selftest.py` passes on Linux with Python 3.12: 442 tests, 0 failures

@@ -85,8 +85,13 @@ def tracked_files(main: Path) -> list[str]:
 
 
 def snapshot_sources(main: Path) -> list[Path]:
-    """The repo's harness files that live outside git when the repo is a team repo."""
-    files = [f for f in sorted((main / ".harness").rglob("*")) if f.is_file()]
+    """The repo's harness files that live outside git when the repo is a team repo.
+
+    The simulator pin stays on this machine. A hub snapshot is committed and pushed,
+    so copying it would hand another machine this one's device and runtime.
+    """
+    pin = main / ".harness" / "simulator-pin.json"
+    files = [f for f in sorted((main / ".harness").rglob("*")) if f.is_file() and f != pin]
     for extra in (main / ".claude" / "settings.local.json",):
         if extra.exists():
             files.append(extra)

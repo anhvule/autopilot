@@ -21,7 +21,12 @@ if args[:2] == ["list", "runtimes"]:
             {"name": "iPhone 17e", "identifier": "t.iPhone-17e", "productFamily": "iPhone"},
             {"name": "iPhone 17 Pro", "identifier": "t.iPhone-17-Pro", "productFamily": "iPhone"}]}]}))
 elif args[:2] == ["list", "devices"]:
-    print(json.dumps({"devices": {RT: [{"udid": u, **d} for u, d in state["devices"].items()]}}))
+    # Real simctl groups by runtime id and does not put that id on the device.
+    grouped: dict = {}
+    for udid, dev in state["devices"].items():
+        grouped.setdefault(dev["runtime"], []).append(
+            {"udid": udid, "name": dev["name"], "state": dev["state"]})
+    print(json.dumps({"devices": grouped}))
 elif args[0] == "create":
     udid = str(uuid.uuid4()).upper()
     state["devices"][udid] = {"name": args[1], "type": args[2], "runtime": args[3], "state": "Shutdown"}

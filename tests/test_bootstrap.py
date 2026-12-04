@@ -229,6 +229,19 @@ class Backup(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("deploy.pem", out)
 
+    def test_backup_does_not_copy_the_simulator_pin(self):
+        r = self.r
+        pin = r.main / ".harness" / "simulator-pin.json"
+        pin.write_text('{"device": "t.iPhone-16", "runtime": "com.apple.CoreSimulator.SimRuntime.iOS-18-0"}\n')
+        code, out = r.h("backup", "--dest", self.dest)
+        self.assertEqual(code, 0, out)
+        snaps = sorted(p for p in Path(self.dest).glob("*") if (p / "MANIFEST.sha256").is_file())
+        self.assertEqual(len(snaps), 1, out)
+        manifest = (snaps[0] / "MANIFEST.sha256").read_text()
+        self.assertNotIn("simulator-pin.json", manifest)
+        self.assertFalse((snaps[0] / ".harness" / "simulator-pin.json").exists())
+        self.assertTrue((snaps[0] / ".harness" / "config.toml").is_file())
+
 
 class HubBackup(unittest.TestCase):
     """When [hub] tasks_dir is set, snapshots live in the hub and are committed."""

@@ -82,11 +82,18 @@ def schemes_in_command(command: str) -> list[str]:
     return found
 
 
-def fingerprint_extra(r) -> str:
-    """Scheme, claimed simulator and Xcode version. Core mixes this into the build fingerprint.
+PIN_REL = ".harness/simulator-pin.json"
+ENV_DEVICE = "HARNESS_SIM_DEVICE"
+ENV_RUNTIME = "HARNESS_SIM_RUNTIME"
 
-    ``[ios] scheme`` and every ``-scheme`` in the typecheck and test commands all count,
-    so a quoted name with a space is not truncated and changing either command stales proofs.
+
+def fingerprint_extra(r) -> str:
+    """Scheme, claimed simulator, pinned runtime and Xcode version.
+
+    Core mixes this into the build fingerprint. ``[ios] scheme`` and every ``-scheme``
+    in the typecheck and test commands all count, so a quoted name with a space is not
+    truncated and changing either command stales proofs. The pinned runtime counts too,
+    so a proof on one runtime is stale on another.
     """
     cfg = r.config
     explicit = str(ios_cfg(cfg).get("scheme") or "").strip()
@@ -96,8 +103,47 @@ def fingerprint_extra(r) -> str:
         for n, scheme in enumerate(schemes_in_command(str(commands.get(key) or ""))):
             lines.append(f"{key}.scheme.{n}={scheme}")
     lines.append(f"destination={str(r.state().get('sim_udid') or '').strip()}")
+    lines.append(f"runtime={pinned_runtime(r.main)}")
     lines.append(f"xcode={xcode_version()}")
     return "\n".join(lines)
+
+
+def load_pin(main: Path) -> dict | None:
+    """Device and runtime ids from the pin file, with environment overrides.
+
+    ``None`` when nothing names a pin. A file that is not an object, or a pin with
+    only one of the two ids, raises ``ValueError``.
+    """
+    env_device = os.environ.get(ENV_DEVICE, "").strip()
+    env_runtime = os.environ.get(ENV_RUNTIME, "").strip()
+    file_device, file_runtime = "", ""
+    path = main / PIN_REL
+    if path.is_file() and not (env_device and env_runtime):
+        try:
+            data = json.loads(path.read_text())
+        except json.JSONDecodeError as e:
+            raise ValueError(f"simulator pin {PIN_REL} is not JSON ({e})") from e
+        if not isinstance(data, dict):
+            raise ValueError(f"simulator pin {PIN_REL} must be a JSON object with device and runtime")
+        file_device = str(data.get("device") or "").strip()
+        file_runtime = str(data.get("runtime") or "").strip()
+    device = env_device or file_device
+    runtime = env_runtime or file_runtime
+    if not device and not runtime:
+        return None
+    if not device or not runtime:
+        raise ValueError(
+            f"simulator pin needs both device and runtime ({ENV_DEVICE} and {ENV_RUNTIME} override {PIN_REL})")
+    return {"device": device, "runtime": runtime}
+
+
+def pinned_runtime(main: Path) -> str:
+    """Runtime id mixed into the build fingerprint. Invalid JSON still changes the hash."""
+    try:
+        pin = load_pin(main)
+    except ValueError as e:
+        return f"invalid:{e}"
+    return "" if not pin else pin["runtime"]
 
 
 # ---------------------------------------------------------------- detect
@@ -162,9 +208,11 @@ def sim_json(*args: str) -> dict:
 
 
 def pick_device(cfg: dict) -> tuple[str, str, str]:
-    """(runtime id, device type id, device type name): newest iOS runtime, preferred iPhone model."""
-    runtimes = [rt for rt in sim_json("runtimes")["runtimes"]
-                if rt.get("isAvailable") and rt.get("identifier", "").startswith("com.apple.CoreSimulator.SimRuntime.iOS")]
+    """Newest installed runtime and a matching iPhone, for the suggested pin only.
+
+    Claim does not use this. A run's simulator comes from the pin, never from a version sort.
+    """
+    runtimes = installed_runtimes()
     if not runtimes:
         raise RuntimeError("no available iOS simulator runtime (Xcode → Settings → Components)")
     rt = max(runtimes, key=lambda x: [int(n) for n in re.findall(r"\d+", x.get("version", "0"))])
@@ -178,9 +226,88 @@ def pick_device(cfg: dict) -> tuple[str, str, str]:
     return rt["identifier"], dev["identifier"], dev["name"]
 
 
+def installed_runtimes() -> list[dict]:
+    return [rt for rt in sim_json("runtimes")["runtimes"]
+            if rt.get("isAvailable") and str(rt.get("identifier", "")).startswith(
+                "com.apple.CoreSimulator.SimRuntime.iOS")]
+
+
+def pin_problem(cfg: dict, main: Path) -> str:
+    """Empty when the pin names an installed runtime and a device that runtime supports."""
+    try:
+        pin = load_pin(main)
+    except ValueError as e:
+        return str(e)
+    if pin is None:
+        try:
+            runtime, device, name = pick_device(cfg)
+        except Exception as e:
+            return f"no simulator pin ({PIN_REL}): {e}"
+        suggestion = json.dumps({"device": device, "runtime": runtime})
+        return (f"no simulator pin ({PIN_REL}). "
+                f"Suggested pin (newest installed runtime, device {name}): {suggestion}")
+    match = next((rt for rt in installed_runtimes() if rt.get("identifier") == pin["runtime"]), None)
+    if match is None:
+        return f"simulator pin runtime {pin['runtime']} is not installed"
+    dev = next((d for d in match.get("supportedDeviceTypes") or []
+                if d.get("identifier") == pin["device"]), None)
+    if dev is None:
+        return f"simulator pin device {pin['device']} is not supported by runtime {pin['runtime']}"
+    return ""
+
+
+def claimed_device(cfg: dict, main: Path) -> tuple[str, str, str]:
+    """(runtime id, device type id, device type name) from the pin. Never the newest runtime."""
+    problem = pin_problem(cfg, main)
+    if problem:
+        raise RuntimeError(problem)
+    pin = load_pin(main)
+    if not pin:
+        raise RuntimeError(f"no simulator pin ({PIN_REL})")
+    match = next((rt for rt in installed_runtimes() if rt.get("identifier") == pin["runtime"]), None)
+    if match is None:
+        raise RuntimeError(f"simulator pin runtime {pin['runtime']} is not installed")
+    dev = next((d for d in match.get("supportedDeviceTypes") or []
+                if d.get("identifier") == pin["device"]), None)
+    if dev is None:
+        raise RuntimeError(
+            f"simulator pin device {pin['device']} is not supported by runtime {pin['runtime']}")
+    return pin["runtime"], pin["device"], str(dev.get("name") or pin["device"])
+
+
+def claimed_sim_problem(r) -> str:
+    """Empty, or why checks, prove and done must not treat this simulator as the pin's runtime."""
+    udid = str(r.state().get("sim_udid") or "").strip()
+    if not udid:
+        return ""
+    try:
+        actual = simulator_runtime(udid)
+    except RuntimeError as e:
+        return f"cannot read claimed simulator {udid}: {e}"
+    if not actual:
+        return ""
+    try:
+        pin = load_pin(r.main)
+    except ValueError as e:
+        return str(e)
+    if not pin or actual == pin["runtime"]:
+        return ""
+    return (f"claimed simulator is on {actual}, pin says {pin['runtime']}; "
+            f"`harness ios sim release {r.key}` and claim again")
+
+
 def sim_exists(udid: str) -> bool:
+    return simulator_runtime(udid) != ""
+
+
+def simulator_runtime(udid: str) -> str:
+    """Runtime id of a created simulator. The device field wins; the list key is the fallback."""
     devices = sim_json("devices")["devices"]
-    return any(d.get("udid") == udid for ds in devices.values() for d in ds)
+    for runtime, group in devices.items():
+        for dev in group:
+            if dev.get("udid") == udid:
+                return str(dev.get("runtime") or runtime)
+    return ""
 
 
 def cmd_sim(a, h) -> int:
@@ -194,10 +321,16 @@ def cmd_sim(a, h) -> int:
             print(line)
         return 0
     if s.get("sim_udid") and sim_exists(s["sim_udid"]):
+        problem = pin_problem(r.config, r.main) or claimed_sim_problem(r)
+        if problem:
+            raise h.Fail(problem)
         subprocess.run([*simctl(), "boot", s["sim_udid"]], capture_output=True)
         print(f"SIM {s['sim_udid']} {s.get('sim_name', '')} (already claimed)")
         return 0
-    runtime, devtype, devname = pick_device(r.config)
+    try:
+        runtime, devtype, devname = claimed_device(r.config, r.main)
+    except RuntimeError as e:
+        raise h.Fail(str(e)) from e
     name = f"harness-{r.key}"
     p = subprocess.run([*simctl(), "create", name, devtype, runtime], capture_output=True, text=True)
     if p.returncode:
@@ -391,6 +524,9 @@ def ui_changed(r, h) -> list[str]:
 
 def done_gates(r, h) -> list[str]:
     problems = []
+    conflict = claimed_sim_problem(r)
+    if conflict:
+        problems.append(conflict)
     c = r.contract()
     design = (c or {}).get("sections", {}).get("design", "").strip()
     if design and design.lower() not in ("none", "n/a"):
@@ -424,11 +560,7 @@ def doctor_checks(main: Path, cfg: dict, h) -> list:
         return "" if p.returncode == 0 else p.stderr.strip()[:200]
 
     def runtime():
-        try:
-            pick_device(cfg)
-            return ""
-        except Exception as e:
-            return str(e)
+        return pin_problem(cfg, main)
 
     def driver():
         claude = shutil.which(os.environ.get("HARNESS_CLAUDE", "claude"))
@@ -445,7 +577,7 @@ def doctor_checks(main: Path, cfg: dict, h) -> list:
             return "mock packs exist but [ios] mock_launch_args has no {mock_port} for the app to reach them"
         return ""
 
-    return [("xcode", xcode), ("iOS simulator runtime", runtime), (f"UI driver {UI_DRIVER}", driver),
+    return [("xcode", xcode), ("simulator pin", runtime), (f"UI driver {UI_DRIVER}", driver),
             ("mock launch args", mock)]
 
 

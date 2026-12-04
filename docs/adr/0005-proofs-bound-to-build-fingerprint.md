@@ -5,7 +5,7 @@ A run's build id was `HEAD`, plus `-dirty` for uncommitted changes. Checks and p
 ## Decision
 
 - The core's build id becomes a **build fingerprint**: a hash of the built tree's contents. A clean tree uses `HEAD^{tree}`; a dirty tree is hashed through a temporary index, so the same files give the same fingerprint whether committed or not.
-- A stack adapter may add inputs through an optional `fingerprint_extra(r)` hook. iOS adds scheme, destination and Xcode version.
+- A stack adapter may add inputs through an optional `fingerprint_extra(r)` hook. iOS adds scheme, destination, the pinned simulator runtime and Xcode version.
 - There is no list of ignored paths. Every tracked file counts.
 - Existing run folders with HEAD-based ids are treated as stale; nothing is migrated.
 
