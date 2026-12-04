@@ -15,4 +15,4 @@ First step: check the current Claude Code docs for the permission-rule syntax of
 - [x] Hub `init` writes the same rules
 - [x] `doctor` fails when one generated rule is removed from settings, and passes when all are present
 - [x] Tested through the bootstrap and hub CLIs (test point C)
-- [x] `python3 selftest.py` passes on Linux with Python 3.12: 394 tests, 0 failures
+- [x] `python3 selftest.py` passes on Linux with Python 3.12: 396 tests, 0 failures

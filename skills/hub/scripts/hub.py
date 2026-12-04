@@ -109,18 +109,28 @@ def merge_json(path: Path, key_path: list[str], values: list[str]) -> list[str]:
 
 # ---------------------------------------------------------------- init and registry
 
+def hub_secret_deny(root: Path) -> int:
+    try:
+        return bootstrap.install_secret_deny(
+            root, root / ".claude" / "settings.json",
+            bootstrap.secret_patterns(h.SECRET_GLOBS, []))
+    except bootstrap.DenyManifestError as e:
+        raise h.Fail(str(e)) from e
+
+
 def cmd_init(a) -> int:
     root = Path(a.path).expanduser().resolve()
     root.mkdir(parents=True, exist_ok=True)
     if (root / "hub.toml").exists():
+        added = hub_secret_deny(root)
         print(f"EXISTS {root}")
+        print(f"MERGED {added} secret deny rule(s) into .claude/settings.json")
         return 0
     write_registry(root / "hub.toml", {"hub": {"name": root.name}, "repos": {}})
     (root / "CLAUDE.md").write_text(HUB_CLAUDE)
     (root / ".gitignore").write_text(HUB_GITIGNORE)
     (root / "tasks").mkdir(exist_ok=True)
-    merge_json(root / ".claude" / "settings.json", ["permissions", "deny"],
-               bootstrap.secret_deny_rules(bootstrap.secret_patterns(h.SECRET_GLOBS, [])))
+    hub_secret_deny(root)
     merge_json(root / ".claude" / "settings.json", ["permissions", "additionalDirectories"], [])
     if not (root / ".git").exists():
         subprocess.run(["git", "init", "-q", str(root)], check=True)

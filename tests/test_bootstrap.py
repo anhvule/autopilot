@@ -7,7 +7,6 @@ from pathlib import Path
 from support import PLUGIN, Repo
 
 sys.path.insert(0, str(PLUGIN / "skills" / "build" / "scripts"))
-import bootstrap  # noqa: E402
 import harness  # noqa: E402
 
 # The read verbs the settings rules name. Bash `*` matches any text, including spaces.
@@ -95,12 +94,11 @@ class Bootstrap(unittest.TestCase):
 
     def test_one_secret_list_writes_read_edit_and_bash_rules(self):
         # Grep(path) is accepted by Claude Code and never matched; Read covers Grep.
-        self.assertFalse(hasattr(bootstrap, "DENY"))
         for policy, other in (("team", "settings.json"), ("solo", "settings.local.json")):
             r = Repo()
             self.addCleanup(r.close)
             path = r.main / ".harness" / "config.toml"
-            path.write_text(path.read_text() + '\n[secrets]\npatterns = ["credentials.json", ".env"]\n')
+            path.write_text(path.read_text() + '\n[secrets]\npatterns = ["credentials.json", ".env", "*.pem*"]\n')
             code, out = r.h("bootstrap", "--policy", policy)
             self.assertEqual(code, 0, out)
             name = "settings.local.json" if policy == "team" else "settings.json"
@@ -112,6 +110,8 @@ class Bootstrap(unittest.TestCase):
             self.assertEqual(deny.count("Read(.env)"), 1, policy)
             self.assertIn("Bash(cat *.env.*)", deny, policy)
             self.assertIn("Bash(source *id_rsa*)", deny, policy)
+            self.assertIn("Read(*.pem*)", deny, policy)
+            self.assertEqual(deny.count("Bash(cat *.pem*)"), 1, policy)
             self.assertFalse(any(rule.startswith("Grep(") for rule in deny), policy)
 
     def test_rebootstrap_keeps_owner_rules_and_replaces_generated_ones(self):
@@ -162,6 +162,18 @@ class Bootstrap(unittest.TestCase):
         code, out = r.h("doctor")
         self.assertEqual(code, 0, out)
         self.assertIn("DOCTOR OK", out)
+
+    def test_bootstrap_refuses_a_broken_deny_manifest(self):
+        r = self.r
+        code, out = r.h("bootstrap", "--policy", "solo")
+        self.assertEqual(code, 0, out)
+        manifest = r.main / ".harness" / "secret-deny.json"
+        manifest.write_text("{")
+        before = (r.main / ".claude" / "settings.json").read_text()
+        code, out = r.h("bootstrap", "--policy", "solo")
+        self.assertEqual(code, 1, out)
+        self.assertIn("secret-deny.json", out)
+        self.assertEqual((r.main / ".claude" / "settings.json").read_text(), before)
 
 
 class WorktreePrep(unittest.TestCase):

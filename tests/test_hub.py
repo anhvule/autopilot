@@ -54,6 +54,26 @@ class Registry(HubCase):
         local = json.loads((self.product.main / ".claude" / "settings.local.json").read_text())
         self.assertIn(str(self.hub / "tasks"), local["permissions"]["additionalDirectories"])
 
+    def test_reinit_refreshes_secret_deny_rules(self):
+        settings_path = self.hub / ".claude" / "settings.json"
+        data = json.loads(settings_path.read_text())
+        data["permissions"]["deny"] = ["Read(**/.env)", "Bash(curl *)", "Read(obsolete.secret)"]
+        settings_path.write_text(json.dumps(data, indent=2) + "\n")
+        manifest = self.hub / ".harness" / "secret-deny.json"
+        manifest.parent.mkdir(parents=True, exist_ok=True)
+        manifest.write_text(json.dumps({"rules": ["Read(**/.env)", "Read(obsolete.secret)"]}, indent=2) + "\n")
+        code, out = self.hb("init", str(self.hub))
+        self.assertEqual(code, 0, out)
+        self.assertIn("EXISTS", out)
+        deny = json.loads(settings_path.read_text())["permissions"]["deny"]
+        self.assertIn("Bash(curl *)", deny)
+        self.assertIn("Edit(.env)", deny)
+        self.assertIn("Bash(cat *.env*)", deny)
+        self.assertNotIn("Read(obsolete.secret)", deny)
+        self.assertEqual(deny.count("Read(**/.env)"), 1)
+        dirs = json.loads(settings_path.read_text())["permissions"]["additionalDirectories"]
+        self.assertEqual(dirs, [])
+
     def test_repo_add_needs_a_role_and_a_checkout(self):
         self.assertEqual(self.hb("repo", "add", "app", "--path", str(self.product.main))[0], 2)
         self.assertEqual(self.hb("repo", "add", "app", "--path", "/tmp", "--role", "x")[0], 2)
