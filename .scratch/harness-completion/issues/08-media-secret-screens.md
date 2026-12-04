@@ -1,0 +1,21 @@
+# 08: PR media refuses secret screens
+
+**What to build:** Gap analysis S2 (plan Q18). The guard's post-tool step records each simulator screenshot together with the labels of the latest UI snapshot into the run's capture log. `harness media` then:
+
+- refuses a file that is not in the capture log;
+- refuses a capture whose labels match a secret word (seed, recovery phrase, private key, mnemonic, OTP, plus `[ios] secret_words`), naming the word;
+- flags dev-menu screens in its output.
+
+Upload stays the `harness-media` branch.
+
+**Blocked by:** 01 (Green suite).
+
+**Status:** ready-for-agent
+
+- [ ] A screenshot taken after a snapshot whose labels include "Recovery phrase" is refused by `media`
+- [ ] An image never captured through the simulator tools is refused
+- [ ] An ordinary capture is accepted and pushed as today
+- [ ] A word in `[ios] secret_words` is refused
+- [ ] A dev-menu capture is accepted with a flag line
+- [ ] Tested through the hook command for the capture log (A) and the harness CLI for `media` (B)
+- [ ] `python3 selftest.py` passes

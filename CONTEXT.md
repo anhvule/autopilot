@@ -27,6 +27,10 @@ _Avoid_: spec, ticket description
 **Wave**:
 A group of tickets that can run in parallel on disjoint files. A ticket depends only on tickets in earlier waves.
 
+**Milestone**:
+A sequential group of tickets in a plan, finished before the next group starts. A milestone may hold several waves.
+_Avoid_: phase, stage
+
 **Decision**:
 A sourced, append-only record of a settled fork, which later tickets inherit.
 
@@ -105,13 +109,28 @@ A numbered, independently checkable claim in a ticket contract, proven by exactl
 Evidence that one acceptance item holds on the final build, tagged with a single method; an item without one is "not verified", never relabeled.
 _Avoid_: test result, evidence trail
 
+**Risk area**:
+One of transactions, auth, persistence, money or security, declared in a run's intent. Each declared area needs an item tagged for it with a non-static proof; transactions needs a tx proof.
+
+**Waiver**:
+The owner's quoted words under `## Waivers` in a ticket contract, letting one risk item stay not verified. It is reported as WAIVED, never PASS.
+
 **Build fingerprint**:
 The content hash that identifies a build: the tree that was built, plus whatever the stack adapter adds (for iOS: scheme, destination, Xcode version). A proof stays valid while the fingerprint is unchanged, even if HEAD moves.
 _Avoid_: build id (as HEAD), commit
 
+**Simulator pin**:
+The per-machine, git-ignored file naming the simulator device and runtime an iOS run uses. The harness never picks a runtime by version.
+
 **Known-red**:
 A check failure the run proved also happens, with the same signature, on the base commit. It passes the done checker only when disclosed in the handoff.
 _Avoid_: flaky, pre-existing failure
+
+**Failure class**:
+The category a failed check is recorded under (BUILD_FAIL, TEST_FAIL, RUNTIME_BROKEN, LINT, ENV_FLAKY, ENV_BLOCKED, UNVERIFIABLE).
+
+**Retry cap**:
+How many times a run may retry one failure class before it waits on the owner.
 
 **Checker**:
 A script that enforces a rule by exiting non-zero; the preferred form of any rule that matters.
@@ -123,6 +142,9 @@ _Avoid_: fixture, stub set
 
 **Tap guard**:
 The rule that refuses a UI tap on a value-moving control unless a tx proof is armed on a test account. One arming lets one tap through. During an iOS run, taps sent from the shell are always refused.
+
+**Secret screen**:
+A screen whose UI snapshot shows a secret word (seed, recovery phrase, private key, OTP); its captures can never go into a PR.
 
 **Review check**:
 A learned, repo-local rule triggered by a diff shape. Any finding that cites one is raised to at least P2.
@@ -167,6 +189,9 @@ _Avoid_: ports file, port map
 **Run status**:
 A ticket's place in the ledger: claimed → dispatched → running ⇄ blocked → delivered → cleaning → cleaned. Blocked means the run is waiting on the owner or a step failed.
 _Avoid_: phase, stage
+
+**Live run**:
+A run against real repos and live services (Linear, Telegram, a simulator), as opposed to selftests. The first one is milestone M2 of the harness-completion plan.
 
 ## Learning
 
