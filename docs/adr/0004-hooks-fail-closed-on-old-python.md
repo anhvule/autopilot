@@ -9,6 +9,10 @@ The harness scripts import `tomllib`, which arrived in Python 3.11. The hooks ra
 - `guard.py` treats any failure of its own, including imports, as a refusal: exit 2 with the error, never 1.
 - Selftests run the launcher with only an old interpreter available and assert exit 2.
 
+## Note
+
+The same finder (`hooks/py311.py`) covers the entry scripts too: `harness.py`, `hub.py`, `autopilot.py` and `tower.py`. Each calls it before importing `tomllib`. When the running interpreter is older than 3.11, the script re-execs under the first 3.11+ the finder returns, keeping the arguments, stdin and exit code. A guard variable stops a second re-exec. With none found, the script exits 2 with one line naming what it looked for and how to install one. The skills still invoke plain `python3`.
+
 ## Consequences
 
 On a machine with no Python 3.11+, every guarded tool call (Bash, Read, Edit, Write, Grep, Glob, MCP) is refused until one is installed. That is intended: an unknown guard state must look like a stop, not like a pass.

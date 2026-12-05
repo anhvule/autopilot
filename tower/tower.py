@@ -20,6 +20,33 @@ live_reviewed = true in config.toml for real Telegram sends.
 """
 from __future__ import annotations
 
+
+def _reexec_py311():
+    """Re-exec under Python 3.11+ before any 3.11-only import. ADR 0004."""
+    import sys
+    if sys.version_info >= (3, 11):
+        return
+    import os
+    folder = os.path.dirname(os.path.abspath(__file__))
+    for _ in range(6):
+        finder = os.path.join(folder, "hooks", "py311.py")
+        if os.path.isfile(finder):
+            import importlib.util
+            spec = importlib.util.spec_from_file_location("_harness_py311", finder)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            mod.reexec()
+            return
+        parent = os.path.dirname(folder)
+        if parent == folder:
+            break
+        folder = parent
+    sys.stderr.write("Python 3.11+ launcher missing from this plugin\n")
+    raise SystemExit(2)
+
+
+_reexec_py311()
+
 import argparse
 import glob
 import hashlib
