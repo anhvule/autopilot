@@ -181,8 +181,62 @@ class EntryScriptLauncher(unittest.TestCase):
         calls = log.read_text().splitlines() if log.exists() else []
         script_calls = [line for line in calls if not line.startswith("-c ")]
         self.assertEqual(len(script_calls), 1, "calls=%r\nstderr=%s" % (calls, proc.stderr))
-        self.assertNotEqual(proc.returncode, 0, proc.stderr)
-        self.assertLess(proc.returncode, 128)
+        self.assertEqual(proc.returncode, 2, proc.stderr)
+        self.assertNotIn("Traceback", proc.stderr)
+        self.assertIn("Python 3.11", proc.stderr)
+
+    def test_reexec_does_not_leave_the_guard_on_children(self):
+        path = os.pathsep.join(["/usr/bin", "/bin", os.environ.get("PATH", "")])
+        child = self.bin / "child.py"
+        parent = self.bin / "parent.py"
+        child.write_text(
+            "import importlib.util, os, sys\n"
+            "spec = importlib.util.spec_from_file_location('_harness_py311', os.environ['PY311'])\n"
+            "mod = importlib.util.module_from_spec(spec)\n"
+            "spec.loader.exec_module(mod)\n"
+            "mod.reexec()\n"
+            "sys.stdout.write('%d.%d\\n' % sys.version_info[:2])\n"
+        )
+        parent.write_text(
+            "import importlib.util, os, subprocess, sys\n"
+            "spec = importlib.util.spec_from_file_location('_harness_py311', os.environ['PY311'])\n"
+            "mod = importlib.util.module_from_spec(spec)\n"
+            "spec.loader.exec_module(mod)\n"
+            "mod.reexec()\n"
+            "proc = subprocess.run([os.environ['OLD'], os.environ['CHILD']],\n"
+            "                      capture_output=True, universal_newlines=True)\n"
+            "sys.stdout.write(proc.stdout)\n"
+            "sys.stderr.write(proc.stderr)\n"
+            "raise SystemExit(proc.returncode)\n"
+        )
+        env = _env(path)
+        env["PY311"] = str(FINDER)
+        env["OLD"] = self.old
+        env["CHILD"] = str(child)
+        proc = subprocess.run(
+            [self.old, str(parent)],
+            env=env,
+            capture_output=True,
+            universal_newlines=True,
+            timeout=15,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        major = int(proc.stdout.strip().split(".", 1)[0])
+        minor = int(proc.stdout.strip().split(".", 1)[1])
+        self.assertGreaterEqual((major, minor), (3, 11), proc.stdout)
+        self.assertNotIn("Traceback", proc.stderr)
+
+    def test_hook_launcher_without_finder_fails_closed(self):
+        lone = self.bin / "launch.py"
+        lone.write_text(LAUNCH.read_text())
+        proc = self.run_py(self.old, ["-I", str(lone), str(GUARD)], str(self.bin))
+        self.assertEqual(proc.returncode, 2, proc.stderr)
+        self.assertNotIn("Traceback", proc.stdout + proc.stderr)
+        self.assertIn("Python 3.11", proc.stderr)
+        session = self.run_py(self.old, ["-I", str(lone), "--session-end", str(GUARD)], str(self.bin))
+        self.assertEqual(session.returncode, 0, session.stderr)
+        self.assertNotIn("Traceback", session.stdout + session.stderr)
+        self.assertIn("Python 3.11", session.stderr)
 
     def test_adr_0004_notes_entry_scripts(self):
         text = ADR.read_text().lower()

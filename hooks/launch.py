@@ -15,15 +15,35 @@ import sys
 def _load_finder():
     path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "py311.py")
     spec = importlib.util.spec_from_file_location("_harness_py311", path)
+    if spec is None or spec.loader is None:
+        raise OSError("cannot load %s" % path)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
 
 
-_finder = _load_finder()
-INSTALL_MSG = _finder.INSTALL_MSG
-resolve = _finder.resolve
-version_of = _finder.version_of
+try:
+    _finder = _load_finder()
+except OSError:
+    _finder = None
+
+# A missing finder must not crash the import: Claude Code only blocks a tool
+# call on exit 2, and doctor reads these names after importing this module.
+if _finder is None:
+    INSTALL_MSG = (
+        "Python 3.11+ not found (looked for python3.13, python3.12, python3.11, "
+        "python3, then uv); install python3.11+ or uv"
+    )
+
+    def resolve():
+        return None
+
+    def version_of(exe):
+        return None
+else:
+    INSTALL_MSG = _finder.INSTALL_MSG
+    resolve = _finder.resolve
+    version_of = _finder.version_of
 
 
 def main(argv=None):

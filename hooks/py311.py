@@ -66,12 +66,19 @@ def resolve():
 def reexec():
     """Replace this process with Python 3.11+ when the running one is older.
 
-    Returns when this interpreter is already new enough, or when GUARD is set
-    (a previous re-exec). Otherwise keeps argv and stdin via exec, or exits 2
-    with one line when no 3.11+ interpreter exists.
+    Returns when this interpreter is already new enough (and clears the guard so
+    children can re-exec). A second hop that is still older than 3.11 exits 2
+    with one line instead of looping. Otherwise keeps argv and stdin via exec,
+    or exits 2 with one line when no 3.11+ interpreter exists.
     """
-    if sys.version_info >= MIN or os.environ.get(GUARD):
+    if sys.version_info >= MIN:
+        # Drop the guard once this process is actually new enough, so children
+        # started as the system python3 can still re-exec.
+        os.environ.pop(GUARD, None)
         return
+    if os.environ.get(GUARD):
+        sys.stderr.write(INSTALL_MSG + "\n")
+        raise SystemExit(2)
     py = resolve()
     if not py:
         sys.stderr.write(INSTALL_MSG + "\n")
