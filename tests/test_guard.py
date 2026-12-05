@@ -35,6 +35,7 @@ class Guard(unittest.TestCase):
         self.assertFalse(self.blocked("Read", {"file_path": "/x/.env.example"})[0])
         self.assertTrue(self.bash("cat .dev.vars"))
         self.assertTrue(self.bash("grep KEY .env"))
+        self.assertTrue(self.bash("env -S 'cat -- .env'"))
         self.assertFalse(self.bash("cp .env .worktrees/ABC-1/.env"))
 
     def test_shell_hygiene(self):

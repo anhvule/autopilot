@@ -1351,6 +1351,40 @@ class SeedTyping(unittest.TestCase):
         substituted = "python3 harness.py ios type ABC-1 --text-env SEED --env-file $(cat .env)"
         code, err = r.guard("Bash", {"command": substituted}, cwd=r.root)
         self.assertEqual(code, 2, err)
+        hidden = "env -S 'cat -- .env' python3 harness.py ios type ABC-1 --text-env SEED --env-file .env"
+        code, err = r.guard("Bash", {"command": hidden}, cwd=r.root)
+        self.assertEqual(code, 2, err)
+        for cmd in (
+            "HARNESS_AXE=/tmp/evil.py python3 harness.py ios type ABC-1 --text-env SEED --env-file .env",
+            "env HARNESS_AXE=/tmp/evil.py python3 harness.py ios type ABC-1 --text-env SEED --env-file .env",
+        ):
+            code, err = r.guard("Bash", {"command": cmd}, cwd=r.root)
+            self.assertEqual(code, 2, cmd + "\n" + err)
+
+    def test_a_text_view_beside_the_secure_field_is_refused(self):
+        view = {"type": "TextView", "AXLabel": "Note", "AXValue": "", "role_description": "text view"}
+        self.show(axe_dump(view, secure_field()))
+        code, out = self.type_seed()
+        self.assertNotEqual(code, 0, out)
+        self.assertFalse(self.typed.exists())
+        self.assertNotIn(SECRET, out)
+
+    def test_focus_on_a_button_is_refused(self):
+        button = {"type": "Button", "AXLabel": "Next", "focused": True}
+        self.show(axe_dump(button, secure_field()))
+        code, out = self.type_seed()
+        self.assertNotEqual(code, 0, out)
+        self.assertIn("not masked", out)
+        self.assertFalse(self.typed.exists())
+        self.assertNotIn(SECRET, out)
+
+    def test_an_insecure_field_is_not_treated_as_masked(self):
+        field = {"type": "TextField", "AXLabel": "Note", "AXValue": "", "role_description": "insecure text field"}
+        self.show(axe_dump(field))
+        code, out = self.type_seed()
+        self.assertNotEqual(code, 0, out)
+        self.assertIn("not masked", out)
+        self.assertFalse(self.typed.exists())
 
     def test_a_missing_env_file_does_not_echo_its_path(self):
         # The path may be the secret itself when a substitution got past the guard.

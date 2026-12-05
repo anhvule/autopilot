@@ -643,7 +643,13 @@ def _run() -> None:
         """
         # A `$`, backtick, or process substitution is not a literal path. The shell would
         # expand it before the script reads the file, and the value can land in an error.
+        # `env -S` hides a second command, and assigning HARNESS_AXE swaps the program
+        # that receives the seed on stdin.
         if any(mark in cmd for mark in ("$", "`", "<(", ">(")):
+            return False
+        if re.search(r"(?:^|[\s;|&])HARNESS_AXE=", cmd):
+            return False
+        if env_split_scripts(cmd):
             return False
         parts = [part for part in split_commands(cmd) if part.strip()]
         if len(parts) != 1:
@@ -1682,13 +1688,15 @@ def _run() -> None:
             # prints only the length. A compound command is not this carve-out, so `&& cat` still fails.
             allowed_type = bool(main_dir) and in_ios_run(cwd, main_dir) and is_ios_type_command(cmd)
             if not allowed_type:
-                for m in re.finditer(rf"(^|[\s;&|(]){READERS}\b([^;&|]*)", cmd):
-                    for tok in m.group(3).split():
-                        if not tok.startswith("-") and is_secret(tok.strip("'\""), extra):
-                            block(f"`{m.group(2)} {tok}` would print a secret file. The harness copies secrets by script; do not read them from the shell.")
-                why = secret_shell(cmd, extra)
-                if why:
-                    block(why)
+                # `env -S 'cat -- .env'` hides the read in a string the wrapper peel would drop.
+                for text in (cmd, *env_split_scripts(cmd)):
+                    for m in re.finditer(rf"(^|[\s;&|(]){READERS}\b([^;&|]*)", text):
+                        for tok in m.group(3).split():
+                            if not tok.startswith("-") and is_secret(tok.strip("'\""), extra):
+                                block(f"`{m.group(2)} {tok}` would print a secret file. The harness copies secrets by script; do not read them from the shell.")
+                    why = secret_shell(text, extra)
+                    if why:
+                        block(why)
 
         if not main_dir:
             return

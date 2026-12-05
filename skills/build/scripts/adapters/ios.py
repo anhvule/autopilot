@@ -578,7 +578,7 @@ def capture_for(main: Path, ticket: str, image: Path) -> dict | None:
     return None
 
 
-TEXT_ENTRY_TYPES = {"TextField", "SecureTextField", "TextArea", "SearchField"}
+TEXT_ENTRY_TYPES = {"TextField", "SecureTextField", "TextArea", "SearchField", "TextView"}
 TYPING_DRIVER_MISSING = (
     "typing driver missing: install AXe and put `axe` on PATH "
     "(https://github.com/cameroncooke/AXe) so `harness ios type` can read the accessibility tree"
@@ -663,14 +663,23 @@ def is_text_entry(el: dict) -> bool:
     if str(el.get("type") or "") in TEXT_ENTRY_TYPES:
         return True
     blob = _blob(el, "role", "role_description", "subrole")
-    return "text field" in blob or "text area" in blob or "search field" in blob
+    return any(phrase in blob for phrase in ("text field", "text area", "search field", "text view"))
+
+
+def _role_tokens(el: dict) -> list[str]:
+    return re.findall(r"[a-z0-9]+", _blob(el, "type", "role", "role_description", "subrole"))
 
 
 def is_masked(el: dict) -> bool:
-    """AXe reports a masked field as type ``SecureTextField``. A secure role counts too."""
-    if str(el.get("type") or "") == "SecureTextField":
+    """AXe reports a masked field as type ``SecureTextField``. A secure role counts too.
+
+    ``insecure`` is not masked: the word has to stand alone, or the role token has to be
+    the secure-text-field type.
+    """
+    tokens = _role_tokens(el)
+    if "secure" in tokens:
         return True
-    return "secure" in _blob(el, "type", "role", "role_description", "subrole")
+    return any(token in ("securetextfield", "axsecuretextfield") for token in tokens)
 
 
 def is_focused(el: dict) -> bool:
@@ -681,13 +690,14 @@ def field_problem(elements: list[dict], secret: str) -> str | None:
     """Why this tree is not a masked field we can type into, or None.
 
     AXe's describe-ui JSON has no focus bit (and requesting traits returns an empty tree on
-    Xcode 27). A single text field is the one in focus. When a dump does report focus, that
-    field is the one that must read as masked. A value that contains the secret is not masked.
+    Xcode 27). A single text field is the one in focus. A text view counts as a text field.
+    When a dump does report focus, that element is where the keystrokes land, even when it
+    is not a text field, and it must read as masked. A value that contains the secret is not.
     """
     fields = [el for el in elements if is_text_entry(el)]
-    focused = [el for el in fields if is_focused(el)]
+    focused = [el for el in elements if is_focused(el)]
     if len(focused) > 1:
-        return "more than one field is focused, so the text could land in either"
+        return "more than one element is focused, so the text could land in either"
     if len(focused) == 1:
         field = focused[0]
     elif len(fields) == 1:
@@ -696,7 +706,7 @@ def field_problem(elements: list[dict], secret: str) -> str | None:
         return "no text field is focused. Focus a masked field, then type."
     else:
         return "no field reports focus, and more than one text field is on screen. Focus the masked field, then type."
-    if not is_masked(field):
+    if not is_text_entry(field) or not is_masked(field):
         return "the focused field is not masked. Refusing to type a secret into a visible field."
     shown = field.get("AXValue")
     if shown is None:
