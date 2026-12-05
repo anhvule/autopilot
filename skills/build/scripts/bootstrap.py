@@ -38,6 +38,8 @@ GUIDES = ("CLAUDE.md", "AGENTS.md", "README.md", "CONTRIBUTING.md")
 # never matched; `Read(path)` is what covers Grep and Glob. `.env.example` stays a guard
 # exception: a later `Read(!.env.example)` in the same file can carve that name out of an
 # earlier Read or Edit rule, but a Bash rule cannot, and the spec keeps the exception on the guard.
+# `harness ios type --env-file <secret>` is not one of these verbs, so a generated
+# Bash rule does not match it. A blanket `Bash(*pattern*)` would, and must not be added.
 READ_VERBS = ("cat", "less", "head", "tail", "grep", "rg", "sed", "awk", "cp", "mv", "echo",
               "tee", "xxd", "strings", "source")
 SECRET_VALUES = [

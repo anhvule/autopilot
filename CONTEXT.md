@@ -146,6 +146,9 @@ The rule that refuses a UI tap on a value-moving control unless a tx proof is ar
 **Secret screen**:
 A screen whose UI snapshot shows a secret word (seed, recovery phrase, private key, OTP); its captures can never go into a PR.
 
+**Seed typing**:
+`harness ios type <T> --text-env VAR --env-file F` reads VAR from the env file and types it with AXe into the focused masked field. It prints, logs and journals only the character count. During an iOS run the guard lets that command name the env file. A direct `axe` or `idb ui` command stays refused.
+
 **Review check**:
 A learned, repo-local rule triggered by a diff shape. Any finding that cites one is raised to at least P2.
 _Avoid_: lesson, lint rule

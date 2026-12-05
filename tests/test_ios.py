@@ -16,6 +16,7 @@ sys.path.insert(0, str(HARNESS.parent))
 from adapters import ios  # noqa: E402
 
 FAKE_SIMCTL = Path(__file__).resolve().parent / "fake_simctl.py"
+FAKE_AXE = Path(__file__).resolve().parent / "fake_axe.py"
 IOS_CONFIG = """
 [adapter]
 name = "ios"
@@ -1214,6 +1215,182 @@ class SimulatorPin(unittest.TestCase):
             ["git", "-C", str(r.main), "check-ignore", "-q", "--", PIN_REL],
             env=r.env, capture_output=True, text=True)
         self.assertEqual(ignored.returncode, 0, ignored.stderr)
+
+
+SECRET = "violet-otter-9f3c one two"
+
+
+def axe_dump(*elements: dict) -> list:
+    """One application root, the shape `axe describe-ui` prints."""
+    return [{"type": "Application", "AXLabel": "Wallet", "children": list(elements)}]
+
+
+def secure_field(value=None) -> dict:
+    return {"type": "SecureTextField", "AXLabel": "Seed phrase", "AXValue": value,
+            "frame": {"x": 16, "y": 200, "width": 300, "height": 44}}
+
+
+def plain_field(value="") -> dict:
+    return {"type": "TextField", "AXLabel": "Note", "AXValue": value,
+            "frame": {"x": 16, "y": 80, "width": 300, "height": 44}}
+
+
+class SeedTyping(unittest.TestCase):
+    """`harness ios type` types a seed through AXe and never prints it."""
+
+    def setUp(self):
+        self.r = IOSRepo()
+        self.addCleanup(self.r.close)
+        base = Path(self.r.tmp.name)
+        self.dump = base / "dump.json"
+        self.typed = base / "typed.txt"
+        self.r.env["HARNESS_AXE"] = f"{shlex.quote(sys.executable)} {shlex.quote(str(FAKE_AXE))}"
+        self.r.env["FAKE_AXE_DUMP"] = str(self.dump)
+        self.r.env["FAKE_AXE_TYPED"] = str(self.typed)
+        self.r.h("state", "ABC-1", "--set", "sim_udid=SIM-1")
+        self.env_file = self.r.main / ".env"
+        self.env_file.write_text(f'SEED="{SECRET}"\n')
+
+    def show(self, tree) -> None:
+        self.dump.write_text(json.dumps(tree))
+
+    def type_seed(self):
+        return self.r.h("ios", "type", "ABC-1", "--text-env", "SEED", "--env-file", str(self.env_file))
+
+    def test_a_masked_field_is_typed_and_only_its_length_is_printed(self):
+        self.show(axe_dump({"type": "StaticText", "AXLabel": "Enter your seed"}, secure_field()))
+        code, out = self.type_seed()
+        self.assertEqual(code, 0, out)
+        self.assertIn(f"typed {len(SECRET)} characters", out)
+        self.assertNotIn(SECRET, out)
+        self.assertEqual(self.typed.read_text(), SECRET)
+
+    def test_the_secret_appears_in_no_run_file_log_or_journal(self):
+        self.show(axe_dump(secure_field()))
+        code, out = self.type_seed()
+        self.assertEqual(code, 0, out)
+        self.assertNotIn(SECRET, out)
+        leaked = []
+        for path in self.r.run_dir.rglob("*"):
+            if not path.is_file():
+                continue
+            if SECRET in path.read_text(errors="ignore"):
+                leaked.append(str(path.relative_to(self.r.run_dir)))
+        self.assertEqual(leaked, [])
+        self.assertIn(f"typed {len(SECRET)} characters", (self.r.run_dir / "journal.md").read_text())
+        self.assertIn(f"typed {len(SECRET)} characters", (self.r.run_dir / "logs" / "type.log").read_text())
+
+    def test_an_unmasked_field_is_refused_and_nothing_is_typed(self):
+        self.show(axe_dump(plain_field()))
+        code, out = self.type_seed()
+        self.assertNotEqual(code, 0, out)
+        self.assertIn("not masked", out)
+        self.assertNotIn(SECRET, out)
+        self.assertFalse(self.typed.exists())
+
+    def test_a_secure_field_that_shows_the_value_is_refused(self):
+        self.show(axe_dump(secure_field(SECRET)))
+        code, out = self.type_seed()
+        self.assertNotEqual(code, 0, out)
+        self.assertIn("not masked", out)
+        self.assertNotIn(SECRET, out)
+        self.assertFalse(self.typed.exists())
+
+    def test_one_secure_field_without_a_focus_flag_is_enough(self):
+        # AXe's describe-ui JSON has no focus bit. A single text field is the focused one.
+        self.show(axe_dump(secure_field(None)))
+        code, out = self.type_seed()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.typed.read_text(), SECRET)
+
+    def test_two_text_fields_without_focus_are_refused(self):
+        self.show(axe_dump(plain_field(), secure_field()))
+        code, out = self.type_seed()
+        self.assertNotEqual(code, 0, out)
+        self.assertIn("focus", out)
+        self.assertFalse(self.typed.exists())
+        self.assertNotIn(SECRET, out)
+
+    def test_a_focused_secure_field_is_typed_when_another_field_is_visible(self):
+        self.show(axe_dump(plain_field(), {**secure_field(), "focused": True}))
+        code, out = self.type_seed()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.typed.read_text(), SECRET)
+
+    def test_a_focused_plain_field_is_refused_even_beside_a_secure_one(self):
+        self.show(axe_dump({**plain_field(), "focused": True}, secure_field()))
+        code, out = self.type_seed()
+        self.assertNotEqual(code, 0, out)
+        self.assertIn("not masked", out)
+        self.assertFalse(self.typed.exists())
+
+    def test_doctor_fails_when_the_typing_driver_is_missing(self):
+        self.r.env["HARNESS_AXE"] = "/no/such/axe"
+        code, out = self.r.h("doctor")
+        self.assertNotEqual(code, 0, out)
+        self.assertIn("typing driver missing", out)
+        self.r.env["HARNESS_AXE"] = f"{shlex.quote(sys.executable)} {shlex.quote(str(FAKE_AXE))}"
+        code, out = self.r.h("doctor")
+        self.assertIn("PASS typing driver", out)
+
+    def test_guard_allows_ios_type_and_refuses_cat_and_the_driver(self):
+        r = self.r
+        allowed = "python3 harness.py ios type ABC-1 --text-env SEED --env-file .env"
+        code, err = r.guard("Bash", {"command": allowed}, cwd=r.root)
+        self.assertEqual(code, 0, err)
+        code, err = r.guard("Bash", {"command": "cat .env"}, cwd=r.root)
+        self.assertEqual(code, 2, err)
+        self.assertIn(".env", err)
+        code, err = r.guard("Bash", {"command": allowed + " && cat .env"}, cwd=r.root)
+        self.assertEqual(code, 2, err)
+        for cmd in ("axe type --stdin", "axe describe-ui --udid SIM", "idb ui text secret",
+                    "/usr/local/bin/axe type --stdin"):
+            code, err = r.guard("Bash", {"command": cmd}, cwd=r.root)
+            self.assertEqual(code, 2, cmd + "\n" + err)
+            self.assertIn("UI driver", err)
+        substituted = "python3 harness.py ios type ABC-1 --text-env SEED --env-file $(cat .env)"
+        code, err = r.guard("Bash", {"command": substituted}, cwd=r.root)
+        self.assertEqual(code, 2, err)
+        hidden = "env -S 'cat -- .env' python3 harness.py ios type ABC-1 --text-env SEED --env-file .env"
+        code, err = r.guard("Bash", {"command": hidden}, cwd=r.root)
+        self.assertEqual(code, 2, err)
+        for cmd in (
+            "HARNESS_AXE=/tmp/evil.py python3 harness.py ios type ABC-1 --text-env SEED --env-file .env",
+            "env HARNESS_AXE=/tmp/evil.py python3 harness.py ios type ABC-1 --text-env SEED --env-file .env",
+        ):
+            code, err = r.guard("Bash", {"command": cmd}, cwd=r.root)
+            self.assertEqual(code, 2, cmd + "\n" + err)
+
+    def test_a_text_view_beside_the_secure_field_is_refused(self):
+        view = {"type": "TextView", "AXLabel": "Note", "AXValue": "", "role_description": "text view"}
+        self.show(axe_dump(view, secure_field()))
+        code, out = self.type_seed()
+        self.assertNotEqual(code, 0, out)
+        self.assertFalse(self.typed.exists())
+        self.assertNotIn(SECRET, out)
+
+    def test_focus_on_a_button_is_refused(self):
+        button = {"type": "Button", "AXLabel": "Next", "focused": True}
+        self.show(axe_dump(button, secure_field()))
+        code, out = self.type_seed()
+        self.assertNotEqual(code, 0, out)
+        self.assertIn("not masked", out)
+        self.assertFalse(self.typed.exists())
+        self.assertNotIn(SECRET, out)
+
+    def test_an_insecure_field_is_not_treated_as_masked(self):
+        field = {"type": "TextField", "AXLabel": "Note", "AXValue": "", "role_description": "insecure text field"}
+        self.show(axe_dump(field))
+        code, out = self.type_seed()
+        self.assertNotEqual(code, 0, out)
+        self.assertIn("not masked", out)
+        self.assertFalse(self.typed.exists())
+
+    def test_a_missing_env_file_does_not_echo_its_path(self):
+        # The path may be the secret itself when a substitution got past the guard.
+        code, out = self.r.h("ios", "type", "ABC-1", "--text-env", "SEED", "--env-file", SECRET)
+        self.assertNotEqual(code, 0, out)
+        self.assertNotIn(SECRET, out)
 
 
 if __name__ == "__main__":
