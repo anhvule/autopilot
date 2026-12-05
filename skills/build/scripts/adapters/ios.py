@@ -476,6 +476,17 @@ def _word_list(raw) -> list[str]:
     return [str(word).strip() for word in raw if str(word).strip()]
 
 
+def approval_words(cfg: dict) -> list[str]:
+    """Confirm, Approve, and `[ios] approve_words`. A tap on these needs a tx arming."""
+    words, seen = [], set()
+    for word in ["confirm", "approve", *_word_list((cfg.get("ios") or {}).get("approve_words"))]:
+        key = word.casefold()
+        if key not in seen:
+            seen.add(key)
+            words.append(word)
+    return words
+
+
 def secret_screen_words(cfg: dict) -> list[str]:
     """Built-in secret-screen words, then `[ios] secret_words`. Order is the refusal order."""
     words, seen = [], set()

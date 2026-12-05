@@ -11,11 +11,13 @@ First step: check whether the simulator MCP's snapshot reports element frames. I
 
 **Blocked by:** 09 (same guard code).
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] A tap on an innocent control whose centre is covered by a later "Send" button is refused
-- [ ] The same tap with nothing covering it is allowed
-- [ ] A "Confirm" tap is refused unarmed, allowed once armed, and the arming is consumed
-- [ ] A snapshot older than 60 seconds, or one without frames, refuses the tap
-- [ ] Tested through the hook command with snapshot fixtures (test point A)
-- [ ] `python3 selftest.py` passes
+mobilebuildmcp 2.7.1's MCP capture is compact (`targets` / `scroll` / `text` rows, plus `count`) and has no frames. That path is the fallback: a listed value-moving control refuses every tap, and a screen that lists none is allowed. A `count` higher than the listed rows refuses the tap, because a value control may have been left out. An `elements` array that does carry a frame for every element is hit-tested: the centre of the named element is tested against later elements, and landing on a value-moving control is refused.
+
+- [x] A tap on an innocent control whose centre is covered by a later "Send" button is refused
+- [x] The same tap with nothing covering it is allowed
+- [x] A "Confirm" tap is refused unarmed, allowed once armed, and the arming is consumed
+- [x] A snapshot older than 60 seconds refuses the tap. A compact snapshot with no frames refuses every tap while a value control is listed, and allows a tap when none is
+- [x] Tested through the hook command with snapshot fixtures (test point A)
+- [x] `python3 selftest.py` passes on Linux with Python 3.12: 501 tests, 0 failures

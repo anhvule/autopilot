@@ -40,9 +40,12 @@ none
 INTENT = ("Risk areas: transactions\n## Acceptance\n"
           "- A1 [sim] Buy screen shows the fee\n- A2 [tx, risk:transactions] Buying moves funds\n")
 SNAPSHOT = {"content": [{"type": "text", "text": json.dumps({"elements": [
-    {"ref": "e1", "role": "button", "label": "Settings"},
-    {"ref": "e2", "role": "button", "label": "Buy now", "identifier": "buyButton"},
-    {"ref": "e3", "role": "button", "label": "Next", "identifier": "confirmPaymentButton"}]})}]}
+    {"ref": "e1", "role": "button", "label": "Settings",
+     "frame": {"x": 0, "y": 0, "width": 80, "height": 40}},
+    {"ref": "e2", "role": "button", "label": "Buy now", "identifier": "buyButton",
+     "frame": {"x": 0, "y": 80, "width": 80, "height": 40}},
+    {"ref": "e3", "role": "button", "label": "Next", "identifier": "confirmPaymentButton",
+     "frame": {"x": 0, "y": 160, "width": 80, "height": 40}}]})}]}
 
 
 def capture_screen(r, path: Path, *labels: str) -> None:
@@ -392,10 +395,10 @@ class TapGuard(unittest.TestCase):
         self.addCleanup(self.r.close)
         self.tap = "mcp__mobilebuildmcp__tap"
 
-    def post(self, response):
+    def post(self, response, tool="mcp__mobilebuildmcp__snapshot_ui"):
         import subprocess
         from support import GUARD
-        event = {"hook_event_name": "PostToolUse", "tool_name": "mcp__mobilebuildmcp__snapshot_ui",
+        event = {"hook_event_name": "PostToolUse", "tool_name": tool,
                  "tool_input": {}, "tool_response": response, "cwd": str(self.r.main)}
         subprocess.run([sys.executable, "-I", str(GUARD)], input=json.dumps(event), env=self.r.env, check=True, text=True)
 
@@ -417,7 +420,9 @@ class TapGuard(unittest.TestCase):
         self.assertFalse(self.blocked(self.tap, {"elementRef": "e2"}))
 
     def test_text_snapshots_parse_too(self):
-        self.post({"content": [{"type": "text", "text": 'e1 button "Home"\ne2 button "Send money" id=sendButton'}]})
+        self.post({"content": [{"type": "text", "text":
+                                'e1 button "Home" [0,0,40,40]\n'
+                                'e2 button "Send money" id=sendButton [100,0,40,40]'}]})
         self.assertFalse(self.blocked(self.tap, {"elementRef": "e1"}))
         self.assertTrue(self.blocked(self.tap, {"elementRef": "e2"}))
 
@@ -486,6 +491,197 @@ class TapGuard(unittest.TestCase):
         self.assertIn("tx tap consumed", journal)
         self.assertIn("Buy now", journal)
         self.assertEqual(self.r.h("state", "ABC-1", "--get", "tx_armed")[1].strip(), "")
+
+    def framed(self, *elements):
+        """Post a mobilebuildmcp 2.7.1 snapshot: compact text plus structured frames.
+
+        elements are (ref, label, identifier, frame or None). frame is (x, y, width, height).
+        The compact text is what the model reads; the frames live in structuredContent.
+        """
+        lines = ["Targets — ref|action|role|label|value|id"]
+        structured = []
+        for ref, label, ident, frame in elements:
+            lines.append(f"{ref}|tap|button|{label}||{ident}")
+            el = {"ref": ref, "role": "button", "label": label, "actions": ["tap"]}
+            if ident:
+                el["identifier"] = ident
+            if frame is not None:
+                el["frame"] = {"x": frame[0], "y": frame[1], "width": frame[2], "height": frame[3]}
+            structured.append(el)
+        self.post({
+            "content": [{"type": "text", "text": "\n".join(lines)}],
+            "structuredContent": {
+                "schema": "mobilebuildmcp.output.capture-result",
+                "schemaVersion": "2",
+                "result": {"kind": "capture-result", "didError": False,
+                           "capture": {"type": "runtime-snapshot", "elements": structured}},
+            },
+        })
+
+    def age_snapshot(self, seconds):
+        path = self.r.run_dir / "verify" / "ui-refs.json"
+        data = json.loads(path.read_text())
+        data["at"] = time.time() - seconds
+        path.write_text(json.dumps(data))
+
+    def test_a_tap_covered_by_a_later_send_is_refused(self):
+        """The centre of Settings lands on a Send button drawn later, so the tap is refused."""
+        # Settings centre is (50, 20). Send occupies x 40–80, y 0–40.
+        self.framed(("e1", "Settings", "", (0, 0, 100, 40)),
+                    ("e2", "Send", "sendButton", (40, 0, 40, 40)))
+        self.arm()
+        code, err = self.r.guard(self.tap, {"elementRef": "e1"})
+        self.assertEqual(code, 2, err)
+        self.assertIn("Send", err)
+        self.assertIn("covered", err)
+        self.assertEqual(self.r.h("state", "ABC-1", "--get", "tx_armed")[1].strip(), "A2")
+
+    def test_the_same_tap_is_allowed_when_nothing_covers_its_centre(self):
+        """Send elsewhere, or drawn underneath, does not block a Settings tap."""
+        self.framed(("e1", "Settings", "", (0, 0, 100, 40)),
+                    ("e2", "Send", "sendButton", (200, 0, 40, 40)))
+        self.assertEqual(self.r.guard(self.tap, {"elementRef": "e1"})[0], 0)
+        # A later Send that only covers a corner, not the centre, stays allowed.
+        self.framed(("e1", "Settings", "", (0, 0, 100, 40)),
+                    ("e2", "Send", "sendButton", (0, 0, 40, 40)))
+        self.assertEqual(self.r.guard(self.tap, {"elementRef": "e1"})[0], 0)
+        # An earlier Send drawn under Settings is not a cover.
+        self.framed(("e1", "Send", "sendButton", (0, 0, 100, 40)),
+                    ("e2", "Settings", "", (0, 0, 100, 40)))
+        self.assertEqual(self.r.guard(self.tap, {"elementRef": "e2"})[0], 0)
+        # A later control that is not value-moving can cover the centre.
+        self.framed(("e1", "Settings", "", (0, 0, 100, 40)),
+                    ("e2", "Cancel", "", (40, 0, 40, 40)))
+        self.assertEqual(self.r.guard(self.tap, {"elementRef": "e1"})[0], 0)
+        # The point lands on the topmost control. Cancel drawn over Send is not a value tap.
+        self.framed(("e1", "Settings", "", (0, 0, 100, 40)),
+                    ("e2", "Send", "sendButton", (40, 0, 40, 40)),
+                    ("e3", "Cancel", "", (40, 0, 40, 40)))
+        self.assertEqual(self.r.guard(self.tap, {"elementRef": "e1"})[0], 0)
+
+    def test_confirm_tap_needs_one_arming_and_consumes_it(self):
+        self.framed(("e1", "Confirm", "", (0, 0, 80, 40)))
+        code, err = self.r.guard(self.tap, {"elementRef": "e1"})
+        self.assertEqual(code, 2, err)
+        self.assertIn("value-moving", err)
+        self.arm()
+        code, err = self.r.guard(self.tap, {"elementRef": "e1"})
+        self.assertEqual(code, 0, err)
+        code, err = self.r.guard(self.tap, {"elementRef": "e1"})
+        self.assertEqual(code, 2, err)
+        self.assertIn("value-moving", err)
+        self.assertEqual(self.r.h("state", "ABC-1", "--get", "tx_armed")[1].strip(), "")
+
+    def test_approve_words_need_one_arming(self):
+        cfg = self.r.main / ".harness" / "config.toml"
+        cfg.write_text(cfg.read_text().replace("[ios]\n", '[ios]\napprove_words = ["authorize"]\n'))
+        self.framed(("e1", "Authorize", "", (0, 0, 80, 40)))
+        code, err = self.r.guard(self.tap, {"elementRef": "e1"})
+        self.assertEqual(code, 2, err)
+        self.assertIn("value-moving", err)
+        self.assertIn("Authorize", err)
+        self.arm()
+        self.assertEqual(self.r.guard(self.tap, {"elementRef": "e1"})[0], 0)
+        self.assertEqual(self.r.guard(self.tap, {"elementRef": "e1"})[0], 2)
+        self.assertEqual(self.r.h("state", "ABC-1", "--get", "tx_armed")[1].strip(), "")
+
+    def test_a_snapshot_older_than_60_seconds_refuses_the_tap(self):
+        self.framed(("e1", "Settings", "", (0, 0, 80, 40)))
+        self.age_snapshot(61)
+        code, err = self.r.guard(self.tap, {"elementRef": "e1"})
+        self.assertEqual(code, 2, err)
+        self.assertIn("60", err)
+        self.arm()
+        code, err = self.r.guard(self.tap, {"elementRef": "e1"})
+        self.assertEqual(code, 2, err)
+        self.assertEqual(self.r.h("state", "ABC-1", "--get", "tx_armed")[1].strip(), "A2")
+
+    def compact(self, rows, count=None):
+        """A mobilebuildmcp 2.7.1 snapshot: pipe rows, no frames.
+
+        rows are (ref, label, value, identifier). count defaults to the row count.
+        """
+        lines = [f"{ref}|tap|button|{label}|{value}|{ident}" for ref, label, value, ident in rows]
+        if count is None:
+            count = len(lines)
+        self.post({
+            "content": [{"type": "text", "text": "Targets — ref|action|role|label|value|id\n" + "\n".join(lines)}],
+            "structuredContent": {
+                "schema": "mobilebuildmcp.output.capture-result",
+                "schemaVersion": "2",
+                "data": {"capture": {"type": "runtime-snapshot", "count": count,
+                                     "targets": lines, "scroll": [], "text": []}},
+            },
+        })
+
+    def test_a_compact_snapshot_allows_a_screen_with_no_value_control(self):
+        """The pinned driver sends no frames. A screen that lists none is safe to tap."""
+        self.compact([("e1", "Settings", "", "")])
+        self.assertEqual(self.r.guard(self.tap, {"elementRef": "e1"})[0], 0)
+
+    def test_a_compact_snapshot_refuses_while_a_value_control_is_listed(self):
+        """Without frames the guard cannot see what a tap would hit, so any tap is refused."""
+        self.compact([("e1", "Settings", "", ""), ("e2", "Send", "", "sendButton")])
+        self.arm()
+        code, err = self.r.guard(self.tap, {"elementRef": "e1"})
+        self.assertEqual(code, 2, err)
+        self.assertIn("Send", err)
+        self.assertIn("frame", err)
+        code, err = self.r.guard(self.tap, {"elementRef": "e2"})
+        self.assertEqual(code, 2, err)
+        self.assertEqual(self.r.h("state", "ABC-1", "--get", "tx_armed")[1].strip(), "A2")
+        # The accessible value sits in its own column: `e1|tap|button||Send|`.
+        self.compact([("e1", "", "Send", "")])
+        code, err = self.r.guard(self.tap, {"elementRef": "e1"})
+        self.assertEqual(code, 2, err)
+        self.assertIn("Send", err)
+
+    def test_a_compact_snapshot_that_hides_elements_refuses_the_tap(self):
+        self.compact([("e1", "Settings", "", "")], count=40)
+        code, err = self.r.guard(self.tap, {"elementRef": "e1"})
+        self.assertEqual(code, 2, err)
+        self.assertIn("every element", err)
+
+    def test_a_covered_long_press_and_a_covered_batch_step_are_refused(self):
+        self.framed(("e1", "Settings", "", (0, 0, 100, 40)),
+                    ("e2", "Send", "sendButton", (40, 0, 40, 40)))
+        self.arm()
+        code, err = self.r.guard("mcp__mobilebuildmcp__long_press", {"elementRef": "e1"})
+        self.assertEqual(code, 2, err)
+        self.assertIn("covered", err)
+        code, err = self.r.guard(
+            "mcp__mobilebuildmcp__batch",
+            {"steps": [{"action": "tap", "elementRef": "e1"}, {"action": "tap", "elementRef": "e2"}]})
+        self.assertEqual(code, 2, err)
+        self.assertEqual(self.r.h("state", "ABC-1", "--get", "tx_armed")[1].strip(), "A2")
+
+    def test_a_tap_result_does_not_replace_the_snapshot(self):
+        self.framed(("e1", "Settings", "", (0, 0, 100, 40)),
+                    ("e2", "Send", "sendButton", (40, 0, 40, 40)))
+        self.post({"elements": [{"ref": "e1", "label": "Settings",
+                                 "frame": {"x": 0, "y": 0, "width": 100, "height": 40}}]},
+                  tool="mcp__mobilebuildmcp__tap")
+        code, err = self.r.guard(self.tap, {"elementRef": "e1"})
+        self.assertEqual(code, 2, err)
+        self.assertIn("covered", err)
+
+    def test_the_snapshot_cache_cannot_be_rewritten(self):
+        path = self.r.run_dir / "verify" / "ui-refs.json"
+        code, err = self.r.guard("Write", {"file_path": str(path)})
+        self.assertEqual(code, 2, err)
+        self.assertIn("ui-refs.json", err)
+        code, err = self.r.guard("Bash", {"command": f"echo reset > {path}"})
+        self.assertEqual(code, 2, err)
+        self.assertIn("ui-refs.json", err)
+
+    def test_approve_is_refused_until_armed(self):
+        self.framed(("e1", "Approve", "", (0, 0, 80, 40)))
+        code, err = self.r.guard(self.tap, {"elementRef": "e1"})
+        self.assertEqual(code, 2, err)
+        self.assertIn("value-moving", err)
+        self.arm()
+        self.assertEqual(self.r.guard(self.tap, {"elementRef": "e1"})[0], 0)
+        self.assertEqual(self.r.guard(self.tap, {"elementRef": "e1"})[0], 2)
 
     SHELL_TAPS = (
         "axe tap 10 20",
