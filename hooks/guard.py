@@ -14,6 +14,7 @@
   On an iOS run the guard also records each simulator screenshot with that snapshot's labels.
 - shell taps: during an iOS run, Bash that invokes axe, `idb ui`, cliclick, or an osascript click is refused.
   The UI driver is the only way to tap. eval, a variable as the command word, and bash -c or sh -c are refused too.
+  `harness ios type --text-env … --env-file …` may name a secret file. Any other shell use of axe or `idb ui` stays refused.
 - Tower free-text: when HARNESS_TOWER=1 or cwd has `.tower-session`, refuse every write and outbound action.
 - Tower Slack Send (M4): Slack write tools stay refused unless `.tower-slack-send` (or HARNESS_TOWER_SLACK_SEND=1) is armed by an owner Send tap.
 
@@ -54,6 +55,8 @@ def _run() -> None:
                      "not axe, idb ui, cliclick, or osascript clicks.")
     INDIRECT_SHELL_MSG = ("indirect shell commands are refused during an iOS run. "
                           "eval, a variable as the command word, and bash -c or sh -c can hide a tap.")
+    TYPE_LITERAL_MSG = ("`harness ios type` must be the whole command and name the env file literally. "
+                        "A substitution or a second command can read the secret.")
     VALUE_TAP_MSG = ("'{label}' looks value-moving. Only a [tx] proof may tap it: "
                      "`harness.py ios tx arm <T> A<n> --account <test account>`, on a test account only.")
     SNAPSHOT_MAX_AGE = 60
@@ -626,6 +629,54 @@ def _run() -> None:
 
     def shell_invokes_tap(cmd: str) -> bool:
         return any(command_invokes_tap(part) for part in split_commands(cmd))
+
+
+    def _is_python(token: str) -> bool:
+        return re.fullmatch(r"python\d*(?:\.\d+)?", _basename(token)) is not None
+
+
+    def is_ios_type_command(cmd: str) -> bool:
+        """Exactly `harness ios type … --text-env VAR --env-file PATH`, and nothing else.
+
+        A leading `python` / `python3` is the way the harness is launched. A second command,
+        a reader, or any other flag is not this carve-out.
+        """
+        # A `$`, backtick, or process substitution is not a literal path. The shell would
+        # expand it before the script reads the file, and the value can land in an error.
+        if any(mark in cmd for mark in ("$", "`", "<(", ">(")):
+            return False
+        parts = [part for part in split_commands(cmd) if part.strip()]
+        if len(parts) != 1:
+            return False
+        tokens = _peel_wrappers(tokenize(parts[0]))
+        if not tokens:
+            return False
+        if _is_python(tokens[0]):
+            tokens = tokens[1:]
+        if not tokens or _basename(tokens[0]) not in ("harness", "harness.py"):
+            return False
+        rest = tokens[1:]
+        if len(rest) < 2 or rest[0] != "ios" or rest[1] != "type":
+            return False
+        env_var = env_file = None
+        positionals = []
+        i = 2
+        while i < len(rest):
+            tok = rest[i]
+            if tok in ("--text-env", "--env-file"):
+                if i + 1 >= len(rest) or rest[i + 1].startswith("-"):
+                    return False
+                if tok == "--text-env":
+                    env_var = rest[i + 1]
+                else:
+                    env_file = rest[i + 1]
+                i += 2
+                continue
+            if tok.startswith("-"):
+                return False
+            positionals.append(tok)
+            i += 1
+        return bool(env_var) and bool(env_file) and len(positionals) <= 1
 
 
     def _starts_expansion(text: str, i: int) -> bool:
@@ -1627,13 +1678,17 @@ def _run() -> None:
                 block(f"{hit} is a secret file: Grep of this folder would search it. Never read a secret file.")
         if tool == "Bash":
             cmd = inp.get("command", "")
-            for m in re.finditer(rf"(^|[\s;&|(]){READERS}\b([^;&|]*)", cmd):
-                for tok in m.group(3).split():
-                    if not tok.startswith("-") and is_secret(tok.strip("'\""), extra):
-                        block(f"`{m.group(2)} {tok}` would print a secret file. The harness copies secrets by script; do not read them from the shell.")
-            why = secret_shell(cmd, extra)
-            if why:
-                block(why)
+            # The type command names the env file on purpose. It reads the file itself and
+            # prints only the length. A compound command is not this carve-out, so `&& cat` still fails.
+            allowed_type = bool(main_dir) and in_ios_run(cwd, main_dir) and is_ios_type_command(cmd)
+            if not allowed_type:
+                for m in re.finditer(rf"(^|[\s;&|(]){READERS}\b([^;&|]*)", cmd):
+                    for tok in m.group(3).split():
+                        if not tok.startswith("-") and is_secret(tok.strip("'\""), extra):
+                            block(f"`{m.group(2)} {tok}` would print a secret file. The harness copies secrets by script; do not read them from the shell.")
+                why = secret_shell(cmd, extra)
+                if why:
+                    block(why)
 
         if not main_dir:
             return
@@ -1643,6 +1698,8 @@ def _run() -> None:
             if "ui-refs.json" in cmd:
                 block(CACHE_MSG)
             if in_ios_run(cwd, main_dir):
+                if re.search(r"\bios\s+type\b", cmd) and "--env-file" in cmd and not is_ios_type_command(cmd):
+                    block(TYPE_LITERAL_MSG)
                 if shell_is_indirect(cmd):
                     block(INDIRECT_SHELL_MSG)
                 if shell_invokes_tap(cmd) or any(shell_invokes_tap(script) for script in env_split_scripts(cmd)):

@@ -20,6 +20,13 @@ Read this when `.harness/config.toml` says `adapter = "ios"`. Below, `harness io
 - A SwiftUI "type-check timeout" after adding a modifier is global to the modifier chain: extract a `ViewModifier`.
 - Put accessibility ids on leaves. An id on a container hides its children's ids.
 
+## Typing a seed
+
+- `harness ios type <T> --text-env VAR --env-file F` reads VAR from the env file itself and types it into the simulator this run claimed. The value is never printed, logged or journaled. The command prints `typed N characters` and writes that same line to the journal and `logs/type.log`.
+- The typing driver is AXe (`axe`), not the mobilebuildmcp tap driver. `axe type --stdin` keeps the value off the command line. `axe describe-ui` is the accessibility dump. A field reads as masked when its type is `SecureTextField` (or its role says secure) and the dump does not show the value. AXe does not report which field is focused, and requesting traits returns an empty tree on Xcode 27: when the dump has no focus flag, the screen must have exactly one text field and it must be masked. A `focused` flag, when a dump has one, is the field that must be masked.
+- `doctor` fails when `axe` is not on PATH. `HARNESS_AXE` overrides the command.
+- During an iOS run the guard allows this command to name the env file when it is the whole command and the path is literal. `cat` of that file stays refused, and so does a substitution (`--env-file $(cat .env)`) or a second command. Every direct `axe` or `idb ui` command stays refused, including `axe type` and `axe describe-ui`. The settings deny rules name read verbs, so they do not match this command. A missing env file is reported without its path. Claim a simulator first (`harness ios sim claim <T>`).
+
 ## Mock backend (`mock:<scenario>` proofs)
 
 - Scenario packs live in `.harness/mock/<scenario>/routes.json`; the format is in `adapters/ios_mock.py`.

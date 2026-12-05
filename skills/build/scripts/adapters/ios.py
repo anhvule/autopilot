@@ -1,4 +1,4 @@
-"""iOS stack adapter: Xcode detection, one simulator per run, mock backend, tx arming, design and PR-media gates.
+"""iOS stack adapter: Xcode detection, one simulator per run, mock backend, tx arming, design, PR-media and seed typing.
 
 Core hooks: detect · count_tests · done_gates · doctor_checks · cleanup · fingerprint_extra · register
 (the `harness.py ios …` commands).
@@ -578,6 +578,174 @@ def capture_for(main: Path, ticket: str, image: Path) -> dict | None:
     return None
 
 
+TEXT_ENTRY_TYPES = {"TextField", "SecureTextField", "TextArea", "SearchField"}
+TYPING_DRIVER_MISSING = (
+    "typing driver missing: install AXe and put `axe` on PATH "
+    "(https://github.com/cameroncooke/AXe) so `harness ios type` can read the accessibility tree"
+)
+
+
+def axe_argv() -> list[str]:
+    """The typing driver. ``HARNESS_AXE`` replaces ``axe``, the way ``HARNESS_SIMCTL`` replaces simctl.
+
+    AXe types from stdin, so the seed never sits on the command line. ``idb ui text`` would.
+    """
+    return shlex.split(os.environ.get("HARNESS_AXE", "axe"))
+
+
+def typing_driver_problem() -> str:
+    try:
+        argv = axe_argv()
+    except ValueError:
+        return "HARNESS_AXE is not a valid command"
+    if argv and (Path(argv[0]).is_file() or shutil.which(argv[0])):
+        return ""
+    return TYPING_DRIVER_MISSING
+
+
+def read_env_value(path: Path, name: str, h) -> str:
+    """The value of ``name`` in an env file. Matching quotes are stripped. Nothing is expanded."""
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
+        raise h.Usage(f"--text-env must be a variable name, got {name}")
+    if not path.is_file():
+        raise h.Usage("no env file")
+    try:
+        text = path.read_text()
+    except OSError:
+        raise h.Usage("cannot read the env file") from None
+    found = None
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export "):
+            line = line[len("export "):].lstrip()
+        if "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        if key.strip() != name:
+            continue
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1]
+        found = value
+    if found is None:
+        raise h.Fail(f"{name} is not set in the env file")
+    if found == "":
+        raise h.Fail(f"{name} is empty in the env file")
+    return found
+
+
+def flatten_elements(data) -> list[dict]:
+    """Elements of an AXe accessibility tree, parents before their children."""
+    found: list[dict] = []
+
+    def walk(node) -> None:
+        if isinstance(node, dict):
+            found.append(node)
+            kids = node.get("children")
+            if isinstance(kids, list):
+                for kid in kids:
+                    walk(kid)
+        elif isinstance(node, list):
+            for item in node:
+                walk(item)
+
+    walk(data)
+    return found
+
+
+def _blob(el: dict, *keys: str) -> str:
+    return " ".join(str(el.get(key) or "") for key in keys).lower()
+
+
+def is_text_entry(el: dict) -> bool:
+    if str(el.get("type") or "") in TEXT_ENTRY_TYPES:
+        return True
+    blob = _blob(el, "role", "role_description", "subrole")
+    return "text field" in blob or "text area" in blob or "search field" in blob
+
+
+def is_masked(el: dict) -> bool:
+    """AXe reports a masked field as type ``SecureTextField``. A secure role counts too."""
+    if str(el.get("type") or "") == "SecureTextField":
+        return True
+    return "secure" in _blob(el, "type", "role", "role_description", "subrole")
+
+
+def is_focused(el: dict) -> bool:
+    return any(el.get(key) in (True, "true", "True", 1, "1") for key in ("focused", "AXFocused", "hasFocus"))
+
+
+def field_problem(elements: list[dict], secret: str) -> str | None:
+    """Why this tree is not a masked field we can type into, or None.
+
+    AXe's describe-ui JSON has no focus bit (and requesting traits returns an empty tree on
+    Xcode 27). A single text field is the one in focus. When a dump does report focus, that
+    field is the one that must read as masked. A value that contains the secret is not masked.
+    """
+    fields = [el for el in elements if is_text_entry(el)]
+    focused = [el for el in fields if is_focused(el)]
+    if len(focused) > 1:
+        return "more than one field is focused, so the text could land in either"
+    if len(focused) == 1:
+        field = focused[0]
+    elif len(fields) == 1:
+        field = fields[0]
+    elif not fields:
+        return "no text field is focused. Focus a masked field, then type."
+    else:
+        return "no field reports focus, and more than one text field is on screen. Focus the masked field, then type."
+    if not is_masked(field):
+        return "the focused field is not masked. Refusing to type a secret into a visible field."
+    shown = field.get("AXValue")
+    if shown is None:
+        shown = field.get("value")
+    if secret and secret in str(shown or ""):
+        return "the focused field shows its contents, so it is not masked. Refusing to type."
+    return None
+
+
+def _run_axe(args: list[str], stdin: str | None, h):
+    try:
+        return subprocess.run([*axe_argv(), *args], input=stdin, capture_output=True, text=True)
+    except FileNotFoundError:
+        raise h.Fail(TYPING_DRIVER_MISSING) from None
+
+
+def cmd_type(a, h) -> int:
+    """Type one env-file variable into the focused masked field. Print only its length."""
+    r = h.Run(a.key).require()
+    problem = typing_driver_problem()
+    if problem:
+        raise h.Fail(problem)
+    udid = str(r.state().get("sim_udid") or "").strip()
+    if not udid:
+        raise h.Fail("no simulator claimed: `harness ios sim claim <T>` first")
+    secret = read_env_value(Path(a.env_file), a.text_env, h)
+    described = _run_axe(["describe-ui", "--udid", udid], None, h)
+    if described.returncode != 0:
+        raise h.Fail(f"cannot read the accessibility tree (axe describe-ui exit {described.returncode})")
+    try:
+        tree = json.loads(described.stdout)
+    except json.JSONDecodeError:
+        raise h.Fail("the accessibility dump is not JSON") from None
+    why = field_problem(flatten_elements(tree), secret)
+    if why:
+        raise h.Fail(why)
+    typed = _run_axe(["type", "--stdin", "--udid", udid], secret, h)
+    if typed.returncode != 0:
+        raise h.Fail(f"typing failed (axe type exit {typed.returncode})")
+    line = f"typed {len(secret)} characters"
+    log = r.dir / "logs" / "type.log"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    with log.open("a") as f:
+        f.write(line + "\n")
+    r.journal("decided", line)
+    print(line)
+    return 0
+
+
 def github_slug(url: str) -> str:
     m = re.search(r"github\.com[:/]([^/]+/[^/]+?)(?:\.git)?$", url.strip())
     return m.group(1) if m else ""
@@ -708,15 +876,18 @@ def doctor_checks(main: Path, cfg: dict, h) -> list:
             return "mock packs exist but [ios] mock_launch_args has no {mock_port} for the app to reach them"
         return ""
 
+    def typing_driver():
+        return typing_driver_problem()
+
     return [("xcode", xcode), ("simulator pin", runtime), (f"UI driver {UI_DRIVER}", driver),
-            ("mock launch args", mock)]
+            ("typing driver (axe)", typing_driver), ("mock launch args", mock)]
 
 
 def register(sub, h) -> None:
     def bind(fn):
         return lambda a: fn(a, h)
 
-    ios = sub.add_parser("ios", help="iOS adapter: simulator, mock backend, tx arming, design review, PR media")
+    ios = sub.add_parser("ios", help="iOS adapter: simulator, mock backend, tx arming, design review, PR media, seed typing")
     isub = ios.add_subparsers(dest="ios_cmd", required=True)
 
     s = isub.add_parser("sim", help="claim (create + boot), release or show this run's own simulator")
@@ -741,6 +912,12 @@ def register(sub, h) -> None:
     s.add_argument("key")
     s.add_argument("--file", required=True)
     s.set_defaults(fn=bind(cmd_design))
+
+    s = isub.add_parser("type", help="type an env-file variable into the focused masked field; prints only the length")
+    s.add_argument("key")
+    s.add_argument("--text-env", required=True, help="variable name in the env file; the value is never printed")
+    s.add_argument("--env-file", required=True, help="env file to read the variable from")
+    s.set_defaults(fn=bind(cmd_type))
 
     s = isub.add_parser("media", help="push screenshots to a media branch and print PR image markdown")
     s.add_argument("key")

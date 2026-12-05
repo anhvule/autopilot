@@ -1,3 +1,4 @@
+import fnmatch
 import json
 import re
 import subprocess
@@ -166,6 +167,19 @@ class Bootstrap(unittest.TestCase):
         code, out = r.h("doctor")
         self.assertEqual(code, 0, out)
         self.assertIn("DOCTOR OK", out)
+
+    def test_bash_deny_rules_let_ios_type_name_a_secret_file(self):
+        # Verb rules match the whole command. `cat .env` is denied. The type
+        # command names the same file and matches none of them.
+        r = self.r
+        code, out = r.h("bootstrap", "--policy", "solo")
+        self.assertEqual(code, 0, out)
+        deny, _ = self.deny("solo")
+        patterns = [rule[len("Bash("):-1] for rule in deny if rule.startswith("Bash(") and rule.endswith(")")]
+        type_cmd = "python3 harness.py ios type ABC-1 --text-env SEED --env-file .env"
+        self.assertTrue(any(fnmatch.fnmatch("cat .env", pattern) for pattern in patterns), patterns)
+        hit = next((pattern for pattern in patterns if fnmatch.fnmatch(type_cmd, pattern)), None)
+        self.assertIsNone(hit, hit)
 
     def test_bootstrap_refuses_a_broken_deny_manifest(self):
         r = self.r
