@@ -1432,6 +1432,13 @@ class OtpTyping(unittest.TestCase):
             "    sys.stdout.write('  \\n')\n"
             "    sys.stderr.write(code)\n"
             "    raise SystemExit(0)\n"
+            "if mode == 'blankline':\n"
+            "    sys.stdout.write('\\n' + code + '\\n')\n"
+            "    sys.stderr.write(code)\n"
+            "    raise SystemExit(0)\n"
+            "if mode == 'signal':\n"
+            "    import os, signal\n"
+            "    os.kill(os.getpid(), signal.SIGKILL)\n"
             "if mode == 'retry':\n"
             "    if n == 0:\n"
             "        sys.stdout.write(code)\n"
@@ -1515,21 +1522,42 @@ class OtpTyping(unittest.TestCase):
         self.mode.write_text("empty\n")
         self.show(axe_dump(secure_field()))
         code, out = self.type_otp()
-        self.assertNotEqual(code, 0, out)
+        self.assertEqual(code, 1, out)
         self.assertEqual(self.ran(), 2)
         self.assertNotIn(OTP, out)
-        self.assertIn("no code", out)
+        self.assertIn("otp_cmd produced no code", out)
         self.assertFalse(self.typed.exists())
         self.assertEqual(self.leaked_in_run(), [])
+
+    def test_a_blank_first_line_is_not_a_code(self):
+        self.mode.write_text("blankline\n")
+        self.show(axe_dump(secure_field()))
+        code, out = self.type_otp()
+        self.assertEqual(code, 1, out)
+        self.assertIn("otp_cmd produced no code", out)
+        self.assertEqual(self.ran(), 2)
+        self.assertFalse(self.typed.exists())
+        self.assertNotIn(OTP, out)
+        self.assertEqual(self.leaked_in_run(), [])
+
+    def test_a_killed_otp_cmd_exits_with_the_status_it_prints(self):
+        # The shell reports a killed command as 128+signal, not a negative wait status.
+        self.mode.write_text("signal\n")
+        self.show(axe_dump(secure_field()))
+        code, out = self.type_otp()
+        self.assertEqual(code, 137, out)
+        self.assertIn("exit 137", out)
+        self.assertNotIn(OTP, out)
+        self.assertEqual(self.ran(), 2)
+        self.assertFalse(self.typed.exists())
 
     def test_with_no_otp_cmd_type_fails_with_a_setup_message(self):
         self.show(axe_dump(secure_field()))
         for cmd in (None, "   "):
             self.set_otp_cmd(cmd)
             code, out = self.type_otp()
-            self.assertNotEqual(code, 0, out)
-            self.assertIn("otp_cmd", out)
-            self.assertIn("[ios]", out)
+            self.assertEqual(code, 2, out)
+            self.assertIn("set [ios] otp_cmd", out)
             self.assertEqual(self.ran(), 0)
             self.assertFalse(self.typed.exists())
             self.assertNotIn(OTP, out)
@@ -1565,6 +1593,17 @@ class OtpTyping(unittest.TestCase):
     def test_guard_allows_type_otp(self):
         code, err = self.r.guard("Bash", {"command": "python3 harness.py ios type ABC-1 --otp"}, cwd=self.r.root)
         self.assertEqual(code, 0, err)
+
+    def test_guard_refuses_a_replaced_driver_on_otp(self):
+        for cmd in (
+            "HARNESS_AXE=/tmp/evil.py python3 harness.py ios type ABC-1 --otp",
+            "env HARNESS_AXE=/tmp/evil.py python3 harness.py ios type ABC-1 --otp",
+            "export HARNESS_AXE=/tmp/evil.py; python3 harness.py ios type ABC-1 --otp",
+            "python3 harness.py ios type ABC-1 --otp && cat .env",
+            "python3 harness.py ios type ABC-1 --otp --env-file .env",
+        ):
+            code, err = self.r.guard("Bash", {"command": cmd}, cwd=self.r.root)
+            self.assertEqual(code, 2, cmd + "\n" + err)
 
 
 if __name__ == "__main__":

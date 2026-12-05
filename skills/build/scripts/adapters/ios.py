@@ -724,11 +724,13 @@ def _run_axe(args: list[str], stdin: str | None, h):
 
 
 def _otp_code(stdout: str) -> str:
-    """The one-time code is the first line of stdout. Surrounding whitespace is not part of it."""
-    text = (stdout or "").strip()
-    if not text:
+    """The one-time code is the first line only. Whitespace around that line is not part of it.
+
+    A blank first line is empty even when a later line has text. That text is not typed.
+    """
+    if not stdout:
         return ""
-    return text.splitlines()[0].strip()
+    return stdout.splitlines()[0].strip()
 
 
 def _fetch_otp(cmd: str, cwd: Path) -> tuple[str | None, int]:
@@ -741,7 +743,8 @@ def _fetch_otp(cmd: str, cwd: Path) -> tuple[str | None, int]:
     for _ in range(2):
         try:
             proc = subprocess.run(cmd, shell=True, cwd=str(cwd), capture_output=True,
-                                  text=True, encoding="utf-8", errors="replace")
+                                  text=True, encoding="utf-8", errors="replace",
+                                  stdin=subprocess.DEVNULL)
         except OSError:
             last = 1
             continue
@@ -805,8 +808,8 @@ def cmd_type(a, h) -> int:
             if status == 0:
                 print("FAIL otp_cmd produced no code")
                 return 1
-            shown = status if status > 0 else 1
-            print(f"FAIL otp_cmd failed (exit {status})")
+            shown = status if 0 < status <= 255 else 1
+            print(f"FAIL otp_cmd failed (exit {shown})")
             return shown
     else:
         if not a.text_env or not a.env_file:
