@@ -1,4 +1,4 @@
-"""iOS stack adapter: Xcode detection, one simulator per run, mock backend, tx arming, design, PR-media and seed typing.
+"""iOS stack adapter: Xcode detection, one simulator per run, mock backend, tx arming, design, PR-media and seed or OTP typing.
 
 Core hooks: detect · count_tests · done_gates · doctor_checks · cleanup · fingerprint_extra · register
 (the `harness.py ios …` commands).
@@ -723,23 +723,50 @@ def _run_axe(args: list[str], stdin: str | None, h):
         raise h.Fail(TYPING_DRIVER_MISSING) from None
 
 
-def cmd_type(a, h) -> int:
-    """Type one env-file variable into the focused masked field. Print only its length."""
-    r = h.Run(a.key).require()
-    problem = typing_driver_problem()
-    if problem:
-        raise h.Fail(problem)
-    udid = str(r.state().get("sim_udid") or "").strip()
-    if not udid:
-        raise h.Fail("no simulator claimed: `harness ios sim claim <T>` first")
-    secret = read_env_value(Path(a.env_file), a.text_env, h)
+def _otp_code(stdout: str) -> str:
+    """The one-time code is the first line only. Whitespace around that line is not part of it.
+
+    A blank first line is empty even when a later line has text. That text is not typed.
+    """
+    if not stdout:
+        return ""
+    return stdout.splitlines()[0].strip()
+
+
+def _fetch_otp(cmd: str, cwd: Path) -> tuple[str | None, int]:
+    """Run ``otp_cmd`` once, and once more when it fails or prints no code.
+
+    Only a successful code is returned. Stdout and stderr are otherwise discarded,
+    so a failing inbox command cannot put the code into a message.
+    """
+    last = 1
+    for _ in range(2):
+        try:
+            proc = subprocess.run(cmd, shell=True, cwd=str(cwd), capture_output=True,
+                                  text=True, encoding="utf-8", errors="replace",
+                                  stdin=subprocess.DEVNULL)
+        except OSError:
+            last = 1
+            continue
+        last = proc.returncode
+        if last == 0:
+            code = _otp_code(proc.stdout)
+            if code:
+                return code, 0
+    return None, last
+
+
+def _accessibility_tree(udid: str, h):
     described = _run_axe(["describe-ui", "--udid", udid], None, h)
     if described.returncode != 0:
         raise h.Fail(f"cannot read the accessibility tree (axe describe-ui exit {described.returncode})")
     try:
-        tree = json.loads(described.stdout)
+        return json.loads(described.stdout)
     except json.JSONDecodeError:
         raise h.Fail("the accessibility dump is not JSON") from None
+
+
+def _type_into_field(udid: str, secret: str, tree, r, h) -> int:
     why = field_problem(flatten_elements(tree), secret)
     if why:
         raise h.Fail(why)
@@ -754,6 +781,41 @@ def cmd_type(a, h) -> int:
     r.journal("decided", line)
     print(line)
     return 0
+
+
+def cmd_type(a, h) -> int:
+    """Type a seed or one-time code into the focused masked field. Print only its length."""
+    r = h.Run(a.key).require()
+    problem = typing_driver_problem()
+    if problem:
+        raise h.Fail(problem)
+    udid = str(r.state().get("sim_udid") or "").strip()
+    if not udid:
+        raise h.Fail("no simulator claimed: `harness ios sim claim <T>` first")
+    if a.otp and (a.text_env or a.env_file):
+        raise h.Usage("--otp does not take --text-env or --env-file")
+    tree = _accessibility_tree(udid, h)
+    if a.otp:
+        cmd = str(ios_cfg(r.config).get("otp_cmd") or "").strip()
+        if not cmd:
+            raise h.Usage("set [ios] otp_cmd in .harness/config.toml to the command that prints a one-time code")
+        # Refuse an obvious wrong field before fetching, so a one-time code is not spent.
+        why = field_problem(flatten_elements(tree), "")
+        if why:
+            raise h.Fail(why)
+        secret, status = _fetch_otp(cmd, r.root)
+        if not secret:
+            if status == 0:
+                print("FAIL otp_cmd produced no code")
+                return 1
+            shown = status if 0 < status <= 255 else 1
+            print(f"FAIL otp_cmd failed (exit {shown})")
+            return shown
+    else:
+        if not a.text_env or not a.env_file:
+            raise h.Usage("type needs --text-env and --env-file, or --otp")
+        secret = read_env_value(Path(a.env_file), a.text_env, h)
+    return _type_into_field(udid, secret, tree, r, h)
 
 
 def github_slug(url: str) -> str:
@@ -897,7 +959,7 @@ def register(sub, h) -> None:
     def bind(fn):
         return lambda a: fn(a, h)
 
-    ios = sub.add_parser("ios", help="iOS adapter: simulator, mock backend, tx arming, design review, PR media, seed typing")
+    ios = sub.add_parser("ios", help="iOS adapter: simulator, mock backend, tx arming, design review, PR media, seed and OTP typing")
     isub = ios.add_subparsers(dest="ios_cmd", required=True)
 
     s = isub.add_parser("sim", help="claim (create + boot), release or show this run's own simulator")
@@ -923,10 +985,12 @@ def register(sub, h) -> None:
     s.add_argument("--file", required=True)
     s.set_defaults(fn=bind(cmd_design))
 
-    s = isub.add_parser("type", help="type an env-file variable into the focused masked field; prints only the length")
+    s = isub.add_parser("type", help="type a seed or one-time code into the focused masked field; prints only the length")
     s.add_argument("key")
-    s.add_argument("--text-env", required=True, help="variable name in the env file; the value is never printed")
-    s.add_argument("--env-file", required=True, help="env file to read the variable from")
+    s.add_argument("--otp", action="store_true",
+                   help="type the code printed by [ios] otp_cmd; the code is never printed")
+    s.add_argument("--text-env", help="variable name in the env file; the value is never printed")
+    s.add_argument("--env-file", help="env file to read the variable from")
     s.set_defaults(fn=bind(cmd_type))
 
     s = isub.add_parser("media", help="push screenshots to a media branch and print PR image markdown")

@@ -149,6 +149,9 @@ A screen whose UI snapshot shows a secret word (seed, recovery phrase, private k
 **Seed typing**:
 `harness ios type <T> --text-env VAR --env-file F` reads VAR from the env file and types it with AXe into the focused masked field. It prints, logs and journals only the character count. During an iOS run the guard lets that command name the env file. A direct `axe` or `idb ui` command stays refused.
 
+**OTP typing**:
+`harness ios type <T> --otp` runs `[ios] otp_cmd` and types the first line of its stdout the same way. The command's output is discarded. A failure or a blank first line is retried once. During an iOS run the guard allows that command only as the whole command, so `HARNESS_AXE` cannot replace the program that receives the code. The model does not see the code.
+
 **Review check**:
 A learned, repo-local rule triggered by a diff shape. Any finding that cites one is raised to at least P2.
 _Avoid_: lesson, lint rule

@@ -14,7 +14,9 @@
   On an iOS run the guard also records each simulator screenshot with that snapshot's labels.
 - shell taps: during an iOS run, Bash that invokes axe, `idb ui`, cliclick, or an osascript click is refused.
   The UI driver is the only way to tap. eval, a variable as the command word, and bash -c or sh -c are refused too.
-  `harness ios type --text-env … --env-file …` may name a secret file. Any other shell use of axe or `idb ui` stays refused.
+  `harness ios type --text-env … --env-file …` may name a secret file, and `harness ios type --otp`
+  may run as that whole command. Assigning `HARNESS_AXE` on either swaps the program that receives the
+  secret and is refused. Any other shell use of axe or `idb ui` stays refused.
 - Tower free-text: when HARNESS_TOWER=1 or cwd has `.tower-session`, refuse every write and outbound action.
 - Tower Slack Send (M4): Slack write tools stay refused unless `.tower-slack-send` (or HARNESS_TOWER_SLACK_SEND=1) is armed by an owner Send tap.
 
@@ -55,8 +57,9 @@ def _run() -> None:
                      "not axe, idb ui, cliclick, or osascript clicks.")
     INDIRECT_SHELL_MSG = ("indirect shell commands are refused during an iOS run. "
                           "eval, a variable as the command word, and bash -c or sh -c can hide a tap.")
-    TYPE_LITERAL_MSG = ("`harness ios type` must be the whole command and name the env file literally. "
-                        "A substitution or a second command can read the secret.")
+    TYPE_LITERAL_MSG = ("`harness ios type` must be the whole command: `--text-env VAR --env-file PATH` "
+                        "with a literal path, or `--otp` alone. A substitution, another flag, "
+                        "or a second command can read the secret.")
     VALUE_TAP_MSG = ("'{label}' looks value-moving. Only a [tx] proof may tap it: "
                      "`harness.py ios tx arm <T> A<n> --account <test account>`, on a test account only.")
     SNAPSHOT_MAX_AGE = 60
@@ -636,15 +639,16 @@ def _run() -> None:
 
 
     def is_ios_type_command(cmd: str) -> bool:
-        """Exactly `harness ios type … --text-env VAR --env-file PATH`, and nothing else.
+        """Exactly one `harness ios type` shape, and nothing else.
 
-        A leading `python` / `python3` is the way the harness is launched. A second command,
-        a reader, or any other flag is not this carve-out.
+        The seed shape is `--text-env VAR --env-file PATH`. The OTP shape is `--otp`
+        alone. A leading `python` / `python3` is the way the harness is launched.
+        A second command, a reader, or any other flag is not this carve-out.
         """
         # A `$`, backtick, or process substitution is not a literal path. The shell would
         # expand it before the script reads the file, and the value can land in an error.
         # `env -S` hides a second command, and assigning HARNESS_AXE swaps the program
-        # that receives the seed on stdin.
+        # that receives the secret on stdin.
         if any(mark in cmd for mark in ("$", "`", "<(", ">(")):
             return False
         if re.search(r"(?:^|[\s;|&])HARNESS_AXE=", cmd):
@@ -665,10 +669,15 @@ def _run() -> None:
         if len(rest) < 2 or rest[0] != "ios" or rest[1] != "type":
             return False
         env_var = env_file = None
+        saw_otp = False
         positionals = []
         i = 2
         while i < len(rest):
             tok = rest[i]
+            if tok == "--otp":
+                saw_otp = True
+                i += 1
+                continue
             if tok in ("--text-env", "--env-file"):
                 if i + 1 >= len(rest) or rest[i + 1].startswith("-"):
                     return False
@@ -682,7 +691,11 @@ def _run() -> None:
                 return False
             positionals.append(tok)
             i += 1
-        return bool(env_var) and bool(env_file) and len(positionals) <= 1
+        if len(positionals) > 1:
+            return False
+        if saw_otp:
+            return not env_var and not env_file
+        return bool(env_var) and bool(env_file)
 
 
     def _starts_expansion(text: str, i: int) -> bool:
@@ -1706,7 +1719,8 @@ def _run() -> None:
             if "ui-refs.json" in cmd:
                 block(CACHE_MSG)
             if in_ios_run(cwd, main_dir):
-                if re.search(r"\bios\s+type\b", cmd) and "--env-file" in cmd and not is_ios_type_command(cmd):
+                if (re.search(r"\bios\s+type\b", cmd) and ("--env-file" in cmd or "--otp" in cmd)
+                        and not is_ios_type_command(cmd)):
                     block(TYPE_LITERAL_MSG)
                 if shell_is_indirect(cmd):
                     block(INDIRECT_SHELL_MSG)
