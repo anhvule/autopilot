@@ -6,10 +6,11 @@
 - tap guard: in a harness repo whose app moves value, a UI tap that reaches a value-moving control (or one the
   guard cannot resolve to a label) is refused unless a [tx] proof is armed. One arming allows one
   value-moving tap, then the guard clears it. The 15-minute limit is only a ceiling. Confirm, Approve,
-  and `[ios] approve_words` count as value-moving. PostToolUse caches each UI snapshot's elements with
-  frames, draw order and a timestamp. A tap's centre is hit-tested against elements drawn later; landing
-  on a value-moving control is refused and does not consume the arming. A snapshot older than 60 seconds,
-  or one without frames, refuses the tap. mobilebuildmcp 2.7.1 reports frames on the structured capture.
+  and `[ios] approve_words` count as value-moving. PostToolUse caches each UI snapshot. mobilebuildmcp 2.7.1
+  sends a compact capture with no frames: while that lists a value-moving control, every tap is refused.
+  When an elements array carries a frame for every element, the tap's centre is hit-tested against elements
+  drawn later and landing on a value-moving control is refused without consuming the arming. A snapshot
+  older than 60 seconds, or one that does not list every element, refuses the tap.
   On an iOS run the guard also records each simulator screenshot with that snapshot's labels.
 - shell taps: during an iOS run, Bash that invokes axe, `idb ui`, cliclick, or an osascript click is refused.
   The UI driver is the only way to tap. eval, a variable as the command word, and bash -c or sh -c are refused too.
@@ -60,8 +61,13 @@ def _run() -> None:
                           "Take snapshot_ui again before tapping.")
     NO_FRAME_MSG = ("the UI snapshot has no frames, so the guard cannot see what the tap would hit. "
                     "Take snapshot_ui again.")
+    VISIBLE_VALUE_MSG = ("'{name}' is value-moving and this snapshot has no frames, "
+                         "so the guard cannot tell what a tap would hit. The tap is refused.")
+    INCOMPLETE_MSG = ("the UI snapshot does not list every element, so a value control may be hidden. "
+                      "The tap is refused.")
     COVERED_TAP_MSG = ("'{label}' is covered by '{cover}', which looks value-moving. "
                        "The tap would hit that control, so it is refused.")
+    CACHE_MSG = "ui-refs.json is the guard's snapshot cache. Leave it alone."
 
     READERS = r"(cat|less|more|head|tail|bat|grep|rg|ag|sed|awk|strings|xxd|od|base64|jq|yq|diff|open|code|vi|vim|nano)"
 
@@ -183,42 +189,83 @@ def _run() -> None:
             return _frame(raw.get("x"), raw.get("y"), raw.get("width", raw.get("w")), raw.get("height", raw.get("h")))
         return None
 
-    def snapshot_elements(response) -> list[dict] | None:
-        """Elements of a UI snapshot, in draw order, or None when the response names none.
+    def _element(ref: str, label: str, identifier: str, value: str, frame) -> dict:
+        return {"ref": ref, "label": label or "", "identifier": identifier or "",
+                "value": value or "", "frame": frame}
 
-        mobilebuildmcp 2.7.1 puts frames on the structured capture. The compact text
-        (`ref|action|role|label|value|id`) names the same elements and has no frames.
-        A later copy of a ref can fill in a frame the text left out. Order stays with
-        the first time the ref appears.
+    def _ref_of(node: dict) -> str | None:
+        # Action hints carry elementRef and no frame. They are not elements.
+        if "action" in node and "frame" not in node and "role" not in node and "ref" not in node:
+            return None
+        ref = node.get("ref") if isinstance(node.get("ref"), str) else None
+        if ref is None and isinstance(node.get("elementRef"), str):
+            ref = node["elementRef"]
+        if isinstance(ref, str) and re.fullmatch(r"e\d+", ref):
+            return ref
+        return None
+
+    def snapshot_record(response) -> dict | None:
+        """Elements from a UI snapshot, or None when the response names none.
+
+        mobilebuildmcp 2.7.1's MCP capture is compact: `targets`, `scroll` and `text`
+        are `ref|action|role|label|value|id` rows, and `count` is how many elements the
+        screen really has. That capture has no frames. An `elements` array with a frame
+        on every element is draw order (later drawn on top) and is hit-tested. Compact
+        row order is not draw order, so it never supplies the hit-test.
         """
-        found: list[dict] = []
-        index: dict[str, int] = {}
+        arrays: list[list[dict]] = []
+        compact: list[dict] = []
+        compact_at: dict[str, int] = {}
+        counts: list[int] = []
+        pipe_row = re.compile(r"^(e\d+)\|([^|]*)\|([^|]*)\|([^|]*)\|([^|]*)\|(.*)$")
 
-        def add(ref: str, label: str, identifier: str, frame) -> None:
-            if ref in index:
-                el = found[index[ref]]
+        def add_compact(ref: str, label: str, identifier: str, value: str, frame) -> None:
+            if ref in compact_at:
+                el = compact[compact_at[ref]]
                 if el["frame"] is None and frame is not None:
                     el["frame"] = frame
                 if not el["label"] and label:
                     el["label"] = label
                 if not el["identifier"] and identifier:
                     el["identifier"] = identifier
+                if not el["value"] and value:
+                    el["value"] = value
                 return
-            index[ref] = len(found)
-            found.append({"ref": ref, "label": label or "", "identifier": identifier or "", "frame": frame})
+            compact_at[ref] = len(compact)
+            compact.append(_element(ref, label, identifier, value, frame))
 
-        def from_dict(node: dict) -> None:
-            # Action hints carry elementRef and no frame. They are not elements.
-            if "action" in node and "frame" not in node and "role" not in node and "ref" not in node:
-                return
-            ref = node.get("ref") if isinstance(node.get("ref"), str) else None
-            if ref is None and isinstance(node.get("elementRef"), str):
-                ref = node["elementRef"]
-            if not isinstance(ref, str) or not re.fullmatch(r"e\d+", ref):
-                return
-            label = node.get("label") if isinstance(node.get("label"), str) else ""
-            ident = node.get("identifier") if isinstance(node.get("identifier"), str) else ""
-            add(ref, label, ident, _frame_of(node))
+        def take_array(items: list) -> None:
+            parsed = []
+            for node in items:
+                if not isinstance(node, dict):
+                    return
+                ref = _ref_of(node)
+                if ref is None:
+                    return
+                label = node.get("label") if isinstance(node.get("label"), str) else ""
+                ident = node.get("identifier") if isinstance(node.get("identifier"), str) else ""
+                value = node.get("value") if isinstance(node.get("value"), str) else ""
+                parsed.append(_element(ref, label, ident, value, _frame_of(node)))
+            if parsed:
+                arrays.append(parsed)
+
+        def from_line(line: str) -> bool:
+            pipe = pipe_row.match(line.strip())
+            if pipe:
+                add_compact(pipe.group(1), pipe.group(4), pipe.group(6).strip(), pipe.group(5).strip(), None)
+                return True
+            m = re.match(r"^\W*(e\d+)\b(.*)$", line.strip())
+            if not m:
+                return False
+            rest = m.group(2)
+            quoted = re.findall(r'"([^"]*)"', rest)
+            ident = re.search(r"\bid(?:entifier)?[=:]\s*(\S+)", rest)
+            bracket = re.search(
+                r"\[(-?\d+(?:\.\d+)?),\s*(-?\d+(?:\.\d+)?),\s*(-?\d+(?:\.\d+)?),\s*(-?\d+(?:\.\d+)?)\]",
+                rest)
+            frame = _frame(*bracket.groups()) if bracket else None
+            add_compact(m.group(1), " ".join(quoted), ident.group(1) if ident else "", "", frame)
+            return True
 
         def from_text(text: str) -> None:
             stripped = text.strip()
@@ -229,25 +276,21 @@ def _run() -> None:
                 except json.JSONDecodeError:
                     pass
             for line in text.splitlines():
-                pipe = re.match(r"^(e\d+)\|([^|]*)\|([^|]*)\|([^|]*)\|([^|]*)\|(.*)$", line.strip())
-                if pipe:
-                    add(pipe.group(1), pipe.group(4), pipe.group(6).strip(), None)
-                    continue
-                m = re.match(r"^\W*(e\d+)\b(.*)$", line.strip())
-                if not m:
-                    continue
-                rest = m.group(2)
-                quoted = re.findall(r'"([^"]*)"', rest)
-                ident = re.search(r"\bid(?:entifier)?[=:]\s*(\S+)", rest)
-                bracket = re.search(
-                    r"\[(-?\d+(?:\.\d+)?),\s*(-?\d+(?:\.\d+)?),\s*(-?\d+(?:\.\d+)?),\s*(-?\d+(?:\.\d+)?)\]",
-                    rest)
-                frame = _frame(*bracket.groups()) if bracket else None
-                add(m.group(1), " ".join(quoted), ident.group(1) if ident else "", frame)
+                from_line(line)
 
         def walk(node) -> None:
             if isinstance(node, dict):
-                from_dict(node)
+                if isinstance(node.get("count"), int):
+                    counts.append(node["count"])
+                elems = node.get("elements")
+                if isinstance(elems, list) and elems:
+                    take_array(elems)
+                for key in ("targets", "scroll", "text"):
+                    rows = node.get(key)
+                    if isinstance(rows, list):
+                        for row in rows:
+                            if isinstance(row, str):
+                                from_line(row)
                 for child in node.values():
                     walk(child)
             elif isinstance(node, list):
@@ -257,7 +300,16 @@ def _run() -> None:
                 from_text(node.replace('\\"', '"'))
 
         walk(response)
-        return found or None
+        if arrays:
+            framed_arrays = [items for items in arrays if all(item["frame"] for item in items)]
+            elements = max(framed_arrays or arrays, key=len)
+        elif compact:
+            elements = compact
+        else:
+            return None
+        framed = all(item["frame"] for item in elements)
+        complete = not counts or max(counts) <= len(elements)
+        return {"elements": elements, "framed": framed, "complete": complete}
 
     def read_snapshot(path: Path) -> dict | None:
         if not path.is_file():
@@ -271,7 +323,12 @@ def _run() -> None:
         elements = [el for el in data["elements"] if isinstance(el, dict) and isinstance(el.get("ref"), str)]
         if not elements:
             return None
-        return {"at": data.get("at"), "elements": elements}
+        if isinstance(data.get("framed"), bool):
+            framed = data["framed"]
+        else:
+            framed = all(_frame_of(el) for el in elements)
+        complete = data["complete"] if isinstance(data.get("complete"), bool) else True
+        return {"at": data.get("at"), "elements": elements, "framed": framed, "complete": complete}
 
     def centre(frame: dict) -> tuple[float, float]:
         return frame["x"] + frame["width"] / 2, frame["y"] + frame["height"] / 2
@@ -280,7 +337,7 @@ def _run() -> None:
         return frame["x"] <= x <= frame["x"] + frame["width"] and frame["y"] <= y <= frame["y"] + frame["height"]
 
     def el_name(el: dict) -> str:
-        return el.get("label") or el.get("identifier") or "control"
+        return el.get("label") or el.get("value") or el.get("identifier") or "control"
 
 
     def snapshot_labels(response) -> list[str] | None:
@@ -312,10 +369,10 @@ def _run() -> None:
         walk(response)
         if found:
             return found
-        elements = snapshot_elements(response)
-        if not elements:
+        record = snapshot_record(response)
+        if not record:
             return None
-        return [el.get("label", "") for el in elements]
+        return [el.get("label", "") for el in record["elements"]]
 
 
     def value_runs(main_dir: Path | None) -> list[dict]:
@@ -330,8 +387,13 @@ def _run() -> None:
 
     def is_value(el: dict, words: list[str]) -> bool:
         label = el.get("label", "").lower()
-        ident = re.sub(r"[\s_-]", "", el.get("identifier", "").lower())
-        return any(re.search(rf"\b{re.escape(w.lower())}\b", label) or w.lower().replace(" ", "") in ident for w in words)
+        value = el.get("value", "").lower() if isinstance(el.get("value"), str) else ""
+        ident = re.sub(r"[\s_-]", "", (el.get("identifier") or "").lower())
+
+        def word_in(text: str) -> bool:
+            return any(re.search(rf"\b{re.escape(w.lower())}\b", text) for w in words)
+
+        return word_in(label) or word_in(value) or any(w.lower().replace(" ", "") in ident for w in words if w)
 
 
     _IMAGE_PATH = re.compile(
@@ -376,10 +438,12 @@ def _run() -> None:
         leaf = tool.rsplit("__", 1)[-1]
         # A snapshot replaces the cached screen. A tap ack that merely names one ref does not,
         # or a later tap would be judged against a screen that no longer shows the covers.
-        if runs:
-            elements = snapshot_elements(response)
-            if elements and (leaf in ("snapshot_ui", "wait_for_ui") or any(el.get("frame") for el in elements)):
-                payload = json.dumps({"at": time.time(), "elements": elements})
+        # Only a snapshot replaces the cached screen. A tap result must not, or the next
+        # tap is judged against a screen that no longer shows the covers.
+        if runs and leaf in ("snapshot_ui", "wait_for_ui"):
+            record = snapshot_record(response)
+            if record:
+                payload = json.dumps({"at": time.time(), **record})
                 for run in runs:
                     path = ref_cache(main_dir, run)
                     path.parent.mkdir(parents=True, exist_ok=True)
@@ -1490,8 +1554,19 @@ def _run() -> None:
                 age = SNAPSHOT_MAX_AGE + 1
             if age > SNAPSHOT_MAX_AGE:
                 block(STALE_SNAPSHOT_MSG)
+            if not snap.get("complete", True):
+                block(INCOMPLETE_MSG)
             elements = snap["elements"]
             idx, el = next((pair for pair in enumerate(elements) if pair[1].get("ref") == ref), (None, None))
+            if idx is None or not isinstance(el, dict):
+                block(f"unknown elementRef {ref}: take snapshot_ui first so the guard can read what it is.")
+            if not snap.get("framed"):
+                # Compact capture: no frames, so no hit-test. A listed value control
+                # refuses every tap. A screen that lists none is safe.
+                shown = next((item for item in elements if is_value(item, words)), None)
+                if shown is not None:
+                    block(VISIBLE_VALUE_MSG.format(name=el_name(shown)))
+                continue
             frame = _frame_of(el)
             later = elements[idx + 1:]
             if frame is None or any(_frame_of(other) is None for other in later):
@@ -1565,6 +1640,8 @@ def _run() -> None:
 
         if tool == "Bash":
             cmd = inp.get("command", "")
+            if "ui-refs.json" in cmd:
+                block(CACHE_MSG)
             if in_ios_run(cwd, main_dir):
                 if shell_is_indirect(cmd):
                     block(INDIRECT_SHELL_MSG)
@@ -1576,6 +1653,8 @@ def _run() -> None:
             check_force_push(cmd)
 
         if tool in ("Edit", "Write", "MultiEdit", "NotebookEdit") and paths:
+            if any(Path(p).name == "ui-refs.json" for p in paths):
+                block(CACHE_MSG)
             target = Path(paths[0])
             if not target.is_absolute():
                 target = Path(cwd) / target

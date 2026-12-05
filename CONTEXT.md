@@ -141,7 +141,7 @@ A named set of canned backend responses that a `mock:<scenario>` proof runs the 
 _Avoid_: fixture, stub set
 
 **Tap guard**:
-The rule that refuses a UI tap on a value-moving control unless a tx proof is armed on a test account. One arming lets one tap through. A tap whose centre lands on a value-moving control drawn later is refused, and so is a tap when the snapshot is older than 60 seconds or has no frames. During an iOS run, taps sent from the shell are always refused.
+The rule that refuses a UI tap on a value-moving control unless a tx proof is armed on a test account. One arming lets one tap through. The simulator snapshot the driver sends has no frames, so a screen that lists a value-moving control refuses every tap; a screen that lists none does not. When a snapshot does include frames, a tap whose centre lands on a value-moving control drawn later is refused. A snapshot older than 60 seconds is refused too. During an iOS run, taps sent from the shell are always refused.
 
 **Secret screen**:
 A screen whose UI snapshot shows a secret word (seed, recovery phrase, private key, OTP); its captures can never go into a PR.

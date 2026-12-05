@@ -33,10 +33,11 @@ Read this when `.harness/config.toml` says `adapter = "ios"`. Below, `harness io
   - a coordinate touch
   - a tap on an elementRef no snapshot has shown yet
   - a tap when the latest snapshot is older than 60 seconds
-  - a tap when that snapshot has no frames, because the guard cannot see what the point would hit
-  - a tap whose centre (the centre of the named element) lands on a value-moving control drawn later
-  - a tap on a control whose label or id reads as value-moving (Buy, Send, Pay, Sign, Confirm, Approve, plus `[ios] approve_words`)
-- mobilebuildmcp 2.7.1 puts each element's frame on the snapshot's structured capture (`x`, `y`, `width`, `height`). The compact text (`ref|action|role|label|value|id`) does not include frames. The guard hit-tests the frames it was given. Draw order is the snapshot's element order: a later element is drawn over an earlier one. The tap lands on the topmost element whose frame contains the centre. When that element is value-moving, the tap is refused even while a tx proof is armed, and the refusal does not consume the arming.
+  - a tap when the snapshot's `count` is higher than the number of elements it lists
+  - a tap on a control whose label, value or id reads as value-moving (Buy, Send, Pay, Sign, Confirm, Approve, plus `[ios] approve_words`)
+- mobilebuildmcp 2.7.1 sends a compact capture. `targets`, `scroll` and `text` are `ref|action|role|label|value|id` rows and there are no frames. While any listed row is value-moving, every tap is refused, armed or not, because the guard cannot see what the point would hit. A screen that lists no value-moving control can be tapped.
+- When a snapshot does include an `elements` array with a frame on every element, the guard hit-tests the centre of the named element against elements drawn later. Draw order is that array's order. The tap lands on the topmost element whose frame contains the centre. When that element is value-moving, the tap is refused even while a tx proof is armed, and the refusal does not consume the arming. The centre is what this rule uses. A switch in the driver itself is tapped nearer its trailing edge; that difference only matters for a snapshot that actually includes frames.
+- Do not edit `ui-refs.json`. The guard writes it.
 - To prove a `[tx]` item:
   1. Run `harness ios tx arm <T> A<n> --account "<test account>"`. One arming lets one value-moving tap through. It expires after 15 minutes if unused.
   2. Tap that one control through the UI driver. The guard clears the arming and writes a journal line. A second value-moving tap needs another arming.
