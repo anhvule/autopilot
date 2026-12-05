@@ -1393,5 +1393,179 @@ class SeedTyping(unittest.TestCase):
         self.assertNotIn(SECRET, out)
 
 
+OTP = "k7-otp-4c1e"
+
+
+def toml_basic(text: str) -> str:
+    return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+class OtpTyping(unittest.TestCase):
+    """`harness ios type --otp` types `[ios] otp_cmd`'s code and never prints it."""
+
+    def setUp(self):
+        self.r = IOSRepo()
+        self.addCleanup(self.r.close)
+        base = Path(self.r.tmp.name)
+        self.dump = base / "dump.json"
+        self.typed = base / "typed.txt"
+        self.attempts = base / "otp-attempts"
+        self.mode = base / "otp-mode"
+        self.script = base / "otp.py"
+        self.r.env["HARNESS_AXE"] = f"{shlex.quote(sys.executable)} {shlex.quote(str(FAKE_AXE))}"
+        self.r.env["FAKE_AXE_DUMP"] = str(self.dump)
+        self.r.env["FAKE_AXE_TYPED"] = str(self.typed)
+        self.r.h("state", "ABC-1", "--set", "sim_udid=SIM-1")
+        self.script.write_text(
+            "import sys\n"
+            "from pathlib import Path\n"
+            f"attempts = Path({str(self.attempts)!r})\n"
+            f"mode = Path({str(self.mode)!r}).read_text().strip()\n"
+            f"code = {OTP!r}\n"
+            "n = int(attempts.read_text()) if attempts.exists() else 0\n"
+            "attempts.write_text(str(n + 1))\n"
+            "if mode == 'fail':\n"
+            "    sys.stdout.write(code)\n"
+            "    sys.stderr.write(code)\n"
+            "    raise SystemExit(3)\n"
+            "if mode == 'empty':\n"
+            "    sys.stdout.write('  \\n')\n"
+            "    sys.stderr.write(code)\n"
+            "    raise SystemExit(0)\n"
+            "if mode == 'retry':\n"
+            "    if n == 0:\n"
+            "        sys.stdout.write(code)\n"
+            "        sys.stderr.write(code)\n"
+            "        raise SystemExit(4)\n"
+            "    sys.stdout.write(code + '\\n')\n"
+            "    sys.stderr.write(code)\n"
+            "    raise SystemExit(0)\n"
+            "sys.stdout.write(code + '\\n')\n"
+            "sys.stderr.write(code)\n"
+        )
+        self.mode.write_text("ok\n")
+        self.set_otp_cmd(f"{shlex.quote(sys.executable)} {shlex.quote(str(self.script))}")
+
+    def set_otp_cmd(self, cmd: str | None) -> None:
+        cfg = self.r.main / ".harness" / "config.toml"
+        lines = [line for line in cfg.read_text().splitlines(True) if not line.startswith("otp_cmd")]
+        text = "".join(lines)
+        if cmd is not None:
+            text = text.replace("[ios]\n", "[ios]\n" + f"otp_cmd = {toml_basic(cmd)}\n", 1)
+        cfg.write_text(text)
+
+    def show(self, tree) -> None:
+        self.dump.write_text(json.dumps(tree))
+
+    def type_otp(self):
+        return self.r.h("ios", "type", "ABC-1", "--otp")
+
+    def ran(self) -> int:
+        if not self.attempts.exists():
+            return 0
+        return int(self.attempts.read_text())
+
+    def leaked_in_run(self) -> list[str]:
+        leaked = []
+        for path in self.r.run_dir.rglob("*"):
+            if path.is_file() and OTP in path.read_text(errors="ignore"):
+                leaked.append(str(path.relative_to(self.r.run_dir)))
+        return leaked
+
+    def test_a_fake_otp_cmd_is_typed_and_only_its_length_is_printed(self):
+        self.show(axe_dump(secure_field()))
+        code, out = self.type_otp()
+        self.assertEqual(code, 0, out)
+        self.assertIn(f"typed {len(OTP)} characters", out)
+        self.assertNotIn(OTP, out)
+        self.assertEqual(self.typed.read_text(), OTP)
+        self.assertEqual(self.ran(), 1)
+
+    def test_the_code_appears_in_no_run_file_log_or_journal(self):
+        self.show(axe_dump(secure_field()))
+        code, out = self.type_otp()
+        self.assertEqual(code, 0, out)
+        self.assertNotIn(OTP, out)
+        self.assertEqual(self.leaked_in_run(), [])
+        self.assertIn(f"typed {len(OTP)} characters", (self.r.run_dir / "journal.md").read_text())
+        self.assertIn(f"typed {len(OTP)} characters", (self.r.run_dir / "logs" / "type.log").read_text())
+
+    def test_a_failed_otp_cmd_is_retried_once_and_then_typed(self):
+        self.mode.write_text("retry\n")
+        self.show(axe_dump(secure_field()))
+        code, out = self.type_otp()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.ran(), 2)
+        self.assertEqual(self.typed.read_text(), OTP)
+        self.assertNotIn(OTP, out)
+        self.assertEqual(self.leaked_in_run(), [])
+
+    def test_an_otp_cmd_that_fails_twice_fails_without_its_output(self):
+        self.mode.write_text("fail\n")
+        self.show(axe_dump(secure_field()))
+        code, out = self.type_otp()
+        self.assertEqual(code, 3, out)
+        self.assertEqual(self.ran(), 2)
+        self.assertNotIn(OTP, out)
+        self.assertIn("exit 3", out)
+        self.assertFalse(self.typed.exists())
+        self.assertEqual(self.leaked_in_run(), [])
+
+    def test_an_empty_otp_cmd_is_retried_then_fails_without_its_output(self):
+        self.mode.write_text("empty\n")
+        self.show(axe_dump(secure_field()))
+        code, out = self.type_otp()
+        self.assertNotEqual(code, 0, out)
+        self.assertEqual(self.ran(), 2)
+        self.assertNotIn(OTP, out)
+        self.assertIn("no code", out)
+        self.assertFalse(self.typed.exists())
+        self.assertEqual(self.leaked_in_run(), [])
+
+    def test_with_no_otp_cmd_type_fails_with_a_setup_message(self):
+        self.show(axe_dump(secure_field()))
+        for cmd in (None, "   "):
+            self.set_otp_cmd(cmd)
+            code, out = self.type_otp()
+            self.assertNotEqual(code, 0, out)
+            self.assertIn("otp_cmd", out)
+            self.assertIn("[ios]", out)
+            self.assertEqual(self.ran(), 0)
+            self.assertFalse(self.typed.exists())
+            self.assertNotIn(OTP, out)
+
+    def test_an_unmasked_field_does_not_run_otp_cmd(self):
+        self.show(axe_dump(plain_field()))
+        code, out = self.type_otp()
+        self.assertNotEqual(code, 0, out)
+        self.assertIn("not masked", out)
+        self.assertEqual(self.ran(), 0)
+        self.assertFalse(self.typed.exists())
+        self.assertNotIn(OTP, out)
+
+    def test_a_field_that_shows_the_code_is_refused_and_the_code_is_not_printed(self):
+        self.show(axe_dump(secure_field(OTP)))
+        code, out = self.type_otp()
+        self.assertNotEqual(code, 0, out)
+        self.assertIn("not masked", out)
+        self.assertFalse(self.typed.exists())
+        self.assertNotIn(OTP, out)
+        self.assertEqual(self.leaked_in_run(), [])
+
+    def test_otp_with_an_env_file_is_refused_and_the_command_does_not_run(self):
+        self.show(axe_dump(secure_field()))
+        code, out = self.r.h("ios", "type", "ABC-1", "--otp", "--text-env", "SEED",
+                             "--env-file", str(self.r.main / ".env"))
+        self.assertNotEqual(code, 0, out)
+        self.assertIn("--otp", out)
+        self.assertNotIn(OTP, out)
+        self.assertEqual(self.ran(), 0)
+        self.assertFalse(self.typed.exists())
+
+    def test_guard_allows_type_otp(self):
+        code, err = self.r.guard("Bash", {"command": "python3 harness.py ios type ABC-1 --otp"}, cwd=self.r.root)
+        self.assertEqual(code, 0, err)
+
+
 if __name__ == "__main__":
     unittest.main()
