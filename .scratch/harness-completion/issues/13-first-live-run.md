@@ -12,11 +12,13 @@ Every failure, stall or manual rescue becomes a row in `.scratch/harness-complet
 
 **Blocked by:** 02–12 (all of M1).
 
-**Status:** ready-for-agent
+**Status:** in-progress (iOS half done)
+
+**Progress (2026-12-05):** The iOS half ran as JAC-6 on Spendly ([anhvule/Spendly#1](https://github.com/anhvule/Spendly/pull/1), draft): an attended run from a Linear ticket to a draft PR and a passing `done`. Its findings are in [`live-run-findings.md`](../live-run-findings.md) and are planned in [jac-6-gap-closure](../../../docs/plans/2026-12-jac-6-gap-closure.md). Still owed: the API repo and its tickets, Autopilot dispatching from Linear, and Tower in shadow mode.
 
 - [ ] Both repos bootstrapped; `doctor` passes on each
 - [ ] At least four scratch tickets dispatched by Autopilot from Linear
 - [ ] Tower ran in shadow mode for the whole session
-- [ ] `live-run-findings.md` exists, and every row maps to a plan row
+- [x] `live-run-findings.md` exists, and every row maps to a plan row (iOS half; the API half adds its rows)
 - [ ] The plan's M3–M11 rows are updated with any reorder or new item the findings call for
 - [ ] Proofs the run could not do (for example `tx` with no test wallet) are listed

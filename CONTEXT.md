@@ -122,6 +122,15 @@ _Avoid_: build id (as HEAD), commit
 **Simulator pin**:
 The per-machine, git-ignored file naming the simulator device and runtime an iOS run uses. The harness never picks a runtime by version.
 
+**Companion proof**:
+An automated proof (for iOS, an XCUITest run as `e2e`) recorded on a `device` item. It proves in the simulator what it can before the owner's device result.
+
+**Device result**:
+The owner's pass or fail on a `device` item, recorded after the PR with `harness owner … device-result`. A fail is also a change-request.
+
+**Flaky test**:
+A test that failed and then passed on the free retry. It is listed in the handoff and PR, and blocks `done` only when the run added or changed it.
+
 **Known-red**:
 A check failure the run proved also happens, with the same signature, on the base commit. It passes the done checker only when disclosed in the handoff.
 _Avoid_: flaky, pre-existing failure
@@ -179,6 +188,9 @@ _Avoid_: preference, memory
 
 **Owner's edit**:
 The trigger for a run: the ticket is assigned to the owner, its description carries the ready marker, and the owner made the last edit to that description. An edit by anyone else starts nothing.
+
+**Repo reality**:
+The `## Repo reality` table in a ticket contract: each type, screen or module the ticket assumes, mapped to a `file:line` at base or to MISSING with a prerequisite ticket. Checked before the ready marker is accepted.
 
 **Ready marker**:
 The line in a ticket description that tells the autopilot the ticket may run.
