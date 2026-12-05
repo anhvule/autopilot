@@ -42,7 +42,7 @@ Tickets for M0–M2 live in [`.scratch/harness-completion/issues/`](../../.scrat
 |---|---|---|
 | 0 | G1, §7 housekeeping | `python3 selftest.py` passes on macOS with Python 3.12, and every gap-closure ticket's status matches its PR |
 | 1 | Safety: S1, S6, I1, I7 + C7, S5, S2, S4, S3 | Tickets 02–12 merged; each gap's row in the analysis can be marked closed |
-| 2 | First live run | `live-run-findings.md` exists and every failure in it maps to a ticket row |
+| 2 | First live run | `live-run-findings.md` exists and every failure in it maps to a ticket row. iOS half: JAC-6 on Spendly; its findings are planned in [jac-6-gap-closure](2026-12-jac-6-gap-closure.md) |
 | 3 | Unattended: A2, A4, A5, A3, A6, A7, C8, then A1 | Selftests prove: `agent: retry` re-runs a finished ticket only when its description changed; on-screen API error, logged-out agent and update prompt each recover or ping as BP §7.4 says; a completed ticket and a PR closed unmerged both reach a terminal status; unblock states are configurable; the dispatch kickoff carries the session title; "mark agent ready" runs `spec-check` first; a run-status command covers any run; a waiting run resumes once all its blocking questions are answered |
 | 4 | Review integrity: H2, L4, C4, C9, lenses (§5) | Break-it has claim tables, a document snapshot that reopens on edit, a review kit and `review-gap` events; the retro replay gate verifies fires and misfires from replay output; a new regression test must be shown failing without the fix; skill amendments exist; security, privacy and analytics lenses run on their triggers and a checker refuses undecided lens rows |
 | 5 | Core-run parity: C1, C2, C3, C5, C6, C10 | Standard lane and the meaningful-change rule; the entry flags; fix-mode rebase and scope gate; `harness pr` self-assigns and checks title length and migration numbers; the full verify index; the check ladder's tiers, known-red age, path rules and Docker serialization |
@@ -90,4 +90,4 @@ Not scheduled. Each is a candidate row for the milestone grilling it fits.
 
 ## Stop condition
 
-This file stays the master list for M0–M11. The plan is complete when every milestone is merged or the owner drops it in writing. New gaps found along the way, the live run's included, are added as rows here, not as a new plan.
+This file stays the master list for M0–M11. The plan is complete when every milestone is merged or the owner drops it in writing. New gaps found along the way are added as rows here, not as a new plan. The one exception is the findings from M2's iOS live run (JAC-6): there were 38, too many for rows here, so they are planned in [jac-6-gap-closure](2026-12-jac-6-gap-closure.md), and this file links to it from the M2 row.
