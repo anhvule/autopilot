@@ -32,7 +32,11 @@ Read this when `.harness/config.toml` says `adapter = "ios"`. Below, `harness io
 - The tap guard refuses:
   - a coordinate touch
   - a tap on an elementRef no snapshot has shown yet
-  - a tap on a control whose label or id reads as value-moving (Buy, Send, Pay, Sign, Confirm…)
+  - a tap when the latest snapshot is older than 60 seconds
+  - a tap when that snapshot has no frames, because the guard cannot see what the point would hit
+  - a tap whose centre (the centre of the named element) lands on a value-moving control drawn later
+  - a tap on a control whose label or id reads as value-moving (Buy, Send, Pay, Sign, Confirm, Approve, plus `[ios] approve_words`)
+- mobilebuildmcp 2.7.1 puts each element's frame on the snapshot's structured capture (`x`, `y`, `width`, `height`). The compact text (`ref|action|role|label|value|id`) does not include frames. The guard hit-tests the frames it was given. Draw order is the snapshot's element order: a later element is drawn over an earlier one. The tap lands on the topmost element whose frame contains the centre. When that element is value-moving, the tap is refused even while a tx proof is armed, and the refusal does not consume the arming.
 - To prove a `[tx]` item:
   1. Run `harness ios tx arm <T> A<n> --account "<test account>"`. One arming lets one value-moving tap through. It expires after 15 minutes if unused.
   2. Tap that one control through the UI driver. The guard clears the arming and writes a journal line. A second value-moving tap needs another arming.

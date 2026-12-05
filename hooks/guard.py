@@ -5,9 +5,12 @@
 - shell, draft-only and main-tree rules: only in harness repos (a `.harness/config.toml`, or run folders).
 - tap guard: in a harness repo whose app moves value, a UI tap that reaches a value-moving control (or one the
   guard cannot resolve to a label) is refused unless a [tx] proof is armed. One arming allows one
-  value-moving tap, then the guard clears it. The 15-minute limit is only a ceiling. PostToolUse caches
-  elementRef → label from every UI-driver response, so the guard reads the most recent live UI tree.
-  On an iOS run it also records each simulator screenshot with that snapshot's labels in the capture log.
+  value-moving tap, then the guard clears it. The 15-minute limit is only a ceiling. Confirm, Approve,
+  and `[ios] approve_words` count as value-moving. PostToolUse caches each UI snapshot's elements with
+  frames, draw order and a timestamp. A tap's centre is hit-tested against elements drawn later; landing
+  on a value-moving control is refused and does not consume the arming. A snapshot older than 60 seconds,
+  or one without frames, refuses the tap. mobilebuildmcp 2.7.1 reports frames on the structured capture.
+  On an iOS run the guard also records each simulator screenshot with that snapshot's labels.
 - shell taps: during an iOS run, Bash that invokes axe, `idb ui`, cliclick, or an osascript click is refused.
   The UI driver is the only way to tap. eval, a variable as the command word, and bash -c or sh -c are refused too.
 - Tower free-text: when HARNESS_TOWER=1 or cwd has `.tower-session`, refuse every write and outbound action.
@@ -26,6 +29,7 @@ def _run() -> None:
     import re
     import subprocess
     import sys
+    import time
     from pathlib import Path
 
     _PLUGIN = Path(__file__).resolve().parents[1]
@@ -51,6 +55,13 @@ def _run() -> None:
                           "eval, a variable as the command word, and bash -c or sh -c can hide a tap.")
     VALUE_TAP_MSG = ("'{label}' looks value-moving. Only a [tx] proof may tap it: "
                      "`harness.py ios tx arm <T> A<n> --account <test account>`, on a test account only.")
+    SNAPSHOT_MAX_AGE = 60
+    STALE_SNAPSHOT_MSG = ("the UI snapshot is older than 60 seconds. "
+                          "Take snapshot_ui again before tapping.")
+    NO_FRAME_MSG = ("the UI snapshot has no frames, so the guard cannot see what the tap would hit. "
+                    "Take snapshot_ui again.")
+    COVERED_TAP_MSG = ("'{label}' is covered by '{cover}', which looks value-moving. "
+                       "The tap would hit that control, so it is refused.")
 
     READERS = r"(cat|less|more|head|tail|bat|grep|rg|ag|sed|awk|strings|xxd|od|base64|jq|yq|diff|open|code|vi|vim|nano)"
 
@@ -157,35 +168,119 @@ def _run() -> None:
                 block("force-with-lease must pin the expected oid: --force-with-lease=<ref>:<expected-oid>")
 
 
-    def leaf_strings(o):
-        if isinstance(o, str):
-            yield o
-        elif isinstance(o, dict):
-            for v in o.values():
-                yield from leaf_strings(v)
-        elif isinstance(o, list):
-            for v in o:
-                yield from leaf_strings(v)
+    def _frame(x, y, w, h) -> dict | None:
+        try:
+            x, y, w, h = float(x), float(y), float(w), float(h)
+        except (TypeError, ValueError):
+            return None
+        if w <= 0 or h <= 0 or x != x or y != y or w != w or h != h:
+            return None
+        return {"x": x, "y": y, "width": w, "height": h}
 
+    def _frame_of(node: dict) -> dict | None:
+        raw = node.get("frame")
+        if isinstance(raw, dict):
+            return _frame(raw.get("x"), raw.get("y"), raw.get("width", raw.get("w")), raw.get("height", raw.get("h")))
+        return None
 
-    def parse_refs(response) -> dict:
-        """elementRef → {label, identifier} from a UI-driver response (JSON objects, or text lines)."""
-        text = "\n".join(leaf_strings(response)).replace('\\"', '"')
-        refs = {}
-        for chunk in re.findall(r"\{[^{}]*\}", text):
-            m = re.search(r'"?(?:elementRef|ref)"?\s*[:=]\s*"?(e\d+)\b', chunk)
-            if m:
-                label = re.search(r'"?label"?\s*[:=]\s*"([^"]*)"', chunk)
-                ident = re.search(r'"?identifier"?\s*[:=]\s*"([^"]*)"', chunk)
-                refs[m.group(1)] = {"label": label.group(1) if label else "", "identifier": ident.group(1) if ident else ""}
-        if not refs:
+    def snapshot_elements(response) -> list[dict] | None:
+        """Elements of a UI snapshot, in draw order, or None when the response names none.
+
+        mobilebuildmcp 2.7.1 puts frames on the structured capture. The compact text
+        (`ref|action|role|label|value|id`) names the same elements and has no frames.
+        A later copy of a ref can fill in a frame the text left out. Order stays with
+        the first time the ref appears.
+        """
+        found: list[dict] = []
+        index: dict[str, int] = {}
+
+        def add(ref: str, label: str, identifier: str, frame) -> None:
+            if ref in index:
+                el = found[index[ref]]
+                if el["frame"] is None and frame is not None:
+                    el["frame"] = frame
+                if not el["label"] and label:
+                    el["label"] = label
+                if not el["identifier"] and identifier:
+                    el["identifier"] = identifier
+                return
+            index[ref] = len(found)
+            found.append({"ref": ref, "label": label or "", "identifier": identifier or "", "frame": frame})
+
+        def from_dict(node: dict) -> None:
+            # Action hints carry elementRef and no frame. They are not elements.
+            if "action" in node and "frame" not in node and "role" not in node and "ref" not in node:
+                return
+            ref = node.get("ref") if isinstance(node.get("ref"), str) else None
+            if ref is None and isinstance(node.get("elementRef"), str):
+                ref = node["elementRef"]
+            if not isinstance(ref, str) or not re.fullmatch(r"e\d+", ref):
+                return
+            label = node.get("label") if isinstance(node.get("label"), str) else ""
+            ident = node.get("identifier") if isinstance(node.get("identifier"), str) else ""
+            add(ref, label, ident, _frame_of(node))
+
+        def from_text(text: str) -> None:
+            stripped = text.strip()
+            if stripped[:1] in "[{":
+                try:
+                    walk(json.loads(stripped))
+                    return
+                except json.JSONDecodeError:
+                    pass
             for line in text.splitlines():
+                pipe = re.match(r"^(e\d+)\|([^|]*)\|([^|]*)\|([^|]*)\|([^|]*)\|(.*)$", line.strip())
+                if pipe:
+                    add(pipe.group(1), pipe.group(4), pipe.group(6).strip(), None)
+                    continue
                 m = re.match(r"^\W*(e\d+)\b(.*)$", line.strip())
-                if m:
-                    quoted = re.findall(r'"([^"]+)"', m.group(2))
-                    ident = re.search(r"\bid(?:entifier)?[=:]\s*(\S+)", m.group(2))
-                    refs[m.group(1)] = {"label": " ".join(quoted), "identifier": ident.group(1) if ident else ""}
-        return refs
+                if not m:
+                    continue
+                rest = m.group(2)
+                quoted = re.findall(r'"([^"]*)"', rest)
+                ident = re.search(r"\bid(?:entifier)?[=:]\s*(\S+)", rest)
+                bracket = re.search(
+                    r"\[(-?\d+(?:\.\d+)?),\s*(-?\d+(?:\.\d+)?),\s*(-?\d+(?:\.\d+)?),\s*(-?\d+(?:\.\d+)?)\]",
+                    rest)
+                frame = _frame(*bracket.groups()) if bracket else None
+                add(m.group(1), " ".join(quoted), ident.group(1) if ident else "", frame)
+
+        def walk(node) -> None:
+            if isinstance(node, dict):
+                from_dict(node)
+                for child in node.values():
+                    walk(child)
+            elif isinstance(node, list):
+                for child in node:
+                    walk(child)
+            elif isinstance(node, str):
+                from_text(node.replace('\\"', '"'))
+
+        walk(response)
+        return found or None
+
+    def read_snapshot(path: Path) -> dict | None:
+        if not path.is_file():
+            return None
+        try:
+            data = json.loads(path.read_text())
+        except json.JSONDecodeError:
+            return None
+        if not isinstance(data, dict) or not isinstance(data.get("elements"), list):
+            return None
+        elements = [el for el in data["elements"] if isinstance(el, dict) and isinstance(el.get("ref"), str)]
+        if not elements:
+            return None
+        return {"at": data.get("at"), "elements": elements}
+
+    def centre(frame: dict) -> tuple[float, float]:
+        return frame["x"] + frame["width"] / 2, frame["y"] + frame["height"] / 2
+
+    def contains(frame: dict, x: float, y: float) -> bool:
+        return frame["x"] <= x <= frame["x"] + frame["width"] and frame["y"] <= y <= frame["y"] + frame["height"]
+
+    def el_name(el: dict) -> str:
+        return el.get("label") or el.get("identifier") or "control"
 
 
     def snapshot_labels(response) -> list[str] | None:
@@ -217,10 +312,10 @@ def _run() -> None:
         walk(response)
         if found:
             return found
-        refs = parse_refs(response)
-        if not refs:
+        elements = snapshot_elements(response)
+        if not elements:
             return None
-        return [el.get("label", "") for el in refs.values()]
+        return [el.get("label", "") for el in elements]
 
 
     def value_runs(main_dir: Path | None) -> list[dict]:
@@ -234,8 +329,9 @@ def _run() -> None:
 
 
     def is_value(el: dict, words: list[str]) -> bool:
-        label, ident = el.get("label", "").lower(), re.sub(r"[\s_-]", "", el.get("identifier", "").lower())
-        return any(re.search(rf"\b{re.escape(w)}\b", label) or w.replace(" ", "") in ident for w in words)
+        label = el.get("label", "").lower()
+        ident = re.sub(r"[\s_-]", "", el.get("identifier", "").lower())
+        return any(re.search(rf"\b{re.escape(w.lower())}\b", label) or w.lower().replace(" ", "") in ident for w in words)
 
 
     _IMAGE_PATH = re.compile(
@@ -277,12 +373,17 @@ def _run() -> None:
         response = event.get("tool_response")
         runs = value_runs(main_dir)
         ios_runs = active_ios_runs(main_dir)
-        refs = parse_refs(response) if (runs or ios_runs) else {}
-        for run in runs if refs else []:
-            path = ref_cache(main_dir, run)
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(json.dumps(refs))
         leaf = tool.rsplit("__", 1)[-1]
+        # A snapshot replaces the cached screen. A tap ack that merely names one ref does not,
+        # or a later tap would be judged against a screen that no longer shows the covers.
+        if runs:
+            elements = snapshot_elements(response)
+            if elements and (leaf in ("snapshot_ui", "wait_for_ui") or any(el.get("frame") for el in elements)):
+                payload = json.dumps({"at": time.time(), "elements": elements})
+                for run in runs:
+                    path = ref_cache(main_dir, run)
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text(payload)
         # Only a snapshot_ui that actually names elements replaces the stored labels.
         # An empty or unrelated tool response must not wipe a secret screen.
         if ios_runs and leaf == "snapshot_ui":
@@ -1361,17 +1462,50 @@ def _run() -> None:
         if kind == "touch" or not all(refs):
             block("this app moves value: raw coordinate touches are refused. Tap by elementRef from snapshot_ui, "
                   "so the guard can read the control's label.")
-        cache = {}
+        snaps = []
         for run in runs:
-            p = ref_cache(main_dir, run)
-            if p.exists():
-                cache.update(json.loads(p.read_text()))
-        words = ios.ios_cfg(harness.load_config(main_dir))["value_words"]
+            snap = read_snapshot(ref_cache(main_dir, run))
+            if snap:
+                snaps.append(snap)
+        cfg = harness.load_config(main_dir)
+        words = list(ios.ios_cfg(cfg)["value_words"]) + ios.approval_words(cfg)
         value_hits = []
         for ref in refs:
-            el = cache.get(ref)
-            if el is None:
+            snap = None
+            snap_at = None
+            for candidate in snaps:
+                if not any(el.get("ref") == ref for el in candidate["elements"]):
+                    continue
+                try:
+                    at = float(candidate.get("at"))
+                except (TypeError, ValueError):
+                    at = float("-inf")
+                if snap is None or at >= snap_at:
+                    snap, snap_at = candidate, at
+            if snap is None:
                 block(f"unknown elementRef {ref}: take snapshot_ui first so the guard can read what it is.")
+            try:
+                age = time.time() - float(snap.get("at"))
+            except (TypeError, ValueError):
+                age = SNAPSHOT_MAX_AGE + 1
+            if age > SNAPSHOT_MAX_AGE:
+                block(STALE_SNAPSHOT_MSG)
+            elements = snap["elements"]
+            idx, el = next((pair for pair in enumerate(elements) if pair[1].get("ref") == ref), (None, None))
+            frame = _frame_of(el)
+            later = elements[idx + 1:]
+            if frame is None or any(_frame_of(other) is None for other in later):
+                block(NO_FRAME_MSG)
+            x, y = centre(frame)
+            # The last element drawn whose frame contains the point is the one the tap hits.
+            cover = None
+            for other in reversed(later):
+                box = _frame_of(other)
+                if box and contains(box, x, y):
+                    cover = other
+                    break
+            if cover is not None and is_value(cover, words):
+                block(COVERED_TAP_MSG.format(label=el_name(el), cover=el_name(cover)))
             if is_value(el, words):
                 value_hits.append(el)
         if not value_hits:

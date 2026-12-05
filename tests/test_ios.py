@@ -40,9 +40,12 @@ none
 INTENT = ("Risk areas: transactions\n## Acceptance\n"
           "- A1 [sim] Buy screen shows the fee\n- A2 [tx, risk:transactions] Buying moves funds\n")
 SNAPSHOT = {"content": [{"type": "text", "text": json.dumps({"elements": [
-    {"ref": "e1", "role": "button", "label": "Settings"},
-    {"ref": "e2", "role": "button", "label": "Buy now", "identifier": "buyButton"},
-    {"ref": "e3", "role": "button", "label": "Next", "identifier": "confirmPaymentButton"}]})}]}
+    {"ref": "e1", "role": "button", "label": "Settings",
+     "frame": {"x": 0, "y": 0, "width": 80, "height": 40}},
+    {"ref": "e2", "role": "button", "label": "Buy now", "identifier": "buyButton",
+     "frame": {"x": 0, "y": 80, "width": 80, "height": 40}},
+    {"ref": "e3", "role": "button", "label": "Next", "identifier": "confirmPaymentButton",
+     "frame": {"x": 0, "y": 160, "width": 80, "height": 40}}]})}]}
 
 
 def capture_screen(r, path: Path, *labels: str) -> None:
@@ -417,7 +420,9 @@ class TapGuard(unittest.TestCase):
         self.assertFalse(self.blocked(self.tap, {"elementRef": "e2"}))
 
     def test_text_snapshots_parse_too(self):
-        self.post({"content": [{"type": "text", "text": 'e1 button "Home"\ne2 button "Send money" id=sendButton'}]})
+        self.post({"content": [{"type": "text", "text":
+                                'e1 button "Home" [0,0,40,40]\n'
+                                'e2 button "Send money" id=sendButton [100,0,40,40]'}]})
         self.assertFalse(self.blocked(self.tap, {"elementRef": "e1"}))
         self.assertTrue(self.blocked(self.tap, {"elementRef": "e2"}))
 
@@ -486,6 +491,123 @@ class TapGuard(unittest.TestCase):
         self.assertIn("tx tap consumed", journal)
         self.assertIn("Buy now", journal)
         self.assertEqual(self.r.h("state", "ABC-1", "--get", "tx_armed")[1].strip(), "")
+
+    def framed(self, *elements):
+        """Post a mobilebuildmcp 2.7.1 snapshot: compact text plus structured frames.
+
+        elements are (ref, label, identifier, frame or None). frame is (x, y, width, height).
+        The compact text is what the model reads; the frames live in structuredContent.
+        """
+        lines = ["Targets — ref|action|role|label|value|id"]
+        structured = []
+        for ref, label, ident, frame in elements:
+            lines.append(f"{ref}|tap|button|{label}||{ident}")
+            el = {"ref": ref, "role": "button", "label": label, "actions": ["tap"]}
+            if ident:
+                el["identifier"] = ident
+            if frame is not None:
+                el["frame"] = {"x": frame[0], "y": frame[1], "width": frame[2], "height": frame[3]}
+            structured.append(el)
+        self.post({
+            "content": [{"type": "text", "text": "\n".join(lines)}],
+            "structuredContent": {
+                "schema": "mobilebuildmcp.output.capture-result",
+                "schemaVersion": "2",
+                "result": {"kind": "capture-result", "didError": False,
+                           "capture": {"type": "runtime-snapshot", "elements": structured}},
+            },
+        })
+
+    def age_snapshot(self, seconds):
+        path = self.r.run_dir / "verify" / "ui-refs.json"
+        data = json.loads(path.read_text())
+        data["at"] = time.time() - seconds
+        path.write_text(json.dumps(data))
+
+    def test_a_tap_covered_by_a_later_send_is_refused(self):
+        """The centre of Settings lands on a Send button drawn later, so the tap is refused."""
+        # Settings centre is (50, 20). Send occupies x 40–80, y 0–40.
+        self.framed(("e1", "Settings", "", (0, 0, 100, 40)),
+                    ("e2", "Send", "sendButton", (40, 0, 40, 40)))
+        self.arm()
+        code, err = self.r.guard(self.tap, {"elementRef": "e1"})
+        self.assertEqual(code, 2, err)
+        self.assertIn("Send", err)
+        self.assertIn("covered", err)
+        self.assertEqual(self.r.h("state", "ABC-1", "--get", "tx_armed")[1].strip(), "A2")
+
+    def test_the_same_tap_is_allowed_when_nothing_covers_its_centre(self):
+        """Send elsewhere, or drawn underneath, does not block a Settings tap."""
+        self.framed(("e1", "Settings", "", (0, 0, 100, 40)),
+                    ("e2", "Send", "sendButton", (200, 0, 40, 40)))
+        self.assertEqual(self.r.guard(self.tap, {"elementRef": "e1"})[0], 0)
+        # A later Send that only covers a corner, not the centre, stays allowed.
+        self.framed(("e1", "Settings", "", (0, 0, 100, 40)),
+                    ("e2", "Send", "sendButton", (0, 0, 40, 40)))
+        self.assertEqual(self.r.guard(self.tap, {"elementRef": "e1"})[0], 0)
+        # An earlier Send drawn under Settings is not a cover.
+        self.framed(("e1", "Send", "sendButton", (0, 0, 100, 40)),
+                    ("e2", "Settings", "", (0, 0, 100, 40)))
+        self.assertEqual(self.r.guard(self.tap, {"elementRef": "e2"})[0], 0)
+        # A later control that is not value-moving can cover the centre.
+        self.framed(("e1", "Settings", "", (0, 0, 100, 40)),
+                    ("e2", "Cancel", "", (40, 0, 40, 40)))
+        self.assertEqual(self.r.guard(self.tap, {"elementRef": "e1"})[0], 0)
+        # The point lands on the topmost control. Cancel drawn over Send is not a value tap.
+        self.framed(("e1", "Settings", "", (0, 0, 100, 40)),
+                    ("e2", "Send", "sendButton", (40, 0, 40, 40)),
+                    ("e3", "Cancel", "", (40, 0, 40, 40)))
+        self.assertEqual(self.r.guard(self.tap, {"elementRef": "e1"})[0], 0)
+
+    def test_confirm_tap_needs_one_arming_and_consumes_it(self):
+        self.framed(("e1", "Confirm", "", (0, 0, 80, 40)))
+        code, err = self.r.guard(self.tap, {"elementRef": "e1"})
+        self.assertEqual(code, 2, err)
+        self.assertIn("value-moving", err)
+        self.arm()
+        code, err = self.r.guard(self.tap, {"elementRef": "e1"})
+        self.assertEqual(code, 0, err)
+        code, err = self.r.guard(self.tap, {"elementRef": "e1"})
+        self.assertEqual(code, 2, err)
+        self.assertIn("value-moving", err)
+        self.assertEqual(self.r.h("state", "ABC-1", "--get", "tx_armed")[1].strip(), "")
+
+    def test_approve_words_need_one_arming(self):
+        cfg = self.r.main / ".harness" / "config.toml"
+        cfg.write_text(cfg.read_text().replace("[ios]\n", '[ios]\napprove_words = ["authorize"]\n'))
+        self.framed(("e1", "Authorize", "", (0, 0, 80, 40)))
+        code, err = self.r.guard(self.tap, {"elementRef": "e1"})
+        self.assertEqual(code, 2, err)
+        self.assertIn("value-moving", err)
+        self.assertIn("Authorize", err)
+        self.arm()
+        self.assertEqual(self.r.guard(self.tap, {"elementRef": "e1"})[0], 0)
+        self.assertEqual(self.r.guard(self.tap, {"elementRef": "e1"})[0], 2)
+        self.assertEqual(self.r.h("state", "ABC-1", "--get", "tx_armed")[1].strip(), "")
+
+    def test_a_snapshot_older_than_60_seconds_refuses_the_tap(self):
+        self.framed(("e1", "Settings", "", (0, 0, 80, 40)))
+        self.age_snapshot(61)
+        code, err = self.r.guard(self.tap, {"elementRef": "e1"})
+        self.assertEqual(code, 2, err)
+        self.assertIn("60", err)
+        self.arm()
+        code, err = self.r.guard(self.tap, {"elementRef": "e1"})
+        self.assertEqual(code, 2, err)
+        self.assertEqual(self.r.h("state", "ABC-1", "--get", "tx_armed")[1].strip(), "A2")
+
+    def test_a_snapshot_without_frames_refuses_the_tap(self):
+        self.post({"content": [{"type": "text", "text":
+                                "Targets — ref|action|role|label|value|id\n"
+                                "e1|tap|button|Settings||\n"
+                                "e2|tap|button|Send||\n"}]})
+        code, err = self.r.guard(self.tap, {"elementRef": "e1"})
+        self.assertEqual(code, 2, err)
+        self.assertIn("frame", err)
+        self.arm()
+        code, err = self.r.guard(self.tap, {"elementRef": "e1"})
+        self.assertEqual(code, 2, err)
+        self.assertEqual(self.r.h("state", "ABC-1", "--get", "tx_armed")[1].strip(), "A2")
 
     SHELL_TAPS = (
         "axe tap 10 20",
