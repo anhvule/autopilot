@@ -18,4 +18,4 @@
 - [x] The guard warns once per session, not once per call
 - [x] README has the install-path section
 - [x] The version-bump selftest fails on a fixture where `skills/` changed and the version did not
-- [x] `python3 selftest.py` passes — Linux Python 3.12: 544 passed. 11 `test_entry_launcher` failures stop in setUp because this machine has no Python older than 3.11 (ticket 01). `tests/test_plugin_freshness.py`: 15 passed.
+- [x] `python3 selftest.py` passes — Linux Python 3.12: 550 passed, 11 failed. The 11 are `test_entry_launcher`, which stop in setUp because this machine has no Python older than 3.11 (ticket 01). `tests/test_plugin_freshness.py`: 21 passed.
