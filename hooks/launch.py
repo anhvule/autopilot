@@ -2,60 +2,48 @@
 """Find a Python 3.11+ interpreter and run a hook script with it.
 
 Must stay runnable on the system `python3` even when that is 3.9: Claude Code
-invokes this file via whatever `python3` is on PATH. ADR 0004.
+invokes this file via whatever `python3` is on PATH. ADR 0004. The finder is
+hooks/py311.py, shared with the entry scripts.
 """
 from __future__ import annotations
 
+import importlib.util
 import os
-import shutil
-import subprocess
 import sys
 
-MIN = (3, 11)
-INSTALL_MSG = "harness hooks need Python 3.11+; install it (python3.11+) or uv"
+
+def _load_finder():
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "py311.py")
+    spec = importlib.util.spec_from_file_location("_harness_py311", path)
+    if spec is None or spec.loader is None:
+        raise OSError("cannot load %s" % path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
 
-def version_of(exe):
-    """Return (major, minor) for exe, or None if it cannot be probed."""
-    try:
-        out = subprocess.check_output(
-            [exe, "-c", "import sys; print('%d.%d' % sys.version_info[:2])"],
-            stderr=subprocess.DEVNULL,
-            universal_newlines=True,
-        )
-        parts = out.strip().split(".")
-        return int(parts[0]), int(parts[1])
-    except (OSError, subprocess.CalledProcessError, ValueError, IndexError):
+try:
+    _finder = _load_finder()
+except OSError:
+    _finder = None
+
+# A missing finder must not crash the import: Claude Code only blocks a tool
+# call on exit 2, and doctor reads these names after importing this module.
+if _finder is None:
+    INSTALL_MSG = (
+        "Python 3.11+ not found (looked for python3.13, python3.12, python3.11, "
+        "python3, then uv); install python3.11+ or uv"
+    )
+
+    def resolve():
         return None
 
-
-def resolve():
-    """Pick the first Python 3.11+ the hooks should use, or None."""
-    for name in ("python3.13", "python3.12", "python3.11"):
-        path = shutil.which(name)
-        if path:
-            ver = version_of(path)
-            if ver and ver >= MIN:
-                return path
-    path = shutil.which("python3")
-    if path:
-        ver = version_of(path)
-        if ver and ver >= MIN:
-            return path
-    uv = shutil.which("uv")
-    if uv:
-        try:
-            out = subprocess.check_output(
-                [uv, "python", "find", ">=3.11"],
-                stderr=subprocess.DEVNULL,
-                universal_newlines=True,
-            )
-            found = out.strip()
-            if found and os.path.isfile(found):
-                return found
-        except (OSError, subprocess.CalledProcessError):
-            pass
-    return None
+    def version_of(exe):
+        return None
+else:
+    INSTALL_MSG = _finder.INSTALL_MSG
+    resolve = _finder.resolve
+    version_of = _finder.version_of
 
 
 def main(argv=None):
