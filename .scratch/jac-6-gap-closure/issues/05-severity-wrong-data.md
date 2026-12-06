@@ -6,10 +6,12 @@ Add a replay fixture: JAC-6 finding R4-F1, scrubbed, as a review record. A selft
 
 **Blocked by:** None.
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] The scale in `run-files.md` has the data-integrity rule
-- [ ] Both reviewer agent files repeat it and say to tag `data-integrity`
-- [ ] `review record` exits non-zero on a `data-integrity` finding filed P3
-- [ ] The R4-F1 replay fixture is refused at P3 and accepted at P2
-- [ ] `python3 selftest.py` passes
+`review record` refuses a finding tagged `data-integrity` whose filed severity is below P2, before the lesson floor can raise it, and writes nothing. P1 and P2 with that tag are recorded, and the tag is kept. A missing `tags` field stays optional; a value that is not a list of strings is a usage error. The scale in `run-files.md` states the rule, and both reviewer files repeat it and say to tag `data-integrity`. The replay fixture is a scrubbed stand-in of JAC-6 R4-F1 (Spendly's review JSON is not in git): the amount hint on `ContentView.swift:69` at `e170d8b`, where following "without separators" turns `1,234.56` into a saved `123456`. It is refused at P3 and accepted at P2. The version is `0.7.4`.
+
+- [x] The scale in `run-files.md` has the data-integrity rule
+- [x] Both reviewer agent files repeat it and say to tag `data-integrity`
+- [x] `review record` exits non-zero on a `data-integrity` finding filed P3
+- [x] The R4-F1 replay fixture is refused at P3 and accepted at P2
+- [x] `python3 selftest.py` passes — Linux Python 3.12: 567 passed, 11 failed. The 11 are `test_entry_launcher`, which stop in setUp because this machine has no Python older than 3.11 (ticket 01). `tests/test_review_severity.py`: 5 passed.

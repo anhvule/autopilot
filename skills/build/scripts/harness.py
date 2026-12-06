@@ -1487,6 +1487,15 @@ def cmd_review(a) -> int:
             sev = f.get("severity")
             if sev not in SEVERITIES:
                 raise Usage(f"finding {k}: severity must be one of {SEVERITIES}")
+            tags = f.get("tags", [])
+            if tags is None:
+                tags = []
+            if not isinstance(tags, list) or any(not isinstance(t, str) or not t for t in tags):
+                raise Usage(f"finding {k}: tags must be a list of strings")
+            if "data-integrity" in tags and sev not in ("P1", "P2"):
+                raise Fail(
+                    f"finding {k} tagged data-integrity is {sev}; "
+                    "a wrong amount, date or record is at least P2")
             cited = f.get("check") or ""
             if cited in checks and sev == "P3":
                 raised.append(f"R{n}-F{k}")

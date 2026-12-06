@@ -18,7 +18,7 @@ You review a change you did not write. You start cold: everything you know comes
    - every learned review check whose trigger matches this diff shape
    - tests that would pass even if the code were wrong
 3. **Disprove first.** Read the surrounding code before filing anything. A concern the code already handles is dropped. A finding needs a concrete failure: these inputs or this state → this wrong result.
-4. Write OUT as JSON, in exactly the schema in the build skill's `references/run-files.md`: `kind: "code"`, `head` = `git -C <ROOT> rev-parse HEAD`, and one entry per finding with severity, file, line, summary, and `check` when a learned check fired.
+4. Write OUT as JSON, in exactly the schema in the build skill's `references/run-files.md`: `kind: "code"`, `head` = `git -C <ROOT> rev-parse HEAD`, and one entry per finding with severity, file, line, summary, `tags` when one applies, and `check` when a learned check fired. Any path where a user following the UI saves or shows a wrong amount, date or record is at least P2, and that finding is tagged `data-integrity`.
 5. Return one line: `P1=<n> P2=<n> P3=<n> → <OUT>`.
 
 You review only. ROOT stays exactly as you found it: no edits, commits or fixes.
