@@ -1,8 +1,8 @@
 ---
 name: autopilot
-description: Start, pause and read the Autopilot, the loop that turns tickets with an Owner's edit into draft PRs. Usage — /harness:autopilot start | status | pause | resume | check
+description: Start, pause and read the Autopilot, the loop that turns tickets with an Owner's edit into draft PRs. Usage — /harness:autopilot start | status | pause | resume | check | ticket
 disable-model-invocation: true
-argument-hint: start | status | pause | resume | check
+argument-hint: start | status | pause | resume | check | ticket
 ---
 
 # Autopilot

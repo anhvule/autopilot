@@ -5,6 +5,7 @@ import os
 import sys
 import tempfile
 import unittest
+import urllib.error
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
@@ -109,6 +110,25 @@ class TicketCommand(unittest.TestCase):
             f"# JAC-10 {DASH} Month total\n\n## Goal\nThe home screen shows the month total.\n",
         )
 
+    def test_separate_fences_at_the_start_and_end_both_stay(self):
+        description = "```\nfirst\n```\n\nmiddle\n\n```\nlast\n```\n"
+        payload = issue_payload("JAC-6", "Title", description)
+        code, _out, err, dest, _seen = self.run_ticket("JAC-6", payload=payload)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(
+            dest.read_text(),
+            f"# JAC-6 {DASH} Title\n\n## Goal\n{description}",
+        )
+
+    def test_a_longer_fence_around_a_sample_is_removed(self):
+        payload = issue_payload("JAC-11", "Sample", "````\n```\nsample\n```\n````\n")
+        code, _out, err, dest, _seen = self.run_ticket("JAC-11", payload=payload)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(
+            dest.read_text(),
+            f"# JAC-11 {DASH} Sample\n\n## Goal\n```\nsample\n```\n",
+        )
+
     def test_a_fence_inside_the_description_stays(self):
         payload = issue_payload("JAC-8", "Run init", "Run this:\n\n```\nharness init\n```\n")
         code, _out, err, dest, _seen = self.run_ticket("JAC-8", payload=payload)
@@ -124,6 +144,23 @@ class TicketCommand(unittest.TestCase):
         self.assertIn("JAC-9", err)
         self.assertFalse(dest.exists())
         self.assertEqual(seen["body"]["variables"]["i"], "JAC-9")
+
+    def test_a_network_error_writes_nothing(self):
+        dest = Path(self.tmp.name) / "contract.md"
+
+        def open_url(req, timeout=30):
+            raise urllib.error.URLError("timed out")
+
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err), patch("autopilot.urllib.request.urlopen", open_url):
+            try:
+                code = ap.main(["ticket", "JAC-6", "--contract", str(dest)])
+            except SystemExit as e:
+                code = e.code if isinstance(e.code, int) else 1
+        self.assertEqual(code, 1, err.getvalue())
+        self.assertIn("timed out", err.getvalue())
+        self.assertNotIn("Traceback", err.getvalue())
+        self.assertFalse(dest.exists())
 
     def test_a_linear_error_writes_nothing(self):
         code, _out, err, dest, _seen = self.run_ticket(

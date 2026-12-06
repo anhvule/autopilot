@@ -115,14 +115,26 @@ def description_history(created_at: str, creator: str, nodes: list[dict]) -> lis
 
 
 def _unwrap_wrapped(text: str) -> str:
-    """Drop one code fence or backtick pair that wraps the whole string."""
+    """Drop one fence or backtick pair that wraps the whole string.
+
+    A fence is removed only when its first closing line is the end of the text, so a
+    description that starts with one sample and ends with another is left intact. The
+    opening fence may be longer than three backticks, which is how a fence wraps a sample.
+    """
     text = (text or "").strip()
-    fence = re.fullmatch(r"```[^\n`]*\n(.*)\n?```", text, re.DOTALL)
-    if fence:
-        return fence.group(1).strip()
     ticks = re.fullmatch(r"`([^`]+)`", text)
     if ticks:
         return ticks.group(1).strip()
+    lines = text.split("\n")
+    opener = re.fullmatch(r"(`{3,})[^`]*", lines[0]) if lines else None
+    if not opener:
+        return text
+    closer = re.compile(rf"`{{{len(opener.group(1))},}}[ \t]*")
+    for index in range(1, len(lines)):
+        if closer.fullmatch(lines[index]):
+            if any(line.strip() for line in lines[index + 1:]):
+                return text
+            return "\n".join(lines[1:index]).strip()
     return text
 
 
@@ -430,10 +442,10 @@ def board(ledger: Ledger) -> str:
 def cmd_ticket(ticket: str, dest: str, linear=None) -> int:
     """Read one Linear issue and write its contract. The harness stays tracker-free."""
     ident = ticket.strip().upper()
-    linear = linear or Linear()
     try:
+        linear = linear or Linear()
         issue = linear.issue(ident)
-    except RuntimeError as e:
+    except (RuntimeError, OSError) as e:
         print(e, file=sys.stderr)
         return 1
     if not issue:

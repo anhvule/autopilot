@@ -16,4 +16,4 @@
 - [x] A fixture with a fenced description and a backticked title comes out clean
 - [x] A description with its own `## Acceptance` gets no extra `## Goal`
 - [x] After `harness init --contract /tmp/x.md`, `state.yaml` points into the run folder, and deleting the source changes nothing
-- [x] `python3 selftest.py` passes — Linux Python 3.12: 618 passed, 11 failed. The 11 are `test_entry_launcher`, which stop in setUp because this machine has no Python older than 3.11 (ticket 01). The new ticket-intake tests passed.
+- [x] `python3 selftest.py` passes — Linux Python 3.12: 621 passed, 11 failed. The 11 are `test_entry_launcher`, which stop in setUp because this machine has no Python older than 3.11 (ticket 01). The new ticket-intake tests passed.
