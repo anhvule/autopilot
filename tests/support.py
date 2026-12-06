@@ -30,6 +30,12 @@ test = {test}
 tests_ran_regex = "Ran (\\\\d+) tests"
 """
 
+REPO_REALITY = """## Repo reality
+| Assumes | Where |
+| --- | --- |
+| Greeting | README.md:1 |
+"""
+
 CONTRACT = """# ABC-1 — Greeting
 Repo: demo · Size: S
 
@@ -42,7 +48,8 @@ Users see a greeting.
 
 ## Open
 none
-"""
+
+""" + REPO_REALITY
 
 
 class Repo:

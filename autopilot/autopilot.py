@@ -243,14 +243,21 @@ class Pass:
             tid = t["id"].upper()
             if tid in self.ledger.tickets:
                 continue
-            ok, reason, notes = trigger.check(t, self.cfg["owner"])
+            preview = trigger.parse_notes(t.get("description", ""))
+            routed = self.route(t, preview)
+            ok, reason, notes = trigger.check(t, self.cfg["owner"], files=False)
             if not ok:
                 if reason not in ("not-assigned-to-owner", "ticket-closed", "no-ready-marker"):
                     self.refuse(tid, reason)
                 continue
-            repo = self.route(t, notes)
-            if not repo:
+            if not routed:
                 self.refuse(tid, "no-repo")
+                continue
+            repo = routed
+            ok, reason, notes = trigger.check(t, self.cfg["owner"], Path(self.cfg["repos"][repo]["path"]))
+            if not ok:
+                if reason not in ("not-assigned-to-owner", "ticket-closed", "no-ready-marker"):
+                    self.refuse(tid, reason)
                 continue
             rcfg = self.cfg["repos"][repo]
             existing = self.d.existing(rcfg["path"], tid)

@@ -54,6 +54,7 @@ from pathlib import Path
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # adapters/ package
+import reality  # noqa: E402
 TICKET_RE = re.compile(r"^[A-Za-z][A-Za-z0-9]*-[0-9]+$")
 SLUG_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+){0,3}$")
 METHODS = {"static", "unit", "e2e", "api", "sim", "mock", "tx", "device"}
@@ -665,6 +666,8 @@ def cmd_init(a) -> int:
         key = a.ticket.upper()
     else:
         raise Usage("give a ticket id like ABC-123, or --adhoc <slug>. Never invent a ticket id.")
+    if a.no_reality_check and a.unattended:
+        raise Usage("--no-reality-check is the owner's override; an unattended run cannot skip the repo reality check")
     r = Run(key)
     ensure_excludes(r.main)
     cfg = r.config["repo"]
@@ -693,12 +696,21 @@ def cmd_init(a) -> int:
     base, remote = cfg["base"], cfg["remote"]
     branch = cfg["branch_prefix"] + key.lower()
     root = r.main / ".worktrees" / key
+    contract_text = Path(contract).read_text() if contract else ""
+    if contract and not a.no_reality_check:
+        early = reality.reality_problems(contract_text, files=False)
+        if early:
+            raise Fail("; ".join(early))
     has_remote = run(["git", "-C", str(r.main), "remote", "get-url", remote]).returncode == 0
     if has_remote:
         git(r.main, "fetch", "--quiet", remote, base)
         start = f"{remote}/{base}"
     else:
         start = base
+    if contract and not a.no_reality_check:
+        problems = reality.reality_problems(contract_text, r.main, ref=start)
+        if problems:
+            raise Fail("; ".join(problems))
     base_sha = git(r.main, "rev-parse", start)
     r.dir.mkdir(parents=True, exist_ok=True)
     for sub in ("verify", "reports", "logs"):
@@ -719,6 +731,8 @@ def cmd_init(a) -> int:
     })
     snapshot_main(r)
     r.journal("started", f"worktree {root} on {branch} from {start}@{base_sha[:10]}")
+    if a.no_reality_check:
+        r.journal("decided", "repo reality check skipped (--no-reality-check)")
     print(f"NEW {key}\nROOT={root}\nRUN={r.dir}\nCONTRACT={contract or '(adhoc: write intent.md from inputs.md)'}")
     return 0
 
@@ -2029,6 +2043,8 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--hub", help="hub task slug whose spec this run reads")
     s.add_argument("--contract", help="path to the ticket contract file")
     s.add_argument("--unattended", action="store_true")
+    s.add_argument("--no-reality-check", action="store_true",
+                   help="skip the ## Repo reality check and record the override in the journal")
     s.set_defaults(fn=cmd_init)
 
     def keyed(name, fn, help_):

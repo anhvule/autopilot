@@ -1,5 +1,6 @@
 """Loop logic on fakes: no Linear, no tmux, no gh. Run via `python3 selftest.py` at the plugin root."""
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -45,9 +46,15 @@ class Fake:
     def now(self): return self.t
 
 
+READY_BODY = (
+    "x\n\n## Repo reality\n| Assumes | Where |\n| --- | --- |\n"
+    "| Greeting screen | MISSING — prerequisite: IOS-9 |\n"
+)
+
+
 def ticket(n, **kw):
     t = {"id": f"IOS-{n}", "title": "Add a greeting screen now", "assignee": "me", "state_type": "unstarted",
-         "team": "IOS", "blocked_by": [], "description": "x\n\nOwner's notes\n- agent: ready\n",
+         "team": "IOS", "blocked_by": [], "description": READY_BODY + "\nOwner's notes\n- agent: ready\n",
          "description_history": [{"at": "2026-11-01", "editor": "me"}]}
     t.update(kw)
     return t
@@ -80,13 +87,14 @@ class Loop(unittest.TestCase):
         contract = ap.home() / "contracts" / "IOS-1.md"
         self.assertEqual(self.d.terminal.sent,
                          [("IOS-1", f"/harness:build IOS-1 --unattended --contract {contract}")])
-        self.assertEqual(contract.read_text(), "# IOS-1 \u2014 Add a greeting screen now\n\n## Goal\nx\n")
+        self.assertEqual(contract.read_text(),
+                         "# IOS-1 \u2014 Add a greeting screen now\n\n## Goal\n" + READY_BODY)
         self.go()
         self.assertEqual(self.d.linear.started, ["IOS-1"])
         self.assertEqual(len(self.d.terminal.sent), 1)
 
     def test_hub_note_adds_the_hub_flag(self):
-        self.d.tickets = [ticket(1, description="x\n\nOwner's notes\n- agent: ready\n- mc: new-checkout\n")]
+        self.d.tickets = [ticket(1, description=READY_BODY + "\nOwner's notes\n- agent: ready\n- mc: new-checkout\n")]
         self.go()
         self.assertIn("--hub new-checkout", self.d.terminal.sent[0][1])
 
@@ -133,6 +141,41 @@ class Loop(unittest.TestCase):
         self.d.tickets = [ticket(1, description="nothing")]
         self.go()
         self.assertEqual(self.d.notes, [])
+
+    def test_a_ready_ticket_with_no_repo_reality_table_is_not_claimed(self):
+        self.d.tickets = [ticket(1, description="x\n\nOwner's notes\n- agent: ready\n")]
+        self.go()
+        self.assertEqual(ap.Ledger(self.path).tickets, {})
+        self.assertTrue(any("Repo reality" in n for n in self.d.notes), self.d.notes)
+        self.go()
+        self.assertEqual(len([n for n in self.d.notes if "Repo reality" in n]), 1)
+
+    def test_a_file_line_missing_at_base_is_not_claimed_and_names_the_row(self):
+        repo = Path(self.path.parent) / "ios-repo"
+        env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com",
+               "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com",
+               "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"}
+        subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True, env=env)
+        (repo / "README.md").write_text("demo\n")
+        subprocess.run(["git", "-C", str(repo), "add", "README.md"], check=True, env=env)
+        subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "init"], check=True, env=env)
+        self.cfg["repos"]["ios"]["path"] = str(repo)
+        body = ("## Repo reality\n| Assumes | Where |\n| --- | --- |\n"
+                "| Expense entry | Sources/Expense.swift:4 |\n\nOwner's notes\n- agent: ready\n")
+        self.d.tickets = [ticket(1, description=body)]
+        self.go()
+        self.assertEqual(ap.Ledger(self.path).tickets, {})
+        self.assertTrue(any("Expense entry" in n for n in self.d.notes), self.d.notes)
+        self.assertEqual(self.d.terminal.sent, [])
+
+    def test_an_unrouted_file_line_is_no_repo_not_a_missing_base_file(self):
+        body = ("## Repo reality\n| Assumes | Where |\n| --- | --- |\n"
+                "| Readme | README.md:1 |\n\nOwner's notes\n- agent: ready\n")
+        self.d.tickets = [ticket(4, id="ZZZ-4", team="ZZZ", description=body)]
+        self.go()
+        self.assertEqual(ap.Ledger(self.path).tickets, {})
+        self.assertTrue(any("no-repo" in n for n in self.d.notes), self.d.notes)
+        self.assertFalse(any("not at base" in n for n in self.d.notes), self.d.notes)
 
     def test_repo_cap_and_global_cap(self):
         self.d.tickets = [ticket(1), ticket(2)]

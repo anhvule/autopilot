@@ -2,7 +2,7 @@ import json
 import re
 import unittest
 
-from support import CONTRACT, PLUGIN, Repo
+from support import CONTRACT, PLUGIN, REPO_REALITY, Repo
 
 INTENT = """\
 # ABC-1 intent
@@ -329,7 +329,8 @@ Users send a payment to a friend.
 1. send works
 ## Open
 none
-"""
+
+""" + REPO_REALITY
 
 COUNT_CMD = "python3 -c \"print(open('suite.txt').read())\""
 REMOVAL = "1: the greeting test guarded a contract this change replaces"
@@ -516,7 +517,7 @@ def contract_of(n: int, waivers: str = "") -> str:
     items = "\n".join(f"{i}. item {i} holds" for i in range(1, n + 1))
     extra = f"\n## Waivers\n{waivers.strip()}\n" if waivers else ""
     return (f"# ABC-1 — Greeting\nRepo: demo · Size: S\n\n## Goal\nUsers see a greeting.\n\n"
-            f"## Acceptance\n{items}\n{extra}\n## Open\nnone\n")
+            f"## Acceptance\n{items}\n{extra}\n## Open\nnone\n\n{REPO_REALITY}")
 
 
 def intent_of(lines: list[str], areas: str | None = "none") -> str:

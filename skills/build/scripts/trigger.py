@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""The Owner's edit checker: `trigger.py check <T> --from <ticket.json> --owner <id>`.
+"""The Owner's edit checker: `trigger.py check <T> --from <ticket.json> --owner <id> [--repo <checkout>]`.
 
 Exit 0 only when the ticket is assigned to the owner, open, carries the Ready marker
-(`- agent: ready` in the notes block at the end of the description), and the owner made the
-last description edit. Anything else exits 1 with `REFUSE [reason]`.
+(`- agent: ready` in the notes block at the end of the description), the owner made the
+last description edit, and the description's `## Repo reality` table holds. Each `file:line`
+row must exist at `--repo`'s base. Each MISSING row must name a prerequisite ticket.
+Anything else exits 1 with `REFUSE [reason]`.
 
 The ticket JSON is read from a file, never fetched here, so tests run on recorded history:
   {"id": "ABC-1", "assignee": "<id>", "state_type": "started",
@@ -18,6 +20,11 @@ import os
 import re
 import sys
 from pathlib import Path
+
+_SCRIPTS = Path(__file__).resolve().parent
+if str(_SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(_SCRIPTS))
+import reality  # noqa: E402
 
 TICKET_RE = re.compile(r"^[A-Za-z][A-Za-z0-9]*-[0-9]+$")
 CLOSED = {"completed", "canceled"}
@@ -41,8 +48,12 @@ def parse_notes(description: str) -> dict:
     return notes
 
 
-def check(ticket: dict, owner: str) -> tuple[bool, str, dict]:
-    """(ok, reason, notes). The reason is a stable word the Autopilot notifies once per distinct value."""
+def check(ticket: dict, owner: str, repo: Path | None = None, *, files: bool = True) -> tuple[bool, str, dict]:
+    """(ok, reason, notes). The reason is a stable word the Autopilot notifies once per distinct value.
+
+    `repo` is the target checkout. File:line rows are read at its configured base after a fetch.
+    MISSING rows do not need a checkout. `files=False` checks the table's shape and skips git.
+    """
     if ticket.get("assignee") != owner:
         return False, "not-assigned-to-owner", {}
     if ticket.get("state_type") in CLOSED:
@@ -58,6 +69,16 @@ def check(ticket: dict, owner: str) -> tuple[bool, str, dict]:
         return False, "no-edit-history", notes
     if history[-1].get("editor") != owner:
         return False, "last-edit-not-owner", notes
+    text = ticket.get("description", "")
+    if not files:
+        problems = reality.reality_problems(text, files=False)
+    elif repo is not None and reality.has_file_rows(text):
+        ref, ref_problem = reality.prepare_base(Path(repo), fetch=True)
+        problems = reality.reality_problems(text, Path(repo), ref=ref, ref_problem=ref_problem)
+    else:
+        problems = reality.reality_problems(text, Path(repo) if repo is not None else None)
+    if problems:
+        return False, "; ".join(problems), notes
     return True, "ok", notes
 
 
@@ -69,6 +90,7 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("ticket")
     s.add_argument("--from", dest="source", required=True, help="ticket JSON file")
     s.add_argument("--owner", default=os.environ.get("HARNESS_OWNER", ""), help="owner's Linear user id")
+    s.add_argument("--repo", help="target checkout; file:line rows must exist at its base")
     a = p.parse_args(argv)
     if not TICKET_RE.match(a.ticket):
         print(f"ERROR not a ticket id: {a.ticket}", file=sys.stderr)
@@ -80,7 +102,8 @@ def main(argv: list[str] | None = None) -> int:
     if str(ticket.get("id", "")).upper() != a.ticket.upper():
         print(f"ERROR {a.source} is for {ticket.get('id')}, not {a.ticket}", file=sys.stderr)
         return 2
-    ok, reason, notes = check(ticket, a.owner)
+    repo = Path(a.repo).expanduser() if a.repo else None
+    ok, reason, notes = check(ticket, a.owner, repo)
     if not ok:
         print(f"REFUSE {a.ticket.upper()} [{reason}]")
         return 1

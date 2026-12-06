@@ -485,6 +485,40 @@ def cmd_kickoffs(a, m) -> int:
     return 0
 
 
+# ---------------------------------------------------------------- repo reality
+
+def cmd_reality(a, m) -> int:
+    """Run the cold reader against a registered repo and write its table into the contract.
+
+    The reader is a command (`--reader` or `HARNESS_COLD_READER`). It is given the checkout
+    path and the contract path, and prints the table. This command does not judge the table;
+    the ready-marker checker does, and that checker never calls a model.
+    """
+    import os
+    import shlex
+    import subprocess
+
+    hub = m.Hub()
+    repo = Path(hub.repo(a.repo)["path"])
+    contract = Path(a.contract).expanduser()
+    if not contract.is_file():
+        raise m.h.Usage(f"no contract at {contract}")
+    reader = (a.reader or os.environ.get("HARNESS_COLD_READER", "")).strip()
+    if not reader:
+        raise m.h.Usage("hub reality needs a cold reader: pass --reader or set HARNESS_COLD_READER")
+    proc = subprocess.run([*shlex.split(reader), str(repo), str(contract)], capture_output=True, text=True)
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout).strip() or "cold reader failed"
+        raise m.h.Fail(detail)
+    table = proc.stdout.strip()
+    if not table:
+        raise m.h.Fail("cold reader printed no repo reality table")
+    import reality
+    contract.write_text(reality.upsert_repo_reality(contract.read_text(), table))
+    print(f"REALITY {contract}")
+    return 0
+
+
 # ---------------------------------------------------------------- CLI
 
 def register(sub, m) -> None:
@@ -507,6 +541,12 @@ def register(sub, m) -> None:
     s.add_argument("--answer")
     s.add_argument("--source")
     s.set_defaults(fn=bind(cmd_question))
+
+    s = sub.add_parser("reality", help="run the cold reader and write ## Repo reality into a contract")
+    s.add_argument("repo", help="registered repo the reader checks")
+    s.add_argument("contract", help="contract file to update")
+    s.add_argument("--reader", help="cold reader command; it prints the table (or set HARNESS_COLD_READER)")
+    s.set_defaults(fn=bind(cmd_reality))
 
     s = sub.add_parser("coldread", help="record a cold reader's report for a ticket (pinned to the contract hash)")
     s.add_argument("slug")
