@@ -1172,6 +1172,30 @@ class Xcode27Count(unittest.TestCase):
         code, out = r.h("checks", "ABC-1")
         self.assertEqual(code, 0, out)
         self.assertIn("PASS test", out)
+        saved = json.loads((r.run_dir / "verify" / "checks.json").read_text())
+        counted = [row["tests_ran"] for row in saved["results"] if row.get("name") == "test"]
+        self.assertEqual(counted, [26])
+
+    def test_spaced_default_regex_still_counts_distinct_cases(self):
+        # checks and prove do not strip the configured pattern. A copied default
+        # with a surrounding space must not traceback inside the generic counter.
+        log = XCODE27_LOG.read_text()
+        self.assertEqual(ios.count_tests(" " + detected_count_regex() + " ", log), 26)
+
+    def test_one_character_edit_of_the_default_does_not_crash(self):
+        regex = detected_count_regex() + "|skipped"
+        log = (
+            "Test case 'MoneyTests/parsesPlainAndDecimalAmounts()' passed on "
+            "'Clone 1 of harness-JAC-6 (24110)' (0.001 seconds)\n"
+        )
+        self.assertEqual(ios.count_tests(regex, log), 1)
+
+    def test_a_case_name_with_an_apostrophe_counts(self):
+        log = (
+            "Test case 'user's balance()' passed on "
+            "'Clone 1 of harness-JAC-6 (24110)' (0.001 seconds)\n"
+        )
+        self.assertEqual(ios.count_tests(detected_count_regex(), log), 1)
 
 
 OLDER_RUNTIME = "com.apple.CoreSimulator.SimRuntime.iOS-18-0"
