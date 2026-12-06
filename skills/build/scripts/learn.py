@@ -101,6 +101,9 @@ def write_scorecard(h, r, d: Path) -> dict:
     rows = [json.loads(l) for l in proofs_path.read_text().splitlines() if l.strip()] if proofs_path.exists() else []
     latest = {}
     for p in rows:
+        # A companion sits beside the device result. It is not that result.
+        if p.get("companion"):
+            continue
         latest[p["item"]] = p
     checks_path = d / "verify" / "checks.json"
     checks = json.loads(checks_path.read_text()) if checks_path.exists() else {}

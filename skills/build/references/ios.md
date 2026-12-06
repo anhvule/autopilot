@@ -15,7 +15,7 @@ Read this when `.harness/config.toml` says `adapter = "ios"`. Below, `harness io
 
 An XCUITest run by `xcodebuild test-without-building … -only-testing:<UITests>/<Class>/<test>` is a valid `e2e` proof. Record it with `prove <item> --method e2e --cmd "…"`. On a `device` item, record it as the companion, separate from the device result: `prove <item> --method e2e --companion --cmd "…"`. The UI driver is for exploring screens. It is not required for proof.
 
-A UI test's figures must not depend on the simulator's existing data or region. The app takes a DEBUG-only launch argument that starts an empty in-memory store, and the test launches with a fixed `-AppleLocale` (for example `en_US`).
+A UI test's figures must not depend on the simulator's existing data or region. Build that isolation into the app: a DEBUG-only launch argument that starts an empty in-memory store, and a test launch with a fixed `-AppleLocale` (for example `en_US`).
 
 ## Driving the app
 

@@ -16,7 +16,7 @@
 
 `done` adds a `device companion` gate. A device item recorded `not-verified` fails that gate unless the latest companion on this build passed, or the latest plan review has an exemption `{"item", "reason"}` for it. A later plan review that omits the exemption drops it. A blank reason, an exemption on a non-device item, an unknown item, or `exemptions` on a code or fresh review is a usage error and writes nothing. A passing companion does not waive a risk item.
 
-`agents/plan-reviewer.md` files a P2 when an XCUITest could drive the device item and the plan has no e2e companion, and records camera, push, and other real hardware in `exemptions` instead of a finding. `ios.md` says `xcodebuild test-without-building … -only-testing:<UITests>/<Class>/<test>` is a valid e2e proof, that the UI driver is for exploring screens, and that a UI test uses a DEBUG-only empty in-memory store plus a fixed `-AppleLocale`. The version is `0.7.5`.
+`agents/plan-reviewer.md` files a P2 when an XCUITest could drive the device item and the plan has no e2e companion, and records camera, push, and other real hardware in `exemptions` instead of a finding. It keeps those exemptions even when other device items already have companions, and omits `exemptions` only when no device item needs one. `ios.md` says `xcodebuild test-without-building … -only-testing:<UITests>/<Class>/<test>` is a valid e2e proof, that the UI driver is for exploring screens, and names the isolation pattern: a DEBUG-only launch argument for an empty in-memory store, plus a fixed `-AppleLocale`. A `device` pass with no evidence file is refused. The scorecard counts the device result, not the companion row. A device pass that names an evidence file stays the device result and does not need a companion (Q19). The version is `0.7.5`.
 
 - [x] The plan-reviewer file has the device → companion rule and the no-simulator exemption
 - [x] `prove --companion` records a companion row on a device item
@@ -24,4 +24,4 @@
 - [x] `done` passes with a passing companion, and with a recorded exemption
 - [x] `ios.md` has the XCUITest-as-e2e section and the isolation pattern
 - [x] **Companion proof** is in CONTEXT.md
-- [x] `python3 selftest.py` passes — Linux Python 3.12: 583 passed, 11 failed. The 11 are `test_entry_launcher`, which stop in setUp because this machine has no Python older than 3.11 (ticket 01). `tests/test_companion.py`: 14 passed.
+- [x] `python3 selftest.py` passes — Linux Python 3.12: 584 passed, 11 failed. The 11 are `test_entry_launcher`, which stop in setUp because this machine has no Python older than 3.11 (ticket 01). `tests/test_companion.py`: 15 passed.

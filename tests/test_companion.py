@@ -104,7 +104,8 @@ class DeviceCompanion(unittest.TestCase):
         self.assertEqual(len(companion), 1)
         self.assertEqual(companion[0]["method"], "e2e")
         self.assertEqual(companion[0]["result"], "pass")
-        self.assertTrue(companion[0]["evidence"])
+        self.assertIn("-companion-", companion[0]["evidence"])
+        self.assertEqual(device[0]["evidence"], "")
 
         code, out = r.h("verify-index", "ABC-1")
         a2 = next(line for line in out.splitlines() if line.startswith("| A2 "))
@@ -135,6 +136,12 @@ Risk areas: auth
         code, out = r.h("verify-index", "ABC-1")
         self.assertEqual(code, 1, out)
         self.assertIn("A2: a risk item not verified needs an owner waiver", out)
+
+    def test_a_device_pass_needs_evidence(self):
+        code, out = self.r.h("prove", "ABC-1", "A2", "--method", "device", "--result", "pass")
+        self.assertEqual(code, 1, out)
+        self.assertIn("evidence", out)
+        self.assertFalse((self.r.run_dir / "verify" / "proofs.jsonl").exists())
 
     def test_e2e_without_companion_does_not_relabel_a_device_item(self):
         code, out = self.r.h("prove", "ABC-1", "A2", "--method", "e2e", "--cmd", PASSING)
@@ -174,6 +181,10 @@ Risk areas: auth
         self.assertEqual(code, 0, out)
         self.assertIn("PASS device companion", out)
         self.assertIn("DONE ABC-1", out)
+        card = json.loads((self.r.run_dir / "scorecard.json").read_text())
+        self.assertEqual(card["items"], 2)
+        self.assertEqual(card["proven"], 1)
+        self.assertEqual(card["not_verified"], 1)
 
     def test_a_failing_companion_does_not_satisfy_done(self):
         self.ready_for_done()
@@ -280,6 +291,7 @@ Risk areas: auth
         self.assertIn("XCUITest", reviewer)
         self.assertIn("exemptions", reviewer)
         self.assertIn("camera", reviewer)
+        self.assertIn("Omit `exemptions` only when no device item needs one", reviewer)
 
         ios = (PLUGIN / "skills" / "build" / "references" / "ios.md").read_text()
         self.assertIn("test-without-building", ios)
