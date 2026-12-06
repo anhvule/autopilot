@@ -251,9 +251,8 @@ class Rules(unittest.TestCase):
         def lane_line(out):
             return next(line for line in out.splitlines() if line.startswith("LANE "))
 
-        self.assertEqual(lane_line(out_comma), lane_line(out_words))
-        self.assertIn("LANE full", out_comma)
-        self.assertIn("touches migration", out_comma)
+        self.assertEqual(lane_line(out_comma), "LANE full · touches migration")
+        self.assertEqual(lane_line(out_words), "LANE full · touches migration")
 
     def test_open_contract_forces_full_lane(self):
         r = Repo(contract=CONTRACT_PAYMENT.replace("payment", "greeting").replace("none", "which copy?"))

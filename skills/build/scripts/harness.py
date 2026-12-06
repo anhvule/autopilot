@@ -2077,7 +2077,7 @@ def parser() -> argparse.ArgumentParser:
 
     s = keyed("lane", cmd_lane, "consequence test: decide quick or full")
     s.add_argument("--touches", nargs="+", metavar="CATEGORY",
-                   help="consequence categories, as a comma list or as separate words")
+                   help="consequence categories, as a comma list or as separate words; put the run key before this flag")
     s.add_argument("--modules", type=int, default=1, help="how many modules the change spans")
     s.add_argument("--open-questions", type=int, default=0)
     s.add_argument("--escalate", help="move a quick run to full, with the reason")
