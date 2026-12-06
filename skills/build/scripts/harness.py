@@ -691,7 +691,7 @@ def cmd_init(a) -> int:
     contract = find_contract(r, key, hub_slug, a.contract or "")
     if not contract and not a.adhoc:
         raise Usage(f"no contract for {key}: pass --contract <file>, put it at tickets/{key}.md, "
-                    "or save the tracker's ticket to a file first")
+                    f"or write one with `autopilot ticket {key} --contract <file>`")
 
     base, remote = cfg["base"], cfg["remote"]
     branch = cfg["branch_prefix"] + key.lower()
@@ -722,6 +722,13 @@ def cmd_init(a) -> int:
     inputs = r.dir / "inputs.md"
     if not inputs.exists():
         inputs.write_text(f"# {key} inputs (verbatim, append-only)\n\n")
+    if contract and a.contract:
+        # The source is often a scratch path. The run keeps its own copy, and state names that copy.
+        dest = (r.dir / "contract.md").resolve()
+        src = Path(contract).resolve()
+        if src != dest:
+            shutil.copyfile(src, dest)
+        contract = str(dest)
     write_flat(r.state_path, {
         "ticket": key, "status": "intake", "lane": "", "lane_reason": "",
         "contract": contract, "hub_slug": hub_slug, "unattended": str(bool(a.unattended)).lower(),

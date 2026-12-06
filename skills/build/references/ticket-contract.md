@@ -1,6 +1,6 @@
 # Ticket contract (v2)
 
-The file a run builds from: `tickets/<T>.md` in the repo, `<hub tasks>/<slug>/tickets/<T>.md`, or any file passed with `--contract`. It should be complete enough that a run needs to ask no one.
+The file a run builds from: `tickets/<T>.md` in the repo, `<hub tasks>/<slug>/tickets/<T>.md`, or any file passed with `--contract`. `init --contract` copies that file into the run folder and records the copy. It should be complete enough that a run needs to ask no one.
 
 ```markdown
 # <T> — <title>

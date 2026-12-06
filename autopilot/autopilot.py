@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The Autopilot: picks up tickets the owner made ready, starts one run each, watches it, cleans up.
 
-  autopilot.py run [--once] [--dry-run] | status | check | reset <T> | adopt <T>
+  autopilot.py run [--once] [--dry-run] | status | check | reset <T> | adopt <T> | ticket <T> --contract <file>
 
 Machine config and state live in ~/.harness/autopilot/ (override with $HARNESS_HOME):
 config.toml · ledger.json · events.log · autopilot.lock · PAUSE. It never decides product questions, never
@@ -114,12 +114,33 @@ def description_history(created_at: str, creator: str, nodes: list[dict]) -> lis
     return [{"at": created_at, "editor": creator}, *edits]
 
 
+def _unwrap_wrapped(text: str) -> str:
+    """Drop one code fence or backtick pair that wraps the whole string."""
+    text = (text or "").strip()
+    fence = re.fullmatch(r"```[^\n`]*\n(.*)\n?```", text, re.DOTALL)
+    if fence:
+        return fence.group(1).strip()
+    ticks = re.fullmatch(r"`([^`]+)`", text)
+    if ticks:
+        return ticks.group(1).strip()
+    return text
+
+
 def contract_text(ticket: dict) -> str:
-    """The ticket as a contract file: the title, and the description (minus the Owner's notes block) as the goal."""
-    body = ticket.get("description", "")
+    """The ticket as a contract file.
+
+    A code fence or backticks wrapping the whole title or description is removed. The description,
+    minus the Owner's notes block, is kept when it already has headings, and becomes ``## Goal``
+    only when it has none.
+    """
+    title = _unwrap_wrapped(ticket.get("title", ""))
+    body = _unwrap_wrapped(ticket.get("description", ""))
     starts = [m.start() for m in re.finditer(r"(?im)^\W*owner'?s notes\W*$", body)]
     body = (body[:starts[-1]] if starts else body).strip()
-    return f"# {ticket['id']} \u2014 {ticket.get('title', '')}\n\n## Goal\n{body or ticket.get('title', '')}\n"
+    head = f"# {ticket['id']} \u2014 {title}\n\n"
+    if body and re.search(r"(?m)^#{1,6} \S", body):
+        return head + body + "\n"
+    return head + "## Goal\n" + (body or title) + "\n"
 
 
 class Linear:
@@ -154,6 +175,13 @@ class Linear:
                         "blocked_by": [{"id": r["issue"]["identifier"], "state_type": r["issue"]["state"]["type"]}
                                        for r in n["inverseRelations"]["nodes"] if r["type"] == "blocks"]})
         return out
+
+    def issue(self, identifier: str) -> dict | None:
+        node = self.q("query($i:String!){issue(id:$i){identifier title description}}", {"i": identifier})["issue"]
+        if not node:
+            return None
+        return {"id": node.get("identifier") or identifier, "title": node.get("title") or "",
+                "description": node.get("description") or ""}
 
     def mark_started(self, ticket: str) -> None:
         d = self.q("query($i:String!){issue(id:$i){id team{states{nodes{id type}}}}}", {"i": ticket})["issue"]
@@ -399,6 +427,25 @@ def board(ledger: Ledger) -> str:
     return "\n".join([fmt.format("ticket", "repo", "ai", "status"), *(fmt.format(*r) for r in rows)])
 
 
+def cmd_ticket(ticket: str, dest: str, linear=None) -> int:
+    """Read one Linear issue and write its contract. The harness stays tracker-free."""
+    ident = ticket.strip().upper()
+    linear = linear or Linear()
+    try:
+        issue = linear.issue(ident)
+    except RuntimeError as e:
+        print(e, file=sys.stderr)
+        return 1
+    if not issue:
+        print(f"no Linear issue {ident}", file=sys.stderr)
+        return 1
+    path = Path(dest).expanduser()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(contract_text(issue))
+    print(path)
+    return 0
+
+
 def main(argv: list[str] | None = None, deps=None) -> int:
     p = argparse.ArgumentParser(prog="autopilot.py", description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -410,7 +457,12 @@ def main(argv: list[str] | None = None, deps=None) -> int:
     sub.add_parser("check")
     for name in ("reset", "adopt"):
         sub.add_parser(name).add_argument("ticket")
+    s = sub.add_parser("ticket", help="read one Linear issue and write a contract file")
+    s.add_argument("ticket")
+    s.add_argument("--contract", required=True, help="file to write")
     a = p.parse_args(argv)
+    if a.cmd == "ticket":
+        return cmd_ticket(a.ticket, a.contract, deps.linear if deps is not None else None)
     cfg = load_config()
     ledger_path = home() / "ledger.json"
 

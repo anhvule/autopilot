@@ -88,7 +88,7 @@ class Loop(unittest.TestCase):
         self.assertEqual(self.d.terminal.sent,
                          [("IOS-1", f"/harness:build IOS-1 --unattended --contract {contract}")])
         self.assertEqual(contract.read_text(),
-                         "# IOS-1 \u2014 Add a greeting screen now\n\n## Goal\n" + READY_BODY)
+                         "# IOS-1 \u2014 Add a greeting screen now\n\n" + READY_BODY)
         self.go()
         self.assertEqual(self.d.linear.started, ["IOS-1"])
         self.assertEqual(len(self.d.terminal.sent), 1)

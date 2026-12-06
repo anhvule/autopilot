@@ -1,0 +1,10 @@
+{
+  "data": {
+    "issue": {
+      "id": "issue-jac-6",
+      "identifier": "JAC-6",
+      "title": "`The home screen shows the month total`",
+      "description": "```markdown\n## Acceptance\n- the month total is on the home screen\n\nOwner's notes\n- agent: ready\n```\n"
+    }
+  }
+}

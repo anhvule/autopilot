@@ -10,6 +10,7 @@ argument-hint: start | status | pause | resume | check
 `autopilot` below means `python3 "<plugin root>/autopilot/autopilot.py"`. Config and state live in `~/.harness/autopilot/`.
 
 - **check**: `autopilot check`. Run it first. It exits non-zero until `config.toml` has the owner's Linear user id and at least one `[repos.<name>]` with a path, and the paths are git checkouts.
+- **One ticket**: `autopilot ticket <ID> --contract <file>` reads that Linear issue and writes a contract file. Pass the file to `harness init --contract`. A fence or backticks wrapping the whole title or description is removed. A description that already has headings is kept; otherwise it becomes `## Goal`.
 - **start**: `autopilot run --dry-run` first and show the owner what it would pick up. Then `autopilot run` in its own terminal tab (`--once` for a single pass). Never start it inside a run.
 - **status**: `autopilot status` prints the board (ticket · repo · AI · status). Report it as is.
 - **pause / resume**: create or delete `~/.harness/autopilot/PAUSE`. Paused, it still watches and cleans up, but picks up nothing new.
