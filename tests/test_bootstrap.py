@@ -78,6 +78,30 @@ class Bootstrap(unittest.TestCase):
         self.assertTrue((self.r.main / ".claude" / "settings.json").exists())
         self.assertNotIn(".harness/", self.exclude())
 
+    def test_repeated_set_flags_all_reach_the_written_config(self):
+        code, out = self.r.h(
+            "bootstrap", "--policy", "solo",
+            "--set", "commands.typecheck=echo type",
+            "--set", "commands.lint=echo lint",
+            "--set", "commands.test=echo test",
+        )
+        self.assertEqual(code, 0, out)
+        commands = self.config()["commands"]
+        self.assertEqual(commands["typecheck"], "echo type")
+        self.assertEqual(commands["lint"], "echo lint")
+        self.assertEqual(commands["test"], "echo test")
+
+    def test_one_set_flag_with_several_values_still_reaches_the_config(self):
+        code, out = self.r.h(
+            "bootstrap", "--policy", "solo",
+            "--set", "commands.typecheck=echo type", "commands.lint=echo lint", "commands.test=echo test",
+        )
+        self.assertEqual(code, 0, out)
+        commands = self.config()["commands"]
+        self.assertEqual(commands["typecheck"], "echo type")
+        self.assertEqual(commands["lint"], "echo lint")
+        self.assertEqual(commands["test"], "echo test")
+
     def test_doctor_flags_missing_tools_and_red_base(self):
         r = self.r
         r.h("bootstrap", "--policy", "solo", "--set", "commands.test=nosuchtool-xyz --run")

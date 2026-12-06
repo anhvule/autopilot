@@ -239,6 +239,22 @@ class Rules(unittest.TestCase):
         self.assertIn("LANE full", out)
         self.assertIn("value-transfer", out)
 
+    def test_touches_comma_list_and_separate_words_choose_the_same_lane(self):
+        r = Repo()
+        self.addCleanup(r.close)
+        self.assertEqual(r.h("init", "ABC-1")[0], 0)
+        code_comma, out_comma = r.h("lane", "ABC-1", "--touches", "ui,migration")
+        code_words, out_words = r.h("lane", "ABC-1", "--touches", "ui", "migration")
+        self.assertEqual(code_comma, 0, out_comma)
+        self.assertEqual(code_words, 0, out_words)
+
+        def lane_line(out):
+            return next(line for line in out.splitlines() if line.startswith("LANE "))
+
+        self.assertEqual(lane_line(out_comma), lane_line(out_words))
+        self.assertIn("LANE full", out_comma)
+        self.assertIn("touches migration", out_comma)
+
     def test_open_contract_forces_full_lane(self):
         r = Repo(contract=CONTRACT_PAYMENT.replace("payment", "greeting").replace("none", "which copy?"))
         self.addCleanup(r.close)
