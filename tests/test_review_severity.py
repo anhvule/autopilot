@@ -93,8 +93,35 @@ class DataIntegritySeverity(unittest.TestCase):
         data["findings"][0]["tags"] = "data-integrity"
         code, out = self.record(data, "bad-tags.json")
         self.assertEqual(code, 2, out)
-        self.assertIn("tags must be a list of strings", out)
+        self.assertIn("non-empty strings", out)
         self.assertFalse((self.r.run_dir / "reports" / "reviews.json").exists())
+
+    def test_null_or_blank_tags_are_a_usage_error(self):
+        for tags, name in ((None, "null-tags.json"), ([""], "blank-tag.json"), (["  "], "space-tag.json")):
+            data = {
+                "kind": "fresh", "head": self.head,
+                "findings": [{"severity": "P3", "file": "greet.py", "line": 1,
+                              "summary": "wording polish", "tags": tags}],
+            }
+            code, out = self.record(data, name)
+            self.assertEqual(code, 2, out)
+            self.assertIn("non-empty strings", out)
+            self.assertFalse((self.r.run_dir / "reports" / "reviews.json").exists())
+
+    def test_a_padded_data_integrity_tag_is_still_refused_at_p3(self):
+        data = json.loads(R4_F1.read_text())
+        data["head"] = self.head
+        data["findings"][0]["tags"] = [" data-integrity "]
+        code, out = self.record(data, "padded.json")
+        self.assertEqual(code, 1, out)
+        self.assertIn("data-integrity", out)
+        self.assertFalse((self.r.run_dir / "reports" / "reviews.json").exists())
+
+        data["findings"][0]["severity"] = "P2"
+        code, out = self.record(data, "padded-p2.json")
+        self.assertEqual(code, 0, out)
+        saved = json.loads((self.r.run_dir / "reports" / "reviews.json").read_text())
+        self.assertEqual(saved[0]["findings"][0]["tags"], ["data-integrity"])
 
     def test_reviewer_instructions_state_the_data_integrity_floor(self):
         run_files = (PLUGIN / "skills" / "build" / "references" / "run-files.md").read_text()
@@ -105,3 +132,7 @@ class DataIntegritySeverity(unittest.TestCase):
             self.assertIn(rule, text)
             self.assertIn("data-integrity", text)
         self.assertIn('"tags"', run_files)
+        # The fresh-eyes example is the schema a reviewer copies. The tag is
+        # named in the rule, not stuck on every finding.
+        self.assertNotIn('"tags"', fresh)
+        self.assertIn("tagged `data-integrity`", fresh)
