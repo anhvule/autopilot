@@ -1015,15 +1015,27 @@ def set_tests_ran_regex(r: IOSRepo, regex: str) -> None:
     cfg.write_text(re.sub(r"(?m)^tests_ran_regex = .*$", lambda _m: line, cfg.read_text(), count=1))
 
 
-def install_detected_count_regex(r: IOSRepo) -> None:
-    """Use the regex `detect` would write, so checks follows the adapter default."""
+def detected_count_regex() -> str:
+    """The regex `detect` writes for an Xcode project."""
     with tempfile.TemporaryDirectory() as d:
         root = Path(d)
         proj = root / "App.xcodeproj"
         proj.mkdir()
         (proj / "project.pbxproj").write_text("")
-        regex = ios.detect(root)["tests_ran_regex"]
-    set_tests_ran_regex(r, regex)
+        return ios.detect(root)["tests_ran_regex"]
+
+
+def install_detected_count_regex(r: IOSRepo) -> None:
+    """Use the regex `detect` would write, so checks follows the adapter default."""
+    set_tests_ran_regex(r, detected_count_regex())
+
+
+# Scrubbed Xcode 27.2 test-without-building shape of Spendly JAC-6's check-test.log.
+# That task log is not in the Spendly repo. The lines are the 26 tests from that run
+# (23 Swift Testing, 3 XCUITest), with two cases repeated on the other clone.
+XCODE27_LOG = Path(__file__).resolve().parent / "fixtures" / "ios" / "xcode27-test-without-building.log"
+XCODE27_CASE = re.compile(r"Test case '([^']*)' (passed|failed)")
+OLD_SUMMARY_REGEX = r"(?:Executed |Test run with )(\d+) tests?"
 
 
 XCTEST_ZERO = "\t Executed 0 tests, with 0 failures (0 unexpected) in 0.000 (0.001) seconds\n"
@@ -1086,6 +1098,78 @@ class TestCount(unittest.TestCase):
 
     def test_configured_regex_counts_its_own_pattern(self):
         code, out = self.check("Ran 2 tests\n" + UNKNOWN_LOG, r"Ran (\d+) tests")
+        self.assertEqual(code, 0, out)
+        self.assertIn("PASS test", out)
+
+
+class Xcode27Count(unittest.TestCase):
+    """Xcode 27 prints one `Test case` line per run and no summary. Clones do not double-count."""
+
+    def test_fixture_has_no_identity_and_counts_distinct_cases(self):
+        log = XCODE27_LOG.read_text()
+        self.assertNotRegex(log, r"/Users/|/home/|jackle|Jack Le")
+        self.assertIsNone(re.search(
+            r"\b[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\b", log))
+        self.assertNotIn("Executed ", log)
+        self.assertNotIn("Test run with ", log)
+        self.assertIn("Clone 1 of harness-JAC-6", log)
+        self.assertIn("Clone 2 of harness-JAC-6", log)
+        cases = XCODE27_CASE.findall(log)
+        names = {name for name, _outcome in cases}
+        self.assertEqual(len(cases), 28)
+        self.assertEqual(len(names), 26)
+        self.assertIn("MoneyTests/parsesPlainAndDecimalAmounts()", names)
+        self.assertIn("SpendlyUITests.testTheMonthTotalFollowsAddEditAndDelete()", names)
+        self.assertEqual(ios.count_tests(detected_count_regex(), log), len(names))
+
+    def test_old_summary_regex_matches_nothing_in_the_fixture(self):
+        self.assertEqual(ios.count_tests(OLD_SUMMARY_REGEX, XCODE27_LOG.read_text()), 0)
+
+    def test_same_case_on_two_clones_counts_once(self):
+        log = (
+            "Test case 'MoneyTests/parsesPlainAndDecimalAmounts()' passed on "
+            "'Clone 1 of harness-JAC-6 (24110)' (0.001 seconds)\n"
+            "Test case 'MoneyTests/parsesPlainAndDecimalAmounts()' passed on "
+            "'Clone 2 of harness-JAC-6 (24111)' (0.001 seconds)\n"
+        )
+        self.assertEqual(ios.count_tests(detected_count_regex(), log), 1)
+
+    def test_failed_cases_count_as_run(self):
+        log = (
+            "Test case 'MonthTotalTests/excludesIncome()' failed on "
+            "'Clone 1 of harness-JAC-6 (24110)' (0.004 seconds)\n"
+            "Test case 'MoneyTests/parsesPlainAndDecimalAmounts()' passed on "
+            "'Clone 1 of harness-JAC-6 (24110)' (0.001 seconds)\n"
+            "Test case 'MonthTotalTests/excludesIncome()' failed on "
+            "'Clone 2 of harness-JAC-6 (24111)' (0.004 seconds)\n"
+        )
+        self.assertEqual(ios.count_tests(detected_count_regex(), log), 2)
+
+    def test_summary_line_wins_over_per_case_lines(self):
+        log = (
+            "\t Executed 2 tests, with 0 failures (0 unexpected) in 0.010 (0.020) seconds\n"
+            "Test case 'MoneyTests/parsesPlainAndDecimalAmounts()' passed on "
+            "'Clone 1 of harness-JAC-6 (24110)' (0.001 seconds)\n"
+            "Test case 'MoneyTests/rejectsZeroNegativeAndJunk()' passed on "
+            "'Clone 1 of harness-JAC-6 (24110)' (0.001 seconds)\n"
+            "Test case 'MoneyTests/formatsInTheLocaleCurrency()' failed on "
+            "'Clone 2 of harness-JAC-6 (24111)' (0.003 seconds)\n"
+        )
+        self.assertEqual(ios.count_tests(detected_count_regex(), log), 2)
+
+    def test_swift_testing_summary_still_wins_when_case_lines_are_present(self):
+        # "Executed 0" plus "Test run with N" stays N. The case line is not added.
+        log = XCTEST_ZERO + SWIFT_TESTING_PASS + (
+            "Test case 'MoneyTests/parsesPlainAndDecimalAmounts()' passed on "
+            "'Clone 1 of harness-JAC-6 (24110)' (0.001 seconds)\n"
+        )
+        self.assertEqual(ios.count_tests(detected_count_regex(), log), 4)
+
+    def test_fixture_passes_checks(self):
+        r = IOSRepo(test_cmd=log_cmd(XCODE27_LOG.read_text()))
+        self.addCleanup(r.close)
+        install_detected_count_regex(r)
+        code, out = r.h("checks", "ABC-1")
         self.assertEqual(code, 0, out)
         self.assertIn("PASS test", out)
 

@@ -18,7 +18,33 @@ import sys
 import time
 from pathlib import Path
 
-from adapters.generic import count_tests, failure_class  # noqa: F401  (core calls these hooks)
+from adapters.generic import count_tests as _count_tests, failure_class  # noqa: F401
+
+# XCTest prints "Executed N tests". A Swift Testing-only run still prints
+# "Executed 0 tests" plus "Test run with N tests"; both matches are summed,
+# so the zero line does not hide the real count. Xcode 27.2 often prints
+# neither summary, only `Test case '…' passed|failed on '…'` lines. Those
+# count when no summary matched, and the same case on another clone counts
+# once. A summary line wins, so a log that has both is not double-counted.
+# One pattern, so config can replace the whole thing.
+DEFAULT_TESTS_RAN_REGEX = (
+    r"(?:Executed |Test run with )(\d+) tests?"
+    r"|Test case '([^']*)' (?:passed|failed)"
+)
+
+
+def count_tests(regex: str, output: str) -> int:
+    """Tests that ran. Summary numbers win; otherwise each test case counts once."""
+    if regex != DEFAULT_TESTS_RAN_REGEX:
+        return _count_tests(regex, output)
+    found = re.findall(regex, output or "")
+    if not found:
+        return 0
+    summaries = [int(number) for number, _name in found if number != ""]
+    if summaries:
+        return sum(summaries)
+    return len({name for _number, name in found if name != ""})
+
 
 UI_DRIVER = "mobilebuildmcp@2.7.1"   # pinned; bump deliberately, then re-run the UI proofs once
 UI_DRIVER_NAME = "mobilebuildmcp"
@@ -193,11 +219,7 @@ def detect(root: Path) -> dict:
             "typecheck": f"xcodebuild build-for-testing {base} -quiet",
             "lint": " && ".join(lint),
             "test": f"xcodebuild test-without-building {base}{plan}",
-            # XCTest prints "Executed N tests". A Swift Testing-only run still prints
-            # "Executed 0 tests" plus "Test run with N tests"; both matches are summed,
-            # so the zero line does not hide the real count. One group, so config can
-            # replace the whole pattern.
-            "tests_ran_regex": r"(?:Executed |Test run with )(\d+) tests?"}
+            "tests_ran_regex": DEFAULT_TESTS_RAN_REGEX}
 
 
 # ---------------------------------------------------------------- simulator: one per run

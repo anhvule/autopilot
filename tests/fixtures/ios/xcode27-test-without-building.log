@@ -1,0 +1,34 @@
+Testing started
+Test suite 'MonthTotalTests' started on 'Clone 1 of harness-JAC-6 (24110)'
+Test case 'MonthTotalTests/sumsExpensesDatedInTheCurrentMonth()' passed on 'Clone 1 of harness-JAC-6 (24110)' (0.002 seconds)
+Test case 'MonthTotalTests/includesTheFirstAndLastInstantOfTheMonth()' passed on 'Clone 1 of harness-JAC-6 (24110)' (0.001 seconds)
+Test case 'MonthTotalTests/excludesIncome()' passed on 'Clone 1 of harness-JAC-6 (24110)' (0.001 seconds)
+Test case 'MonthTotalTests/excludesExpensesFromOtherMonths()' passed on 'Clone 1 of harness-JAC-6 (24110)' (0.001 seconds)
+Test case 'MonthTotalTests/excludesTheSameMonthOfAnotherYear()' passed on 'Clone 1 of harness-JAC-6 (24110)' (0.001 seconds)
+Test case 'MonthTotalTests/isZeroWithNoEntries()' passed on 'Clone 1 of harness-JAC-6 (24110)' (0.001 seconds)
+Test case 'MonthTotalTests/isZeroWithOnlyIncomeAndOtherMonths()' passed on 'Clone 1 of harness-JAC-6 (24110)' (0.001 seconds)
+Test case 'MonthTotalTests/sumsDecimalsExactly()' passed on 'Clone 1 of harness-JAC-6 (24110)' (0.002 seconds)
+Test case 'MonthTotalTests/usesTheCalendarTimeZoneForTheMonthBoundary()' passed on 'Clone 1 of harness-JAC-6 (24110)' (0.001 seconds)
+Test case 'MonthTotalTests/followsAnEntryWhenItsKindOrDateChanges()' passed on 'Clone 1 of harness-JAC-6 (24110)' (0.001 seconds)
+Test suite 'MoneyTests' started on 'Clone 1 of harness-JAC-6 (24110)'
+Test case 'MoneyTests/parsesPlainAndDecimalAmounts()' passed on 'Clone 1 of harness-JAC-6 (24110)' (0.001 seconds)
+Test case 'MoneyTests/acceptsDigitsInOtherScripts()' passed on 'Clone 1 of harness-JAC-6 (24110)' (0.001 seconds)
+Test case 'MoneyTests/usesTheLocaleDecimalSeparator()' passed on 'Clone 1 of harness-JAC-6 (24110)' (0.001 seconds)
+Test case 'MoneyTests/rejectsMoreFractionDigitsThanTheCurrencyHas()' passed on 'Clone 1 of harness-JAC-6 (24110)' (0.001 seconds)
+Test case 'MoneyTests/rejectsZeroNegativeAndJunk()' passed on 'Clone 1 of harness-JAC-6 (24110)' (0.002 seconds)
+Test case 'MoneyTests/rejectsAbsurdlyLargeAmounts()' passed on 'Clone 1 of harness-JAC-6 (24110)' (0.001 seconds)
+Test case 'MoneyTests/formatsInTheLocaleCurrency()' passed on 'Clone 1 of harness-JAC-6 (24110)' (0.001 seconds)
+Test case 'MoneyTests/editTextKeepsDigitsTheCurrencyCannotHold()' passed on 'Clone 1 of harness-JAC-6 (24110)' (0.001 seconds)
+Test case 'MoneyTests/fallsBackToUSDWithoutARegionCurrency()' passed on 'Clone 1 of harness-JAC-6 (24110)' (0.001 seconds)
+Test case 'MoneyTests/dropsDirectionMarksButNotOtherInvisibleCharacters()' passed on 'Clone 1 of harness-JAC-6 (24110)' (0.001 seconds)
+Test case 'MoneyTests/hintNamesTheDecimalSeparatorAndDigitLimit()' passed on 'Clone 1 of harness-JAC-6 (24110)' (0.001 seconds)
+Test case 'MoneyTests/hintAsksForAWholeAmountWhenTheCurrencyHasNoDecimals()' passed on 'Clone 1 of harness-JAC-6 (24110)' (0.001 seconds)
+Test case 'MoneyTests/editTextRoundTripsThroughParse()' passed on 'Clone 1 of harness-JAC-6 (24110)' (0.002 seconds)
+Test suite 'SpendlyUITests' started on 'Clone 2 of harness-JAC-6 (24111)'
+Test case 'SpendlyUITests.testTheMonthTotalFollowsAddEditAndDelete()' passed on 'Clone 2 of harness-JAC-6 (24111)' (8.412 seconds)
+Test case 'SpendlyUITests.testLaunchPerformance()' passed on 'Clone 2 of harness-JAC-6 (24111)' (46.210 seconds)
+Test suite 'SpendlyUITestsLaunchTests' started on 'Clone 2 of harness-JAC-6 (24111)'
+Test case 'SpendlyUITestsLaunchTests.testLaunch()' passed on 'Clone 2 of harness-JAC-6 (24111)' (1.204 seconds)
+Test case 'MoneyTests/parsesPlainAndDecimalAmounts()' passed on 'Clone 2 of harness-JAC-6 (24111)' (0.001 seconds)
+Test case 'SpendlyUITestsLaunchTests.testLaunch()' passed on 'Clone 1 of harness-JAC-6 (24110)' (1.188 seconds)
+** TEST SUCCEEDED **
