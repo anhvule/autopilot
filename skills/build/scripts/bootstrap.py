@@ -17,6 +17,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import plugin_freshness
+
 _HOOK_LAUNCH = Path(__file__).resolve().parents[3] / "hooks" / "launch.py"
 
 
@@ -469,6 +471,12 @@ def cmd_doctor(a, h) -> int:
         failed |= bool(problem)
     if hub_warn:
         print(f"WARN hub remote — {hub_warn}")
+    try:
+        plugin_detail = plugin_freshness.plugin_warning(plugin_freshness.plugin_root())
+    except Exception as e:  # a stale-plugin warning never fails doctor
+        plugin_detail = f"could not read plugin git state: {e}"
+    if plugin_detail:
+        print(f"WARN plugin — {plugin_detail}")
     print("DOCTOR FAIL" if failed else "DOCTOR OK")
     return 1 if failed else 0
 

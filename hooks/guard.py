@@ -19,6 +19,7 @@
   secret and is refused. Any other shell use of axe or `idb ui` stays refused.
 - Tower free-text: when HARNESS_TOWER=1 or cwd has `.tower-session`, refuse every write and outbound action.
 - Tower Slack Send (M4): Slack write tools stay refused unless `.tower-slack-send` (or HARNESS_TOWER_SLACK_SEND=1) is armed by an owner Send tap.
+- stale plugin: when this checkout is not on main or is behind the last-fetched origin/main, warn once per session. Never blocks.
 
 Any failure of this guard, imports included, refuses the call (exit 2). Never exit 1. ADR 0004.
 """
@@ -1674,6 +1675,11 @@ def _run() -> None:
             return
         tool, inp = event.get("tool_name", ""), event.get("tool_input", {}) or {}
         cwd = event.get("cwd") or "."
+        try:
+            import plugin_freshness
+            plugin_freshness.warn_once(str(event.get("session_id") or ""))
+        except Exception:
+            pass  # the freshness warning never blocks a tool call
         main_dir = harness_main(cwd)
         if event.get("hook_event_name") == "PostToolUse":
             post_tool(event, main_dir)
