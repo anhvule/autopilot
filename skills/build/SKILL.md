@@ -54,9 +54,10 @@ Pick your own depth inside this route. The done checker is the bar.
    - Run `harness checks <T>` on the clean tree. If a failure looks like it already happens on base, run `harness checks <T> --baseline`: an identical failure on base counts as known-red and must be named in the handoff. Any other failure is yours to fix. Each failure is recorded with a failure class and a retry cap: `BUILD_FAIL`, `TEST_FAIL` and `RUNTIME_BROKEN` wait on the owner at the third in a row (exit 3, a Needs-you entry with the last evidence line). `LINT` has no cap. An adapter `failure_class(step, output, run)` hook may refine the class; the generic adapter honours a `failure-class: NAME` line (`ENV_FLAKY` one free retry that does not count, `ENV_BLOCKED` stops that step only, `UNVERIFIABLE` records the item `not-verified`). A pass resets that class's count. The handoff lists each class with its count (`TEST_FAIL 2`).
    - Prove each item by its method:
      - `unit`, `e2e` and `api` items: `harness prove <T> A<n> --method <m> --cmd "<the test or call>"`. The command's exit decides the result, and its log becomes the evidence.
-     - `sim`, `mock` and `tx` items: `--result pass --evidence <file>`.
+     - `sim`, `mock`, `tx` and `device` items: `--result pass --evidence <file>`. A `device` pass with no evidence file is refused.
      - `static` items: `--result pass --note <file:line read>`.
      - Anything you can't prove: `--result not-verified --note <why>`. A risk item also needs the owner's words under `## Waivers` in the contract, and the verify index, the PR `## Proof` line and the handoff must say WAIVED, not PASS.
+     - A `device` item left `not-verified` also needs a passing companion: `harness prove <T> A<n> --method e2e --companion --cmd "<the XCUITest>"`. That row stays separate from the device result. `done` accepts it, or a plan review whose `exemptions` say why no simulator test can drive the item (camera, push, real hardware).
    - Run `harness verify-index <T>`.
    - Proofs belong to the build fingerprint: the tree's contents, plus on iOS the scheme, the claimed simulator, the pinned runtime and the Xcode version. Committing that same tree keeps them. Changing a tracked file, or those inputs, means proving again.
 9. **Deliver.**

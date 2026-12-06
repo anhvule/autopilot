@@ -33,9 +33,9 @@ Risk areas: auth
   | `sim` | driven in a simulator or browser |
   | `mock:<scenario>` | driven against the mock backend scenario; the real proof is owed by a named integration ticket |
   | `tx` | a value-moving action, only on an explicitly armed test account |
-  | `device` | needs the owner's real device: record `not-verified` and list it as `[device]` in the handoff |
+  | `device` | needs the owner's real device: record `not-verified` and list it as `[device]` in the handoff. Also record a passing `e2e` companion (`prove <id> --method e2e --companion --cmd "…"`), separate from that device result, unless the plan review exempts the item |
 
-- How a pass gets recorded: `unit`, `e2e` and `api` only through `prove --cmd` (exit code and log decide); `sim`, `mock` and `tx` only with an `--evidence` file; `static` only with a `--note` citing what was read.
+- How a pass gets recorded: `unit`, `e2e` and `api` only through `prove --cmd` (exit code and log decide); `sim`, `mock`, `tx` and `device` only with an `--evidence` file; `static` only with a `--note` citing what was read. A `device` pass is the device result. It does not replace the companion, and a companion does not replace it.
 - **`Risk areas:`** is one line: `transactions`, `auth`, `persistence`, `money`, `security`, or `none`. `harness intent` refuses a missing line. It also refuses a contract or an intent with fewer than 2 or more than 6 acceptance items.
 - **`risk:<area>`** tags the item that proves that area. A risk item can't be proven `static`. `transactions` needs a `tx` pass. The bare `risk` tag is refused; write `risk:<area>`.
 - A risk item recorded `not-verified` fails `done` unless the ticket contract has a `## Waivers` line for its id, with the owner's words in double quotes. The verify index, the PR `## Proof` line and the handoff show that item as `WAIVED`, not `PASS`.
@@ -51,6 +51,7 @@ Risk areas: auth
 
 - `kind` is one of `plan | code | fresh`. Code and fresh reviews must cover the current HEAD.
 - `check` is optional. Citing a learned review check raises a P3 to P2 (the lesson floor).
+- A plan review may include `"exemptions": [{"item": "A3", "reason": "needs the camera"}]` when no simulator test can drive that device item. `review record` keeps the reason. `done` reads the latest plan review: a later plan review that omits the item needs a companion again. Any other review kind with `exemptions` is refused. A blank reason is refused and nothing is written.
 - `tags` is optional. Tag `data-integrity` when a user following the UI saves or shows a wrong amount, date or record.
 - Severity scale: P1 wrong or unsafe behavior a user would hit · P2 a defect or missing case that should block the merge · P3 polish. Any path where a user following the UI saves or shows a wrong amount, date or record is at least P2. `review record` refuses that finding below P2.
 

@@ -60,7 +60,7 @@ METHODS = {"static", "unit", "e2e", "api", "sim", "mock", "tx", "device"}
 RISK_AREAS = ("transactions", "auth", "persistence", "money", "security")
 RISK_AREA_LINE = re.compile(r"(?m)^Risk areas:\s*(.*)$")
 CMD_METHODS = {"unit", "e2e", "api"}          # a pass is recorded only by running the command
-EVIDENCE_METHODS = {"sim", "mock", "tx"}      # a pass needs an evidence file
+EVIDENCE_METHODS = {"sim", "mock", "tx", "device"}  # a pass needs an evidence file
 SEVERITIES = ("P1", "P2", "P3")
 NEEDS_TAGS = ("[device]", "[product]", "[approval]", "[risk]")
 NOTHING_LINE = "Nothing needs you. Good to ship."
@@ -561,8 +561,7 @@ def proof_is_waived(it: dict, proof: dict | None, waivers: dict[str, str]) -> bo
 def waived_ids(r: Run) -> set[str]:
     items = parse_intent(r.dir / "intent.md")
     waivers = run_waivers(r)
-    build = r.build_id()
-    latest = {p["item"]: p for p in proofs(r) if p["build"] == build}
+    latest, _ = proofs_on_build(r)
     return {it["id"] for it in items if proof_is_waived(it, latest.get(it["id"]), waivers)}
 
 
@@ -1312,6 +1311,23 @@ def proofs(r: Run) -> list[dict]:
     return [json.loads(l) for l in path.read_text().splitlines() if l.strip()] if path.exists() else []
 
 
+def proofs_on_build(r: Run) -> tuple[dict, dict]:
+    """Latest device-result row and latest companion row for each item on this build.
+
+    A companion is an e2e proof beside a device item. It does not replace that item's result.
+    """
+    build = r.build_id()
+    latest, companions = {}, {}
+    for p in proofs(r):
+        if p.get("build") != build:
+            continue
+        if p.get("companion"):
+            companions[p["item"]] = p
+        else:
+            latest[p["item"]] = p
+    return latest, companions
+
+
 def cmd_prove(a) -> int:
     r = Run(a.key).require()
     problem = claimed_sim_problem(r)
@@ -1321,14 +1337,23 @@ def cmd_prove(a) -> int:
     if a.item not in items:
         raise Usage(f"{a.item} is not an acceptance item in intent.md ({', '.join(items)})")
     planned = items[a.item]["method"]
-    if a.method != planned and a.result != "not-verified":
+    companion = bool(getattr(a, "companion", False))
+    base_planned = planned.split(":")[0]
+    base_method = a.method.split(":")[0]
+    if companion:
+        if base_method != "e2e":
+            raise Usage("--companion records an e2e proof; pass --method e2e")
+        if not a.cmd:
+            raise Usage("a companion is recorded by running it: use --cmd \"<the e2e test>\"")
+        if base_planned != "device":
+            raise Fail(f"{a.item} is planned as [{planned}]; --companion is only for a device item")
+    elif a.method != planned and a.result != "not-verified":
         raise Fail(f"{a.item} is planned as [{planned}]; a [{a.method}] proof would relabel it. "
                    f"Prove it as {planned}, or record --result not-verified with the reason.")
     if a.result == "not-verified" and not a.note:
         raise Usage("not-verified needs --note with the reason")
     if a.evidence and not Path(a.evidence).exists():
         raise Usage(f"evidence {a.evidence} does not exist")
-    base_method = a.method.split(":")[0]
     build = r.build_id()
     result, evidence = a.result, a.evidence or ""
     ad = adapter(r)
@@ -1343,7 +1368,8 @@ def cmd_prove(a) -> int:
             print(f"BLOCKED {a.item}: {blocked}")
             return 1
         regex = r.config["commands"].get("tests_ran_regex", "") if base_method in ("unit", "e2e") else ""
-        log = r.dir / "verify" / f"{a.item}-{build[:12]}.log"
+        name = f"{a.item}-companion-{build[:12]}.log" if companion else f"{a.item}-{build[:12]}.log"
+        log = r.dir / "verify" / name
         res = run_command(expand(a.cmd, r), r.root, log, regex, ad.count_tests, redact=scrub)
         evidence = str(log)
         stored_cmd = scrub(res["cmd"]) if scrub else res["cmd"]
@@ -1381,9 +1407,12 @@ def cmd_prove(a) -> int:
     note = scrub(a.note) if scrub and a.note else (a.note or "")
     row = {"item": a.item, "method": a.method, "result": result, "build": build,
            "evidence": evidence, "note": note, "cmd": stored_cmd, "at": now()}
+    if companion:
+        row["companion"] = True
     with (r.dir / "verify" / "proofs.jsonl").open("a") as f:
         f.write(json.dumps(row) + "\n")
-    print(f"PROOF {a.item} {result} [{a.method}] on {build[:12]}{' · ' + note if note else ''}"
+    shown = f"{a.item} companion {result}" if companion else f"{a.item} {result}"
+    print(f"PROOF {shown} [{a.method}] on {build[:12]}{' · ' + note if note else ''}"
           f"{' · ' + class_note if class_note else ''}{' → ' + evidence if evidence else ''}")
     if capped:
         write_needs_you(r, *capped)
@@ -1400,10 +1429,7 @@ def verify_problems(r: Run) -> tuple[list[str], list[str], list[dict]]:
     waivers = contract_waivers(c["text"]) if c else {}
     unquoted = unquoted_waiver_ids(c["text"]) if c else set()
     build = r.build_id()
-    latest = {}
-    for p in proofs(r):
-        if p["build"] == build:
-            latest[p["item"]] = p
+    latest, companions = proofs_on_build(r)
     problems, rows = [], []
     if c and c["acceptance"] and len(c["acceptance"]) != len(items):
         problems.append(f"contract has {len(c['acceptance'])} acceptance items, intent.md has {len(items)}")
@@ -1435,6 +1461,10 @@ def verify_problems(r: Run) -> tuple[list[str], list[str], list[dict]]:
              "| Item | Method | State | Evidence | What |", "|---|---|---|---|---|"]
     for row in rows:
         ev = (row["proof"] or {}).get("evidence", "")
+        comp = companions.get(row["id"])
+        if comp:
+            mark = f"companion {comp['result']}"
+            ev = f"{ev} · {mark}" if ev else mark
         label = ""
         if row.get("areas"):
             label = " (" + ", ".join(f"risk:{area}" for area in row["areas"]) + ")"
@@ -1470,6 +1500,75 @@ def known_checks(main: Path) -> set[str]:
     return set(re.findall(r"\bRC-\d+\b", p.read_text())) if p.exists() else set()
 
 
+def recorded_exemptions(r: Run, raw, kind: str) -> list[dict]:
+    """Plan-review reasons that no simulator test can drive a device item."""
+    if not isinstance(raw, list):
+        raise Usage("exemptions must be a list")
+    if kind != "plan":
+        raise Usage("exemptions belong on a plan review")
+    items = {it["id"]: it for it in parse_intent(r.dir / "intent.md")}
+    kept = []
+    for k, ex in enumerate(raw, 1):
+        if not isinstance(ex, dict):
+            raise Usage(f"exemption {k}: needs an item and a reason")
+        item = ex.get("item")
+        shown = item.strip() if isinstance(item, str) else ""
+        if not shown or shown not in items:
+            raise Usage(f"{shown or f'exemption {k}'} is not an acceptance item")
+        if items[shown]["method"].split(":")[0] != "device":
+            raise Usage(f"{shown} is not a device item; an exemption is only for a device item "
+                        "no simulator test can drive")
+        reason = ex.get("reason")
+        if not isinstance(reason, str) or not reason.strip():
+            raise Usage(f"exemption {k}: reason must say why no simulator test can drive {shown}")
+        kept.append({"item": shown, "reason": reason.strip()})
+    return kept
+
+
+def simulator_exemptions(r: Run) -> dict[str, str]:
+    """Item id → why no simulator test can drive it, from the latest plan review.
+
+    An earlier exemption does not survive a later plan review that drops it.
+    """
+    plans = [rv for rv in load_reviews(r) if rv.get("kind") == "plan"]
+    if not plans:
+        return {}
+    raw = plans[-1].get("exemptions") or []
+    if not isinstance(raw, list):
+        return {}
+    found = {}
+    for ex in raw:
+        if not isinstance(ex, dict):
+            continue
+        item = ex.get("item") if isinstance(ex.get("item"), str) else ""
+        reason = ex.get("reason") if isinstance(ex.get("reason"), str) else ""
+        if item and reason.strip():
+            found[item] = reason.strip()
+    return found
+
+
+def companion_problems(r: Run) -> list[str]:
+    """A not-verified device item needs a passing e2e companion, or a recorded exemption."""
+    latest, companions = proofs_on_build(r)
+    exempt = simulator_exemptions(r)
+    problems = []
+    for it in parse_intent(r.dir / "intent.md"):
+        if it["method"].split(":")[0] != "device":
+            continue
+        proof = latest.get(it["id"])
+        if not proof or proof.get("result") != "not-verified":
+            continue
+        comp = companions.get(it["id"])
+        if comp and comp.get("result") == "pass":
+            continue
+        if exempt.get(it["id"]):
+            continue
+        problems.append(
+            f"{it['id']}: a device item not verified needs a passing e2e companion "
+            "(prove --method e2e --companion), or a plan-review exemption that no simulator test can drive it")
+    return problems
+
+
 def cmd_review(a) -> int:
     r = Run(a.key).require()
     reviews = load_reviews(r)
@@ -1481,6 +1580,7 @@ def cmd_review(a) -> int:
         head = r.head()
         if kind != "plan" and data.get("head") != head:
             raise Fail(f"review covers {str(data.get('head'))[:12]}, but HEAD is {head[:12]}: re-review HEAD")
+        exemptions = recorded_exemptions(r, data["exemptions"], kind) if "exemptions" in data else None
         checks, n, raised = known_checks(r.main), len(reviews) + 1, []
         findings = []
         for k, f in enumerate(data.get("findings", []), 1):
@@ -1505,12 +1605,17 @@ def cmd_review(a) -> int:
                 sev = "P2"
             findings.append({**f, "id": f"R{n}-F{k}", "severity": sev, "status": "open",
                              "raised": f"R{n}-F{k}" in raised})
-        reviews.append({"n": n, "kind": kind, "head": data.get("head", head), "at": now(),
-                        "file": str(Path(a.file).resolve()), "findings": findings})
+        entry = {"n": n, "kind": kind, "head": data.get("head", head), "at": now(),
+                 "file": str(Path(a.file).resolve()), "findings": findings}
+        if exemptions is not None:
+            entry["exemptions"] = exemptions
+        reviews.append(entry)
         reviews_path(r).write_text(json.dumps(reviews, indent=2))
         counts = {s: sum(f["severity"] == s for f in findings) for s in SEVERITIES}
         r.journal("found", f"review R{n} ({kind}) P1={counts['P1']} P2={counts['P2']} P3={counts['P3']}")
         print(f"RECORDED R{n} {kind} " + " ".join(f"{s}={c}" for s, c in counts.items()))
+        for ex in exemptions or []:
+            print(f"EXEMPT {ex['item']}: {ex['reason']}")
         if raised:
             print(f"LESSON FLOOR raised to P2: {', '.join(raised)}")
         return 0
@@ -1847,6 +1952,7 @@ def cmd_done(a) -> int:
     gate("checks on final tree", checks)
     gate("test count", lambda: test_count_problems(r))
     gate("every item proven", verify)
+    gate("device companion", lambda: companion_problems(r))
     gate("review covers HEAD, no open P1/P2", lambda: review_problems(r))
     gate("no blocking question open", questions)
     gate("adapter done gates", extra)
@@ -1975,6 +2081,8 @@ def parser() -> argparse.ArgumentParser:
     s = keyed("prove", cmd_prove, "record one proof for one acceptance item on the current build")
     s.add_argument("item")
     s.add_argument("--method", required=True)
+    s.add_argument("--companion", action="store_true",
+                   help="record an e2e companion on a device item, separate from its device result")
     s.add_argument("--cmd", help="run this in ROOT; its exit code decides pass/fail (required for unit/e2e/api passes)")
     s.add_argument("--result", choices=["pass", "fail", "not-verified"])
     s.add_argument("--evidence")

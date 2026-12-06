@@ -123,7 +123,7 @@ _Avoid_: build id (as HEAD), commit
 The per-machine, git-ignored file naming the simulator device and runtime an iOS run uses. The harness never picks a runtime by version.
 
 **Companion proof**:
-An automated proof (for iOS, an XCUITest run as `e2e`) recorded on a `device` item. It proves in the simulator what it can before the owner's device result.
+An automated proof (for iOS, an XCUITest run as `e2e`) recorded on a `device` item, separate from its device result. It proves in the simulator what it can before the owner's device result. `done` refuses a device item that is not verified until this proof passes, unless the plan review recorded why no simulator test can drive it.
 
 **Device result**:
 The owner's pass or fail on a `device` item, recorded after the PR with `harness owner … device-result`. A fail is also a change-request.

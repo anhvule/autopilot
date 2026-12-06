@@ -638,6 +638,12 @@ class RiskAreas(unittest.TestCase):
         (r.run_dir / "handoff.md").write_text(
             "# ABC-1 handoff\n\n## Needs you\nNothing needs you. Good to ship.\n\n"
             '## Decided for you\n- A2 WAIVED: owner said "no phone this week".\n')
+        exempt = r.run_dir / "reports" / "plan-exempt.json"
+        exempt.write_text(json.dumps({
+            "kind": "plan", "head": head, "findings": [],
+            "exemptions": [{"item": "A2", "reason": "sign-in uses the device biometric"}],
+        }))
+        self.assertEqual(r.h("review", "ABC-1", "record", "--file", str(exempt))[0], 0)
         code, out = r.h("done", "ABC-1")
         self.assertEqual(code, 0, out)
         self.assertIn("PASS every item proven", out)
