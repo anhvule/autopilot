@@ -11,7 +11,7 @@ import time
 import unittest
 from pathlib import Path
 
-from support import GIT_ENV, PLUGIN, Repo
+from support import GIT_ENV, GUARD, LAUNCH, PLUGIN, Repo
 
 CHECK = PLUGIN / "skills" / "build" / "scripts" / "plugin_freshness.py"
 README = PLUGIN / "README.md"
@@ -160,6 +160,35 @@ class DoctorPluginFreshness(unittest.TestCase):
         self.assertIn("DOCTOR OK", out)
         self.assertNotIn("WARN plugin", out)
 
+    def test_doctor_is_quiet_for_a_directory_inside_another_repo(self):
+        root = init_plugin(Path(self.tmp.name), "enclosing")
+        git(root, "checkout", "-q", "-b", "feature")
+        nested = root / "vendor" / "plugin"
+        nested.mkdir(parents=True)
+
+        code, out = self.doctor(nested)
+
+        self.assertEqual(code, 0, out)
+        self.assertIn("DOCTOR OK", out)
+        self.assertNotIn("WARN plugin", out)
+
+    def test_doctor_points_at_the_main_worktree_when_main_is_checked_out_elsewhere(self):
+        root = init_plugin(Path(self.tmp.name), "wt")
+        feature = Path(self.tmp.name) / "wt-feature"
+        git(root, "worktree", "add", "-q", "-b", "feature", str(feature), "HEAD")
+        commits_on_main(root, 2)
+        set_fetch_age(feature, THREE_DAYS)
+
+        code, out = self.doctor(feature)
+
+        self.assertEqual(code, 0, out)
+        self.assertIn("DOCTOR OK", out)
+        self.assertIn("WARN plugin", out)
+        self.assertIn("branch feature", out)
+        self.assertIn("2 commits behind origin/main", out)
+        self.assertIn(f"claude --plugin-dir {root}", out)
+        self.assertNotIn("checkout main", out)
+
 
 class GuardPluginFreshness(unittest.TestCase):
     def setUp(self):
@@ -175,40 +204,64 @@ class GuardPluginFreshness(unittest.TestCase):
         git(self.plugin, "checkout", "-q", "feature")
         set_fetch_age(self.plugin, THREE_DAYS)
 
-    def guard(self, session: str):
-        env = {
-            "HARNESS_PLUGIN_ROOT": str(self.plugin),
-            "HOME": str(self.home),
+    def guard(self, session: str, hook_event: str = "PreToolUse", path: Path | None = None):
+        event = {
+            "tool_name": "Read",
+            "tool_input": {"file_path": str(path or (self.r.main / "README.md"))},
+            "cwd": str(self.r.main),
+            "session_id": session,
+            "hook_event_name": hook_event,
         }
-        return self.r.guard(
-            "Read",
-            {"file_path": str(self.r.main / "README.md")},
+        env = {**self.r.env, "HARNESS_PLUGIN_ROOT": str(self.plugin), "HOME": str(self.home)}
+        p = subprocess.run(
+            [sys.executable, "-I", str(LAUNCH), str(GUARD)],
+            input=json.dumps(event),
             env=env,
-            event_extra={"session_id": session},
+            capture_output=True,
+            text=True,
         )
+        return p.returncode, p.stdout, p.stderr
 
     def test_guard_warns_once_per_session_and_does_not_block(self):
-        code, err = self.guard("sess-a")
+        code, out, err = self.guard("sess-a")
         self.assertEqual(code, 0, err)
-        self.assertIn("WARN plugin", err)
-        self.assertIn("branch feature", err)
-        self.assertIn("2 commits behind origin/main", err)
-        self.assertIn("last fetched 3d ago", err)
-        self.assertIn("checkout main", err)
+        payload = json.loads(out)
+        text = payload["systemMessage"]
+        self.assertIn("WARN plugin", text)
+        self.assertIn("branch feature", text)
+        self.assertIn("2 commits behind origin/main", text)
+        self.assertIn("last fetched 3d ago", text)
+        self.assertIn("checkout main", text)
+        ctx = payload["hookSpecificOutput"]
+        self.assertEqual(ctx["hookEventName"], "PreToolUse")
+        self.assertEqual(ctx["additionalContext"], text)
+        self.assertNotIn("permissionDecision", ctx)
+        self.assertNotIn("WARN plugin", err)
 
-        code, err = self.guard("sess-a")
+        code, out, err = self.guard("sess-a")
         self.assertEqual(code, 0, err)
+        self.assertNotIn("WARN plugin", out)
         self.assertNotIn("WARN plugin", err)
 
     def test_guard_warns_again_for_a_different_session(self):
-        code, err = self.guard("sess-a")
+        code, out, err = self.guard("sess-a", "PostToolUse")
         self.assertEqual(code, 0, err)
-        self.assertIn("WARN plugin", err)
+        payload = json.loads(out)
+        self.assertEqual(payload["hookSpecificOutput"]["hookEventName"], "PostToolUse")
+        self.assertIn("WARN plugin", payload["systemMessage"])
 
-        code, err = self.guard("sess-b")
+        code, out, err = self.guard("sess-b")
         self.assertEqual(code, 0, err)
+        self.assertIn("branch feature", json.loads(out)["systemMessage"])
+
+    def test_guard_keeps_the_warning_on_stderr_when_it_blocks(self):
+        secret = self.r.main / ".env"
+        secret.write_text("TOKEN=1\n")
+        code, out, err = self.guard("sess-block", path=secret)
+        self.assertEqual(code, 2, err)
         self.assertIn("WARN plugin", err)
-        self.assertIn("branch feature", err)
+        self.assertIn("secret", err.lower())
+        self.assertEqual(out.strip(), "")
 
 
 class InstallPathDocs(unittest.TestCase):
@@ -252,6 +305,51 @@ class VersionBump(unittest.TestCase):
 
         self.assertEqual(code, 1, out)
         self.assertIn("skills/new.md", out)
+
+    def test_version_check_fails_when_a_stale_branch_edits_skills_without_a_bump(self):
+        root = init_plugin(Path(self.tmp.name), "stale")
+        git(root, "checkout", "-q", "-b", "feature")
+        git(root, "checkout", "-q", "main")
+        (root / "skills" / "SKILL.md").write_text("main changed\n")
+        (root / ".claude-plugin" / "plugin.json").write_text(json.dumps({"version": "0.7.1"}) + "\n")
+        git(root, "commit", "-q", "-am", "bump on main")
+        git(root, "push", "-q", "origin", "main")
+        git(root, "checkout", "-q", "feature")
+        (root / "skills" / "SKILL.md").write_text("feature changed\n")
+
+        code, out = version_check(root)
+
+        self.assertEqual(code, 1, out)
+        self.assertIn("0.7.0", out)
+        self.assertIn("skills/", out)
+
+    def test_version_check_fails_when_the_tip_version_matches_origin_without_a_real_bump(self):
+        root = init_plugin(Path(self.tmp.name), "same-tip")
+        git(root, "checkout", "-q", "-b", "feature")
+        git(root, "checkout", "-q", "main")
+        (root / "skills" / "SKILL.md").write_text("main changed\n")
+        (root / ".claude-plugin" / "plugin.json").write_text(json.dumps({"version": "0.7.1"}) + "\n")
+        git(root, "commit", "-q", "-am", "bump on main")
+        git(root, "push", "-q", "origin", "main")
+        git(root, "checkout", "-q", "feature")
+        (root / "skills" / "SKILL.md").write_text("feature changed\n")
+        (root / ".claude-plugin" / "plugin.json").write_text(json.dumps({"version": "0.7.1"}) + "\n")
+
+        code, out = version_check(root)
+
+        self.assertEqual(code, 1, out)
+        self.assertIn("0.7.1", out)
+        self.assertIn("skills/", out)
+
+    def test_version_check_fails_when_the_directory_is_not_a_git_checkout(self):
+        root = Path(self.tmp.name) / "not-a-repo"
+        root.mkdir()
+
+        code, out = version_check(root)
+
+        self.assertEqual(code, 1, out)
+        self.assertIn("FAIL", out)
+        self.assertNotIn("SKIP", out)
 
     def test_version_check_passes_after_the_version_bumps(self):
         root = init_plugin(Path(self.tmp.name), "bumped")

@@ -13,7 +13,6 @@ import os
 import re
 import shlex
 import subprocess
-import sys
 import time
 from pathlib import Path
 
@@ -29,14 +28,23 @@ def plugin_root() -> Path:
 
 
 def _git(root: Path, *args: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True)
+    try:
+        return subprocess.run(
+            ["git", "-C", str(root), *args],
+            capture_output=True, text=True, timeout=2,
+        )
+    except subprocess.TimeoutExpired:
+        return subprocess.CompletedProcess(args, 124, "", "git timed out")
 
 
-def _is_work_tree(root: Path) -> bool:
+def _is_plugin_checkout(root: Path) -> bool:
+    """True only when `root` itself is the worktree, not a directory inside one."""
     if not root.is_dir():
         return False
-    p = _git(root, "rev-parse", "--is-inside-work-tree")
-    return p.returncode == 0 and p.stdout.strip() == "true"
+    p = _git(root, "rev-parse", "--show-toplevel")
+    if p.returncode != 0:
+        return False
+    return Path(p.stdout.strip()).resolve() == root.resolve()
 
 
 def _branch(root: Path) -> str:
@@ -92,14 +100,33 @@ def _age_phrase(seconds: int | None) -> str:
     return f"{seconds // 86400}d ago"
 
 
+def _main_worktree(root: Path) -> Path | None:
+    """The worktree that has `main` checked out, if there is one."""
+    p = _git(root, "worktree", "list", "--porcelain")
+    if p.returncode != 0:
+        return None
+    current: Path | None = None
+    for line in p.stdout.splitlines():
+        if line.startswith("worktree "):
+            current = Path(line.split(" ", 1)[1])
+        elif line == "branch refs/heads/main" and current is not None:
+            return current
+    return None
+
+
 def _fix_command(root: Path) -> str:
+    main_tree = _main_worktree(root)
+    if main_tree is not None and main_tree.resolve() != root.resolve():
+        return f"claude --plugin-dir {shlex.quote(str(main_tree))}"
     quoted = shlex.quote(str(root))
+    if _branch(root) == "main":
+        return f"git -C {quoted} pull"
     return f"git -C {quoted} checkout main && git -C {quoted} pull"
 
 
 def plugin_warning(root: Path) -> str:
     """Detail after ``WARN plugin —``, or empty when there is nothing to warn about."""
-    if not _is_work_tree(root):
+    if not _is_plugin_checkout(root):
         return ""
     branch = _branch(root)
     off_main = branch != "main"
@@ -127,26 +154,34 @@ def _session_marker(session_id: str, root: Path) -> Path:
     return Path.home() / ".harness" / "plugin-freshness" / digest
 
 
-def warn_once(session_id: str, root: Path | None = None) -> None:
-    """Print the warning once for this session id. A repeat call prints nothing and never exits."""
-    root = root or plugin_root()
+def session_warning(session_id: str, root: Path | None = None) -> str:
+    """The warning line once per session id, or empty. Does not print and does not exit.
+
+    An empty session id is not a session, so the line is returned on every call.
+    The marker is checked before git runs, and claimed only when there is something to say.
+    """
+    root = (root or plugin_root()).resolve()
+    marker = _session_marker(session_id, root) if session_id else None
+    if marker is not None and marker.exists():
+        return ""
     detail = plugin_warning(root)
     if not detail:
-        return
-    path = _session_marker(session_id, root)
+        return ""
+    line = f"WARN plugin — {detail}"
+    if marker is None:
+        return line
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(marker, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
     except FileExistsError:
-        return
+        return ""
     except OSError:
-        print(f"WARN plugin — {detail}", file=sys.stderr)
-        return
+        return line
     try:
         os.write(fd, b"1\n")
     finally:
         os.close(fd)
-    print(f"WARN plugin — {detail}", file=sys.stderr)
+    return line
 
 
 def _version_of(text: str) -> str:
@@ -159,42 +194,75 @@ def _version_of(text: str) -> str:
     return str(data.get("version", ""))
 
 
-def _changed_paths(root: Path) -> list[str]:
-    names: list[str] = []
-    diff = _git(root, "diff", "--name-only", REMOTE_REF, "--", *TREES)
-    if diff.returncode == 0:
-        names.extend(line for line in diff.stdout.splitlines() if line.strip())
+def _ref_state(root: Path, ref: str) -> tuple[str, str]:
+    """``ok`` plus the sha, ``missing`` when the ref is absent, or ``error`` plus git's message."""
+    p = _git(root, "rev-parse", "--verify", "--quiet", ref)
+    if p.returncode == 0:
+        return "ok", p.stdout.strip()
+    if p.returncode == 1 and not (p.stderr or "").strip():
+        return "missing", ""
+    return "error", (p.stderr or p.stdout).strip() or f"git rev-parse {ref} failed"
+
+
+def _changed_paths(root: Path, rev: str) -> tuple[str, list[str]]:
+    diff = _git(root, "diff", "--name-only", rev, "--", *TREES)
+    if diff.returncode != 0:
+        return "error", [(diff.stderr or diff.stdout).strip() or "git diff failed"]
     untracked = _git(root, "ls-files", "--others", "--exclude-standard", "--", *TREES)
-    if untracked.returncode == 0:
-        names.extend(line for line in untracked.stdout.splitlines() if line.strip())
+    if untracked.returncode != 0:
+        return "error", [(untracked.stderr or untracked.stdout).strip() or "git ls-files failed"]
+    names: list[str] = []
+    names.extend(line for line in diff.stdout.splitlines() if line.strip())
+    names.extend(line for line in untracked.stdout.splitlines() if line.strip())
     seen: set[str] = set()
     out: list[str] = []
     for name in names:
         if name not in seen:
             seen.add(name)
             out.append(name)
-    return out
+    return "ok", out
+
+
+def _version_at(root: Path, rev: str) -> str:
+    shown = _git(root, "show", f"{rev}:.claude-plugin/plugin.json")
+    if shown.returncode != 0:
+        return ""
+    return _version_of(shown.stdout)
 
 
 def version_status(root: Path) -> tuple[str, str]:
-    """``ok``, ``skip`` (no origin/main), or ``fail`` when the version did not move."""
-    if not _has_ref(root):
+    """``ok``, ``skip`` (no origin/main), or ``fail`` when this change did not bump the version.
+
+    The trees are compared with ``origin/main`` and, when it differs, with the merge-base of
+    ``HEAD`` and ``origin/main``. A version string that differs from ``origin/main`` only because
+    this checkout is behind does not count as a bump.
+    """
+    state, origin_sha = _ref_state(root, REMOTE_REF)
+    if state == "missing":
         return "skip", "SKIP no origin/main ref"
-    changed = _changed_paths(root)
-    if not changed:
-        return "ok", "VERSION OK"
+    if state == "error":
+        return "fail", f"FAIL {origin_sha}"
     local_path = root / ".claude-plugin" / "plugin.json"
     local = _version_of(local_path.read_text()) if local_path.is_file() else ""
-    shown = _git(root, "show", f"{REMOTE_REF}:.claude-plugin/plugin.json")
-    origin = _version_of(shown.stdout) if shown.returncode == 0 else ""
-    if local != origin:
-        return "ok", "VERSION OK"
-    listed = ", ".join(changed[:8])
-    label = local or "(missing)"
-    return "fail", (
-        f"FAIL plugin.json version {label} is unchanged while "
-        f"skills/, hooks/ or agents/ differ from origin/main: {listed}"
-    )
+    revs = [REMOTE_REF]
+    base = _git(root, "merge-base", "HEAD", REMOTE_REF)
+    base_sha = base.stdout.strip() if base.returncode == 0 else ""
+    if base_sha and base_sha != origin_sha:
+        revs.append(base_sha)
+    label_for = {REMOTE_REF: REMOTE_REF, base_sha: "its merge-base with origin/main"}
+    for rev in revs:
+        status, changed = _changed_paths(root, rev)
+        if status == "error":
+            return "fail", f"FAIL {changed[0]}"
+        if changed and local == _version_at(root, rev):
+            listed = ", ".join(changed[:8])
+            label = local or "(missing)"
+            where = label_for.get(rev, rev)
+            return "fail", (
+                f"FAIL plugin.json version {label} is unchanged while "
+                f"skills/, hooks/ or agents/ differ from {where}: {listed}"
+            )
+    return "ok", "VERSION OK"
 
 
 def main(argv: list[str] | None = None) -> int:
