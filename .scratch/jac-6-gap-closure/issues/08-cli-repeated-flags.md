@@ -4,9 +4,11 @@
 
 **Blocked by:** None.
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Three separate `--set` flags all reach the written config
-- [ ] One `--set a b c` still works
-- [ ] `lane --touches ui,migration` and `lane --touches ui migration` give the same lane
-- [ ] `python3 selftest.py` passes
+Repeated `bootstrap --set` flags accumulate (`action="extend"`), and one `--set` with several `section.key=value` arguments still writes each of them. A later `--set` for the same key still overwrites that key. `lane --touches` takes a comma list or separate words. Each word is split on commas, blank pieces are dropped, and a category in `full_if` still forces the full lane. `ui,migration` and `ui migration` print the same `LANE` line. The version is `0.7.7`.
+
+- [x] Three separate `--set` flags all reach the written config
+- [x] One `--set a b c` still works
+- [x] `lane --touches ui,migration` and `lane --touches ui migration` give the same lane
+- [x] `python3 selftest.py` passes — Linux Python 3.12: 610 passed, 11 failed. The 11 are `test_entry_launcher`, which stop in setUp because this machine has no Python older than 3.11 (ticket 01). The new `--set` and `--touches` tests passed.

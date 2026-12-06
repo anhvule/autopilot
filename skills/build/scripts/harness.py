@@ -798,7 +798,14 @@ def cmd_lane(a) -> int:
         print(f"LANE full · escalated: {a.escalate}")
         return 0
     full_if = set(r.config["lane"]["full_if"])
-    reasons = [f"touches {t}" for t in (a.touches or "").split(",") if t.strip() and t.strip() in full_if]
+    if isinstance(a.touches, list):
+        touches = a.touches
+    elif a.touches:
+        touches = [a.touches]
+    else:
+        touches = []
+    categories = [part.strip() for item in touches for part in item.split(",") if part.strip()]
+    reasons = [f"touches {t}" for t in categories if t in full_if]
     c = r.contract()
     text = (c["goal"] + "\n" + "\n".join(c["acceptance"])).lower() if c else ""
     if not c:
@@ -2069,7 +2076,8 @@ def parser() -> argparse.ArgumentParser:
     keyed("intent", cmd_intent, "check intent.md: risk areas, tags, and 2-6 acceptance items")
 
     s = keyed("lane", cmd_lane, "consequence test: decide quick or full")
-    s.add_argument("--touches", help="comma list of consequence categories the change touches")
+    s.add_argument("--touches", nargs="+", metavar="CATEGORY",
+                   help="consequence categories, as a comma list or as separate words; put the run key before this flag")
     s.add_argument("--modules", type=int, default=1, help="how many modules the change spans")
     s.add_argument("--open-questions", type=int, default=0)
     s.add_argument("--escalate", help="move a quick run to full, with the reason")

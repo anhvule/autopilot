@@ -780,7 +780,8 @@ def register(sub, h) -> None:
     s.add_argument("--money", choices=["yes", "no"], default="no", help="does the app move money or value")
     s.add_argument("--base")
     s.add_argument("--copy", nargs="*", help="untracked files copied into each worktree (e.g. .env)")
-    s.add_argument("--set", nargs="*", metavar="SECTION.KEY=VALUE")
+    s.add_argument("--set", nargs="*", action="extend", metavar="SECTION.KEY=VALUE",
+                   help="section.key=value; repeat the flag or pass several values after one")
     s.set_defaults(fn=bind(cmd_bootstrap))
 
     s = sub.add_parser("doctor", help="check this repo is ready for runs")
