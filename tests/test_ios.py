@@ -12,7 +12,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from support import GUARD, HARNESS, LAUNCH, Repo
+from support import GUARD, HARNESS, LAUNCH, REPO_REALITY, Repo
 
 sys.path.insert(0, str(HARNESS.parent))
 from adapters import ios  # noqa: E402
@@ -39,7 +39,8 @@ Users see the buy screen.
 Figma node 12:34
 ## Open
 none
-"""
+
+""" + REPO_REALITY
 INTENT = ("Risk areas: transactions\n## Acceptance\n"
           "- A1 [sim] Buy screen shows the fee\n- A2 [tx, risk:transactions] Buying moves funds\n")
 SNAPSHOT = {"content": [{"type": "text", "text": json.dumps({"elements": [
@@ -910,7 +911,8 @@ Users see a greeting.
 1. greet() returns hi
 ## Open
 none
-"""
+
+""" + REPO_REALITY
 FINGERPRINT_INTENT = "## Acceptance\n- A1 [unit] greet() returns hi\n"
 PASSING_TEST = "python3 -c \"print('Ran 1 tests')\""
 

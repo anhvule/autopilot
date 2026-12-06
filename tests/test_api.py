@@ -11,7 +11,7 @@ import tomllib
 import unittest
 from pathlib import Path
 
-from support import CONTRACT, HARNESS, Repo
+from support import CONTRACT, HARNESS, REPO_REALITY, Repo
 from test_harness import INTENT, PASSING_TEST, PR_BODY
 
 sys.path.insert(0, str(HARNESS.parent))
@@ -144,7 +144,7 @@ class PortLedger(unittest.TestCase):
     def test_two_runs_claim_different_ports(self):
         r = self.r
         (r.main / "tickets" / "ABC-2.md").write_text(
-            "# ABC-2\n## Goal\nx\n## Acceptance\n1. y\n## Open\nnone\n")
+            "# ABC-2\n## Goal\nx\n## Acceptance\n1. y\n## Open\nnone\n\n" + REPO_REALITY)
         self.assertEqual(r.h("init", "ABC-2")[0], 0)
         self.assertEqual(r.h("api", "server", "start", "ABC-1")[0], 0)
         self.assertEqual(r.h("api", "server", "start", "ABC-2")[0], 0)
@@ -156,7 +156,7 @@ class PortLedger(unittest.TestCase):
     def test_concurrent_claims_get_distinct_ports(self):
         r = self.r
         (r.main / "tickets" / "ABC-2.md").write_text(
-            "# ABC-2\n## Goal\nx\n## Acceptance\n1. y\n## Open\nnone\n")
+            "# ABC-2\n## Goal\nx\n## Acceptance\n1. y\n## Open\nnone\n\n" + REPO_REALITY)
         self.assertEqual(r.h("init", "ABC-2")[0], 0)
         results = []
 
@@ -1113,7 +1113,7 @@ class SessionEndGc(unittest.TestCase):
         self.r = ApiRepo()
         self.addCleanup(self.r.close)
         (self.r.main / "tickets" / "ABC-2.md").write_text(
-            "# ABC-2\n## Goal\nx\n## Acceptance\n1. y\n## Open\nnone\n")
+            "# ABC-2\n## Goal\nx\n## Acceptance\n1. y\n## Open\nnone\n\n" + REPO_REALITY)
         self.assertEqual(self.r.h("init", "ABC-2")[0], 0)
 
     def ledger(self):
@@ -1268,7 +1268,7 @@ class InspectorPortPairs(unittest.TestCase):
 
     def test_two_runs_claim_different_pairs(self):
         (self.r.main / "tickets" / "ABC-2.md").write_text(
-            "# ABC-2\n## Goal\nx\n## Acceptance\n1. y\n## Open\nnone\n")
+            "# ABC-2\n## Goal\nx\n## Acceptance\n1. y\n## Open\nnone\n\n" + REPO_REALITY)
         self.assertEqual(self.r.h("init", "ABC-2")[0], 0)
         self.assertEqual(self.r.h("api", "server", "start", "ABC-1")[0], 0)
         self.assertEqual(self.r.h("api", "server", "start", "ABC-2")[0], 0)
@@ -1876,7 +1876,7 @@ class ClearHarnessDevLogOnStop(unittest.TestCase):
         r = ApiRepo()
         self.addCleanup(r.close)
         (r.main / "tickets" / "ABC-2.md").write_text(
-            "# ABC-2\n## Goal\nx\n## Acceptance\n1. y\n## Open\nnone\n")
+            "# ABC-2\n## Goal\nx\n## Acceptance\n1. y\n## Open\nnone\n\n" + REPO_REALITY)
         self.assertEqual(r.h("init", "ABC-2")[0], 0)
         root1 = Path(r.h("state", "ABC-1", "--get", "worktree")[1].strip())
         root2 = Path(r.h("state", "ABC-2", "--get", "worktree")[1].strip())

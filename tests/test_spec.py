@@ -39,6 +39,11 @@ Editing the fee.
 
 ## Open
 none
+
+## Repo reality
+| Assumes | Where |
+| --- | --- |
+| Greeting | README.md:1 |
 """
 
 CHK2 = CHK1.replace("CHK-1 — Fee line on the quote screen", "CHK-2 — Fee tooltip") \

@@ -33,6 +33,7 @@ Pick your own depth inside this route. The done checker is the bar.
 
 1. **Start.** Run `harness init <T> [--hub <slug>] [--unattended] [--contract <file>]`.
    - If the ticket lives in a tracker and has no contract file, save its text to a file first and pass `--contract`. The contract's shape is in [ticket-contract.md](references/ticket-contract.md).
+   - The contract carries a `## Repo reality` table: each type, screen or module mapped to a `file:line` on base, or `MISSING — prerequisite: <ticket>`. `init` refuses a missing table, a `file:line` that is not on base, or a MISSING row with no prerequisite, and it stops before planning. `--no-reality-check` proceeds and journals the override. `hub reality <repo> <contract>` runs the cold reader and writes the table; the checker never calls a model.
    - `RESUME` → read `state.yaml`, the journal tail and `intent.md`, run `harness done <T>`, and continue from the first failing gate.
    - `NEW` → append the owner's ask verbatim to `inputs.md`.
 2. **Read** before changing anything:

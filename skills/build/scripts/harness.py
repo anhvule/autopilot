@@ -54,6 +54,7 @@ from pathlib import Path
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # adapters/ package
+import reality  # noqa: E402
 TICKET_RE = re.compile(r"^[A-Za-z][A-Za-z0-9]*-[0-9]+$")
 SLUG_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+){0,3}$")
 METHODS = {"static", "unit", "e2e", "api", "sim", "mock", "tx", "device"}
@@ -699,6 +700,10 @@ def cmd_init(a) -> int:
         start = f"{remote}/{base}"
     else:
         start = base
+    if contract and not a.no_reality_check:
+        problems = reality.reality_problems(Path(contract).read_text(), r.main, ref=start)
+        if problems:
+            raise Fail("; ".join(problems))
     base_sha = git(r.main, "rev-parse", start)
     r.dir.mkdir(parents=True, exist_ok=True)
     for sub in ("verify", "reports", "logs"):
@@ -719,6 +724,8 @@ def cmd_init(a) -> int:
     })
     snapshot_main(r)
     r.journal("started", f"worktree {root} on {branch} from {start}@{base_sha[:10]}")
+    if a.no_reality_check:
+        r.journal("decided", "repo reality check skipped (--no-reality-check)")
     print(f"NEW {key}\nROOT={root}\nRUN={r.dir}\nCONTRACT={contract or '(adhoc: write intent.md from inputs.md)'}")
     return 0
 
@@ -2029,6 +2036,8 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--hub", help="hub task slug whose spec this run reads")
     s.add_argument("--contract", help="path to the ticket contract file")
     s.add_argument("--unattended", action="store_true")
+    s.add_argument("--no-reality-check", action="store_true",
+                   help="skip the ## Repo reality check and record the override in the journal")
     s.set_defaults(fn=cmd_init)
 
     def keyed(name, fn, help_):

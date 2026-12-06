@@ -12,5 +12,5 @@
       "editor": "u-mate"
     }
   ],
-  "description": "Add a greeting.\n\nOwner's notes\n- agent: ready          # ready | hold | retry\n- repo: backend-b\n- mc: new-checkout\n"
+  "description": "Add a greeting.\n\n## Repo reality\n| Assumes | Where |\n| --- | --- |\n| Greeting | MISSING — prerequisite: ABC-1 |\n\nOwner's notes\n- agent: ready          # ready | hold | retry\n- repo: backend-b\n- mc: new-checkout\n"
 }
