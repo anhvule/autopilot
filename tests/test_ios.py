@@ -1032,6 +1032,11 @@ SWIFT_TESTING_PASS = "✔ Test run with 4 tests in 1 suite passed after 0.012 se
 SWIFT_TESTING_ONE = "✔ Test run with 1 test in 1 suite passed after 0.001 seconds.\n"
 SWIFT_TESTING_ZERO = "✔ Test run with 0 tests in 1 suite passed after 0.001 seconds.\n"
 UNKNOWN_LOG = "** TEST SUCCEEDED **\n"
+XCODE27_LOG = Path(__file__).resolve().parent / "fixtures" / "ios" / "xcode27-test-without-building.log"
+# The quoted name is the case. A repeat on another clone is the same case.
+CASE_LINE = re.compile(r"Test case '([^']+)' (passed|failed)\b")
+UDID = re.compile(
+    r"\b[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\b")
 
 
 class TestCount(unittest.TestCase):
@@ -1040,11 +1045,16 @@ class TestCount(unittest.TestCase):
     def check(self, log: str, regex: str | None = None) -> tuple[int, str]:
         r = IOSRepo(test_cmd=log_cmd(log))
         self.addCleanup(r.close)
+        self.repo = r
         if regex is None:
             install_detected_count_regex(r)
         else:
             set_tests_ran_regex(r, regex)
         return r.h("checks", "ABC-1")
+
+    def recorded_count(self) -> int:
+        data = json.loads((self.repo.run_dir / "verify" / "checks.json").read_text())
+        return next(item["tests_ran"] for item in data["results"] if item["name"] == "test")
 
     def test_swift_testing_pass_counts_when_xctest_summary_is_zero(self):
         # xcodebuild still prints "Executed 0 tests" for a Swift Testing-only run.
@@ -1088,6 +1098,45 @@ class TestCount(unittest.TestCase):
         code, out = self.check("Ran 2 tests\n" + UNKNOWN_LOG, r"Ran (\d+) tests")
         self.assertEqual(code, 0, out)
         self.assertIn("PASS test", out)
+
+    def test_xcode27_fixture_counts_distinct_cases_and_is_scrubbed(self):
+        log = XCODE27_LOG.read_text()
+        self.assertNotRegex(log, r"/Users/|/home/|\\Users\\")
+        self.assertIsNone(UDID.search(log))
+        for name in ("jackle", "jale", "Jack Le"):
+            self.assertNotIn(name.lower(), log.lower())
+        self.assertIsNone(re.search(r"Executed \d+ tests|Test run with \d+ tests", log))
+        lines = list(CASE_LINE.finditer(log))
+        names = {match.group(1) for match in lines}
+        self.assertGreater(len(lines), len(names))
+        self.assertIn("Clone 1 of harness-JAC-6", log)
+        self.assertIn("Clone 2 of harness-JAC-6", log)
+        code, out = self.check(log)
+        self.assertEqual(code, 0, out)
+        self.assertIn("PASS test", out)
+        self.assertEqual(self.recorded_count(), len(names))
+
+    def test_failed_cases_count_once_across_clones(self):
+        log = (
+            "Test case 'MonthTotalTests.excludesIncome()' passed on "
+            "'Clone 1 of harness-JAC-6' (0.002 seconds)\n"
+            "Test case 'MonthTotalTests.excludesIncome()' failed on "
+            "'Clone 2 of harness-JAC-6' (0.004 seconds)\n"
+            "Test case 'SpendlyUITests.testTheMonthTotalFollowsAddEditAndDelete()' failed on "
+            "'Clone 2 of harness-JAC-6' (1.100 seconds)\n"
+        )
+        code, out = self.check(log)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.recorded_count(), 2)
+
+    def test_summary_wins_when_test_case_lines_are_also_present(self):
+        cases = "".join(
+            f"Test case 'Suite.t{i}()' passed on 'Clone 1 of harness-JAC-6' (0.001 seconds)\n"
+            for i in range(3)
+        )
+        code, out = self.check(XCTEST_ZERO + SWIFT_TESTING_PASS + cases)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.recorded_count(), 4)
 
 
 OLDER_RUNTIME = "com.apple.CoreSimulator.SimRuntime.iOS-18-0"
