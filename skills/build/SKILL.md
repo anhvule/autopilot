@@ -57,6 +57,7 @@ Pick your own depth inside this route. The done checker is the bar.
      - `sim`, `mock` and `tx` items: `--result pass --evidence <file>`.
      - `static` items: `--result pass --note <file:line read>`.
      - Anything you can't prove: `--result not-verified --note <why>`. A risk item also needs the owner's words under `## Waivers` in the contract, and the verify index, the PR `## Proof` line and the handoff must say WAIVED, not PASS.
+     - A `device` item left `not-verified` also needs a passing companion: `harness prove <T> A<n> --method e2e --companion --cmd "<the XCUITest>"`. That row stays separate from the device result. `done` accepts it, or a plan review whose `exemptions` say why no simulator test can drive the item (camera, push, real hardware).
    - Run `harness verify-index <T>`.
    - Proofs belong to the build fingerprint: the tree's contents, plus on iOS the scheme, the claimed simulator, the pinned runtime and the Xcode version. Committing that same tree keeps them. Changing a tracked file, or those inputs, means proving again.
 9. **Deliver.**

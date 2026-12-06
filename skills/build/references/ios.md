@@ -11,6 +11,12 @@ Read this when `.harness/config.toml` says `adapter = "ios"`. Below, `harness io
 - `/harness:build-cleanup` releases the simulator and stops the mock. To do it mid-run: `harness ios sim release <T>`.
 - A device named in a spec is a preference. A simulator other than the named one is a proof, as long as the evidence names the simulator it ran on.
 
+## XCUITest as an e2e proof
+
+An XCUITest run by `xcodebuild test-without-building … -only-testing:<UITests>/<Class>/<test>` is a valid `e2e` proof. Record it with `prove <item> --method e2e --cmd "…"`. On a `device` item, record it as the companion, separate from the device result: `prove <item> --method e2e --companion --cmd "…"`. The UI driver is for exploring screens. It is not required for proof.
+
+A UI test's figures must not depend on the simulator's existing data or region. The app takes a DEBUG-only launch argument that starts an empty in-memory store, and the test launches with a fixed `-AppleLocale` (for example `en_US`).
+
 ## Driving the app
 
 - The UI driver is the `mobilebuildmcp` MCP server, at the version pinned in `adapters/ios.py`. Build and launch with `build_run_sim`, passing `simulatorId` = `sim_udid`, plus `launchArgs`.
