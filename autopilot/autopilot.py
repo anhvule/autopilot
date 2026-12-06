@@ -245,8 +245,7 @@ class Pass:
                 continue
             preview = trigger.parse_notes(t.get("description", ""))
             routed = self.route(t, preview)
-            repo_path = Path(self.cfg["repos"][routed]["path"]) if routed else None
-            ok, reason, notes = trigger.check(t, self.cfg["owner"], repo_path)
+            ok, reason, notes = trigger.check(t, self.cfg["owner"], files=False)
             if not ok:
                 if reason not in ("not-assigned-to-owner", "ticket-closed", "no-ready-marker"):
                     self.refuse(tid, reason)
@@ -255,6 +254,11 @@ class Pass:
                 self.refuse(tid, "no-repo")
                 continue
             repo = routed
+            ok, reason, notes = trigger.check(t, self.cfg["owner"], Path(self.cfg["repos"][repo]["path"]))
+            if not ok:
+                if reason not in ("not-assigned-to-owner", "ticket-closed", "no-ready-marker"):
+                    self.refuse(tid, reason)
+                continue
             rcfg = self.cfg["repos"][repo]
             existing = self.d.existing(rcfg["path"], tid)
             if existing:

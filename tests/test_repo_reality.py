@@ -113,6 +113,58 @@ class TriggerReality(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertIn("OK ABC-7", out)
 
+    def test_a_path_named_missing_is_a_file_when_it_is_at_base(self):
+        git_repo(self.repo, {"Missing.swift": "struct Missing {}\n"})
+        write_ticket(self.ticket, reality("| Missing screen | Missing.swift:1 |"))
+        code, out = run_trigger(self.ticket, self.repo)
+        self.assertEqual(code, 0, out)
+        self.assertIn("OK ABC-7", out)
+
+    def test_the_configured_remote_is_the_base_not_another_remote(self):
+        env = {**GIT_ENV, "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "commit.gpgsign",
+               "GIT_CONFIG_VALUE_0": "false"}
+        upstream = self.dir / "upstream.git"
+        origin = self.dir / "origin.git"
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(upstream)], check=True, env=env)
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True, env=env)
+        git_repo(self.repo, {"README.md": "demo\n"})
+        subprocess.run(["git", "-C", str(self.repo), "remote", "add", "upstream", str(upstream)], check=True, env=env)
+        subprocess.run(["git", "-C", str(self.repo), "push", "-q", "upstream", "main"], check=True, env=env)
+        (self.repo / "Sources").mkdir()
+        (self.repo / "Sources" / "Expense.swift").write_text("struct Expense {}\n")
+        subprocess.run(["git", "-C", str(self.repo), "add", "Sources/Expense.swift"], check=True, env=env)
+        subprocess.run(["git", "-C", str(self.repo), "commit", "-q", "-m", "expense"], check=True, env=env)
+        subprocess.run(["git", "-C", str(self.repo), "remote", "add", "origin", str(origin)], check=True, env=env)
+        subprocess.run(["git", "-C", str(self.repo), "push", "-q", "origin", "main"], check=True, env=env)
+        cfg = self.repo / ".harness"
+        cfg.mkdir()
+        (cfg / "config.toml").write_text('[repo]\nbase = "main"\nremote = "upstream"\n')
+        write_ticket(self.ticket, reality("| Expense entry | Sources/Expense.swift:1 |"))
+        code, out = run_trigger(self.ticket, self.repo)
+        self.assertEqual(code, 1, out)
+        self.assertIn("Expense entry", out)
+
+    def test_a_single_quoted_base_branch_is_the_one_that_is_checked(self):
+        env = {**GIT_ENV, "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "commit.gpgsign",
+               "GIT_CONFIG_VALUE_0": "false"}
+        origin = self.dir / "origin.git"
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True, env=env)
+        git_repo(self.repo, {"README.md": "demo\n"})
+        subprocess.run(["git", "-C", str(self.repo), "checkout", "-q", "-b", "develop"], check=True, env=env)
+        (self.repo / "Sources").mkdir()
+        (self.repo / "Sources" / "Expense.swift").write_text("struct Expense {}\n")
+        subprocess.run(["git", "-C", str(self.repo), "add", "Sources/Expense.swift"], check=True, env=env)
+        subprocess.run(["git", "-C", str(self.repo), "commit", "-q", "-m", "expense"], check=True, env=env)
+        subprocess.run(["git", "-C", str(self.repo), "remote", "add", "origin", str(origin)], check=True, env=env)
+        subprocess.run(["git", "-C", str(self.repo), "push", "-q", "origin", "develop"], check=True, env=env)
+        cfg = self.repo / ".harness"
+        cfg.mkdir()
+        (cfg / "config.toml").write_text("[repo]\nbase = 'develop'\nremote = 'origin'\n")
+        write_ticket(self.ticket, reality("| Expense entry | Sources/Expense.swift:1 |"))
+        code, out = run_trigger(self.ticket, self.repo)
+        self.assertEqual(code, 0, out)
+        self.assertIn("OK ABC-7", out)
+
 
 class HarnessReality(unittest.TestCase):
     def setUp(self):
@@ -160,6 +212,25 @@ class HarnessReality(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertIn("NEW ABC-1", out)
         self.assertNotIn("no-reality-check", (self.r.run_dir / "journal.md").read_text())
+
+    def test_a_fenced_example_does_not_hide_a_missing_row(self):
+        body = (
+            "# ABC-1\n```markdown\n## Repo reality\n| Assumes | Where |\n"
+            "| --- | --- |\n| Greeting | MISSING — prerequisite: IOS-9 |\n```\n"
+            + reality("| Expense entry | Sources/NoSuch.swift:1 |")
+        )
+        code, out = self.init_with(body)
+        self.assertEqual(code, 1, out)
+        self.assertIn("Expense entry", out)
+
+    def test_an_unattended_run_cannot_skip_the_check(self):
+        code, out = self.init_with(
+            "# ABC-1 — Greeting\n## Goal\nSay hi.\n",
+            "--unattended", "--no-reality-check",
+        )
+        self.assertEqual(code, 2, out)
+        self.assertIn("--no-reality-check", out)
+        self.assertFalse(self.r.root.exists())
 
     def test_no_reality_check_proceeds_and_journals_the_override(self):
         code, out = self.init_with(

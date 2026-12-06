@@ -666,6 +666,8 @@ def cmd_init(a) -> int:
         key = a.ticket.upper()
     else:
         raise Usage("give a ticket id like ABC-123, or --adhoc <slug>. Never invent a ticket id.")
+    if a.no_reality_check and a.unattended:
+        raise Usage("--no-reality-check is the owner's override; an unattended run cannot skip the repo reality check")
     r = Run(key)
     ensure_excludes(r.main)
     cfg = r.config["repo"]
@@ -694,6 +696,11 @@ def cmd_init(a) -> int:
     base, remote = cfg["base"], cfg["remote"]
     branch = cfg["branch_prefix"] + key.lower()
     root = r.main / ".worktrees" / key
+    contract_text = Path(contract).read_text() if contract else ""
+    if contract and not a.no_reality_check:
+        early = reality.reality_problems(contract_text, files=False)
+        if early:
+            raise Fail("; ".join(early))
     has_remote = run(["git", "-C", str(r.main), "remote", "get-url", remote]).returncode == 0
     if has_remote:
         git(r.main, "fetch", "--quiet", remote, base)
@@ -701,7 +708,7 @@ def cmd_init(a) -> int:
     else:
         start = base
     if contract and not a.no_reality_check:
-        problems = reality.reality_problems(Path(contract).read_text(), r.main, ref=start)
+        problems = reality.reality_problems(contract_text, r.main, ref=start)
         if problems:
             raise Fail("; ".join(problems))
     base_sha = git(r.main, "rev-parse", start)

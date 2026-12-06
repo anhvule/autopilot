@@ -168,6 +168,15 @@ class Loop(unittest.TestCase):
         self.assertTrue(any("Expense entry" in n for n in self.d.notes), self.d.notes)
         self.assertEqual(self.d.terminal.sent, [])
 
+    def test_an_unrouted_file_line_is_no_repo_not_a_missing_base_file(self):
+        body = ("## Repo reality\n| Assumes | Where |\n| --- | --- |\n"
+                "| Readme | README.md:1 |\n\nOwner's notes\n- agent: ready\n")
+        self.d.tickets = [ticket(4, id="ZZZ-4", team="ZZZ", description=body)]
+        self.go()
+        self.assertEqual(ap.Ledger(self.path).tickets, {})
+        self.assertTrue(any("no-repo" in n for n in self.d.notes), self.d.notes)
+        self.assertFalse(any("not at base" in n for n in self.d.notes), self.d.notes)
+
     def test_repo_cap_and_global_cap(self):
         self.d.tickets = [ticket(1), ticket(2)]
         led = self.go()

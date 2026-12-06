@@ -67,9 +67,9 @@ Pull each repo once with `hub pull <repo> --slug <slug>`. Then dispatch everythi
 
 Before a ticket may carry the ready marker, its contract has a `## Repo reality` table. Each row maps a type, screen or module the ticket assumes to a `file:line` on the target repo's base, or to `MISSING — prerequisite: <ticket>`.
 
-`hub reality <repo> <contract> --reader "<command>"` runs that command (the cold reader) against the registered repo. The command is given the checkout path and the contract path, and it prints the table. The command writes the table into the contract for the owner to review. Set `HARNESS_COLD_READER` to supply the same command. The checker that later accepts the ready marker never calls a model: it only reads the table and the repo's base.
+`hub reality <repo> <contract> --reader "<command>"` runs that command (the cold reader) against the registered repo. The command is given the checkout path and the contract path, and it prints the table. `hub reality` writes that table into the contract for the owner to review. The reader does not edit the file. Set `HARNESS_COLD_READER` to supply the same command. The checker that later accepts the ready marker never calls a model: it only reads the table and the repo's base.
 
-Autopilot refuses a ready ticket whose table is missing or untrue, and does not claim it. `harness init` runs the same check and stops before planning. `--no-reality-check` proceeds and records the override in the journal.
+Autopilot refuses a ready ticket whose table is missing or untrue, and does not claim it. `harness init` runs the same check and stops before planning. `--no-reality-check` is the owner's override: it proceeds and records the skip in the journal. An unattended run cannot pass it.
 
 ## COLD READ
 

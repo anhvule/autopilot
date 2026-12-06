@@ -48,10 +48,11 @@ def parse_notes(description: str) -> dict:
     return notes
 
 
-def check(ticket: dict, owner: str, repo: Path | None = None) -> tuple[bool, str, dict]:
+def check(ticket: dict, owner: str, repo: Path | None = None, *, files: bool = True) -> tuple[bool, str, dict]:
     """(ok, reason, notes). The reason is a stable word the Autopilot notifies once per distinct value.
 
-    `repo` is the target checkout. File:line rows are read at its base. MISSING rows do not need it.
+    `repo` is the target checkout. File:line rows are read at its configured base after a fetch.
+    MISSING rows do not need a checkout. `files=False` checks the table's shape and skips git.
     """
     if ticket.get("assignee") != owner:
         return False, "not-assigned-to-owner", {}
@@ -68,7 +69,14 @@ def check(ticket: dict, owner: str, repo: Path | None = None) -> tuple[bool, str
         return False, "no-edit-history", notes
     if history[-1].get("editor") != owner:
         return False, "last-edit-not-owner", notes
-    problems = reality.reality_problems(ticket.get("description", ""), repo)
+    text = ticket.get("description", "")
+    if not files:
+        problems = reality.reality_problems(text, files=False)
+    elif repo is not None and reality.has_file_rows(text):
+        ref, ref_problem = reality.prepare_base(Path(repo), fetch=True)
+        problems = reality.reality_problems(text, Path(repo), ref=ref, ref_problem=ref_problem)
+    else:
+        problems = reality.reality_problems(text, Path(repo) if repo is not None else None)
     if problems:
         return False, "; ".join(problems), notes
     return True, "ok", notes

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import re
 import subprocess
+import tomllib
 from pathlib import Path
 
 _HEADING = re.compile(r"^##\s+(.+?)\s*$")
@@ -17,27 +18,49 @@ _MISSING = re.compile(
     re.IGNORECASE,
 )
 _FILE = re.compile(r"^(.+):(\d+)$")
-_BASE = re.compile(r'(?m)^base\s*=\s*"([^"]+)"')
-_REPO_TABLE = re.compile(r"(?ms)^\[repo\]\s*\n(.*?)(?=^\[|\Z)")
+
+
+def _in_fence(lines: list[str]) -> list[bool]:
+    """True for lines inside a markdown fence, and for the fence markers themselves."""
+    inside = False
+    flags = []
+    for line in lines:
+        if line.strip().startswith("```"):
+            flags.append(True)
+            inside = not inside
+        else:
+            flags.append(inside)
+    return flags
+
+
+def _heading_index(lines: list[str], title: str) -> int | None:
+    """The first `## <title>` that is not inside a fence."""
+    want = title.strip().lower()
+    fenced = _in_fence(lines)
+    for i, line in enumerate(lines):
+        if fenced[i]:
+            continue
+        m = _HEADING.match(line)
+        if m and m.group(1).split("  ")[0].strip().lower() == want:
+            return i
+    return None
 
 
 def section_body(text: str, title: str) -> str | None:
-    """The body under `## <title>`, or None when that heading is absent."""
+    """The body under `## <title>`, or None when that heading is absent.
+
+    A heading inside a fenced example is not the contract's table.
+    """
     lines = text.splitlines()
-    start = None
-    want = title.strip().lower()
-    for i, line in enumerate(lines):
-        m = _HEADING.match(line)
-        if m and m.group(1).split("  ")[0].strip().lower() == want:
-            start = i + 1
-            break
+    start = _heading_index(lines, title)
     if start is None:
         return None
+    fenced = _in_fence(lines)
     body = []
-    for line in lines[start:]:
-        if _HEADING.match(line):
+    for i in range(start + 1, len(lines)):
+        if not fenced[i] and _HEADING.match(lines[i]):
             break
-        body.append(line)
+        body.append(lines[i])
     return "\n".join(body).strip()
 
 
@@ -52,28 +75,58 @@ def table_data(body: str) -> list[list[str]]:
     return rows[1:] if rows else []
 
 
-def configured_base(repo: Path) -> str:
-    """The `[repo] base` branch, or `main` when the checkout has no harness config."""
+def repo_tracking(repo: Path) -> tuple[str, str]:
+    """`(remote, base)` from `[repo]` in `.harness/config.toml`, else `origin` and `main`."""
     path = repo / ".harness" / "config.toml"
     if not path.is_file():
-        return "main"
-    block = _REPO_TABLE.search(path.read_text())
-    found = _BASE.search(block.group(1) if block else path.read_text())
-    return found.group(1) if found else "main"
+        return "origin", "main"
+    try:
+        with path.open("rb") as f:
+            row = tomllib.load(f).get("repo") or {}
+    except tomllib.TOMLDecodeError:
+        return "origin", "main"
+    remote = str(row.get("remote") or "origin")
+    base = str(row.get("base") or "main")
+    return remote, base
 
 
-def resolve_ref(repo: Path, base: str) -> str | None:
-    """`origin/<base>` when that ref exists, otherwise the local branch. None when neither does."""
+def _rev_ok(repo: Path, ref: str) -> bool:
+    p = subprocess.run(
+        ["git", "-C", str(repo), "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"],
+        capture_output=True, text=True,
+    )
+    return p.returncode == 0
+
+
+def prepare_base(repo: Path, *, fetch: bool = False) -> tuple[str | None, str | None]:
+    """`(ref, problem)`. A configured remote's base is the only ref used, never the local branch.
+
+    `fetch` updates that remote ref first. A repo with no remote falls back to the local branch.
+    """
+    repo = Path(repo)
     if not repo.exists():
-        return None
-    for ref in (f"origin/{base}", base):
-        p = subprocess.run(
-            ["git", "-C", str(repo), "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"],
-            capture_output=True, text=True,
-        )
-        if p.returncode == 0:
-            return ref
-    return None
+        return None, "target repo is not a checkout"
+    remote, base = repo_tracking(repo)
+    url = subprocess.run(
+        ["git", "-C", str(repo), "remote", "get-url", remote],
+        capture_output=True, text=True,
+    )
+    if url.returncode == 0:
+        ref = f"{remote}/{base}"
+        if fetch:
+            fetched = subprocess.run(
+                ["git", "-C", str(repo), "fetch", "--quiet", remote, base],
+                capture_output=True, text=True,
+            )
+            if fetched.returncode != 0:
+                detail = (fetched.stderr or fetched.stdout).strip() or "fetch failed"
+                return None, f"cannot fetch {remote} {base}: {detail}"
+        if _rev_ok(repo, ref):
+            return ref, None
+        return None, f"base ref {ref} is not available"
+    if _rev_ok(repo, base):
+        return base, None
+    return None, f"base ref {base} is not available"
 
 
 def _safe_rel(path: str) -> bool:
@@ -96,17 +149,12 @@ def line_at_base(repo: Path, ref: str, rel: str, line: int) -> bool:
     return line <= count
 
 
-def reality_problems(text: str, repo: Path | None = None, *, ref: str | None = None) -> list[str]:
-    """Problems with `## Repo reality`. An empty list means the table may be accepted.
-
-    `ref` is the base commit to read (`origin/main` after a fetch). When it is omitted, the
-    checkout's configured base is used. A file that exists only in the working tree does not count.
-    """
+def _classify(text: str) -> tuple[list[str], list[tuple[str, str, int]]]:
+    """Structural problems, and the file:line rows still to read at base."""
     body = section_body(text, "repo reality")
     rows = table_data(body) if body is not None else []
     if not rows:
-        return ["no ## Repo reality table"]
-    checkout = Path(repo) if repo is not None else None
+        return ["no ## Repo reality table"], []
     problems: list[str] = []
     files: list[tuple[str, str, int]] = []
     for i, row in enumerate(rows, 1):
@@ -114,20 +162,49 @@ def reality_problems(text: str, repo: Path | None = None, *, ref: str | None = N
         where = row[1].strip() if len(row) > 1 else ""
         if _MISSING.match(where):
             continue
+        found = _FILE.match(where)
+        if found and _safe_rel(found.group(1)):
+            files.append((name, found.group(1), int(found.group(2))))
+            continue
         if where.upper().startswith("MISSING"):
             problems.append(f"{name} is MISSING without a prerequisite")
             continue
-        found = _FILE.match(where)
-        if not found or not _safe_rel(found.group(1)):
-            problems.append(f"{name} is not a file:line or MISSING — prerequisite")
-            continue
-        files.append((name, found.group(1), int(found.group(2))))
-    if not files:
+        problems.append(f"{name} is not a file:line or MISSING — prerequisite")
+    return problems, files
+
+
+def has_file_rows(text: str) -> bool:
+    return bool(_classify(text)[1])
+
+
+def reality_problems(
+    text: str,
+    repo: Path | None = None,
+    *,
+    ref: str | None = None,
+    ref_problem: str | None = None,
+    files: bool = True,
+) -> list[str]:
+    """Problems with `## Repo reality`. An empty list means the table may be accepted.
+
+    `ref` is the base commit to read (`upstream/main` after a fetch). A file that exists only in
+    the working tree, or only on a local commit that was not pushed, does not count. `files=False`
+    checks the table's shape and stops before any git read.
+    """
+    problems, file_rows = _classify(text)
+    if not files or not file_rows:
         return problems
-    if ref is None and checkout is not None:
-        ref = resolve_ref(checkout, configured_base(checkout))
-    for name, path, line in files:
-        if checkout is None or ref is None or not line_at_base(checkout, ref, path, line):
+    if repo is None:
+        problems.append("file:line rows need a target repo")
+        return problems
+    checkout = Path(repo)
+    if ref is None and ref_problem is None:
+        ref, ref_problem = prepare_base(checkout, fetch=False)
+    if ref is None:
+        problems.append(ref_problem or "base ref is not available")
+        return problems
+    for name, path, line in file_rows:
+        if not line_at_base(checkout, ref, path, line):
             problems.append(f"{name} is not at base ({path}:{line})")
     return problems
 
@@ -142,12 +219,7 @@ def upsert_repo_reality(text: str, table: str) -> str:
             body = "\n".join(body_lines[1:]).strip()
     block = ["## Repo reality", *body.splitlines()]
     lines = text.splitlines()
-    start = None
-    for i, line in enumerate(lines):
-        m = _HEADING.match(line)
-        if m and m.group(1).split("  ")[0].strip().lower() == "repo reality":
-            start = i
-            break
+    start = _heading_index(lines, "repo reality")
     if start is None:
         base = text
         if base and not base.endswith("\n"):
@@ -156,8 +228,9 @@ def upsert_repo_reality(text: str, table: str) -> str:
             base += "\n"
         return base + "\n".join(block) + "\n"
     end = len(lines)
+    fenced = _in_fence(lines)
     for j in range(start + 1, len(lines)):
-        if _HEADING.match(lines[j]):
+        if not fenced[j] and _HEADING.match(lines[j]):
             end = j
             break
     new = lines[:start] + block

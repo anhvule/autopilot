@@ -46,7 +46,7 @@ none
 
 Rules:
 - Every field a screen shows, and every action it takes, has a Backend reality row.
-- **Repo reality** is required. Each row maps a type, screen or module the ticket assumes to a `file:line` that exists at the target repo's base, or to `MISSING — prerequisite: <ticket>`. `hub reality <repo> <contract>` writes the table from the cold reader. Autopilot and `harness init` refuse a ready contract whose table is missing or untrue. `harness init --no-reality-check` proceeds and journals the override. The checker never calls a model.
+- **Repo reality** is required. Each row maps a type, screen or module the ticket assumes to a `file:line` that exists at the target repo's base, or to `MISSING — prerequisite: <ticket>`. The checker proves that line is in the file at base. It does not prove the line is the named type. `hub reality <repo> <contract>` writes the table the cold reader prints. Autopilot and `harness init` refuse a ready contract whose table is missing or untrue. `harness init --no-reality-check` is the owner's override: it proceeds and journals the skip. An unattended run cannot pass it. The checker never calls a model.
 - Device-only proofs are decided here: a value-moving tap on a real flow is never a `sim` proof.
 - Never pin a simulator or device model.
 - `## Open` must say `none` before a run starts. Anything else forces the full lane.
