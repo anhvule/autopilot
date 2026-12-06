@@ -1709,11 +1709,28 @@ def sim_calls(r) -> list:
     return json.loads(r.sim_state.read_text()).get("calls", [])
 
 
-def install_xcodebuild(r, log_text: str) -> Path:
-    """A PATH xcodebuild: `-version` succeeds, anything else prints `log_text` and records its args."""
+def set_command(r, key: str, value: str) -> None:
+    cfg = r.main / ".harness" / "config.toml"
+    text = cfg.read_text()
+    line = f"{key} = {json.dumps(value)}"
+    pattern = rf"(?m)^{re.escape(key)} = .*$"
+    if re.search(pattern, text):
+        text = re.sub(pattern, lambda _m: line, text, count=1)
+    else:
+        text = text.replace("[commands]\n", "[commands]\n" + line + "\n", 1)
+    cfg.write_text(text)
+
+
+TYPECHECK_CMD = "xcodebuild build-for-testing -destination id={sim}"
+TEST_CMD = "xcodebuild test-without-building -destination id={sim}"
+
+
+def install_xcodebuild(r, log_text: str, *, fail_build: bool = False) -> Path:
+    """A PATH xcodebuild. `test-without-building` prints `log_text` only after a build."""
     base = Path(r.tmp.name)
     log = base / "xcodebuild-log.txt"
     args = base / "xcodebuild-args.txt"
+    built = base / "xcodebuild-built"
     log.write_text(log_text)
     bindir = base / "bin"
     bindir.mkdir()
@@ -1725,7 +1742,18 @@ def install_xcodebuild(r, log_text: str) -> Path:
         if len(sys.argv) > 1 and sys.argv[1] == "-version":
             print("Xcode 27.0")
             raise SystemExit(0)
-        Path({str(args)!r}).write_text(" ".join(sys.argv[1:]))
+        line = " ".join(sys.argv[1:])
+        with Path({str(args)!r}).open("a") as fh:
+            fh.write(line + "\\n")
+        if "build-for-testing" in sys.argv:
+            if {fail_build!r}:
+                print("error: build failed")
+                raise SystemExit(1)
+            Path({str(built)!r}).write_text("ok")
+            raise SystemExit(0)
+        if "test-without-building" in sys.argv and not Path({str(built)!r}).exists():
+            print("error: no test products")
+            raise SystemExit(1)
         sys.stdout.write(Path({str(log)!r}).read_text())
         """))
     exe.chmod(0o755)
@@ -1759,8 +1787,9 @@ class DoctorRoundTrip(unittest.TestCase):
         self.assertFalse(any(call[:1] == ["create"] for call in sim_calls(r)), sim_calls(r))
 
     def test_full_runs_a_fake_xcodebuild_on_the_pinned_simulator_and_prints_the_count(self):
-        r = IOSRepo(test_cmd="xcodebuild test-without-building -destination id={sim}")
+        r = IOSRepo(test_cmd=TEST_CMD)
         self.addCleanup(r.close)
+        set_command(r, "typecheck", TYPECHECK_CMD)
         install_detected_count_regex(r)
         write_pin(r, "t.iPhone-16", OLDER_RUNTIME)
         args = install_xcodebuild(r, XCODE27_LOG.read_text())
@@ -1771,6 +1800,7 @@ class DoctorRoundTrip(unittest.TestCase):
         self.assertNotIn("skipped", trip)
         saved = r.main / DOCTOR_LOG
         self.assertEqual(saved.read_text(), XCODE27_LOG.read_text())
+        self.assertTrue((r.main / ".harness" / "doctor" / "typecheck.log").is_file(), out)
         calls = sim_calls(r)
         created = [call for call in calls if call[:1] == ["create"]]
         self.assertEqual(len(created), 1, calls)
@@ -1778,9 +1808,17 @@ class DoctorRoundTrip(unittest.TestCase):
         deleted = [call for call in calls if call[:1] == ["delete"]]
         self.assertEqual(len(deleted), 1, calls)
         udid = deleted[0][1]
-        recorded = args.read_text()
-        self.assertIn(udid, recorded)
-        self.assertNotIn("{sim}", recorded)
+        recorded = args.read_text().splitlines()
+        self.assertEqual(len(recorded), 2, recorded)
+        self.assertIn("build-for-testing", recorded[0])
+        self.assertIn("test-without-building", recorded[1])
+        self.assertIn(udid, recorded[0])
+        self.assertIn(udid, recorded[1])
+        self.assertNotIn("{sim}", args.read_text())
+        shutdowns = [call for call in calls if call[:1] == ["shutdown"]]
+        self.assertEqual(shutdowns, [["shutdown", udid]], calls)
+        self.assertLess(calls.index(shutdowns[0]), calls.index(deleted[0]))
+        self.assertIn(".harness/doctor/", (r.main / ".git" / "info" / "exclude").read_text())
         self.assertEqual(r.sims(), {})
         self.assertFalse((r.main / ".worktrees" / "_doctor").exists())
         dest = Path(r.tmp.name) / "backups"
@@ -1788,11 +1826,30 @@ class DoctorRoundTrip(unittest.TestCase):
         self.assertEqual(backup_code, 0, backup_out)
         snaps = sorted(p for p in dest.glob("*") if (p / "MANIFEST.sha256").is_file())
         self.assertEqual(len(snaps), 1, backup_out)
-        self.assertNotIn("round-trip.log", (snaps[0] / "MANIFEST.sha256").read_text())
+        manifest = (snaps[0] / "MANIFEST.sha256").read_text()
+        self.assertNotIn("round-trip.log", manifest)
+        self.assertNotIn("typecheck.log", manifest)
+
+    def test_full_fails_when_the_build_fails_and_does_not_run_tests(self):
+        r = IOSRepo(test_cmd=TEST_CMD)
+        self.addCleanup(r.close)
+        set_command(r, "typecheck", TYPECHECK_CMD)
+        install_detected_count_regex(r)
+        write_pin(r, "t.iPhone-16", OLDER_RUNTIME)
+        args = install_xcodebuild(r, XCODE27_LOG.read_text(), fail_build=True)
+        code, out = r.h("doctor", "--full")
+        self.assertNotEqual(code, 0, out)
+        trip = next(line for line in out.splitlines() if "worktree round trip" in line)
+        self.assertTrue(trip.startswith("FAIL "), out)
+        self.assertIn("typecheck failed on base", trip)
+        self.assertNotIn(f"{len(XCODE27_CASES)} tests", trip)
+        self.assertNotIn("test-without-building", args.read_text())
+        self.assertEqual(r.sims(), {})
 
     def test_full_fails_when_the_log_counts_zero(self):
-        r = IOSRepo(test_cmd="xcodebuild test-without-building -destination id={sim}")
+        r = IOSRepo(test_cmd=TEST_CMD)
         self.addCleanup(r.close)
+        set_command(r, "typecheck", TYPECHECK_CMD)
         install_detected_count_regex(r)
         write_pin(r, "t.iPhone-16", OLDER_RUNTIME)
         log = "\tExecuted 0 tests, with 0 failures (0 unexpected) in 0.000 (0.001) seconds\n"
@@ -1807,8 +1864,9 @@ class DoctorRoundTrip(unittest.TestCase):
         self.assertEqual(r.sims(), {})
 
     def test_full_fails_when_the_log_matches_nothing(self):
-        r = IOSRepo(test_cmd="xcodebuild test-without-building -destination id={sim}")
+        r = IOSRepo(test_cmd=TEST_CMD)
         self.addCleanup(r.close)
+        set_command(r, "typecheck", TYPECHECK_CMD)
         install_detected_count_regex(r)
         write_pin(r, "t.iPhone-16", OLDER_RUNTIME)
         log = "** TEST EXECUTE SUCCEEDED **\n"
@@ -1821,6 +1879,16 @@ class DoctorRoundTrip(unittest.TestCase):
         self.assertIn("matched nothing", trip)
         self.assertNotIn("0 tests", trip)
         self.assertEqual((r.main / DOCTOR_LOG).read_text(), log)
+
+    def test_full_does_not_pass_when_mock_port_is_unresolved(self):
+        r = IOSRepo(test_cmd="echo hello {mock_port}")
+        self.addCleanup(r.close)
+        code, out = r.h("doctor", "--full")
+        self.assertNotEqual(code, 0, out)
+        trip = next(line for line in out.splitlines() if "worktree round trip" in line)
+        self.assertTrue(trip.startswith("FAIL "), out)
+        self.assertIn("{mock_port}", trip)
+        self.assertIn("did not run", trip)
 
     def test_harness_init_runs_doctor_full_once(self):
         text = HARNESS_INIT_SKILL.read_text()

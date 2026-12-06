@@ -346,7 +346,8 @@ def _doctor_simulator(cfg: dict, main: Path) -> tuple[str, str]:
     if created.returncode:
         detail = created.stderr.strip() or created.stdout.strip() or f"exit {created.returncode}"
         return "", f"simulator for the pin could not be created: {detail}"
-    udid = created.stdout.strip().splitlines()[-1].strip()
+    lines = [line.strip() for line in created.stdout.splitlines() if line.strip()]
+    udid = lines[-1] if lines else ""
     # The id is pasted into a shell command. A UUID cannot break out of it.
     if not re.fullmatch(r"[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}", udid):
         if udid:
@@ -364,6 +365,7 @@ def _release_doctor_simulator(udid: str) -> None:
     if not udid:
         return
     ios = importlib.import_module("adapters.ios")
+    subprocess.run([*ios.simctl(), "shutdown", udid], capture_output=True)
     subprocess.run([*ios.simctl(), "delete", udid], capture_output=True)
 
 
@@ -475,6 +477,7 @@ def cmd_doctor(a, h) -> int:
         if root.exists():
             h.git(main, "worktree", "remove", "--force", str(root))
         test_cmd = str(cfg["commands"].get("test") or "")
+        typecheck = str(cfg["commands"].get("typecheck") or "")
         udid = ""
 
         def open_worktree() -> list[str]:
@@ -489,16 +492,31 @@ def cmd_doctor(a, h) -> int:
         try:
             # Every iOS test command contains {sim}, so skipping it let a regex
             # that counts nothing report PASS. The pin names the device to create.
-            if "{sim}" in test_cmd and str((cfg.get("adapter") or {}).get("name") or "") == "ios":
+            ios = str((cfg.get("adapter") or {}).get("name") or "") == "ios"
+            if ios and ("{sim}" in test_cmd or "{sim}" in typecheck):
                 udid, problem = _doctor_simulator(cfg, main)
                 if problem:
                     return problem
                 test_cmd = test_cmd.replace("{sim}", udid)
+                typecheck = typecheck.replace("{sim}", udid)
             if "{sim}" in test_cmd or "{mock_port}" in test_cmd:
                 notes = open_worktree()
-                return "; ".join(n for n in notes if n.startswith("WARN"))
+                bad = [n for n in notes if n.startswith("WARN")]
+                left = [token for token in ("{sim}", "{mock_port}") if token in test_cmd]
+                bad.append(f"test command still contains {' and '.join(left)}; the round trip did not run")
+                return "; ".join(bad)
             notes = open_worktree()
             bad = [n for n in notes if n.startswith("WARN")]
+            # iOS tests are `xcodebuild test-without-building`. The count is only
+            # real after typecheck, the same order `checks` and base_test_count use.
+            build = typecheck.replace("{root}", str(root)).strip()
+            if build:
+                build_log = log.parent / "typecheck.log"
+                built = h.run_command(build, root, build_log)
+                if built.get("raw_exit"):
+                    why = built.get("why") or f"exit {built['exit']}"
+                    bad.append(f"typecheck failed on base ({why}) → {build_log}")
+                    return "; ".join(bad)
             regex = str(cfg["commands"].get("tests_ran_regex") or "")
             res = h.run_command(test_cmd.replace("{root}", str(root)), root, log, regex, _adapter_count(cfg))
             text = log.read_text() if log.exists() else ""
