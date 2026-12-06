@@ -26,6 +26,8 @@ from adapters.generic import count_tests as _count_tests, failure_class  # noqa:
 # neither summary: only `Test case '…' passed|failed on '…'` lines. Those count
 # when no summary matched, once per quoted name, so a clone's repeat is one test.
 # A configured regex replaces this pattern and is counted as written.
+# The case alternative is non-capturing. generic.count_tests sums capture groups
+# and returns 0 on a case-only log; only count_tests below counts the names.
 DEFAULT_TESTS_RAN_REGEX = (
     r"(?:Executed |Test run with )(\d+) tests?"
     r"|Test case '[^']+' (?:passed|failed)\b"

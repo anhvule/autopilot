@@ -1,3 +1,6 @@
+# Rebuilt stand-in for Spendly task/JAC-6 logs/check-test.log, which is not in git.
+# 23 Swift Testing tests and 3 XCUITests from that run; the UI tests also run on Clone 2.
+# No summary line. User names, home paths and simulator UDIDs are omitted.
 Testing started
 Test case 'MonthTotalTests.sumsExpensesDatedInTheCurrentMonth()' passed on 'Clone 1 of harness-JAC-6' (0.004 seconds)
 Test case 'MonthTotalTests.includesTheFirstAndLastInstantOfTheMonth()' passed on 'Clone 1 of harness-JAC-6' (0.003 seconds)

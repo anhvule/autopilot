@@ -1033,8 +1033,37 @@ SWIFT_TESTING_ONE = "✔ Test run with 1 test in 1 suite passed after 0.001 seco
 SWIFT_TESTING_ZERO = "✔ Test run with 0 tests in 1 suite passed after 0.001 seconds.\n"
 UNKNOWN_LOG = "** TEST SUCCEEDED **\n"
 XCODE27_LOG = Path(__file__).resolve().parent / "fixtures" / "ios" / "xcode27-test-without-building.log"
-# The quoted name is the case. A repeat on another clone is the same case.
-CASE_LINE = re.compile(r"Test case '([^']+)' (passed|failed)\b")
+# The JAC-6 suite: 10 MonthTotalTests, 13 MoneyTests, 3 XCUITests. The count is this
+# inventory, not a regex over the log. The three UI tests are repeated on Clone 2.
+XCODE27_CASES = (
+    "MonthTotalTests.sumsExpensesDatedInTheCurrentMonth()",
+    "MonthTotalTests.includesTheFirstAndLastInstantOfTheMonth()",
+    "MonthTotalTests.excludesIncome()",
+    "MonthTotalTests.excludesExpensesFromOtherMonths()",
+    "MonthTotalTests.excludesTheSameMonthOfAnotherYear()",
+    "MonthTotalTests.isZeroWithNoEntries()",
+    "MonthTotalTests.isZeroWithOnlyIncomeAndOtherMonths()",
+    "MonthTotalTests.sumsDecimalsExactly()",
+    "MonthTotalTests.usesTheCalendarTimeZoneForTheMonthBoundary()",
+    "MonthTotalTests.followsAnEntryWhenItsKindOrDateChanges()",
+    "MoneyTests.parsesPlainAndDecimalAmounts()",
+    "MoneyTests.acceptsDigitsInOtherScripts()",
+    "MoneyTests.usesTheLocaleDecimalSeparator()",
+    "MoneyTests.rejectsMoreFractionDigitsThanTheCurrencyHas()",
+    "MoneyTests.rejectsZeroNegativeAndJunk()",
+    "MoneyTests.rejectsAbsurdlyLargeAmounts()",
+    "MoneyTests.formatsInTheLocaleCurrency()",
+    "MoneyTests.editTextKeepsDigitsTheCurrencyCannotHold()",
+    "MoneyTests.fallsBackToUSDWithoutARegionCurrency()",
+    "MoneyTests.dropsDirectionMarksButNotOtherInvisibleCharacters()",
+    "MoneyTests.hintNamesTheDecimalSeparatorAndDigitLimit()",
+    "MoneyTests.hintAsksForAWholeAmountWhenTheCurrencyHasNoDecimals()",
+    "MoneyTests.editTextRoundTripsThroughParse()",
+    "SpendlyUITests.testTheMonthTotalFollowsAddEditAndDelete()",
+    "SpendlyUITests.testLaunchPerformance()",
+    "SpendlyUITestsLaunchTests.testLaunch()",
+)
+XCODE27_REPEATED = XCODE27_CASES[-3:]
 UDID = re.compile(
     r"\b[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\b")
 
@@ -1106,15 +1135,16 @@ class TestCount(unittest.TestCase):
         for name in ("jackle", "jale", "Jack Le"):
             self.assertNotIn(name.lower(), log.lower())
         self.assertIsNone(re.search(r"Executed \d+ tests|Test run with \d+ tests", log))
-        lines = list(CASE_LINE.finditer(log))
-        names = {match.group(1) for match in lines}
-        self.assertGreater(len(lines), len(names))
-        self.assertIn("Clone 1 of harness-JAC-6", log)
-        self.assertIn("Clone 2 of harness-JAC-6", log)
+        self.assertEqual(len(XCODE27_CASES), 26)
+        self.assertEqual(log.count("Test case '"), len(XCODE27_CASES) + len(XCODE27_REPEATED))
+        for name in XCODE27_CASES:
+            self.assertIn(f"Test case '{name}' passed on 'Clone 1 of harness-JAC-6'", log)
+        for name in XCODE27_REPEATED:
+            self.assertIn(f"Test case '{name}' passed on 'Clone 2 of harness-JAC-6'", log)
         code, out = self.check(log)
         self.assertEqual(code, 0, out)
         self.assertIn("PASS test", out)
-        self.assertEqual(self.recorded_count(), len(names))
+        self.assertEqual(self.recorded_count(), len(XCODE27_CASES))
 
     def test_failed_cases_count_once_across_clones(self):
         log = (
@@ -1137,6 +1167,17 @@ class TestCount(unittest.TestCase):
         code, out = self.check(XCTEST_ZERO + SWIFT_TESTING_PASS + cases)
         self.assertEqual(code, 0, out)
         self.assertEqual(self.recorded_count(), 4)
+
+    def test_zero_summary_wins_over_test_case_lines(self):
+        # Executed 0 is a summary, so the case lines are not counted.
+        log = XCTEST_ZERO + (
+            "Test case 'MonthTotalTests.excludesIncome()' passed on "
+            "'Clone 1 of harness-JAC-6' (0.002 seconds)\n"
+        )
+        code, out = self.check(log)
+        self.assertEqual(code, 1, out)
+        self.assertIn("FAIL test (0 tests ran)", out)
+        self.assertEqual(self.recorded_count(), 0)
 
 
 OLDER_RUNTIME = "com.apple.CoreSimulator.SimRuntime.iOS-18-0"
