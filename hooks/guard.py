@@ -19,6 +19,7 @@
   secret and is refused. Any other shell use of axe or `idb ui` stays refused.
 - Tower free-text: when HARNESS_TOWER=1 or cwd has `.tower-session`, refuse every write and outbound action.
 - Tower Slack Send (M4): Slack write tools stay refused unless `.tower-slack-send` (or HARNESS_TOWER_SLACK_SEND=1) is armed by an owner Send tap.
+- stale plugin: when this checkout is not on main or is behind the last-fetched origin/main, warn once per session. Exit stays 0. The warning is a JSON systemMessage plus additionalContext, because stderr from an exit-0 hook is not shown. A blocked call carries the same line on stderr instead.
 
 Any failure of this guard, imports included, refuses the call (exit 2). Never exit 1. ADR 0004.
 """
@@ -150,9 +151,29 @@ def _run() -> None:
             block(f"Tower free-text is read-only: {tool} is an outbound action")
 
 
+    pending_plugin_warning = [""]
+
     def block(msg: str) -> None:
-        print(f"harness guard: {msg}", file=sys.stderr)
+        prefix = ""
+        if pending_plugin_warning[0]:
+            prefix = pending_plugin_warning[0] + "\n"
+            pending_plugin_warning[0] = ""
+        print(f"{prefix}harness guard: {msg}", file=sys.stderr)
         sys.exit(2)
+
+    def emit_plugin_warning(event_name: str) -> None:
+        line = pending_plugin_warning[0]
+        if not line:
+            return
+        pending_plugin_warning[0] = ""
+        name = event_name if event_name in ("PreToolUse", "PostToolUse") else "PreToolUse"
+        print(json.dumps({
+            "systemMessage": line,
+            "hookSpecificOutput": {
+                "hookEventName": name,
+                "additionalContext": line,
+            },
+        }))
 
 
     def is_secret(path: str, extra: list[str]) -> bool:
@@ -1674,9 +1695,16 @@ def _run() -> None:
             return
         tool, inp = event.get("tool_name", ""), event.get("tool_input", {}) or {}
         cwd = event.get("cwd") or "."
+        try:
+            import plugin_freshness
+            pending_plugin_warning[0] = plugin_freshness.session_warning(str(event.get("session_id") or ""))
+        except Exception:
+            pending_plugin_warning[0] = ""  # the freshness warning never blocks a tool call
+        hook_event = str(event.get("hook_event_name") or "PreToolUse")
         main_dir = harness_main(cwd)
         if event.get("hook_event_name") == "PostToolUse":
             post_tool(event, main_dir)
+            emit_plugin_warning(hook_event)
             return
         tower_readonly_guard(tool, cwd)
         tap_guard(tool, inp, main_dir, cwd)
@@ -1712,6 +1740,7 @@ def _run() -> None:
                         block(why)
 
         if not main_dir:
+            emit_plugin_warning(hook_event)
             return
 
         if tool == "Bash":
@@ -1745,7 +1774,7 @@ def _run() -> None:
                     roots = ", ".join(f"{r.get('ticket')} → {r.get('worktree')}" for r in runs)
                     block(f"{target} is in the MAIN checkout while a run is active ({roots}). "
                           "Edit the same path under the run's worktree ROOT.")
-
+        emit_plugin_warning(hook_event)
 
 
     main()

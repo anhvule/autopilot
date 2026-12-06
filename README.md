@@ -23,11 +23,22 @@ A Claude Code plugin that turns one ticket into one worktree and one proven draf
 
 Later milestones — auto-merge chains, lenses, second brain, Codex adapters, the simulator slot pool, and a hub-level retro — are tracked in [docs/plans/2026-12-harness-completion.md](docs/plans/2026-12-harness-completion.md). The core already writes the interfaces they need: `--unattended`, `waiting:` state, clarify files, and scorecards.
 
+## Install path
+
+Load the plugin from a dedicated main worktree or an install directory, never the dev checkout. A dev checkout is a feature branch that falls behind `origin/main`, and the session then runs stale skills and hooks.
+
+```bash
+git worktree add ~/projects/autopilot-main main
+claude --plugin-dir ~/projects/autopilot-main
+```
+
+An install directory is a copy of that `main` tree that you do not develop in. `doctor` prints a warning (it does not fail the run) when the loaded plugin is a git checkout off `main` or behind its last-fetched `origin/main`. The guard prints the same warning once per session.
+
 ## Try it in a repo
 
-1. Load the plugin for a session:
+1. Load the plugin from its [install path](#install-path) (a `main` worktree or an install directory):
    ```bash
-   claude --plugin-dir ~/projects/autopilot
+   claude --plugin-dir ~/projects/autopilot-main
    ```
 2. In the target repo's main checkout, run `/harness:harness-init`. It detects commands, asks whether the repo is team or solo, whether it moves money, and for past bugs, then writes `.harness/` and passes `doctor --full`.
 3. For a project that spans several repos, make a hub: `/harness:hub init ~/projects/<name>-hub`, then register each repo with `hub.py repo add`. This links each repo's runs to the hub.
