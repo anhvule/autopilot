@@ -34,6 +34,11 @@ DEFAULT_TESTS_RAN_REGEX = (
 )
 _SUMMARY_COUNT = re.compile(r"(?:Executed |Test run with )(\d+) tests?")
 _CASE_LINE = re.compile(r"Test case '([^']+)' (passed|failed)\b")
+# Ticket 03's scrubbed JAC-6 log. Doctor applies tests_ran_regex to this file
+# on every run, so a pattern that only matches a summary line cannot pass.
+XCODE27_FIXTURE_NAME = "xcode27-test-without-building.log"
+XCODE27_FIXTURE = (Path(__file__).resolve().parents[4] / "tests" / "fixtures" / "ios"
+                   / XCODE27_FIXTURE_NAME)
 
 
 def count_tests(regex: str, output: str) -> int:
@@ -976,8 +981,17 @@ def doctor_checks(main: Path, cfg: dict, h) -> list:
     def typing_driver():
         return typing_driver_problem()
 
+    def count_regex():
+        regex = str((cfg.get("commands") or {}).get("tests_ran_regex") or "")
+        if not XCODE27_FIXTURE.is_file():
+            return f"tests_ran_regex cannot be checked: bundled fixture {XCODE27_FIXTURE_NAME} is missing"
+        if count_tests(regex, XCODE27_FIXTURE.read_text()) <= 0:
+            return f"tests_ran_regex captures nothing from {XCODE27_FIXTURE_NAME}"
+        return ""
+
     return [("xcode", xcode), ("simulator pin", runtime), (f"UI driver {UI_DRIVER}", driver),
-            ("typing driver (axe)", typing_driver), ("mock launch args", mock)]
+            ("typing driver (axe)", typing_driver), ("mock launch args", mock),
+            ("tests_ran_regex on the Xcode 27 fixture", count_regex)]
 
 
 def register(sub, h) -> None:
