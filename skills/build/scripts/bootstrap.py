@@ -95,7 +95,9 @@ def snapshot_sources(main: Path) -> list[Path]:
     so copying it would hand another machine this one's device and runtime.
     """
     pin = main / ".harness" / "simulator-pin.json"
-    files = [f for f in sorted((main / ".harness").rglob("*")) if f.is_file() and f != pin]
+    doctor_log = (main / ".harness" / "doctor").resolve()
+    files = [f for f in sorted((main / ".harness").rglob("*"))
+             if f.is_file() and f != pin and doctor_log not in f.resolve().parents]
     for extra in (main / ".claude" / "settings.local.json",):
         if extra.exists():
             files.append(extra)
@@ -316,6 +318,55 @@ def add_exclude(h, main: Path, entry: str) -> None:
             f.write(f"{entry}\n")
 
 
+def _adapter_count(cfg: dict):
+    """The adapter's own counter. iOS summary-or-case counting is not the generic one."""
+    name = str((cfg.get("adapter") or {}).get("name") or "generic")
+    try:
+        ad = importlib.import_module(f"adapters.{name}")
+    except ModuleNotFoundError:
+        ad = importlib.import_module("adapters.generic")
+    counter = getattr(ad, "count_tests", None)
+    if callable(counter):
+        return counter
+    return importlib.import_module("adapters.generic").count_tests
+
+
+def _doctor_simulator(cfg: dict, main: Path) -> tuple[str, str]:
+    """Create and boot a simulator from the pin. Returns (udid, error)."""
+    ios = importlib.import_module("adapters.ios")
+    problem = ios.pin_problem(cfg, main)
+    if problem:
+        return "", problem
+    try:
+        runtime, devtype, _name = ios.claimed_device(cfg, main)
+    except RuntimeError as e:
+        return "", str(e)
+    created = subprocess.run([*ios.simctl(), "create", "harness-doctor", devtype, runtime],
+                             capture_output=True, text=True)
+    if created.returncode:
+        detail = created.stderr.strip() or created.stdout.strip() or f"exit {created.returncode}"
+        return "", f"simulator for the pin could not be created: {detail}"
+    udid = created.stdout.strip().splitlines()[-1].strip()
+    # The id is pasted into a shell command. A UUID cannot break out of it.
+    if not re.fullmatch(r"[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}", udid):
+        if udid:
+            subprocess.run([*ios.simctl(), "delete", udid], capture_output=True)
+        return "", "simulator for the pin could not be created: simctl create did not print a simulator id"
+    booted = subprocess.run([*ios.simctl(), "boot", udid], capture_output=True, text=True)
+    if booted.returncode:
+        subprocess.run([*ios.simctl(), "delete", udid], capture_output=True)
+        detail = booted.stderr.strip() or booted.stdout.strip() or f"exit {booted.returncode}"
+        return "", f"simulator {udid} did not boot: {detail}"
+    return udid, ""
+
+
+def _release_doctor_simulator(udid: str) -> None:
+    if not udid:
+        return
+    ios = importlib.import_module("adapters.ios")
+    subprocess.run([*ios.simctl(), "delete", udid], capture_output=True)
+
+
 # ---------------------------------------------------------------- doctor
 
 def cmd_doctor(a, h) -> int:
@@ -414,34 +465,62 @@ def cmd_doctor(a, h) -> int:
             return "hub has no remote; backups stay on this machine"
         return ""
 
+    round_note = [""]
+
     def round_trip():
         if not a.full:
             return ""
         root = main / ".worktrees" / "_doctor"
-        log = main / ".worktrees" / "_doctor.log"
+        log = main / ".harness" / "doctor" / "round-trip.log"
         if root.exists():
             h.git(main, "worktree", "remove", "--force", str(root))
-        start = f"{cfg['repo']['remote']}/{cfg['repo']['base']}"
-        if subprocess.run(["git", "-C", str(main), "rev-parse", "--verify", "--quiet", start], capture_output=True).returncode:
-            start = cfg["repo"]["base"]
-        h.git(main, "worktree", "add", "--quiet", "--detach", str(root), start)
+        test_cmd = str(cfg["commands"].get("test") or "")
+        udid = ""
+
+        def open_worktree() -> list[str]:
+            log.parent.mkdir(parents=True, exist_ok=True)
+            start = f"{cfg['repo']['remote']}/{cfg['repo']['base']}"
+            if subprocess.run(["git", "-C", str(main), "rev-parse", "--verify", "--quiet", start],
+                              capture_output=True).returncode:
+                start = cfg["repo"]["base"]
+            h.git(main, "worktree", "add", "--quiet", "--detach", str(root), start)
+            return h.prepare_worktree(main, cfg, root, log)
+
         try:
-            notes = h.prepare_worktree(main, cfg, root, log)
-            bad = [n for n in notes if n.startswith("WARN")]
-            ad = importlib.import_module("adapters.generic")
-            test_cmd = cfg["commands"].get("test", "")
+            # Every iOS test command contains {sim}, so skipping it let a regex
+            # that counts nothing report PASS. The pin names the device to create.
+            if "{sim}" in test_cmd and str((cfg.get("adapter") or {}).get("name") or "") == "ios":
+                udid, problem = _doctor_simulator(cfg, main)
+                if problem:
+                    return problem
+                test_cmd = test_cmd.replace("{sim}", udid)
             if "{sim}" in test_cmd or "{mock_port}" in test_cmd:
-                return "; ".join(bad)  # needs a claimed simulator: proven by the adapter's own checks
-            res = h.run_command(test_cmd.replace("{root}", str(root)), root, log,
-                                cfg["commands"].get("tests_ran_regex", ""), ad.count_tests)
-            if res["exit"]:
+                notes = open_worktree()
+                return "; ".join(n for n in notes if n.startswith("WARN"))
+            notes = open_worktree()
+            bad = [n for n in notes if n.startswith("WARN")]
+            regex = str(cfg["commands"].get("tests_ran_regex") or "")
+            res = h.run_command(test_cmd.replace("{root}", str(root)), root, log, regex, _adapter_count(cfg))
+            text = log.read_text() if log.exists() else ""
+            n = res.get("tests_ran")
+            if res.get("raw_exit"):
                 bad.append(f"test command failed on base ({res.get('why', 'exit ' + str(res['exit']))}) → {log}")
-            elif res.get("tests_ran", 1) < 0:
+            elif n is not None and n < 0:
                 bad.append("tests_ran_regex is empty: 0-tests-ran cannot be detected")
+            elif n == 0 and regex and re.search(regex, text):
+                bad.append(f"tests_ran_regex captured 0 tests → {log}")
+            elif n == 0:
+                bad.append(f"tests_ran_regex matched nothing → {log}")
+            elif res["exit"]:
+                bad.append(f"test command failed on base ({res.get('why', 'exit ' + str(res['exit']))}) → {log}")
+            elif isinstance(n, int) and n > 0:
+                round_note[0] = f" — {n} test" if n == 1 else f" — {n} tests"
             return "; ".join(bad)
         finally:
-            h.git(main, "worktree", "remove", "--force", str(root), check=False)
-            h.git(main, "worktree", "prune", check=False)
+            _release_doctor_simulator(udid)
+            if root.exists():
+                h.git(main, "worktree", "remove", "--force", str(root), check=False)
+                h.git(main, "worktree", "prune", check=False)
 
     check("main checkout (single root)", single_root)
     check("python ≥ 3.11", python)
@@ -467,6 +546,8 @@ def cmd_doctor(a, h) -> int:
         detail = ""
         if name == "hooks interpreter" and not problem and hooks_py:
             detail = f" — {hooks_py}"
+        if name.startswith("worktree round trip") and not problem and round_note[0]:
+            detail = round_note[0]
         print(f"{'PASS' if not problem else 'FAIL'} {name}{'' if not problem else ' — ' + problem}{detail}")
         failed |= bool(problem)
     if hub_warn:
