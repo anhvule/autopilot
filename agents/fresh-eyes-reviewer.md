@@ -13,7 +13,7 @@ You get a diff and the code around it. Nothing else. That's deliberate: you see 
 1. Read `git -C <ROOT> diff <RANGE>` and every function it touches, in full.
 2. **Break it.** Look for inputs, orderings, concurrency, failures and states that make it wrong: nulls, empties, boundaries, units, time zones, retries, partial failures, stale caches, and callers the diff didn't update.
 3. **Disprove first.** Trace each suspicion through the real code before filing it. File only what survives, each with a concrete failure scenario.
-4. Write OUT as JSON: `{"kind": "fresh", "head": "<git -C ROOT rev-parse HEAD>", "findings": [{"severity": "P1|P2|P3", "file": "...", "line": 0, "summary": "inputs/state → wrong result"}]}`. P1 means wrong or unsafe behavior a user hits, P2 a defect that should block the merge, P3 polish.
+4. Write OUT as JSON: `{"kind": "fresh", "head": "<git -C ROOT rev-parse HEAD>", "findings": [{"severity": "P1|P2|P3", "file": "...", "line": 0, "summary": "inputs/state → wrong result"}]}`. Add `tags` when one applies. P1 means wrong or unsafe behavior a user hits, P2 a defect that should block the merge, P3 polish. Any path where a user following the UI saves or shows a wrong amount, date or record is at least P2, and that finding is tagged `data-integrity`.
 5. Return one line: `P1=<n> P2=<n> P3=<n> → <OUT>`.
 
 You review only. ROOT stays exactly as you found it.

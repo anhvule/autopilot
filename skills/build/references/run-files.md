@@ -45,12 +45,14 @@ Risk areas: auth
 ```json
 {"kind": "code", "head": "<full sha reviewed>",
  "findings": [{"severity": "P1", "file": "src/x.ts", "line": 42,
-               "summary": "one sentence: what breaks and when", "check": "RC-3"}]}
+               "summary": "one sentence: what breaks and when", "check": "RC-3",
+               "tags": ["data-integrity"]}]}
 ```
 
 - `kind` is one of `plan | code | fresh`. Code and fresh reviews must cover the current HEAD.
 - `check` is optional. Citing a learned review check raises a P3 to P2 (the lesson floor).
-- Severity scale: P1 wrong or unsafe behavior a user would hit · P2 a defect or missing case that should block the merge · P3 polish.
+- `tags` is optional. Tag `data-integrity` when a user following the UI saves or shows a wrong amount, date or record.
+- Severity scale: P1 wrong or unsafe behavior a user would hit · P2 a defect or missing case that should block the merge · P3 polish. Any path where a user following the UI saves or shows a wrong amount, date or record is at least P2. `review record` refuses that finding below P2.
 
 ## `pr-body.md`
 

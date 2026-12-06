@@ -1,0 +1,13 @@
+{
+  "kind": "code",
+  "head": "e170d8b99c2079831bc59d24ea8b71c0d54f7e3f",
+  "findings": [
+    {
+      "severity": "P3",
+      "file": "Spendly/ContentView.swift",
+      "line": 69,
+      "summary": "The amount hint says to drop separators, so a user who follows it turns 1,234.56 into a saved 123456.",
+      "tags": ["data-integrity"]
+    }
+  ]
+}
