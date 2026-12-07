@@ -4,11 +4,13 @@
 
 **Blocked by:** 06 (device items carry companions; same `done` gate), 12 (the PR update goes through the fixed body-file path).
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] `device-result A4 pass` records the result and, with a fake `gh`, updates the PR body's Proof line
-- [ ] `device-result A4 fail` also writes a `change-request` event and regrades
-- [ ] `task-status` lists a run with a device result still owed
-- [ ] An item that is not a `device` item is refused
-- [ ] **Device result** is in CONTEXT.md
-- [ ] `python3 selftest.py` passes
+`harness owner <T> device-result <item> pass|fail --note "…"` appends to `device-results.jsonl` in the run folder, apart from `proofs.jsonl` and the companion rows. On a live run with a PR it rewrites the item's `## Proof` line and updates the PR through `cmd_pr`. A `fail` needs a note and also writes a `change-request` event. `done` ends with an OWED line, and `harness task-status` lists delivered or cleaned runs still owing a result. The version is `0.7.12`.
+
+- [x] `device-result A4 pass` records the result and, with a fake `gh`, updates the PR body's Proof line
+- [x] `device-result A4 fail` also writes a `change-request` event and regrades
+- [x] `task-status` lists a run with a device result still owed
+- [x] An item that is not a `device` item is refused
+- [x] **Device result** is in CONTEXT.md
+- [x] `python3 selftest.py` passes

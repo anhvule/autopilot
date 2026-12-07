@@ -71,6 +71,8 @@ Pick your own depth inside this route. The done checker is the bar.
 
 **Owner feedback is data.** When the owner corrects code, asks for a change, or reports a plan defect, record it with `harness owner <T> correction|change-request|plan-defect "<what>" [--layer <which layer missed it>]`. This works after cleanup too. The scorecard grades from these events.
 
+**Device results.** After the PR, the owner's pass or fail on a `device` item is recorded with `harness owner <T> device-result <item> pass|fail --note "…"`. It updates the PR's `## Proof` line, and a `fail` is also a change-request. `done` ends with an OWED line for each device item still waiting, and `harness task-status` lists every delivered run that owes one.
+
 **`--fix`** (the owner reported a problem after the PR):
 1. Record it with `harness owner <T> fix "<the report>" --layer <plan|review|verify|spec|tooling|unknown>`, and append it to `inputs.md`.
 2. Reproduce it as a failing proof where you can.

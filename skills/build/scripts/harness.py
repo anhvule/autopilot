@@ -2341,6 +2341,10 @@ def cmd_done(a) -> int:
     import learn
     card = learn.write_scorecard(sys.modules[__name__], r, r.dir)
     print(f"DONE {r.key} {r.state().get('pr')} · scorecard grade {card['grade']}")
+    owed = learn.device_owed(sys.modules[__name__], r.dir)
+    if owed:
+        print(f"OWED device result from the owner: {', '.join(owed)} "
+              f"(harness owner {r.key} device-result <item> pass|fail --note \"…\")")
     due = learn.retro_due_line(r.main)
     if due:
         print(due)
