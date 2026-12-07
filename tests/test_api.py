@@ -2278,6 +2278,7 @@ class E2eRunner(unittest.TestCase):
         code, out = r.h("api", "e2e", "ABC-1", "--path", "src/index.ts")
         self.assertEqual(code, 0, out)
         self.assertIn("FLAKE-PASS", out)
+        self.assertIn("FLAKY smoke path works (api e2e)", out)
         r.h("api", "server", "stop", "ABC-1")
 
     def test_vitest_failure_exits_nonzero(self):
