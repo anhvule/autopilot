@@ -7,8 +7,10 @@
 
 **Blocked by:** None.
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] The build skill has the "running reviewers without the plugin" section
-- [ ] `harness init` on an iOS fixture with no UI driver prints the notice; with one, it doesn't
-- [ ] `python3 selftest.py` passes
+The build skill has a "Running reviewers without the plugin" section: the agent file as the prompt, its `model` and `effort`, and a cold start. `harness init` on a new iOS run prints one `NOTICE` line when doctor's UI-driver check does not pass, including when the `claude` CLI is missing or times out. A resume prints nothing. The version is `0.7.18`.
+
+- [x] The build skill has the "running reviewers without the plugin" section
+- [x] `harness init` on an iOS fixture with no UI driver prints the notice; with one, it doesn't
+- [x] `python3 selftest.py` passes — macOS Python 3.12: 715 run, 2 failed (`test_ios.OtpTyping` killed-status, `test_plugin_freshness` main-worktree path), both recorded on `main` by ticket 18.

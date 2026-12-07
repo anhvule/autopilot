@@ -970,6 +970,28 @@ def cleanup(r, h) -> list[str]:
     return stop_mock(r) + release_sim(r)
 
 
+def ui_driver_problem(main: Path) -> str:
+    """'' when Claude Code has the UI driver for this repo, else what doctor prints."""
+    claude = shutil.which(os.environ.get("HARNESS_CLAUDE", "claude"))
+    if not claude:
+        return "claude CLI not on PATH: cannot check the UI driver"
+    try:  # `mcp get` starts the server to check it, so it can hang
+        p = subprocess.run([claude, "mcp", "get", UI_DRIVER_NAME], capture_output=True, text=True,
+                           cwd=main, timeout=60)
+    except subprocess.TimeoutExpired:
+        return "`claude mcp get` timed out: cannot check the UI driver"
+    return "" if p.returncode == 0 else \
+        f"UI driver missing: claude mcp add --scope local {UI_DRIVER_NAME} -- npx -y {UI_DRIVER} mcp"
+
+
+def init_notes(r, h) -> list[str]:
+    """Said at init, before planning, so the run can plan its proofs around a missing driver."""
+    if not ui_driver_problem(r.main):
+        return []
+    return ["NOTICE no UI driver: simulator proof stops at launch-level evidence unless an XCUITest "
+            "companion is used (`harness doctor` has the fix)"]
+
+
 def doctor_checks(main: Path, cfg: dict, h) -> list:
     def xcode():
         if not shutil.which("xcodebuild"):
@@ -981,12 +1003,7 @@ def doctor_checks(main: Path, cfg: dict, h) -> list:
         return pin_problem(cfg, main)
 
     def driver():
-        claude = shutil.which(os.environ.get("HARNESS_CLAUDE", "claude"))
-        if not claude:
-            return "claude CLI not on PATH: cannot check the UI driver"
-        p = subprocess.run([claude, "mcp", "get", UI_DRIVER_NAME], capture_output=True, text=True, cwd=main)
-        return "" if p.returncode == 0 else \
-            f"UI driver missing: claude mcp add --scope local {UI_DRIVER_NAME} -- npx -y {UI_DRIVER} mcp"
+        return ui_driver_problem(main)
 
     def mock():
         args = ios_cfg(cfg)["mock_launch_args"]

@@ -1014,6 +1014,9 @@ def cmd_init(a) -> int:
         r.journal("decided", "repo reality check skipped (--no-reality-check)")
     write_holder_fd(lock, holder_identity())
     print(f"NEW {key}\nROOT={root}\nRUN={r.dir}\nCONTRACT={contract or '(adhoc: write intent.md from inputs.md)'}")
+    notes_fn = getattr(adapter(r), "init_notes", None)
+    for line in notes_fn(r, sys.modules[__name__]) if notes_fn else []:
+        print(line)
     return 0
 
 

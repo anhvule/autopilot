@@ -78,6 +78,7 @@ class IOSRepo(Repo):
         self.sim_state = Path(self.tmp.name) / "simctl.json"
         self.env["HARNESS_SIMCTL"] = f"{shlex.quote(sys.executable)} {shlex.quote(str(FAKE_SIMCTL))}"
         self.env["FAKE_SIMCTL_STATE"] = str(self.sim_state)
+        self.env["HARNESS_CLAUDE"] = "true"
         cfg = self.main / ".harness" / "config.toml"
         cfg.write_text(cfg.read_text().replace('[repo]', IOS_CONFIG + '\n[repo]'))
         self.h("init", "ABC-1")
@@ -140,6 +141,27 @@ class Simulator(unittest.TestCase):
         os.environ.update({k: self.r.env[k] for k in ("HARNESS_SIMCTL", "FAKE_SIMCTL_STATE")})
         self.assertEqual(ios.pick_device(cfg)[2], "iPhone 17 Pro")
         self.assertEqual(ios.pick_device({"ios": {"device_type": "iPhone 17e"}})[2], "iPhone 17e")
+
+
+class InitNotice(unittest.TestCase):
+    NOTICE = "simulator proof stops at launch-level evidence"
+
+    def init(self, claude: str) -> str:
+        r = IOSRepo()
+        self.addCleanup(r.close)
+        r.env["HARNESS_CLAUDE"] = claude
+        code, out = r.h("init", "--adhoc", "notice")
+        self.assertEqual(code, 0, out)
+        return out
+
+    def test_no_ui_driver_prints_one_line(self):
+        for claude in ("false", "no-such-claude-cli"):
+            lines = [line for line in self.init(claude).splitlines() if self.NOTICE in line]
+            self.assertEqual(len(lines), 1, claude)
+            self.assertIn("XCUITest companion", lines[0])
+
+    def test_a_ui_driver_prints_nothing(self):
+        self.assertNotIn(self.NOTICE, self.init("true"))
 
 
 class Mock(unittest.TestCase):
