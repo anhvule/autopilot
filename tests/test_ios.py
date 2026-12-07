@@ -1072,6 +1072,47 @@ UDID = re.compile(
     r"\b[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\b")
 
 
+CLONE_FAILURE_LOG = XCODE27_LOG.with_name("xcode27-clone-only-failure.log")
+UI_TEST = "SpendlyUITests.testTheMonthTotalFollowsAddEditAndDelete()"
+
+
+class TestParallelClones(unittest.TestCase):
+    """`checks` prints the clone count and labels a failure seen only on a clone."""
+
+    def check(self, log: str, exit_code: int = 0) -> tuple[int, str]:
+        cmd = log_cmd(log)
+        if exit_code:
+            cmd = cmd[:-1] + f"; sys.exit({exit_code})'"
+        r = IOSRepo(test_cmd=cmd)
+        self.addCleanup(r.close)
+        install_detected_count_regex(r)
+        return r.h("checks", "ABC-1")
+
+    def test_passing_run_prints_the_clone_count(self):
+        code, out = self.check(XCODE27_LOG.read_text())
+        self.assertEqual(code, 0, out)
+        self.assertIn("parallel clones: 2", out)
+        self.assertNotIn("clone-only", out)
+
+    def test_failure_on_a_clone_is_labelled_clone_only(self):
+        code, out = self.check(CLONE_FAILURE_LOG.read_text(), exit_code=65)
+        self.assertEqual(code, 1, out)
+        self.assertIn("parallel clones: 2", out)
+        self.assertIn(f"clone-only failure: {UI_TEST}", out)
+        self.assertEqual(out.count("clone-only failure:"), 1, out)
+
+    def test_failure_also_seen_off_a_clone_is_not_labelled(self):
+        off_clone = f"Test case '{UI_TEST}' failed on 'harness-JAC-6' (9.0 seconds)\n"
+        code, out = self.check(CLONE_FAILURE_LOG.read_text() + off_clone, exit_code=65)
+        self.assertEqual(code, 1, out)
+        self.assertNotIn("clone-only", out)
+
+    def test_run_without_clones_prints_no_clone_line(self):
+        code, out = self.check(XCTEST_PASS)
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("clone", out)
+
+
 class TestCount(unittest.TestCase):
     """Zero or unreadable iOS test counts fail checks. Swift Testing summaries count."""
 

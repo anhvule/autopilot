@@ -1539,6 +1539,12 @@ def observe_flaky(r: Run, ad, where: str, cmd: str, res: dict, build: str) -> No
                   getattr(ad, "failed_tests", flaky.failed_tests))
 
 
+def test_notes(ad, log: Path) -> list[str]:
+    """Adapter hook: extra lines `checks` prints under the test result."""
+    fn = getattr(ad, "test_notes", None)
+    return fn(log.read_text()) if callable(fn) else []
+
+
 def claimed_sim_problem(r: Run) -> str:
     """Adapter hook: the claimed simulator is not the one the pin names."""
     fn = getattr(adapter(r), "claimed_sim_problem", None)
@@ -1624,6 +1630,9 @@ def cmd_checks(a) -> int:
                 klass += " free"
         tail = f"  → tail -50 {res['log']}" if label == "FAIL" and res.get("log") else ""
         print(f"{label} {res['name']}{why}{klass}{tail}")
+        if res["name"] == "test":
+            for note in test_notes(ad, Path(res["log"])):
+                print(f"  {note}")
     if not ok and not a.baseline and any(
             res["exit"] and "why" not in res and res.get("kind") not in ("blocked",) and not res.get("skipped")
             for res in results):
