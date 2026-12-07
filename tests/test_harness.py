@@ -1107,5 +1107,160 @@ class FailureClasses(unittest.TestCase):
         self.assertIn("failure_class", skill)
 
 
+class ClarifyAnswer(unittest.TestCase):
+    def setUp(self):
+        self.r = Repo()
+        self.addCleanup(self.r.close)
+        code, out = self.r.h("init", "ABC-1")
+        self.assertEqual(code, 0, out)
+        code, out = self.r.h(
+            "clarify", "ABC-1", "ask", "--blocking",
+            "--context", "which unit?", "--options", "A cents / B dollars",
+        )
+        self.assertEqual(code, 0, out)
+
+    def test_answer_updates_clarify_and_status_shows_it_answered(self):
+        r = self.r
+        before = (r.run_dir / "journal.md").read_text().splitlines()
+        code, out = r.h(
+            "clarify", "ABC-1", "answer", "Q1", "B dollars",
+            "--by", "owner", "--source", "session",
+        )
+        self.assertEqual(code, 0, out)
+        text = (r.run_dir / "clarify.md").read_text()
+        self.assertIn("status: ANSWERED", text)
+        self.assertIn("answer: B dollars", text)
+        self.assertIn("source: session", text)
+        self.assertIn("answered_by: owner", text)
+        self.assertRegex(text, r"(?m)^answered: \d{4}-\d{2}-\d{2}T")
+        added = (r.run_dir / "journal.md").read_text().splitlines()[len(before):]
+        self.assertEqual(len(added), 1, added)
+        self.assertIn("B dollars", added[0])
+        self.assertIn("owner", added[0])
+        self.assertIn("session", added[0])
+        code, status = r.h("clarify", "ABC-1", "status")
+        self.assertEqual(code, 0, status)
+        self.assertIn("Q1 ANSWERED", status)
+        self.assertIn("answer=B dollars", status)
+
+    def test_an_unknown_question_exits_nonzero(self):
+        r = self.r
+        clarify = (r.run_dir / "clarify.md").read_text()
+        journal = (r.run_dir / "journal.md").read_text()
+        code, out = r.h(
+            "clarify", "ABC-1", "answer", "Q9", "no such question",
+            "--by", "owner", "--source", "session",
+        )
+        self.assertNotEqual(code, 0, out)
+        self.assertIn("Q9", out)
+        self.assertNotIn("invalid choice: 'answer'", out)
+        self.assertEqual((r.run_dir / "clarify.md").read_text(), clarify)
+        self.assertEqual((r.run_dir / "journal.md").read_text(), journal)
+
+    def test_a_second_answer_needs_replace_and_the_journal_keeps_the_old_text(self):
+        r = self.r
+        code, out = r.h(
+            "clarify", "ABC-1", "answer", "Q1", "B dollars",
+            "--by", "owner", "--source", "session",
+        )
+        self.assertEqual(code, 0, out)
+        before = (r.run_dir / "clarify.md").read_text()
+        code, out = r.h(
+            "clarify", "ABC-1", "answer", "Q1", "A cents",
+            "--by", "owner", "--source", "linear",
+        )
+        self.assertNotEqual(code, 0, out)
+        self.assertEqual((r.run_dir / "clarify.md").read_text(), before)
+        code, out = r.h(
+            "clarify", "ABC-1", "answer", "Q1", "A cents",
+            "--by", "owner", "--source", "linear", "--replace",
+        )
+        self.assertEqual(code, 0, out)
+        text = (r.run_dir / "clarify.md").read_text()
+        self.assertIn("answer: A cents", text)
+        self.assertIn("source: linear", text)
+        self.assertNotIn("answer: B dollars", text)
+        last = (r.run_dir / "journal.md").read_text().strip().splitlines()[-1]
+        self.assertIn("A cents", last)
+        self.assertIn("B dollars", last)
+
+    def test_source_is_session_linear_or_telegram(self):
+        r = self.r
+        code, out = r.h(
+            "clarify", "ABC-1", "answer", "Q1", "B dollars",
+            "--by", "owner", "--source", "slack",
+        )
+        self.assertEqual(code, 2, out)
+        self.assertIn("invalid choice: 'slack'", out)
+        self.assertIn("status: OPEN", (r.run_dir / "clarify.md").read_text())
+        code, out = r.h(
+            "clarify", "ABC-1", "answer", "Q1", "B dollars",
+            "--by", "owner", "--source", "telegram",
+        )
+        self.assertEqual(code, 0, out)
+        self.assertIn("source: telegram", (r.run_dir / "clarify.md").read_text())
+
+    def test_answering_the_last_blocking_question_clears_the_wait(self):
+        r = Repo()
+        self.addCleanup(r.close)
+        code, out = r.h("init", "ABC-1", "--unattended")
+        self.assertEqual(code, 0, out)
+        for context in ("which unit?", "which currency?"):
+            code, out = r.h(
+                "clarify", "ABC-1", "ask", "--blocking",
+                "--context", context, "--options", "A / B",
+            )
+            self.assertEqual(code, 3, out)
+        code, out = r.h(
+            "clarify", "ABC-1", "answer", "Q1", "B dollars",
+            "--by", "owner", "--source", "session",
+        )
+        self.assertEqual(code, 0, out)
+        self.assertIn("waiting: clarify", r.h("state", "ABC-1")[1])
+        self.assertEqual(r.h("clarify", "ABC-1", "status")[0], 3)
+        before = (r.run_dir / "journal.md").read_text().splitlines()
+        code, out = r.h(
+            "clarify", "ABC-1", "answer", "Q2", "A usd",
+            "--by", "owner", "--source", "session",
+        )
+        self.assertEqual(code, 0, out)
+        added = (r.run_dir / "journal.md").read_text().splitlines()[len(before):]
+        self.assertEqual(len(added), 1, added)
+        state = r.h("state", "ABC-1")[1]
+        self.assertNotIn("waiting: clarify", state)
+        self.assertRegex(state, r"(?m)^waiting: $")
+        self.assertEqual(r.h("clarify", "ABC-1", "status")[0], 0)
+
+    def test_a_remaining_question_keeps_the_wait_pointed_at_it(self):
+        r = Repo()
+        self.addCleanup(r.close)
+        code, out = r.h("init", "ABC-1", "--unattended")
+        self.assertEqual(code, 0, out)
+        for context in ("which unit?", "which currency?"):
+            code, out = r.h(
+                "clarify", "ABC-1", "ask", "--blocking",
+                "--context", context, "--options", "A / B",
+            )
+            self.assertEqual(code, 3, out)
+        code, out = r.h(
+            "clarify", "ABC-1", "answer", "Q2", "A usd",
+            "--by", "owner", "--source", "session",
+        )
+        self.assertEqual(code, 0, out)
+        state = r.h("state", "ABC-1")[1]
+        self.assertIn("waiting: clarify", state)
+        self.assertIn("waiting_reason: Q1 ", state)
+        self.assertNotIn("waiting_reason: Q2 ", state)
+
+    def test_the_build_skill_says_to_use_the_command_never_a_hand_edit(self):
+        skill = (PLUGIN / "skills" / "build" / "SKILL.md").read_text()
+        questions = skill.split("5. **Questions.**", 1)[1].split("6. **Build**", 1)[0]
+        self.assertIn(
+            'harness clarify <T> answer <Qn> "<text>" --by owner --source session|linear|telegram',
+            questions,
+        )
+        self.assertRegex(questions, r"(?i)never .{0,80}hand")
+
+
 if __name__ == "__main__":
     unittest.main()

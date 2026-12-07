@@ -863,10 +863,67 @@ def parse_clarify(path: Path) -> list[dict]:
     return blocks
 
 
+def set_clarify_block(path: Path, qid: str, fields: dict) -> None:
+    """Replace named fields inside one `## Qn` block. A missing field is appended."""
+    text = path.read_text()
+    m = re.search(rf"(?ms)^## {re.escape(qid)}\s*$(.*?)(?=^## Q\d+\s*$|\Z)", text)
+    if not m:
+        raise Fail(f"no {qid} in {path}")
+    block = m.group(1)
+    for key, value in fields.items():
+        line = f"{key}: {value}"
+        if re.search(rf"(?m)^{key}:", block):
+            block = re.sub(rf"(?m)^{key}:.*$", lambda _, line=line: line, block, count=1)
+        else:
+            block = block.rstrip("\n") + f"\n{line}\n"
+    path.write_text(text[:m.start(1)] + block + text[m.end(1):])
+
+
+def answer_clarify(r: Run, path: Path, qs: list[dict], a) -> int:
+    """Record one answer. A second answer needs --replace, and the journal keeps the old text."""
+    qid = (a.qid or "").strip()
+    if re.fullmatch(r"(?i)q\d+", qid):
+        qid = qid.upper()
+    text = (a.text or "").strip()
+    who = (a.by or "").strip()
+    if not (qid and text and who and a.source) or any(c in text + who for c in "\n\r"):
+        raise Usage('clarify answer needs <Qn> "<text>" --by <who> --source session|linear|telegram')
+    found = next((q for q in qs if q["id"] == qid), None)
+    if found is None:
+        raise Fail(f"no {qid} in {path}")
+    old = found.get("answer") or ""
+    if found.get("status") == "ANSWERED" and not a.replace:
+        raise Fail(f"{qid} already has an answer; pass --replace to change it")
+    set_clarify_block(path, qid, {
+        "status": "ANSWERED",
+        "answer": text,
+        "source": a.source,
+        "answered": now(),
+        "answered_by": who,
+    })
+    if found.get("status") == "ANSWERED":
+        r.journal("decided", f"{qid} replaced by {who} ({a.source}): {text} (was: {old})")
+    else:
+        r.journal("decided", f"{qid} answered by {who} ({a.source}): {text}")
+    still_blocking = [
+        q for q in parse_clarify(path)
+        if q.get("blocking") == "true" and q.get("status") != "ANSWERED"
+    ]
+    if r.state().get("waiting") == "clarify":
+        if still_blocking:
+            r.set(waiting_reason=f"{still_blocking[0]['id']} {path}")
+        else:
+            r.set(waiting="", waiting_reason="", waiting_since="")
+    print(f"ANSWERED {qid}")
+    return 0
+
+
 def cmd_clarify(a) -> int:
     r = Run(a.key).require()
     path = clarify_path(r)
     qs = parse_clarify(path)
+    if a.action == "answer":
+        return answer_clarify(r, path, qs, a)
     if a.action == "ask":
         if not (a.context and a.options):
             raise Usage("clarify ask needs --context and --options")
@@ -2089,13 +2146,20 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--open-questions", type=int, default=0)
     s.add_argument("--escalate", help="move a quick run to full, with the reason")
 
-    s = keyed("clarify", cmd_clarify, "park a question, or check for blocking ones (exit 3)")
-    s.add_argument("action", choices=["ask", "status"])
+    s = keyed("clarify", cmd_clarify, "park a question, record an answer, or check for blocking ones (exit 3)")
+    s.add_argument("action", choices=["ask", "status", "answer"])
+    s.add_argument("qid", nargs="?", help="question id for answer, such as Q1")
+    s.add_argument("text", nargs="?", help="the answer, one line")
     s.add_argument("--context")
     s.add_argument("--options")
     s.add_argument("--blocking", action="store_true")
     s.add_argument("--assumed")
     s.add_argument("--stage", default="work")
+    s.add_argument("--by", help="who answered")
+    s.add_argument("--source", choices=["session", "linear", "telegram"],
+                   help="where the answer came from")
+    s.add_argument("--replace", action="store_true",
+                   help="replace an answer; the journal keeps the old text")
 
     s = keyed("tripwire", cmd_tripwire, "snapshot or check the main checkout for stray edits")
     s.add_argument("action", choices=["snapshot", "check"])
