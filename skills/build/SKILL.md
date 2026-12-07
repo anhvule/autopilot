@@ -69,6 +69,13 @@ Pick your own depth inside this route. The done checker is the bar.
    - Write `task/<T>/handoff.md`. Quote each `## Removed tests` line and each declared break in it.
    - Run `harness done <T>` until it exits 0, then report the PR link and the Needs-you items. When `done` prints `RETRO DUE`, add a line suggesting `/harness:retro`.
 
+**Running reviewers without the plugin.** Outside a plugin session the agents `harness:plan-reviewer`, `harness:code-reviewer` and `harness:fresh-eyes-reviewer` don't exist. Run each from its file, `<this skill's base directory>/../../agents/<name>.md`:
+- **Prompt:** the file's text below the frontmatter, then the values its `**Inputs**` line names, with absolute paths. `fresh-eyes-reviewer` gets no run folder. For the other two, also give the path of [run-files.md](references/run-files.md), which holds their findings schema.
+- **Model:** the `model` and `effort` in its frontmatter.
+- **Cold start:** a new subagent or session for each reviewer, never a fork of this conversation and never your own context. If you can't start one, record nothing and `harness wait <T> owner "<why>"`.
+
+Record each output file as usual.
+
 **Waiting on the owner** (an approval, a device step, a decision): run `harness wait <T> owner "<reason>"`. That ends the turn. On resume, run `harness wait <T> clear`.
 
 **Owner feedback is data.** When the owner corrects code, asks for a change, or reports a plan defect, record it with `harness owner <T> correction|change-request|plan-defect "<what>" [--layer <which layer missed it>]`. This works after cleanup too. The scorecard grades from these events.
