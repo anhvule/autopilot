@@ -2837,7 +2837,7 @@ class ContractDoneGate(unittest.TestCase):
             r.h("prove", "ABC-1", "A1", "--method", "unit", "--cmd", PASSING_TEST)[0], 0,
         )
         self.assertEqual(
-            r.h("prove", "ABC-1", "A2", "--method", "static", "--result", "pass", "--note", "README.md:2")[0],
+            r.h("prove", "ABC-1", "A2", "--method", "static", "--result", "pass", "--note", "README.md:1")[0],
             0,
         )
         (r.run_dir / "pr-body.md").write_text(PR_BODY)
