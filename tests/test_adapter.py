@@ -8,6 +8,7 @@ from support import HARNESS, Repo
 
 sys.path.insert(0, str(HARNESS.parent))
 from adapters import generic  # noqa: E402
+import harness  # noqa: E402
 
 INTENT = """\
 # ABC-1 intent
@@ -139,6 +140,64 @@ class KnownRed(unittest.TestCase):
         code, out = r.h("checks", "ABC-1", "--baseline")
         self.assertEqual(code, 1)
         self.assertIn("FAIL test", out)
+
+
+class WorktreeAtRef(unittest.TestCase):
+    """The helper behind `checks --baseline`; later steps run commands on other refs with it."""
+
+    def setUp(self):
+        self.r = Repo()
+        self.addCleanup(self.r.close)
+        self.r.h("init", "ABC-1")
+        self.old = self.r.sh("git", "rev-parse", "HEAD")
+        self.r.sh("git", "tag", "-a", "-m", "release", "v1")
+        self.r.sh("git", "branch", "release/1")
+        (self.r.main / "README.md").write_text("newer\n")
+        self.r.sh("git", "commit", "-q", "-am", "newer")
+        self.run_ = harness.Run("ABC-1", start=self.r.main)
+        self.log = self.r.run_dir / "logs" / "setup-at.log"
+        self.path = self.r.main / ".worktrees" / "_at-ABC-1"
+
+    def at(self, ref):
+        return harness.worktree_at(self.run_, ref, "at", self.log)
+
+    def assert_gone(self):
+        self.assertFalse(self.path.exists())
+        self.assertNotIn("_at-ABC-1", self.r.sh("git", "worktree", "list"))
+
+    def test_checks_out_a_sha_tag_or_branch(self):
+        for ref in (self.old, "v1", "release/1"):
+            with self.subTest(ref=ref):
+                with self.at(ref) as root:
+                    self.assertEqual(root, self.path)
+                    self.assertEqual(self.r.sh("git", "-C", str(root), "rev-parse", "HEAD"), self.old)
+                    self.assertEqual((root / "README.md").read_text(), "demo\n")
+                self.assert_gone()
+
+    def test_a_failure_inside_still_removes_the_worktree(self):
+        with self.assertRaises(RuntimeError):
+            with self.at("v1") as root:
+                (root / "junk.txt").write_text("untracked")
+                raise RuntimeError("boom")
+        self.assert_gone()
+
+    def test_an_unknown_ref_is_a_usage_error_and_leaves_nothing(self):
+        with self.assertRaises(harness.Usage):
+            with self.at("no-such-ref"):
+                self.fail("must not run")
+        self.assert_gone()
+
+    def test_a_leftover_worktree_is_replaced(self):
+        self.r.sh("git", "worktree", "add", "-q", "--detach", str(self.path), "HEAD")
+        with self.at("v1") as root:
+            self.assertEqual(self.r.sh("git", "-C", str(root), "rev-parse", "HEAD"), self.old)
+        self.assert_gone()
+
+    def test_the_worktree_is_prepared_like_the_run_worktree(self):
+        self.run_.config["commands"]["setup"] = "echo prepared > setup-marker"
+        with self.at("v1") as root:
+            self.assertEqual((root / "setup-marker").read_text(), "prepared\n")
+        self.assertTrue(self.log.exists())
 
 
 if __name__ == "__main__":
