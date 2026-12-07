@@ -1165,12 +1165,14 @@ class ClarifyAnswer(unittest.TestCase):
         )
         self.assertEqual(code, 0, out)
         before = (r.run_dir / "clarify.md").read_text()
+        journal = (r.run_dir / "journal.md").read_text()
         code, out = r.h(
             "clarify", "ABC-1", "answer", "Q1", "A cents",
             "--by", "owner", "--source", "linear",
         )
         self.assertNotEqual(code, 0, out)
         self.assertEqual((r.run_dir / "clarify.md").read_text(), before)
+        self.assertEqual((r.run_dir / "journal.md").read_text(), journal)
         code, out = r.h(
             "clarify", "ABC-1", "answer", "Q1", "A cents",
             "--by", "owner", "--source", "linear", "--replace",
@@ -1252,6 +1254,46 @@ class ClarifyAnswer(unittest.TestCase):
         self.assertIn("waiting_reason: Q1 ", state)
         self.assertNotIn("waiting_reason: Q2 ", state)
 
+    def test_answering_a_different_question_leaves_the_wait_where_it_was(self):
+        r = Repo()
+        self.addCleanup(r.close)
+        code, out = r.h("init", "ABC-1", "--unattended")
+        self.assertEqual(code, 0, out)
+        for context in ("which unit?", "which currency?"):
+            code, out = r.h(
+                "clarify", "ABC-1", "ask", "--blocking",
+                "--context", context, "--options", "A / B",
+            )
+            self.assertEqual(code, 3, out)
+        code, out = r.h(
+            "clarify", "ABC-1", "ask", "--context", "rounding?",
+            "--options", "A / B", "--assumed", "use A",
+        )
+        self.assertEqual(code, 0, out)
+        parked = r.h("state", "ABC-1")[1]
+        self.assertIn("waiting_reason: Q2 ", parked)
+        code, out = r.h(
+            "clarify", "ABC-1", "answer", "Q3", "use A",
+            "--by", "owner", "--source", "session",
+        )
+        self.assertEqual(code, 0, out)
+        state = r.h("state", "ABC-1")[1]
+        self.assertIn("waiting_reason: Q2 ", state)
+        self.assertNotIn("waiting_reason: Q1 ", state)
+
+    def test_a_line_break_is_refused_as_one_line_not_as_a_missing_argument(self):
+        r = self.r
+        before = (r.run_dir / "clarify.md").read_text()
+        code, out = r.h(
+            "clarify", "ABC-1", "answer", "Q1", "B dollars\nper the owner",
+            "--by", "owner", "--source", "linear",
+        )
+        self.assertEqual(code, 2, out)
+        self.assertIn("one line", out)
+        self.assertIn("join line breaks with spaces", out)
+        self.assertNotIn('needs <Qn>', out)
+        self.assertEqual((r.run_dir / "clarify.md").read_text(), before)
+
     def test_the_build_skill_says_to_use_the_command_never_a_hand_edit(self):
         skill = (PLUGIN / "skills" / "build" / "SKILL.md").read_text()
         questions = skill.split("5. **Questions.**", 1)[1].split("6. **Build**", 1)[0]
@@ -1260,6 +1302,7 @@ class ClarifyAnswer(unittest.TestCase):
             questions,
         )
         self.assertRegex(questions, r"(?i)never .{0,80}hand")
+        self.assertIn("join line breaks with spaces", questions)
 
 
 if __name__ == "__main__":

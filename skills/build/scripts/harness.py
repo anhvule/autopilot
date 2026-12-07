@@ -886,8 +886,10 @@ def answer_clarify(r: Run, path: Path, qs: list[dict], a) -> int:
         qid = qid.upper()
     text = (a.text or "").strip()
     who = (a.by or "").strip()
-    if not (qid and text and who and a.source) or any(c in text + who for c in "\n\r"):
+    if not (qid and text and who and a.source):
         raise Usage('clarify answer needs <Qn> "<text>" --by <who> --source session|linear|telegram')
+    if any(c in text + who for c in "\n\r"):
+        raise Usage("the answer and --by are one line; join line breaks with spaces")
     found = next((q for q in qs if q["id"] == qid), None)
     if found is None:
         raise Fail(f"no {qid} in {path}")
@@ -910,10 +912,12 @@ def answer_clarify(r: Run, path: Path, qs: list[dict], a) -> int:
         if q.get("blocking") == "true" and q.get("status") != "ANSWERED"
     ]
     if r.state().get("waiting") == "clarify":
-        if still_blocking:
-            r.set(waiting_reason=f"{still_blocking[0]['id']} {path}")
-        else:
+        if not still_blocking:
             r.set(waiting="", waiting_reason="", waiting_since="")
+        else:
+            named = r.state().get("waiting_reason", "").split(" ", 1)[0]
+            if named not in {q["id"] for q in still_blocking}:
+                r.set(waiting_reason=f"{still_blocking[0]['id']} {path}")
     print(f"ANSWERED {qid}")
     return 0
 
