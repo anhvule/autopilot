@@ -3,7 +3,7 @@ import json
 import unittest
 
 import test_companion as tc
-from test_companion import PASSING
+from test_companion import COMPANION
 
 
 class DeviceResult(unittest.TestCase):
@@ -13,7 +13,7 @@ class DeviceResult(unittest.TestCase):
 
     def deliver(self):
         self.ready_for_done()
-        self.assertEqual(self.r.h("prove", "ABC-1", "A2", "--method", "e2e", "--companion", "--cmd", PASSING)[0], 0)
+        self.assertEqual(self.r.h("prove", "ABC-1", "A2", "--method", "e2e", "--companion", "--cmd", COMPANION)[0], 0)
         code, out = self.r.h("done", "ABC-1")
         self.assertEqual(code, 0, out)
         return out

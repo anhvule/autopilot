@@ -7,10 +7,12 @@
 
 **Blocked by:** None.
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] A second item proven with an identical `--cmd` at the same fingerprint is refused, naming the first item
-- [ ] Commands with different `-only-testing:` targets are both accepted
-- [ ] A static proof with no `path:line`, or one that doesn't exist at the build, is refused
-- [ ] An accepted static proof stores the cited line's text
-- [ ] `python3 selftest.py` passes
+`prove --cmd` is refused when it repeats another item's current proof on the same build, companions included. Commands with `-only-testing:` or `-skip-testing:` are compared by program and targets; chained commands and all others are compared word for word, so `pytest a.py` and `pytest -q a.py` still count as different. A static pass stores each cited line in `cites`. The version is `0.7.13`.
+
+- [x] A second item proven with an identical `--cmd` at the same fingerprint is refused, naming the first item
+- [x] Commands with different `-only-testing:` targets are both accepted
+- [x] A static proof with no `path:line`, or one that doesn't exist at the build, is refused
+- [x] An accepted static proof stores the cited line's text
+- [x] `python3 selftest.py` passes

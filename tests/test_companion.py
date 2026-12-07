@@ -37,6 +37,8 @@ HANDOFF = """\
 """
 
 PASSING = "python3 -c \"print('Ran 1 tests')\""
+# A companion needs its own command: A1's would be refused for A2.
+COMPANION = PASSING + " companion"
 FAILING = "python3 -c \"import sys; print('Ran 1 tests'); sys.exit(1)\""
 
 
@@ -91,7 +93,7 @@ class DeviceCompanion(unittest.TestCase):
     def test_companion_row_stays_beside_the_device_result(self):
         r = self.r
         self.prove_open()
-        code, out = r.h("prove", "ABC-1", "A2", "--method", "e2e", "--companion", "--cmd", PASSING)
+        code, out = r.h("prove", "ABC-1", "A2", "--method", "e2e", "--companion", "--cmd", COMPANION)
         self.assertEqual(code, 0, out)
         self.assertIn("PROOF A2 companion pass [e2e]", out)
 
@@ -131,7 +133,7 @@ Risk areas: auth
 """)
         self.assertEqual(r.h("prove", "ABC-1", "A2", "--method", "device",
                              "--result", "not-verified", "--note", "no phone")[0], 0)
-        code, out = r.h("prove", "ABC-1", "A2", "--method", "e2e", "--companion", "--cmd", PASSING)
+        code, out = r.h("prove", "ABC-1", "A2", "--method", "e2e", "--companion", "--cmd", COMPANION)
         self.assertEqual(code, 0, out)
         code, out = r.h("verify-index", "ABC-1")
         self.assertEqual(code, 1, out)
@@ -144,7 +146,7 @@ Risk areas: auth
         self.assertFalse((self.r.run_dir / "verify" / "proofs.jsonl").exists())
 
     def test_e2e_without_companion_does_not_relabel_a_device_item(self):
-        code, out = self.r.h("prove", "ABC-1", "A2", "--method", "e2e", "--cmd", PASSING)
+        code, out = self.r.h("prove", "ABC-1", "A2", "--method", "e2e", "--cmd", COMPANION)
         self.assertEqual(code, 1, out)
         self.assertIn("relabel", out)
         self.assertFalse((self.r.run_dir / "verify" / "proofs.jsonl").exists())
@@ -175,7 +177,7 @@ Risk areas: auth
 
     def test_done_passes_with_a_passing_companion(self):
         self.ready_for_done()
-        code, out = self.r.h("prove", "ABC-1", "A2", "--method", "e2e", "--companion", "--cmd", PASSING)
+        code, out = self.r.h("prove", "ABC-1", "A2", "--method", "e2e", "--companion", "--cmd", COMPANION)
         self.assertEqual(code, 0, out)
         code, out = self.r.h("done", "ABC-1")
         self.assertEqual(code, 0, out)
@@ -200,7 +202,7 @@ Risk areas: auth
     def test_a_later_companion_failure_replaces_an_earlier_pass(self):
         self.ready_for_done()
         self.assertEqual(
-            self.r.h("prove", "ABC-1", "A2", "--method", "e2e", "--companion", "--cmd", PASSING)[0], 0)
+            self.r.h("prove", "ABC-1", "A2", "--method", "e2e", "--companion", "--cmd", COMPANION)[0], 0)
         self.assertEqual(
             self.r.h("prove", "ABC-1", "A2", "--method", "e2e", "--companion", "--cmd", FAILING)[0], 1)
         code, out = self.r.h("done", "ABC-1")
@@ -271,7 +273,7 @@ Risk areas: auth
     def test_a_companion_from_an_older_build_does_not_count(self):
         r = self.r
         self.ready_for_done()
-        self.assertEqual(r.h("prove", "ABC-1", "A2", "--method", "e2e", "--companion", "--cmd", PASSING)[0], 0)
+        self.assertEqual(r.h("prove", "ABC-1", "A2", "--method", "e2e", "--companion", "--cmd", COMPANION)[0], 0)
         r.write("greet.py", 'def greet():\n    return "hello"\n')
         head = r.commit("greet.py")
         self.assertEqual(r.h("review", "ABC-1", "record", "--file", r.review("fresh", head, n=2))[0], 0)

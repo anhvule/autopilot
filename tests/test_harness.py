@@ -62,7 +62,7 @@ class LifecycleBase(unittest.TestCase):
         self.assertEqual(r.h("checks", "ABC-1")[0], 0)
         self.assertEqual(r.h("prove", "ABC-1", "A1", "--method", "unit", "--cmd", PASSING_TEST)[0], 0)
         self.assertEqual(r.h("prove", "ABC-1", "A2", "--method", "static", "--result", "pass",
-                             "--note", "README.md:2")[0], 0)
+                             "--note", "README.md:1")[0], 0)
         (r.run_dir / "pr-body.md").write_text(PR_BODY)
         code, out = r.h("pr", "ABC-1", "--title", "ABC-1: greeting", "--body-file", str(r.run_dir / "pr-body.md"))
         self.assertEqual(code, 0, out)
@@ -78,7 +78,7 @@ class PrBodyFile(LifecycleBase):
         self.assertEqual(r.h("checks", "ABC-1")[0], 0)
         self.assertEqual(r.h("prove", "ABC-1", "A1", "--method", "unit", "--cmd", PASSING_TEST)[0], 0)
         self.assertEqual(r.h("prove", "ABC-1", "A2", "--method", "static", "--result", "pass",
-                             "--note", "README.md:2")[0], 0)
+                             "--note", "README.md:1")[0], 0)
 
     def test_relative_body_file_reaches_gh_as_an_absolute_path(self):
         r = self.r
@@ -151,7 +151,7 @@ class Lifecycle(LifecycleBase):
         self.assertEqual(r.sh("git", "-C", str(r.root), "diff", "--cached", "--name-only"), "")
         self.assertEqual(r.h("prove", "ABC-1", "A1", "--method", "unit", "--cmd", PASSING_TEST)[0], 0)
         self.assertEqual(r.h("prove", "ABC-1", "A2", "--method", "static", "--result", "pass",
-                             "--note", "README.md:2")[0], 0)
+                             "--note", "README.md:1")[0], 0)
         head = r.commit("greet.py", "README.md")
         tree = r.sh("git", "-C", str(r.root), "rev-parse", "HEAD^{tree}")
         checks = json.loads((r.run_dir / "verify" / "checks.json").read_text())
@@ -236,7 +236,7 @@ class Lifecycle(LifecycleBase):
         r = self.r
         self.start()
         r.h("prove", "ABC-1", "A1", "--method", "unit", "--result", "not-verified", "--note", "no runner")
-        r.h("prove", "ABC-1", "A2", "--method", "static", "--result", "pass", "--note", "README.md:2")
+        r.h("prove", "ABC-1", "A2", "--method", "static", "--result", "pass", "--note", "README.md:1")
         self.assertEqual(r.h("verify-index", "ABC-1")[0], 0)
         (r.run_dir / "handoff.md").write_text(HANDOFF)
         code, out = r.h("handoff-check", "ABC-1")
@@ -420,7 +420,7 @@ class TestCountGate(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertEqual(r.h("prove", "ABC-1", "A1", "--method", "unit", "--cmd", PASSING_TEST)[0], 0)
         self.assertEqual(
-            r.h("prove", "ABC-1", "A2", "--method", "static", "--result", "pass", "--note", "README.md:2")[0], 0)
+            r.h("prove", "ABC-1", "A2", "--method", "static", "--result", "pass", "--note", "README.md:1")[0], 0)
         (r.run_dir / "pr-body.md").write_text(PR_BODY)
         code, out = r.h("pr", "ABC-1", "--title", "ABC-1: greeting", "--body-file", str(r.run_dir / "pr-body.md"))
         self.assertEqual(code, 0, out)
@@ -724,7 +724,7 @@ class RiskAreas(unittest.TestCase):
         self.assertEqual(r.h("checks", "ABC-1")[0], 0)
         self.assertEqual(r.h("prove", "ABC-1", "A1", "--method", "unit", "--cmd", PASSING_TEST)[0], 0)
         self.assertEqual(r.h("prove", "ABC-1", "A2", "--method", "static", "--result", "pass",
-                             "--note", "README.md:2")[0], 0)
+                             "--note", "README.md:1")[0], 0)
         (r.run_dir / "pr-body.md").write_text(PR_BODY)
         self.assertEqual(r.h("pr", "ABC-1", "--title", "ABC-1: greeting",
                              "--body-file", str(r.run_dir / "pr-body.md"))[0], 0)
@@ -957,7 +957,7 @@ class FailureClasses(unittest.TestCase):
         self.assertIn("no runner here", out)
         self.assertNotIn("waiting: owner", r.h("state", "ABC-1")[1])
         self.assertEqual(r.h("prove", "ABC-1", "A2", "--method", "static", "--result", "pass",
-                             "--note", "README.md:2")[0], 0)
+                             "--note", "README.md:1")[0], 0)
         code, out = r.h("verify-index", "ABC-1")
         self.assertEqual(code, 1, out)
         self.assertIn("A1: a risk item not verified needs an owner waiver", out)

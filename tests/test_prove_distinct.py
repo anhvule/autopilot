@@ -68,6 +68,10 @@ class OneCommandPerItem(Prove):
         self.refused(f"{CMD} -only-testing:AppTests/MonthTotalTests",
                      f"{CMD} -quiet -only-testing AppTests/MonthTotalTests")
 
+    def test_chained_commands_with_different_checks_are_accepted(self):
+        self.accepted(f"{CMD} -only-testing:AppTests/T && true",
+                      f"{CMD} -only-testing:AppTests/T && echo other")
+
     def test_different_arguments_are_accepted(self):
         self.accepted(f"{CMD} tests/test_total.py", f"{CMD} tests/test_empty.py")
 
@@ -107,6 +111,19 @@ class StaticCitations(Prove):
 
     def test_one_bad_citation_refuses_the_proof(self):
         self.assert_refused("view.py:2 and view.py:99")
+
+    def test_every_line_of_a_range_or_list_must_exist(self):
+        self.assert_refused("view.py:1-99")
+        self.assert_refused("view.py:1,99")
+
+    def test_a_range_stores_each_line(self):
+        code, out = self.static("view.py:1-2")
+        self.assertEqual(code, 0, out)
+        self.assertEqual([c["line"] for c in self.rows()[-1]["cites"]], [1, 2])
+
+    def test_a_url_or_ratio_beside_a_citation_is_ignored(self):
+        code, out = self.static("view.py:1 (see `http://localhost:8000`) at a 16/9:1 ratio")
+        self.assertEqual(code, 0, out)
 
     def test_an_ignored_file_is_not_part_of_the_build(self):
         self.r.write(".gitignore", "secret.env\n")
