@@ -932,18 +932,19 @@ def prepare_worktree(main: Path, cfg: dict, root: Path, log: Path) -> list[str]:
 
 
 @contextlib.contextmanager
-def worktree_at(r: Run, ref: str, label: str, setup_log: Path):
+def worktree_at(r: Run, ref: str, label: str):
     """A prepared, throwaway, detached worktree of `ref` (sha, tag or branch).
 
     Lives at `.worktrees/_<label>-<key>` and is removed on the way out, however
-    the block ends. A leftover from a killed run is removed first.
+    the block ends. A leftover from a killed run is removed first. Preparing is
+    best effort: a failed setup only shows in `logs/setup-<label>.log`.
     """
     root = r.main / ".worktrees" / f"_{label}-{r.key}"
     if root.exists():
         git(r.main, "worktree", "remove", "--force", str(root))
     try:
         git(r.main, "worktree", "add", "--quiet", "--detach", str(root), ref)
-        prepare_worktree(r.main, r.config, root, setup_log)
+        prepare_worktree(r.main, r.config, root, r.dir / "logs" / f"setup-{label}.log")
         yield root
     finally:
         git(r.main, "worktree", "remove", "--force", str(root), check=False)
@@ -1673,7 +1674,7 @@ def baseline_known_red(r: Run, results: list[dict]) -> None:
     failing = [res for res in results if res["exit"] != 0 and "why" not in res]
     if not failing:
         return
-    with worktree_at(r, r.state()["base_sha"], "base", r.dir / "logs" / "setup-base.log") as base_root:
+    with worktree_at(r, r.state()["base_sha"], "base") as base_root:
         for res in failing:
             log = Path(res["log"]).with_name(Path(res["log"]).stem + "-base.log")
             base = run_command(res["cmd"], base_root, log)
@@ -2339,8 +2340,7 @@ def base_test_count(r: Run) -> tuple[int | None, str]:
     counter = getattr(ad, "count_tests", None)
     if not cmd or not regex or not callable(counter):
         return None, "adapter cannot count tests"
-    setup_log = r.dir / "logs" / "setup-count-base.log"
-    with worktree_at(r, r.state()["base_sha"], "count-base", setup_log) as base_root:
+    with worktree_at(r, r.state()["base_sha"], "count-base") as base_root:
         scrub = adapter_redact(ad, r)
         typecheck = (cmds.get("typecheck") or "").strip()
         if typecheck:

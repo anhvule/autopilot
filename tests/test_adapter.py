@@ -143,7 +143,7 @@ class KnownRed(unittest.TestCase):
 
 
 class WorktreeAtRef(unittest.TestCase):
-    """The helper behind `checks --baseline`; later steps run commands on other refs with it."""
+    """The helper behind `checks --baseline` and the base test count."""
 
     def setUp(self):
         self.r = Repo()
@@ -155,11 +155,10 @@ class WorktreeAtRef(unittest.TestCase):
         (self.r.main / "README.md").write_text("newer\n")
         self.r.sh("git", "commit", "-q", "-am", "newer")
         self.run_ = harness.Run("ABC-1", start=self.r.main)
-        self.log = self.r.run_dir / "logs" / "setup-at.log"
         self.path = self.r.main / ".worktrees" / "_at-ABC-1"
 
     def at(self, ref):
-        return harness.worktree_at(self.run_, ref, "at", self.log)
+        return harness.worktree_at(self.run_, ref, "at")
 
     def assert_gone(self):
         self.assertFalse(self.path.exists())
@@ -197,7 +196,7 @@ class WorktreeAtRef(unittest.TestCase):
         self.run_.config["commands"]["setup"] = "echo prepared > setup-marker"
         with self.at("v1") as root:
             self.assertEqual((root / "setup-marker").read_text(), "prepared\n")
-        self.assertTrue(self.log.exists())
+        self.assertTrue((self.r.run_dir / "logs" / "setup-at.log").exists())
 
 
 if __name__ == "__main__":
