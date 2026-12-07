@@ -410,7 +410,7 @@ def parse_intent_items(text: str) -> list[dict]:
             if area not in areas:
                 areas.append(area)
         items.append({"id": m.group(1), "method": method, "risk": bool(areas),
-                      "areas": areas, "text": m.group(3)})
+                      "areas": areas, "migration": "migration" in tags[1:], "text": m.group(3)})
     if not items:
         raise Fail("intent.md has no acceptance items in `- A1 [method] text` form")
     return items
@@ -1072,19 +1072,16 @@ def cmd_wait(a) -> int:
 
 def cmd_lane(a) -> int:
     r = Run(a.key).require()
+    touches = a.touches if isinstance(a.touches, list) else [a.touches] if a.touches else []
+    categories = [part.strip() for item in touches for part in item.split(",") if part.strip()]
+    if categories or not a.escalate:  # an escalation that names nothing keeps the earlier declaration
+        r.set(lane_touches=",".join(categories))
     if a.escalate:
         r.set(lane="full", lane_reason=f"escalated: {a.escalate}")
         r.journal("decided", f"lane full (escalated: {a.escalate})")
         print(f"LANE full · escalated: {a.escalate}")
         return 0
     full_if = set(r.config["lane"]["full_if"])
-    if isinstance(a.touches, list):
-        touches = a.touches
-    elif a.touches:
-        touches = [a.touches]
-    else:
-        touches = []
-    categories = [part.strip() for item in touches for part in item.split(",") if part.strip()]
     reasons = [f"touches {t}" for t in categories if t in full_if]
     c = r.contract()
     text = (c["goal"] + "\n" + "\n".join(c["acceptance"])).lower() if c else ""
@@ -2031,6 +2028,28 @@ def companion_problems(r: Run) -> list[str]:
     return problems
 
 
+def migration_problems(r: Run) -> list[str]:
+    """A run that touches migration proves the upgrade path by test, or says why it could not."""
+    if "migration" not in r.state().get("lane_touches", "").split(","):
+        return []
+    tagged = [it for it in parse_intent(r.dir / "intent.md") if it["migration"]]
+    if not tagged:
+        return ["the lane touches migration: tag the item that proves the upgrade path "
+                "`migration`, as in `[unit, migration]`"]
+    latest, _ = proofs_on_build(r)
+    problems = []
+    for it in tagged:
+        proof = latest.get(it["id"])
+        if proof and proof["result"] == "not-verified" and proof.get("note", "").strip():
+            continue
+        if proof and proof["result"] == "pass" and proof["method"] in ("unit", "e2e"):
+            continue
+        got = f"{proof['method']} {proof['result']}" if proof else "no proof"
+        problems.append(f"{it['id']}: a migration item needs a passing unit or e2e proof of the upgrade "
+                        f"path, or not-verified with the reason (got {got})")
+    return problems
+
+
 def cmd_review(a) -> int:
     r = Run(a.key).require()
     reviews = load_reviews(r)
@@ -2168,8 +2187,12 @@ def handoff_problems(r: Run) -> list[str]:
                     problems.append(f"{row['id']} is waived: the handoff must show it as WAIVED, not PASS")
                 if any(line_says_pass(line) for line in id_lines):
                     problems.append(f"{row['id']} is waived: the handoff shows PASS; a waiver is WAIVED")
-            elif row["state"].startswith("not verified") and row["id"] not in text:
-                problems.append(f"{row['id']} is not verified but the handoff never mentions it")
+            elif row["state"].startswith("not verified"):
+                if row["id"] not in text:
+                    problems.append(f"{row['id']} is not verified but the handoff never mentions it")
+                reason = " ".join(row["proof"].get("note", "").split()).rstrip(".")
+                if row["migration"] and reason not in " ".join(text.split()):
+                    problems.append(f"{row['id']} is a migration item: the handoff must give its reason: {reason}")
     except (Fail, Usage):
         pass
     problems += [f"flaky test missing from handoff: {t}"
@@ -2438,6 +2461,7 @@ def cmd_done(a) -> int:
     gate("every item proven", verify)
     gate("no flaky test from this run", lambda: flaky_problems(r))
     gate("device companion", lambda: companion_problems(r))
+    gate("migration upgrade proof", lambda: migration_problems(r))
     gate("review covers HEAD, no open P1/P2", lambda: review_problems(r))
     gate("no blocking question open", questions)
     gate("adapter done gates", extra)

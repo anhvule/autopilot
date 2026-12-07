@@ -115,6 +115,9 @@ One of transactions, auth, persistence, money or security, declared in a run's i
 **Waiver**:
 The owner's quoted words under `## Waivers` in a ticket contract, letting one risk item stay not verified. It is reported as WAIVED, never PASS.
 
+**Upgrade proof**:
+The proof that existing data survives a migration: a `unit` or `e2e` test on the item tagged `migration`. A run that touches migration needs it, or that item not verified with a written reason.
+
 **Build fingerprint**:
 The content hash that identifies a build: the tree that was built, plus whatever the stack adapter adds (for iOS: scheme, destination, pinned runtime, Xcode version). A proof stays valid while the fingerprint is unchanged, even if HEAD moves.
 _Avoid_: build id (as HEAD), commit
