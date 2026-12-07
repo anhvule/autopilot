@@ -1,6 +1,6 @@
 # Run files
 
-Everything a run writes lives in `task/<T>/` in the main checkout. That folder is git-excluded, and code lives only in ROOT. The scripts own `state.yaml`, `journal.md`, `verify/` and `reports/reviews.json`. You write the files below.
+Everything a run writes lives in `task/<T>/` in the main checkout. That folder is git-excluded, and code lives only in ROOT. The scripts own `state.yaml`, `journal.md`, `.lock`, `verify/` and `reports/reviews.json`. `.lock` records the holder's pid, process start time and heartbeat, and a session id when the environment has one. You write the files below.
 
 ## `intent.md`
 

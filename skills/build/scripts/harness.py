@@ -272,13 +272,17 @@ class Run:
             f.write(f"- {now()} **{kind}** {text}\n")
 
 
-def read_flat(path: Path) -> dict:
+def parse_flat(text: str) -> dict:
     out = {}
-    for line in path.read_text().splitlines():
+    for line in text.splitlines():
         if line.strip() and not line.lstrip().startswith("#") and ":" in line:
             k, v = line.split(":", 1)
             out[k.strip()] = v.strip()
     return out
+
+
+def read_flat(path: Path) -> dict:
+    return parse_flat(path.read_text())
 
 
 def write_flat(path: Path, values: dict) -> None:
@@ -637,6 +641,164 @@ def find_contract(r: Run, ticket: str, hub_slug: str, explicit: str) -> str:
     return next((str(c) for c in candidates if c.exists()), "")
 
 
+HOLDER_STALE = dt.timedelta(minutes=30)
+SESSION_ENVS = ("HARNESS_SESSION", "HARNESS_API_SESSION", "CLAUDE_SESSION_ID")
+
+
+def session_id() -> str:
+    """A session id when the environment has one. The holder is still pid plus start time."""
+    for name in SESSION_ENVS:
+        value = os.environ.get(name, "").strip()
+        if value:
+            return value
+    return ""
+
+
+def pid_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def process_started(pid: int) -> str:
+    """Process start time, so a reused pid is not the same holder. Empty when the pid is gone.
+
+    ``LC_ALL=C`` keeps the text stable across the holder's later commands.
+    """
+    if not pid_alive(pid):
+        return ""
+    env = os.environ.copy()
+    env["LC_ALL"] = "C"
+    proc = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True, env=env)
+    if proc.returncode != 0:
+        return ""
+    return proc.stdout.strip()
+
+
+def holder_identity() -> dict:
+    pid = os.getppid()
+    return {"pid": str(pid), "started": process_started(pid), "session": session_id()}
+
+
+def holder_name(record: dict) -> str:
+    pid = record.get("pid", "?")
+    session = record.get("session", "")
+    if session:
+        return f"pid {pid} session {session}"
+    return f"pid {pid}"
+
+
+def same_holder(record: dict, holder: dict) -> bool:
+    return bool(holder.get("started")) and record.get("pid") == holder["pid"] and record.get("started") == holder["started"]
+
+
+def holder_stale_reason(record: dict) -> str:
+    """Empty when the recorded holder is live: its pid is that process, and the heartbeat is under 30 minutes old."""
+    try:
+        pid = int(record.get("pid", ""))
+    except ValueError:
+        return "holder pid is not a number"
+    started = process_started(pid)
+    if not started:
+        return "holder pid is gone"
+    if started != record.get("started", ""):
+        return "holder start time does not match"
+    try:
+        when = dt.datetime.fromisoformat(record.get("heartbeat", ""))
+    except ValueError:
+        return "holder heartbeat is unreadable"
+    current = dt.datetime.now().astimezone()
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=current.tzinfo)
+    if current - when > HOLDER_STALE:
+        return "heartbeat older than 30 minutes"
+    return ""
+
+
+def holder_text(holder: dict) -> str:
+    lines = [f"pid: {holder['pid']}", f"started: {holder['started']}", f"heartbeat: {now()}"]
+    if holder.get("session"):
+        lines.append(f"session: {holder['session']}")
+    return "".join(f"{line}\n" for line in lines)
+
+
+def write_holder_fd(lock, holder: dict) -> None:
+    lock.seek(0)
+    lock.write(holder_text(holder))
+    lock.truncate()
+    lock.flush()
+
+
+def acquire_run_lock(r: Run):
+    """Exclusive flock for this init only. The file's contents are the holder, and they outlive the flock."""
+    path = r.dir / ".lock"
+    path.touch(exist_ok=True)
+    lock = path.open("r+")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        lock.close()
+        raise Fail(f"another `init {r.key}` is running right now: one live run per ticket")
+    return lock
+
+
+def settle_holder(r: Run, lock, take_over: bool) -> None:
+    """On resume: refuse a live holder, journal a handover or a stale replacement, then record us."""
+    lock.seek(0)
+    record = parse_flat(lock.read())
+    holder = holder_identity()
+    if not record.get("pid"):
+        write_holder_fd(lock, holder)
+        return
+    reason = holder_stale_reason(record)
+    ours = same_holder(record, holder)
+    if not reason and not ours and not take_over:
+        raise Fail(
+            f"{r.key} is held by {holder_name(record)}; heartbeat {record.get('heartbeat', '')}. "
+            f"Take over with `harness.py init {r.key} --take-over`"
+        )
+    if not ours or reason:
+        if not reason:
+            r.journal("decided", f"holder {holder_name(record)} handed to {holder_name(holder)} (--take-over)")
+        else:
+            r.journal("decided",
+                      f"stale holder {holder_name(record)} replaced by {holder_name(holder)} ({reason})")
+    write_holder_fd(lock, holder)
+
+
+def touch_holder(key: str) -> None:
+    """Refresh the heartbeat when this command's parent is the recorded holder."""
+    try:
+        r = Run(key)
+    except Usage:
+        return
+    path = r.dir / ".lock"
+    if not r.exists() or not path.exists():
+        return
+    holder = holder_identity()
+    try:
+        lock = path.open("r+")
+    except OSError:
+        return
+    try:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return
+        lock.seek(0)
+        record = parse_flat(lock.read())
+        if same_holder(record, holder):
+            write_holder_fd(lock, holder)
+    finally:
+        lock.close()
+
+
 def prepare_worktree(main: Path, cfg: dict, root: Path, log: Path) -> list[str]:
     """Copy listed untracked files (secrets included, never printed) and run the setup command."""
     notes = []
@@ -673,13 +835,10 @@ def cmd_init(a) -> int:
     cfg = r.config["repo"]
 
     r.dir.mkdir(parents=True, exist_ok=True)
-    lock = (r.dir / ".lock").open("w")  # held until this process exits
-    try:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
-        raise Fail(f"another `init {key}` is running right now: one live run per ticket")
+    lock = acquire_run_lock(r)  # held until this process exits; the file keeps the holder after that
 
     if r.exists():
+        settle_holder(r, lock, bool(a.take_over))
         s = r.state()
         print(f"RESUME {key} status={s.get('status')} lane={s.get('lane') or '-'}")
         print(f"ROOT={s.get('worktree')}\nRUN={r.dir}")
@@ -740,6 +899,7 @@ def cmd_init(a) -> int:
     r.journal("started", f"worktree {root} on {branch} from {start}@{base_sha[:10]}")
     if a.no_reality_check:
         r.journal("decided", "repo reality check skipped (--no-reality-check)")
+    write_holder_fd(lock, holder_identity())
     print(f"NEW {key}\nROOT={root}\nRUN={r.dir}\nCONTRACT={contract or '(adhoc: write intent.md from inputs.md)'}")
     return 0
 
@@ -2120,6 +2280,8 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--unattended", action="store_true")
     s.add_argument("--no-reality-check", action="store_true",
                    help="skip the ## Repo reality check and record the override in the journal")
+    s.add_argument("--take-over", action="store_true",
+                   help="replace a live holder and record the handover in the journal")
     s.set_defaults(fn=cmd_init)
 
     def keyed(name, fn, help_):
@@ -2227,6 +2389,8 @@ def main(argv: list[str] | None = None) -> int:
         if a.action == "resolve" and not (a.finding and a.how):
             raise SystemExit("review resolve needs <finding> and --how")
     try:
+        if getattr(a, "key", None):
+            touch_holder(a.key)
         return a.fn(a)
     except Fail as e:
         print(f"FAIL {e}")
