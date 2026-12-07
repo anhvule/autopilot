@@ -7,9 +7,11 @@
 
 **Blocked by:** 03 (uses the Xcode 27 fixture).
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] On the fixture, `checks` prints the clone count
-- [ ] A fixture variant with a failure on a clone only is labelled clone-only
-- [ ] The build skill has the full-suite rule for new UI tests
-- [ ] `python3 selftest.py` passes
+`checks` asks the adapter's `test_notes` hook for lines to print under the test result. The iOS one counts distinct `Clone N of …` numbers and prints `parallel clones: N`, and prints `clone-only failure: <name>` for a test whose every failed case line is on a clone. A log with no clone lines prints nothing. The fixture variant `xcode27-clone-only-failure.log` fails one UI test on Clone 2. The build skill requires two full-suite runs of a new UI test before review. The version is `0.7.15`.
+
+- [x] On the fixture, `checks` prints the clone count
+- [x] A fixture variant with a failure on a clone only is labelled clone-only
+- [x] The build skill has the full-suite rule for new UI tests
+- [ ] `python3 selftest.py` passes — macOS: 698 ran, 696 passed. The 2 failures also happen on `origin/main` (`OtpTyping` killed-command exit status; `DoctorPluginFreshness` `/var` vs `/private/var`).

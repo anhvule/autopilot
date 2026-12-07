@@ -34,6 +34,8 @@ DEFAULT_TESTS_RAN_REGEX = (
 )
 _SUMMARY_COUNT = re.compile(r"(?:Executed |Test run with )(\d+) tests?")
 _CASE_LINE = re.compile(r"Test case '([^']+)' (passed|failed)\b")
+_CASE_ON = re.compile(r"Test case '([^']+)' (passed|failed) on '([^']*)'")
+_CLONE = re.compile(r"Clone (\d+) of ")
 # Ticket 03's scrubbed JAC-6 log. Doctor applies tests_ran_regex to this file
 # on every run, so a pattern that only matches a summary line cannot pass.
 XCODE27_FIXTURE_NAME = "xcode27-test-without-building.log"
@@ -49,6 +51,21 @@ def count_tests(regex: str, output: str) -> int:
     if summaries:
         return sum(summaries)
     return len({name for name, _status in _CASE_LINE.findall(output)})
+
+
+def test_notes(output: str) -> list[str]:
+    """What `checks` prints about parallel clones: their count and clone-only failures."""
+    cases = _CASE_ON.findall(output)
+    clones = {m[1] for _name, _status, where in cases if (m := _CLONE.match(where))}
+    if not clones:
+        return []
+    failed: dict[str, list[str]] = {}
+    for name, status, where in cases:
+        if status == "failed":
+            failed.setdefault(name, []).append(where)
+    return [f"parallel clones: {len(clones)}"] + [
+        f"clone-only failure: {name}" for name, places in failed.items()
+        if all(_CLONE.match(where) for where in places)]
 
 
 UI_DRIVER = "mobilebuildmcp@2.7.1"   # pinned; bump deliberately, then re-run the UI proofs once
