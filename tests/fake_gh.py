@@ -20,10 +20,11 @@ if args[:2] == ["auth", "status"]:
 elif args[:2] == ["pr", "create"]:
     url = "https://github.com/acme/repo/pull/1"
     state = {"url": url, "isDraft": "--draft" in args, "state": "OPEN",
-             "body": Path(opt("--body-file")).read_text(), "title": opt("--title")}
+             "body": Path(opt("--body-file")).read_text(), "title": opt("--title"), "bodyFile": opt("--body-file")}
     print(url)
 elif args[:2] == ["pr", "edit"]:
     state["body"] = Path(opt("--body-file")).read_text()
+    state["bodyFile"] = opt("--body-file")
 elif args[:2] == ["pr", "view"]:
     if not state:
         sys.exit(1)
