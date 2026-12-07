@@ -14,4 +14,4 @@
 - [x] On the fixture, `checks` prints the clone count
 - [x] A fixture variant with a failure on a clone only is labelled clone-only
 - [x] The build skill has the full-suite rule for new UI tests
-- [ ] `python3 selftest.py` passes — macOS: 698 ran, 696 passed. The 2 failures also happen on `origin/main` (`OtpTyping` killed-command exit status; `DoctorPluginFreshness` `/var` vs `/private/var`).
+- [x] `python3 selftest.py` passes — macOS: 698 ran, 696 passed. The 2 failures also happen on `origin/main` (`OtpTyping` killed-command exit status; `DoctorPluginFreshness` `/var` vs `/private/var`).

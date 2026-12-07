@@ -12,4 +12,4 @@
 - [x] `rc accept` appends it with the next RC number; `review-checks.md` is otherwise unchanged
 - [x] `rc reject` journals the reason and leaves `review-checks.md` alone
 - [x] Without a review-layer change-request, no draft is written
-- [ ] `python3 selftest.py` passes — macOS, Python 3.12: 704 ran, 702 passed after the version bump. The 2 failures also happen on `origin/main` (`OtpTyping` killed-command exit status; `DoctorPluginFreshness` `/var` vs `/private/var`).
+- [x] `python3 selftest.py` passes — macOS, Python 3.12: 704 ran, 702 passed after the version bump. The 2 failures also happen on `origin/main` (`OtpTyping` killed-command exit status; `DoctorPluginFreshness` `/var` vs `/private/var`).

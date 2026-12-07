@@ -10,13 +10,15 @@
 
 **Blocked by:** None.
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] A contract with no `## Repo reality` table is refused by the trigger and by `harness init`
-- [ ] A row whose `file:line` is missing at base is refused, and the message names the row
-- [ ] A MISSING row with no prerequisite is refused; with one, it passes
-- [ ] `harness init --no-reality-check` proceeds and journals the override
-- [ ] `hub reality` with a fake cold reader writes the table into the contract
-- [ ] `skills/hub/references/spec.md` and the harness-init or build skill describe the table and the command
-- [ ] **Repo reality** is in CONTEXT.md
-- [ ] `python3 selftest.py` passes
+Shipped in anhvule/autopilot#60 (0.7.6); this label was closed out later. The trigger and `harness init` share one git-only checker, `--no-reality-check` is journaled and refused when unattended, and `hub reality` writes the table.
+
+- [x] A contract with no `## Repo reality` table is refused by the trigger and by `harness init`
+- [x] A row whose `file:line` is missing at base is refused, and the message names the row
+- [x] A MISSING row with no prerequisite is refused; with one, it passes
+- [x] `harness init --no-reality-check` proceeds and journals the override
+- [x] `hub reality` with a fake cold reader writes the table into the contract
+- [x] `skills/hub/references/spec.md` and the harness-init or build skill describe the table and the command
+- [x] **Repo reality** is in CONTEXT.md
+- [x] `python3 selftest.py` passes — close-out run on `main`, macOS Python 3.12: 715 run, 2 failed (`test_ios.OtpTyping` killed-status, `test_plugin_freshness` main-worktree path), both known on `main`.

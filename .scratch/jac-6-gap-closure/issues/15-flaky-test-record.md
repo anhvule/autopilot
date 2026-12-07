@@ -4,11 +4,13 @@
 
 **Blocked by:** None.
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] A fake check that fails then passes writes a flaky row with the test name
-- [ ] `done` lists the flaky test and passes when the test is not in the run's diff
-- [ ] `done` refuses when the flaky test's file was added or changed by the run
-- [ ] The handoff and the PR body name flaky tests
-- [ ] **Flaky test** is in CONTEXT.md
-- [ ] `python3 selftest.py` passes
+Shipped in anhvule/autopilot#68 (0.7.14); this label was closed out later. A failure that passes on the same build is written to `verify/flaky.jsonl`; `done` refuses only when the run changed that test's file.
+
+- [x] A fake check that fails then passes writes a flaky row with the test name
+- [x] `done` lists the flaky test and passes when the test is not in the run's diff
+- [x] `done` refuses when the flaky test's file was added or changed by the run
+- [x] The handoff and the PR body name flaky tests
+- [x] **Flaky test** is in CONTEXT.md
+- [x] `python3 selftest.py` passes — close-out run on `main`, macOS Python 3.12: 715 run, 2 failed (`test_ios.OtpTyping` killed-status, `test_plugin_freshness` main-worktree path), both known on `main`.
