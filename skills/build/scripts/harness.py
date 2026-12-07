@@ -56,6 +56,7 @@ from pathlib import Path
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # adapters/ package
+import flaky  # noqa: E402
 import reality  # noqa: E402
 TICKET_RE = re.compile(r"^[A-Za-z][A-Za-z0-9]*-[0-9]+$")
 SLUG_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+){0,3}$")
@@ -1531,6 +1532,13 @@ def failure_history_problems(r: Run, text: str) -> list[str]:
     return ["handoff must list failure history: " + ", ".join(missing)]
 
 
+def observe_flaky(r: Run, ad, where: str, cmd: str, res: dict, build: str) -> None:
+    """Feed one test run to the flaky record, naming tests with the adapter's `failed_tests` if it has one."""
+    log = Path(res["log"])
+    flaky.observe(r, where, cmd, res["exit"] == 0, log.read_text(), build, now(),
+                  getattr(ad, "failed_tests", flaky.failed_tests))
+
+
 def claimed_sim_problem(r: Run) -> str:
     """Adapter hook: the claimed simulator is not the one the pin names."""
     fn = getattr(adapter(r), "claimed_sim_problem", None)
@@ -1561,10 +1569,14 @@ def cmd_checks(a) -> int:
             continue
         files = " ".join(shlex.quote(f) for f in a.files) if a.files else ""
         cmd = cmd.replace("{files}", files)
+        # A fresh Run: lint or typecheck may have rewritten files, and build_id is cached.
+        build = Run(r.key).build_id() if name == "test" else ""
         res = run_command(expand(cmd, r), root, r.dir / "logs" / f"check-{name}.log",
                           cmds.get("tests_ran_regex", "") if name == "test" else "", ad.count_tests,
                           redact=scrub)
         res = {"name": name, **res}
+        if name == "test":
+            observe_flaky(r, ad, "checks test", scrub(cmd) if scrub else cmd, res, build)
         if res["exit"] == 0:
             reset_failure(r, CHECK_STEP[name])
         results.append(res)
@@ -1811,6 +1823,9 @@ def cmd_prove(a) -> int:
         res = run_command(expanded, r.root, log, regex, ad.count_tests, redact=redact)
         evidence = str(log)
         stored_cmd = scrub(res["cmd"])
+        if base_method in ("unit", "e2e"):
+            where = f"{a.item} companion" if companion else a.item
+            observe_flaky(r, ad, where, scrub(a.cmd), res, build)
         step = METHOD_STEP.get(base_method, "test")
         if res["exit"] == 0:
             result = "pass"
@@ -2148,6 +2163,8 @@ def handoff_problems(r: Run) -> list[str]:
                 problems.append(f"{row['id']} is not verified but the handoff never mentions it")
     except (Fail, Usage):
         pass
+    problems += [f"flaky test missing from handoff: {t}"
+                 for t in flaky.unnamed(text, flaky.names(r.dir))]
     problems += failure_history_problems(r, text)
     return problems
 
@@ -2164,7 +2181,8 @@ def cmd_handoff_check(a) -> int:
 
 # ---------------------------------------------------------------- PR
 
-def pr_body_problems(body: str, items: list[dict], waived: set[str] | None = None) -> list[str]:
+def pr_body_problems(body: str, items: list[dict], waived: set[str] | None = None,
+                     flaky_tests: list[str] | None = None) -> list[str]:
     sec = sections(body)
     problems = [f"PR body missing `## {s}`" for s in ("What", "Proof", "Notes") if s.lower() not in sec]
     proof = sec.get("proof", "")
@@ -2180,6 +2198,7 @@ def pr_body_problems(body: str, items: list[dict], waived: set[str] | None = Non
             problems.append(f"`## Proof` must show {i['id']} as WAIVED")
         if any(line_says_pass(line) for line in lines):
             problems.append(f"`## Proof` shows {i['id']} as PASS; a waiver is WAIVED")
+    problems += [f"PR body does not name flaky test {t}" for t in flaky.unnamed(body, flaky_tests or [])]
     if re.search(r"(generated with|co-authored-by)", body, re.I):
         problems.append("PR body carries tool attribution; registry convention is none")
     return problems
@@ -2192,7 +2211,7 @@ def cmd_pr(a) -> int:
     if not body_file.is_file():
         raise Usage(f"--body-file not found: {a.body_file}")
     body = body_file.read_text()
-    problems = pr_body_problems(body, parse_intent(r.dir / "intent.md"), waived_ids(r))
+    problems = pr_body_problems(body, parse_intent(r.dir / "intent.md"), waived_ids(r), flaky.names(r.dir))
     if r.dirty():
         problems.append("worktree has uncommitted changes")
     if problems:
@@ -2341,6 +2360,20 @@ def test_count_problems(r: Run) -> list[str]:
     return problems
 
 
+def flaky_problems(r: Run) -> list[str]:
+    """A flaky test blocks only when this run added or changed its file."""
+    tests = flaky.names(r.dir)
+    if not tests:
+        return []
+    s = r.state()
+    # From the merge base, so a rebase onto a newer base does not count other people's files.
+    since = git(r.root, "merge-base", "HEAD", f"{r.config['repo']['remote']}/{s['base']}", check=False)
+    diff = git(r.root, "diff", "--name-only", "--no-renames", "-z", since or s["base_sha"], "HEAD")
+    changed = [path for path in diff.split("\0") if path]
+    return [f"{test} is flaky and this run changed {path}: fix it"
+            for test, path in flaky.changed_by_run(tests, r.root, changed)]
+
+
 def cmd_done(a) -> int:
     r = Run(a.key).require()
     gates: list[tuple[str, list[str]]] = []
@@ -2387,12 +2420,14 @@ def cmd_done(a) -> int:
         out = [] if v.get("isDraft") else ["PR is not a draft"]
         if v.get("headRefOid") and v["headRefOid"] != r.head():
             out.append("PR head is not the final HEAD: push it")
-        return out + pr_body_problems(v.get("body", ""), parse_intent(r.dir / "intent.md"), waived_ids(r))
+        return out + pr_body_problems(v.get("body", ""), parse_intent(r.dir / "intent.md"), waived_ids(r),
+                                      flaky.names(r.dir))
 
     gate("tree clean", tree)
     gate("checks on final tree", checks)
     gate("test count", lambda: test_count_problems(r))
     gate("every item proven", verify)
+    gate("no flaky test from this run", lambda: flaky_problems(r))
     gate("device companion", lambda: companion_problems(r))
     gate("review covers HEAD, no open P1/P2", lambda: review_problems(r))
     gate("no blocking question open", questions)
@@ -2403,6 +2438,8 @@ def cmd_done(a) -> int:
     gate("draft PR with ## Proof", pr)
     gate("handoff shape", lambda: handoff_problems(r))
 
+    for test in flaky.names(r.dir):
+        print(f"FLAKY {test}")
     failed = False
     for name, problems in gates:
         print(f"{'PASS' if not problems else 'FAIL'} {name}")

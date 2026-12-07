@@ -952,6 +952,8 @@ def run_e2e_vitest(r, h, *, tags: list[str], spec: str | None = None,
     log_path = r.dir / "logs" / "api-e2e.log"
     log_path.parent.mkdir(parents=True, exist_ok=True)
     cmd_display = " ".join(shlex.quote(a) for a in argv)
+    build = r.build_id()
+    selected = " ".join([*tags, spec or ""])
     try:
         proc = subprocess.run(argv, cwd=str(r.root), capture_output=True, text=True, env=env)
     except FileNotFoundError as e:
@@ -961,6 +963,12 @@ def run_e2e_vitest(r, h, *, tags: list[str], spec: str | None = None,
     lines = [f"E2E tags={' '.join(tags)} → {log_path}"]
     if detect_flake_pass(proc.stdout + proc.stderr):
         lines.append("FLAKE-PASS")
+        if proc.returncode == 0:
+            retried = h.flaky.retry_passes(redact(proc.stdout + proc.stderr, r))
+            if retried:
+                h.flaky.record(r, "api e2e", retried, build, h.now())
+    h.flaky.observe(r, "api e2e", selected, proc.returncode == 0,
+                    redact(proc.stdout + proc.stderr, r), build, h.now())
     if proc.returncode != 0:
         raise h.Fail(f"api e2e exited {proc.returncode} → {log_path}")
     lines.append(f"E2E ok junit={out_dir / 'junit.xml'}")
