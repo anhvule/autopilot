@@ -72,6 +72,8 @@ Pick your own depth inside this route. The done checker is the bar.
 
 **Owner feedback is data.** When the owner corrects code, asks for a change, or reports a plan defect, record it with `harness owner <T> correction|change-request|plan-defect "<what>" [--layer <which layer missed it>]`. This works after cleanup too. The scorecard grades from these events.
 
+**Review-check drafts.** After a `change-request --layer review` (or a failed `device-result` with `--layer review`), `done` prints a draft check and writes `reports/rc-draft.md`. Show it to the owner, who may edit its `Trigger:` and `Check:` lines. Run `harness rc accept <T>` or `harness rc reject <T> --reason "…"` only on the owner's word.
+
 **Device results.** After the PR, the owner's pass or fail on a `device` item is recorded with `harness owner <T> device-result <item> pass|fail --note "…"`. It updates the PR's `## Proof` line, and a `fail` is also a change-request. `done` ends with an OWED line for each device item still waiting, and `harness task-status` lists every delivered run that owes one.
 
 **`--fix`** (the owner reported a problem after the PR):

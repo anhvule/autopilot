@@ -2455,13 +2455,17 @@ def cmd_done(a) -> int:
         for p in problems:
             print(f"     - {p}")
         failed |= bool(problems)
+    import learn
+    draft = learn.draft_check(r.dir)
+    if draft:
+        print(f"RC DRAFT {r.dir / 'reports' / learn.RC_DRAFT} (owner decides: harness rc accept {r.key}, "
+              f"or harness rc reject {r.key} --reason \"…\")\n{draft.rstrip()}")
     if failed:
         print("NOT DONE")
         return 1
     if r.state().get("status") != "delivered":
         r.set(status="delivered", delivered=now(), waiting="", waiting_reason="", waiting_since="")
         r.journal("shipped", "done checker passed")
-    import learn
     card = learn.write_scorecard(sys.modules[__name__], r, r.dir)
     print(f"DONE {r.key} {r.state().get('pr')} · scorecard grade {card['grade']}")
     owed = learn.device_owed(sys.modules[__name__], r.dir)
