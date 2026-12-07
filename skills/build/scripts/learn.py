@@ -5,6 +5,7 @@ Missing data is "unknown", never zero. Runs are compared only within one harness
 """
 from __future__ import annotations
 
+import argparse
 import datetime as dt
 import json
 import os
@@ -44,8 +45,108 @@ def events(d: Path) -> list[dict]:
     return [json.loads(l) for l in p.read_text().splitlines() if l.strip()] if p.exists() else []
 
 
+# ---------------------------------------------------------------- device results
+
+DEVICE_RESULTS = "device-results.jsonl"
+
+
+def device_results(d: Path) -> dict[str, dict]:
+    """Item id → the owner's latest device result. Kept apart from the proofs and the companion rows."""
+    p = d / DEVICE_RESULTS
+    rows = [json.loads(l) for l in p.read_text().splitlines() if l.strip()] if p.exists() else []
+    return {row["item"]: row for row in rows}
+
+
+def device_owed(h, d: Path) -> list[str]:
+    """Device items the owner still owes a result on: not passed on the device, not waived, no result recorded."""
+    intent = d / "intent.md"
+    if not intent.exists():
+        return []
+    path = h.read_flat(d / "state.yaml").get("contract")
+    waivers = h.contract_waivers(Path(path).read_text()) if path and Path(path).exists() else {}
+    proofs_path = d / "verify" / "proofs.jsonl"
+    rows = [json.loads(l) for l in proofs_path.read_text().splitlines() if l.strip()] if proofs_path.exists() else []
+    latest = {p["item"]: p for p in rows if not p.get("companion")}
+    done = device_results(d)
+    owed = []
+    for it in h.parse_intent_items(intent.read_text()):
+        if it["method"].split(":")[0] != "device" or it["id"] in done:
+            continue
+        proof = latest.get(it["id"])
+        if (proof or {}).get("result") == "pass" or h.proof_is_waived(it, proof, waivers):
+            continue
+        owed.append(it["id"])
+    return owed
+
+
+def proof_line(item: dict, row: dict) -> str:
+    word = "PASS" if row["result"] == "pass" else "FAIL"
+    note = f": {row['note']}" if row.get("note") else ""
+    return f"- {item['id']} {item['method']} — {word} (owner device result{note})"
+
+
+def with_device_line(body: str, item: dict, row: dict) -> str:
+    """The PR body with this item's `## Proof` line replaced by the owner's result."""
+    lines = body.splitlines()
+    start = next((i for i, l in enumerate(lines) if re.match(r"^##\s+Proof\b", l)), None)
+    if start is None:
+        return body.rstrip("\n") + f"\n\n## Proof\n{proof_line(item, row)}\n"
+    end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith("## ")), len(lines))
+    mine = [i for i in range(start + 1, end) if re.search(rf"\b{item['id']}\b", lines[i])]
+    new = proof_line(item, row)
+    if mine:
+        lines[mine[0]] = new
+        for i in reversed(mine[1:]):
+            del lines[i]
+    else:
+        last = max((i for i in range(start + 1, end) if lines[i].strip()), default=start)
+        lines.insert(last + 1, new)
+    return "\n".join(lines) + "\n"
+
+
+def cmd_device_result(a, h) -> int:
+    r, d = run_dir(h, a.key)
+    if len(a.text) != 2 or a.text[1] not in ("pass", "fail"):
+        raise h.Usage("usage: harness owner <T> device-result <item> pass|fail --note \"…\"")
+    item_id, result = a.text
+    items = {i["id"]: i for i in h.parse_intent(d / "intent.md")}
+    if item_id not in items:
+        raise h.Usage(f"{item_id} is not an acceptance item ({', '.join(items)})")
+    item = items[item_id]
+    if item["method"].split(":")[0] != "device":
+        raise h.Usage(f"{item_id} is planned as [{item['method']}]; a device result is only for a device item")
+    note = (a.note or "").strip()
+    if result == "fail" and not note:
+        raise h.Usage("a failed device result needs --note: what the owner saw")
+    row = {"item": item_id, "result": result, "note": note, "at": h.now()}
+    with (d / DEVICE_RESULTS).open("a") as f:
+        f.write(json.dumps(row) + "\n")
+    with (d / "journal.md").open("a") as f:
+        f.write(f"- {row['at']} **found** owner device result {item_id} {result}: {note or '-'}\n")
+    if result == "fail":
+        text = f"{item_id} failed on the device: {note}"
+        with (d / "owner-events.jsonl").open("a") as f:
+            f.write(json.dumps({"kind": "change-request", "text": text, "layer": "", "at": row["at"]}) + "\n")
+    card = write_scorecard(h, r, d)
+    print(f"RECORDED device result {item_id} {result} · grade now {card['grade']}")
+    state = h.read_flat(d / "state.yaml")
+    if d != r.dir or not state.get("pr"):
+        print("PR body not updated: no live run with a PR")
+        return 0
+    v = h.pr_view(r)
+    if not v:
+        raise h.Fail("could not read the PR body; the result is recorded, update the PR by hand")
+    body_file = d / "pr-body.md"
+    body_file.write_text(with_device_line(v.get("body", ""), item, row))
+    return h.cmd_pr(argparse.Namespace(key=a.key, title="", body_file=str(body_file)))
+
+
 def cmd_owner(a, h) -> int:
     """Record what the owner did after delivery. `fix` and `correction` are escapes: a layer missed them."""
+    if a.kind == "device-result":
+        return cmd_device_result(a, h)
+    if a.note:
+        raise h.Usage("--note is for device-result")
     r, d = run_dir(h, a.key)
     if a.kind in ("fix", "correction") and not a.layer:
         raise h.Usage(f"a {a.kind} is an escape: --layer names what should have caught it ({', '.join(LAYERS)})")
@@ -61,6 +162,25 @@ def cmd_owner(a, h) -> int:
         h.write_flat(d / "state.yaml", state)
     card = write_scorecard(h, r, d)
     print(f"RECORDED owner {a.kind} · grade now {card['grade']}")
+    return 0
+
+
+def owed_lines(h, main: Path) -> list[str]:
+    out = []
+    for d in all_run_dirs(main):
+        state = h.read_flat(d / "state.yaml")
+        if state.get("status") not in ("delivered", "cleaned"):
+            continue
+        owed = device_owed(h, d)
+        if owed:
+            out.append(f"{state.get('ticket') or d.name} {state.get('pr') or '(no PR)'} "
+                       f"owes a device result: {', '.join(owed)}")
+    return out
+
+
+def cmd_task_status(a, h) -> int:
+    lines = owed_lines(h, h.main_root())
+    print("\n".join(lines) if lines else "no delivered run owes a device result")
     return 0
 
 
@@ -368,10 +488,14 @@ def register(sub, h) -> None:
 
     s = sub.add_parser("owner", help="record an owner event on a run (active or archived): fix, correction, …")
     s.add_argument("key")
-    s.add_argument("kind", choices=EVENT_KINDS)
-    s.add_argument("text", nargs="+")
+    s.add_argument("kind", choices=(*EVENT_KINDS, "device-result"))
+    s.add_argument("text", nargs="+", help="what happened; for device-result: <item> pass|fail")
+    s.add_argument("--note", help="for device-result: what the owner saw")
     s.add_argument("--layer", choices=LAYERS, help="for fix/correction: the layer that should have caught it")
     s.set_defaults(fn=bind(cmd_owner))
+
+    s = sub.add_parser("task-status", help="delivered runs that still owe a device result")
+    s.set_defaults(fn=bind(cmd_task_status))
 
     s = sub.add_parser("scorecard", help="(re)write and print a run's scorecard")
     s.add_argument("key")
