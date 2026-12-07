@@ -1689,6 +1689,62 @@ def proofs_on_build(r: Run) -> tuple[dict, dict]:
     return latest, companions
 
 
+def selection(cmd: str) -> tuple:
+    """What a proof command selects: its test selectors when it has them, else its words."""
+    try:
+        words = shlex.split(cmd)
+    except ValueError:
+        words = cmd.split()
+    picked = set()
+    for i, word in enumerate(words):
+        m = re.match(r"-(only|skip)-testing(?::(.*))?$", word)
+        if m:
+            target = m.group(2) or (words[i + 1] if i + 1 < len(words) else "")
+            picked.add(f"{m.group(1)}:{target}")
+    return ("selectors", *sorted(picked)) if picked else ("words", *words)
+
+
+def command_owner(r: Run, item: str, cmd: str) -> str:
+    """The other item whose current proof on this build selects what `cmd` selects, or ""."""
+    wanted = selection(cmd)
+    for rows in proofs_on_build(r):
+        for other, row in rows.items():
+            if other != item and row.get("cmd") and selection(row["cmd"]) == wanted:
+                return other
+    return ""
+
+
+CITATION = re.compile(r"`([^`\n]+):(\d+)`|([^\s`'\"()\[\]<>,;:=]+):(\d+)")
+
+
+def cited_lines(root: Path, note: str) -> list[dict]:
+    """Every `path:line` in a static proof's note, with that line's text from the built tree."""
+    cites, missing = [], []
+    for m in CITATION.finditer(note):
+        rel, number = m.group(1) or m.group(3), int(m.group(2) or m.group(4))
+        path = root / rel
+        # A port, a time or a URL is not a path: want a slash, a lettered suffix, or a real file.
+        if rel.startswith("//") or not ("/" in rel or re.search(r"\.\w*[A-Za-z]\w*$", rel)
+                                        or path.is_file()):
+            continue
+        # The build is the tree a commit would take, so an ignored file is not in it.
+        in_tree = (path.is_file() and path.resolve().is_relative_to(root.resolve())
+                   and git(root, "--literal-pathspecs", "ls-files", "-co", "--exclude-standard",
+                           "--", rel, check=False))
+        lines = path.read_text(errors="replace").split("\n") if in_tree else []
+        if lines and lines[-1] == "":
+            lines.pop()
+        if not 1 <= number <= len(lines):
+            missing.append(f"{rel}:{number}")
+            continue
+        cites.append({"path": rel, "line": number, "text": lines[number - 1].rstrip("\r")})
+    if missing:
+        raise Fail(f"not in this build: {', '.join(missing)} (cite paths from the repo root)")
+    if not cites:
+        raise Fail("a [static] pass needs --note citing what you read as path:line")
+    return cites
+
+
 def cmd_prove(a) -> int:
     r = Run(a.key).require()
     problem = claimed_sim_problem(r)
@@ -1721,6 +1777,9 @@ def cmd_prove(a) -> int:
     scrub = adapter_redact(ad, r)
     stored_cmd = a.cmd or ""
     class_note, capped = "", None
+    cites = []
+    if base_method == "static" and (a.cmd or result == "pass"):
+        cites = cited_lines(r.root, a.note or "")
     if a.cmd:
         if result == "not-verified":
             raise Usage("--cmd decides the result itself; drop --result not-verified")
@@ -1731,7 +1790,12 @@ def cmd_prove(a) -> int:
         regex = r.config["commands"].get("tests_ran_regex", "") if base_method in ("unit", "e2e") else ""
         name = f"{a.item}-companion-{build[:12]}.log" if companion else f"{a.item}-{build[:12]}.log"
         log = r.dir / "verify" / name
-        res = run_command(expand(a.cmd, r), r.root, log, regex, ad.count_tests, redact=scrub)
+        expanded = expand(a.cmd, r)
+        owner = command_owner(r, a.item, scrub(expanded) if scrub else expanded)
+        if owner:
+            raise Fail(f"{owner} is already proven by this command on build {build[:12]}; "
+                       f"give {a.item} a command that selects its own test")
+        res = run_command(expanded, r.root, log, regex, ad.count_tests, redact=scrub)
         evidence = str(log)
         stored_cmd = scrub(res["cmd"]) if scrub else res["cmd"]
         step = METHOD_STEP.get(base_method, "test")
@@ -1763,13 +1827,13 @@ def cmd_prove(a) -> int:
             raise Fail(f"a [{base_method}] pass is recorded by running it: use --cmd \"<the test or call>\"")
         if base_method in EVIDENCE_METHODS and not evidence:
             raise Fail(f"a [{base_method}] pass needs --evidence (screenshot, UI dump, or log)")
-        if base_method == "static" and not a.note:
-            raise Fail("a [static] pass needs --note naming what you read (file:line)")
     note = scrub(a.note) if scrub and a.note else (a.note or "")
     row = {"item": a.item, "method": a.method, "result": result, "build": build,
            "evidence": evidence, "note": note, "cmd": stored_cmd, "at": now()}
     if companion:
         row["companion"] = True
+    if cites:
+        row["cites"] = [{**c, "text": scrub(c["text"]) if scrub else c["text"]} for c in cites]
     with (r.dir / "verify" / "proofs.jsonl").open("a") as f:
         f.write(json.dumps(row) + "\n")
     shown = f"{a.item} companion {result}" if companion else f"{a.item} {result}"
