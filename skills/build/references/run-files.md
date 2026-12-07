@@ -105,4 +105,4 @@ assumed: <what the run does meanwhile; required when not blocking>
 answer: · source: · answered: · answered_by: · cause:
 ```
 
-The file goes to `<hub tasks>/<slug>/clarify/<T>.md` when the run has a hub, and to `task/<T>/clarify.md` otherwise. Whoever answers fills `answer:` and `source:` and sets `status: ANSWERED`.
+The file goes to `<hub tasks>/<slug>/clarify/<T>.md` when the run has a hub, and to `task/<T>/clarify.md` otherwise. Record an answer with `harness clarify <T> answer <Qn> "<text>" --by owner --source session|linear|telegram`. That sets `status: ANSWERED`, `answer:`, `source:`, `answered:` and `answered_by:`. The text is one line: join line breaks with spaces. Never edit the clarify file by hand. `--replace` writes a new answer and keeps the old text in the journal.
