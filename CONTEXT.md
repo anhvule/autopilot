@@ -38,7 +38,7 @@ A sourced, append-only record of a settled fork, which later tickets inherit.
 The list of repos a spec touches, each tagged as reference (already ships the behavior), backend (serves the data) or client (where tickets land).
 
 **Probe**:
-A raw capture of a real upstream payload, taken by a script that holds the key itself, and stored as citable evidence for a spec.
+A raw capture of a real upstream payload, taken by a script that holds the key itself, and stored as citable evidence for a spec or a Diagnosis.
 
 **Cold read**:
 A review in which an agent reads a ticket contract exactly as the builder will, and lists only the questions it would have to ask.
@@ -61,8 +61,32 @@ The machinery that executes runs in one repo: the shared core skills plus that r
 _Avoid_: pipeline, bot
 
 **Run**:
-One execution of the build harness on one ticket, in its own worktree, with its own run folder.
+One execution of the build harness on one ticket, or on one Incident whose Diagnosis becomes that ticket, in its own worktree, with its own run folder.
 _Avoid_: session, job, build
+
+**Incident**:
+A symptom observed in production, backed by at least one piece of evidence, whose cause is not yet known. A bug found before production is an ordinary ticket, not an Incident.
+_Avoid_: production issue, bug, outage, alert
+
+**Diagnosis**:
+What a run's investigation produces from an Incident: the cause, the evidence that cites it, a failing reproduction, the deployed sha it was reproduced against, and a verdict.
+_Avoid_: RCA, investigation report, findings
+
+**Reproduction**:
+The acceptance item that captures an Incident as a check, proven only when it fails on the deployed ref and passes on the fixed tree; one that never failed is not verified.
+_Avoid_: repro test, regression test
+
+**Verdict**:
+A Diagnosis's conclusion, exactly one of: fix (the cause is in this repo), not-code (config, infra, data or a third party; no PR), cannot-reproduce, or elsewhere (the cause is in another repo or needs several tickets).
+_Avoid_: outcome, result, status
+
+**Hotfix**:
+A fix whose base is the deployed ref instead of main, because production lags main. It names where a fix lands, never the Incident itself.
+_Avoid_: patch, urgent fix
+
+**Forward-port**:
+The second change, made by the same run as a second draft PR, that carries a Hotfix onto main with its reproduction proven again there; a Hotfix is not delivered until its Forward-port exists. The one case where a run owns two PRs.
+_Avoid_: backport, cherry-pick (as the name of the obligation)
 
 **Stack adapter**:
 The stack-specific half of a build harness (build/test commands, state reachability, proof drivers) that the core calls through fixed hooks.
