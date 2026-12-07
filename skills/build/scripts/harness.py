@@ -2111,7 +2111,10 @@ def pr_body_problems(body: str, items: list[dict], waived: set[str] | None = Non
 def cmd_pr(a) -> int:
     r = Run(a.key).require()
     s = r.state()
-    body = Path(a.body_file).read_text()
+    body_file = Path(a.body_file).expanduser().resolve()  # gh runs in the run root, not where the caller stood
+    if not body_file.is_file():
+        raise Usage(f"--body-file not found: {a.body_file}")
+    body = body_file.read_text()
     problems = pr_body_problems(body, parse_intent(r.dir / "intent.md"), waived_ids(r))
     if r.dirty():
         problems.append("worktree has uncommitted changes")
@@ -2121,13 +2124,13 @@ def cmd_pr(a) -> int:
     remote = r.config["repo"]["remote"]
     git(r.root, "push", "--quiet", "-u", remote, s["branch"])
     if s.get("pr"):
-        p = gh("pr", "edit", s["pr"], "--body-file", a.body_file, cwd=r.root)
+        p = gh("pr", "edit", s["pr"], "--body-file", str(body_file), cwd=r.root)
         if p.returncode != 0:
             raise Usage(f"gh pr edit failed: {p.stderr.strip()}")
         print(f"PR UPDATED {s['pr']}")
         return 0
     p = gh("pr", "create", "--draft", "--base", s["base"], "--head", s["branch"],
-           "--title", a.title, "--body-file", a.body_file, cwd=r.root)
+           "--title", a.title, "--body-file", str(body_file), cwd=r.root)
     if p.returncode != 0:
         raise Usage(f"gh pr create failed: {p.stderr.strip()}")
     url = p.stdout.strip().splitlines()[-1]

@@ -1,6 +1,9 @@
 import json
+import os
+import subprocess
 import re
 import unittest
+from pathlib import Path
 
 from support import CONTRACT, PLUGIN, REPO_REALITY, Repo
 
@@ -65,6 +68,41 @@ class LifecycleBase(unittest.TestCase):
         self.assertEqual(code, 0, out)
         (r.run_dir / "handoff.md").write_text(HANDOFF)
 
+
+
+class PrBodyFile(LifecycleBase):
+    def ready(self):
+        r = self.r
+        head = self.start()
+        self.assertEqual(r.h("review", "ABC-1", "record", "--file", r.review("fresh", head))[0], 0)
+        self.assertEqual(r.h("checks", "ABC-1")[0], 0)
+        self.assertEqual(r.h("prove", "ABC-1", "A1", "--method", "unit", "--cmd", PASSING_TEST)[0], 0)
+        self.assertEqual(r.h("prove", "ABC-1", "A2", "--method", "static", "--result", "pass",
+                             "--note", "README.md:2")[0], 0)
+
+    def test_relative_body_file_reaches_gh_as_an_absolute_path(self):
+        r = self.r
+        self.ready()
+        (r.main / "pr-body.md").write_text(PR_BODY)
+        code, out = r.h("pr", "ABC-1", "--title", "t", "--body-file", "pr-body.md")
+        self.assertEqual(code, 0, out)
+        created = json.loads(r.gh_state.read_text())["bodyFile"]
+        self.assertTrue(os.path.isabs(created), created)
+        self.assertEqual(Path(created).resolve(), (r.main / "pr-body.md").resolve())
+        code, out = r.h("pr", "ABC-1", "--title", "t", "--body-file", "pr-body.md")
+        self.assertEqual(code, 0, out)
+        self.assertIn("PR UPDATED", out)
+        self.assertTrue(os.path.isabs(json.loads(r.gh_state.read_text())["bodyFile"]))
+
+    def test_missing_body_file_fails_before_any_push(self):
+        r = self.r
+        self.ready()
+        code, out = r.h("pr", "ABC-1", "--title", "t", "--body-file", "nope.md")
+        self.assertNotEqual(code, 0, out)
+        self.assertIn("nope.md", out)
+        self.assertFalse(r.gh_state.exists())
+        pushed = subprocess.run(["git", "branch", "--list"], cwd=r.origin, capture_output=True, text=True).stdout
+        self.assertNotIn("abc-1", pushed.lower())
 
 
 class Lifecycle(LifecycleBase):

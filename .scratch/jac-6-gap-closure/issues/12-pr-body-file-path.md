@@ -4,8 +4,10 @@
 
 **Blocked by:** None.
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] With a fake `gh`, a relative `--body-file` reaches `gh pr create` and `gh pr edit` as an absolute path
-- [ ] A missing body file exits non-zero before any push
-- [ ] `python3 selftest.py` passes
+`harness pr` resolves `--body-file` to an absolute path before anything runs, and exits 2 naming the file when it is missing, before the push. `gh pr create` and `gh pr edit` get the absolute path. The version is `0.7.11`.
+
+- [x] With a fake `gh`, a relative `--body-file` reaches `gh pr create` and `gh pr edit` as an absolute path
+- [x] A missing body file exits non-zero before any push
+- [x] `python3 selftest.py` passes
