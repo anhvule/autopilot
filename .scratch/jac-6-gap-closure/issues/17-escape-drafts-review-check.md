@@ -4,10 +4,12 @@
 
 **Blocked by:** 13 (a device `fail` also records a change-request, and this ticket must handle it).
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] After a `change-request --layer review`, `done` writes `reports/rc-draft.md` and prints it
-- [ ] `rc accept` appends it with the next RC number; `review-checks.md` is otherwise unchanged
-- [ ] `rc reject` journals the reason and leaves `review-checks.md` alone
-- [ ] Without a review-layer change-request, no draft is written
-- [ ] `python3 selftest.py` passes
+`done` drafts the oldest review-layer change request that has no decision yet, so several requests are handled one at a time. The draft quotes the note in its `Trigger:` line; the owner may edit the `Trigger:` and `Check:` lines before `rc accept`. A failed `device-result` takes `--layer review` to draft too. `done` runs only on an active run, so a request recorded after `cleanup` gets no draft. The version is `0.7.16`.
+
+- [x] After a `change-request --layer review`, `done` writes `reports/rc-draft.md` and prints it
+- [x] `rc accept` appends it with the next RC number; `review-checks.md` is otherwise unchanged
+- [x] `rc reject` journals the reason and leaves `review-checks.md` alone
+- [x] Without a review-layer change-request, no draft is written
+- [ ] `python3 selftest.py` passes — macOS, Python 3.12: 704 ran, 702 passed after the version bump. The 2 failures also happen on `origin/main` (`OtpTyping` killed-command exit status; `DoctorPluginFreshness` `/var` vs `/private/var`).

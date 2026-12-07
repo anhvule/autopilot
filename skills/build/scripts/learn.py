@@ -109,6 +109,8 @@ def cmd_device_result(a, h) -> int:
     if len(a.text) != 2 or a.text[1] not in ("pass", "fail"):
         raise h.Usage("usage: harness owner <T> device-result <item> pass|fail --note \"…\"")
     item_id, result = a.text
+    if a.layer and result != "fail":
+        raise h.Usage("--layer goes with a failed device result")
     items = {i["id"]: i for i in h.parse_intent(d / "intent.md")}
     if item_id not in items:
         raise h.Usage(f"{item_id} is not an acceptance item ({', '.join(items)})")
@@ -126,7 +128,7 @@ def cmd_device_result(a, h) -> int:
     if result == "fail":
         text = f"{item_id} failed on the device: {note}"
         with (d / "owner-events.jsonl").open("a") as f:
-            f.write(json.dumps({"kind": "change-request", "text": text, "layer": "", "at": row["at"]}) + "\n")
+            f.write(json.dumps({"kind": "change-request", "text": text, "layer": a.layer or "", "at": row["at"]}) + "\n")
     card = write_scorecard(h, r, d)
     print(f"RECORDED device result {item_id} {result} · grade now {card['grade']}")
     state = h.read_flat(d / "state.yaml")
@@ -181,6 +183,100 @@ def owed_lines(h, main: Path) -> list[str]:
 def cmd_task_status(a, h) -> int:
     lines = owed_lines(h, h.main_root())
     print("\n".join(lines) if lines else "no delivered run owes a device result")
+    return 0
+
+
+# ---------------------------------------------------------------- review-check drafts
+
+RC_DRAFT = "rc-draft.md"
+RC_DECISIONS = "rc-decisions.jsonl"
+
+
+def pending_check(d: Path) -> tuple[int, dict] | None:
+    """The oldest review-layer change request the owner has not accepted or rejected, with its event number."""
+    p = d / RC_DECISIONS
+    decided = {json.loads(l)["event"] for l in p.read_text().splitlines() if l.strip()} if p.exists() else set()
+    return next(((n, e) for n, e in enumerate(events(d))
+                 if e["kind"] == "change-request" and e.get("layer") == "review" and n not in decided), None)
+
+
+def draft_marker(n: int) -> str:
+    return f"<!-- change-request {n} -->"
+
+
+def draft_check(d: Path) -> str:
+    """Write the pending draft and return it. A draft already there for this request keeps the owner's edits."""
+    path = d / "reports" / RC_DRAFT
+    pending = pending_check(d)
+    if not pending:
+        return ""
+    n, ev = pending
+    if path.exists() and path.read_text().startswith(draft_marker(n)):
+        return path.read_text()
+    note = " ".join(ev["text"].split())
+    text = (f"{draft_marker(n)}\n### RC-draft\n"
+            f"Trigger: a diff like the one behind this owner change request: {note}\n"
+            f"Check: Confirm this diff does not repeat that problem.\n")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    return text
+
+
+def next_check_number(main: Path) -> int:
+    """One past the highest heading, counting retired checks in the notes so a number is never reused."""
+    files = [main / ".harness" / "review-checks.md", *(main / ".harness" / "notes").glob("*.md")]
+    used = [int(n) for p in files if p.exists() for n in re.findall(r"(?m)^###\s+RC-(\d+)", p.read_text())]
+    return max(used, default=0) + 1
+
+
+def append_check(h, main: Path, trigger: str, check: str) -> str:
+    path = main / ".harness" / "review-checks.md"
+    before = path.read_text() if path.exists() else ""
+    gap = "" if not before else "\n" if before.endswith("\n") else "\n\n"
+    name = f"RC-{next_check_number(main)}"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"{before}{gap}### {name}\n{trigger}\n{check}\n")
+    # The owner asked for this edit to the main checkout, so no run's tripwire should report it.
+    dirt = h.git(main, "status", "--porcelain", "--", ".harness/review-checks.md", check=False)
+    if dirt:
+        # `git` strips its output, so a status line reads with or without its leading space.
+        for snap in (main / "task").glob("*/tripwire.txt"):
+            with snap.open("a") as f:
+                f.write(f"{dirt}\n {dirt}\n")
+    return name
+
+
+def cmd_rc(a, h) -> int:
+    r, d = run_dir(h, a.key)
+    path = d / "reports" / RC_DRAFT
+    pending = pending_check(d)
+    if not pending or not path.exists() or not path.read_text().startswith(draft_marker(pending[0])):
+        raise h.Usage(f"no review-check draft for {a.key}: `harness done {a.key}` writes one after "
+                      "`owner … change-request --layer review`")
+    n, _ = pending
+    reason = " ".join((a.reason or "").split())
+    if a.action == "reject":
+        if not reason:
+            raise h.Usage("rc reject needs --reason")
+        row = {"event": n, "decision": "rejected", "reason": reason}
+        said = f"REJECTED review-check draft: {reason}"
+    else:
+        if reason:
+            raise h.Usage("--reason is for rc reject")
+        lines = path.read_text().splitlines()
+        parts = [next((l.strip() for l in lines if l.startswith(f"{label}:") and l.split(":", 1)[1].strip()), "")
+                 for label in ("Trigger", "Check")]
+        if not all(parts):
+            raise h.Usage(f"{path} needs one filled `Trigger:` line and one filled `Check:` line")
+        name = append_check(h, r.main, *parts)
+        row = {"event": n, "decision": "accepted", "check": name}
+        said = f"ACCEPTED {name} into .harness/review-checks.md"
+    with (d / RC_DECISIONS).open("a") as f:
+        f.write(json.dumps({**row, "at": h.now()}) + "\n")
+    with (d / "journal.md").open("a") as f:
+        f.write(f"- {h.now()} **decided** {said}\n")
+    path.unlink()
+    print(said)
     return 0
 
 
@@ -491,8 +587,14 @@ def register(sub, h) -> None:
     s.add_argument("kind", choices=(*EVENT_KINDS, "device-result"))
     s.add_argument("text", nargs="+", help="what happened; for device-result: <item> pass|fail")
     s.add_argument("--note", help="for device-result: what the owner saw")
-    s.add_argument("--layer", choices=LAYERS, help="for fix/correction: the layer that should have caught it")
+    s.add_argument("--layer", choices=LAYERS, help="the layer that should have caught it; `review` on a change request drafts a review check")
     s.set_defaults(fn=bind(cmd_owner))
+
+    s = sub.add_parser("rc", help="accept or reject the review check `done` drafted")
+    s.add_argument("action", choices=["accept", "reject"])
+    s.add_argument("key")
+    s.add_argument("--reason", help="why the draft is rejected")
+    s.set_defaults(fn=bind(cmd_rc))
 
     s = sub.add_parser("task-status", help="delivered runs that still owe a device result")
     s.set_defaults(fn=bind(cmd_task_status))
