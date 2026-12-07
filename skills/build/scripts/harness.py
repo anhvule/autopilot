@@ -49,6 +49,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import tomllib
 from pathlib import Path
 
@@ -643,6 +645,7 @@ def find_contract(r: Run, ticket: str, hub_slug: str, explicit: str) -> str:
 
 HOLDER_STALE = dt.timedelta(minutes=30)
 SESSION_ENVS = ("HARNESS_SESSION", "HARNESS_API_SESSION", "CLAUDE_SESSION_ID")
+SHELLS = {"bash", "zsh", "sh", "dash", "ksh", "fish", "ash"}
 
 
 def session_id() -> str:
@@ -681,34 +684,108 @@ def process_started(pid: int) -> str:
     return proc.stdout.strip()
 
 
+def ps_field(pid: int, field: str) -> str:
+    if pid <= 0:
+        return ""
+    env = os.environ.copy()
+    env["LC_ALL"] = "C"
+    proc = subprocess.run(["ps", "-o", f"{field}=", "-p", str(pid)], capture_output=True, text=True, env=env)
+    if proc.returncode != 0:
+        return ""
+    return proc.stdout.strip()
+
+
+def is_shell(pid: int) -> bool:
+    return Path(ps_field(pid, "comm")).name.lstrip("-") in SHELLS
+
+
+def parent_pid(pid: int) -> int:
+    text = ps_field(pid, "ppid")
+    return int(text) if text.isdigit() else 0
+
+
+def session_process(shell_pid: int) -> tuple[int, str]:
+    """The process that outlives a one-shot shell: its parent, and not pid 1.
+
+    A direct invoke (the parent is not a shell) is its own session. One step up is the
+    session; walking further would land on a supervisor shared by every session.
+    """
+    started = process_started(shell_pid)
+    if not is_shell(shell_pid):
+        return shell_pid, started
+    parent = parent_pid(shell_pid)
+    if parent <= 1:
+        return shell_pid, started
+    parent_started = process_started(parent)
+    if not parent_started:
+        return shell_pid, started
+    return parent, parent_started
+
+
 def holder_identity() -> dict:
-    pid = os.getppid()
-    return {"pid": str(pid), "started": process_started(pid), "session": session_id()}
+    shell = os.getppid()
+    session_pid, session_started = session_process(shell)
+    override = os.environ.get("CLAUDE_PID", "").strip()
+    if override.isdigit():
+        opid = int(override)
+        ostarted = process_started(opid)
+        if ostarted and opid > 1:
+            session_pid, session_started = opid, ostarted
+    return {
+        "pid": str(shell), "started": process_started(shell),
+        "session_pid": str(session_pid), "session_started": session_started,
+        "session": session_id(),
+    }
 
 
 def holder_name(record: dict) -> str:
-    pid = record.get("pid", "?")
-    session = record.get("session", "")
-    if session:
-        return f"pid {pid} session {session}"
-    return f"pid {pid}"
+    pid = record.get("session_pid") or record.get("pid", "?")
+    shell = record.get("pid", "")
+    bits = [f"pid {pid}"]
+    if shell and shell != str(pid):
+        bits.append(f"shell {shell}")
+    if record.get("session"):
+        bits.append(f"session {record['session']}")
+    return " ".join(bits)
+
+
+def same_process(record_pid: str, record_started: str, pid: str, started: str) -> bool:
+    return bool(started) and bool(record_started) and record_pid == pid and record_started == started
 
 
 def same_holder(record: dict, holder: dict) -> bool:
-    return bool(holder.get("started")) and record.get("pid") == holder["pid"] and record.get("started") == holder["started"]
+    """The same shell, or the same session after that one-shot shell has exited."""
+    if same_process(record.get("pid", ""), record.get("started", ""), holder["pid"], holder["started"]):
+        return True
+    return same_process(record.get("session_pid", ""), record.get("session_started", ""),
+                        holder["session_pid"], holder["session_started"])
+
+
+def recorded_process_reason(pid_s: str, started: str) -> str:
+    if not pid_s:
+        return "holder pid is gone"
+    try:
+        pid = int(pid_s)
+    except ValueError:
+        return "holder pid is not a number"
+    current = process_started(pid)
+    if not current:
+        return "holder pid is gone"
+    if current != started:
+        return "holder start time does not match"
+    return ""
 
 
 def holder_stale_reason(record: dict) -> str:
-    """Empty when the recorded holder is live: its pid is that process, and the heartbeat is under 30 minutes old."""
-    try:
-        pid = int(record.get("pid", ""))
-    except ValueError:
-        return "holder pid is not a number"
-    started = process_started(pid)
-    if not started:
-        return "holder pid is gone"
-    if started != record.get("started", ""):
-        return "holder start time does not match"
+    """Empty when a recorded process is still that process and the heartbeat is under 30 minutes old."""
+    shell_reason = recorded_process_reason(record.get("pid", ""), record.get("started", ""))
+    session_pid = record.get("session_pid", "")
+    if session_pid:
+        session_reason = recorded_process_reason(session_pid, record.get("session_started", ""))
+        if shell_reason and session_reason:
+            return session_reason
+    elif shell_reason:
+        return shell_reason
     try:
         when = dt.datetime.fromisoformat(record.get("heartbeat", ""))
     except ValueError:
@@ -722,7 +799,11 @@ def holder_stale_reason(record: dict) -> str:
 
 
 def holder_text(holder: dict) -> str:
-    lines = [f"pid: {holder['pid']}", f"started: {holder['started']}", f"heartbeat: {now()}"]
+    lines = [
+        f"pid: {holder['pid']}", f"started: {holder['started']}",
+        f"session_pid: {holder['session_pid']}", f"session_started: {holder['session_started']}",
+        f"heartbeat: {now()}",
+    ]
     if holder.get("session"):
         lines.append(f"session: {holder['session']}")
     return "".join(f"{line}\n" for line in lines)
@@ -761,7 +842,7 @@ def settle_holder(r: Run, lock, take_over: bool) -> None:
     if not reason and not ours and not take_over:
         raise Fail(
             f"{r.key} is held by {holder_name(record)}; heartbeat {record.get('heartbeat', '')}. "
-            f"Take over with `harness.py init {r.key} --take-over`"
+            f"Take over with `harness init {r.key} --take-over`"
         )
     if not ours or reason:
         if not reason:
@@ -772,31 +853,60 @@ def settle_holder(r: Run, lock, take_over: bool) -> None:
     write_holder_fd(lock, holder)
 
 
-def touch_holder(key: str) -> None:
-    """Refresh the heartbeat when this command's parent is the recorded holder."""
+def touch_holder(key: str) -> bool:
+    """Refresh the heartbeat when this command's shell or session is the recorded holder."""
     try:
         r = Run(key)
     except Usage:
-        return
+        return False
     path = r.dir / ".lock"
     if not r.exists() or not path.exists():
-        return
+        return False
     holder = holder_identity()
     try:
         lock = path.open("r+")
     except OSError:
-        return
+        return False
     try:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
-            return
+            return False
         lock.seek(0)
         record = parse_flat(lock.read())
-        if same_holder(record, holder):
-            write_holder_fd(lock, holder)
+        if not same_holder(record, holder):
+            return False
+        write_holder_fd(lock, holder)
+        return True
     finally:
         lock.close()
+
+
+def heartbeat_interval() -> float:
+    raw = os.environ.get("HARNESS_HEARTBEAT_SECONDS", "").strip()
+    if not raw:
+        return 60.0
+    try:
+        return max(0.0, float(raw))
+    except ValueError:
+        return 60.0
+
+
+def start_heartbeat(key: str) -> None:
+    """Keep the stamp fresh for the life of this process. A long check must not look abandoned."""
+    interval = heartbeat_interval()
+    if interval <= 0:
+        return
+
+    def beat() -> None:
+        while True:
+            time.sleep(interval)
+            try:
+                touch_holder(key)
+            except Exception:
+                return
+
+    threading.Thread(target=beat, name="harness-heartbeat", daemon=True).start()
 
 
 def prepare_worktree(main: Path, cfg: dict, root: Path, log: Path) -> list[str]:
@@ -830,6 +940,8 @@ def cmd_init(a) -> int:
         raise Usage("give a ticket id like ABC-123, or --adhoc <slug>. Never invent a ticket id.")
     if a.no_reality_check and a.unattended:
         raise Usage("--no-reality-check is the owner's override; an unattended run cannot skip the repo reality check")
+    if a.take_over and a.unattended:
+        raise Usage("--take-over needs the owner; an unattended run cannot take a live holder")
     r = Run(key)
     ensure_excludes(r.main)
     cfg = r.config["repo"]
@@ -2389,9 +2501,14 @@ def main(argv: list[str] | None = None) -> int:
         if a.action == "resolve" and not (a.finding and a.how):
             raise SystemExit("review resolve needs <finding> and --how")
     try:
-        if getattr(a, "key", None):
-            touch_holder(a.key)
-        return a.fn(a)
+        holder_key = getattr(a, "key", None)
+        if holder_key and touch_holder(holder_key):
+            start_heartbeat(holder_key)
+        try:
+            return a.fn(a)
+        finally:
+            if holder_key:
+                touch_holder(holder_key)
     except Fail as e:
         print(f"FAIL {e}")
         return 1
