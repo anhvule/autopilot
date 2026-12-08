@@ -207,6 +207,10 @@ def _find(root: Path, pattern: str, depth: int = 2) -> list[Path]:
     return out
 
 
+# What `build --investigate` most often needs to read from production (harness-init offers it).
+PROBE_SUGGESTION = {"crashes": "scripts/probe-crashes.sh {query}"}
+
+
 def detect(root: Path) -> dict:
     workspaces = [w for w in _find(root, "*.xcworkspace") if w.parent.suffix != ".xcodeproj"]
     projects = _find(root, "*.xcodeproj")

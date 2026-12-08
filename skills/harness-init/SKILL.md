@@ -6,7 +6,7 @@ disable-model-invocation: true
 
 # Harness init
 
-**Goal:** this repo passes `harness doctor --full`, and the owner was asked only the three things no file can tell you.
+**Goal:** this repo passes `harness doctor --full`, and the owner was asked only the things no file can tell you.
 
 `harness` means `python3 "<base directory of the build skill>/scripts/harness.py"`. The build skill sits next to this one, at `../build`. Run every command from the repo's **main checkout**.
 
@@ -25,10 +25,15 @@ disable-model-invocation: true
      - Solo: they're committed.
    - **Does this app move money or other irreversible value?** Ask only when `money_count > 0` or the adapter is `ios`, and cite two or three of the `money_files`. "Yes" turns on the iOS tap guard.
    - **3–5 real bugs this repo shipped before** (optional). These seed the review checks.
+   - **Production investigation?** (optional; ask on first setup only, when `inspect` shows no config, or when the owner asks.) These feed `/harness:build --investigate`, and skipping all of them is fine:
+     - **Deployed ref:** a command whose last output line is the tag, branch or sha in production. Without one, the owner passes `--deployed <ref>`.
+     - **Release branch:** the template a Hotfix PR targets, from `{ref}`, `{version}`, `{major}`, `{minor}` of the deployed ref's name (`release/{major}.{minor}`). Without one, the run asks.
+     - **Probes:** read-only production reads, each a script that holds its own key. Offer the adapter's suggestion from `harness detect` (crash reports for iOS, logs for API; none for generic). Declare only a script that exists or that the owner says they will write; never ask for or write a key.
 4. **Write.**
    ```
    harness bootstrap --policy <team|solo> --adapter <a> --money <yes|no> --base <b> --copy <files…> --set commands.setup="…" commands.typecheck="…" commands.lint="…" commands.test="…" commands.tests_ran_regex="…"
    ```
+   For what the owner gave for production investigation, add to `--set`: `release.deployed_ref_cmd="…" release.branch_template="…" probes.<name>="<script> {query}"`. The command runs without a shell. `--set probes.<name>=` removes one.
    Then turn each bug the owner gave into one check, appended to `.harness/review-checks.md`:
    ```
    ### RC-<n> <short name>
@@ -39,7 +44,7 @@ disable-model-invocation: true
      - Register the pinned UI driver for this repo: `claude mcp add --scope local mobilebuildmcp -- npx -y mobilebuildmcp@<pinned version from doctor> mcp`. This is part of the owner's yes to `/harness:harness-init`.
      - When the app reads a base-URL override, set `--set ios.mock_launch_args="<the app's override flag> http://127.0.0.1:{mock_port}"`.
      - When `ROOT/docs/navigation-*.md` doesn't exist, say in the report that nav docs pay off on every UI run.
-5. **Prove it.** Run `harness doctor --full` once, at setup. That is the round trip: it resolves `{sim}` from the simulator pin and runs the tests on base. Plain `harness doctor` stays fast and does not repeat it. For each FAIL you can fix by changing config (a wrong command, a missing copy file, a regex that captures nothing), re-run `bootstrap` with the corrected `--set`. Run `harness doctor --full` again when the failing check was the round trip; a regex fix shows up on plain `doctor`. A FAIL that needs the owner, such as a missing tool, `gh auth login` or a red test suite on base, goes in the report.
+5. **Prove it.** Run `harness doctor --full` once, at setup. That is the round trip: it resolves `{sim}` from the simulator pin and runs the tests on base. Plain `harness doctor` stays fast and does not repeat it. For each FAIL you can fix by changing config (a wrong command, a missing copy file, a regex that captures nothing), re-run `bootstrap` with the corrected `--set`. Run `harness doctor --full` again when the failing check was the round trip; a regex fix shows up on plain `doctor`. A FAIL that needs the owner, such as a probe script not written yet, a missing tool, `gh auth login` or a red test suite on base, goes in the report.
 6. **Secure it.**
    - Team repo: run `harness backup` and report the snapshot path. When the repo is linked to a hub, that path is the hub's `backups/<repo>/<date>/`; the snapshot is committed there and pushed when the hub has a remote. Otherwise it stays under `~/.harness/backups`.
    - Solo repo: list the files the owner should commit (`.harness/`, `.claude/settings.json`). Committing them is the owner's call.

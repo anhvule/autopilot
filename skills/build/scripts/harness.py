@@ -1758,6 +1758,9 @@ def cmd_detect(a) -> int:
     print("[commands]")
     for k in ("typecheck", "lint", "test", "tests_ran_regex"):
         print(f"{k} = {json.dumps(found.get(k, ''))}")
+    for probe, command in getattr(ad, "PROBE_SUGGESTION", {}).items():
+        # A comment: it is offered to the owner, and the script is theirs to write.
+        print(f"# suggested probe: --set probes.{probe}={json.dumps(command)}")
     return 0
 
 
