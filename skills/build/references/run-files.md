@@ -9,6 +9,7 @@ Everything a run writes lives in `task/<T>/` in the main checkout. That folder i
 
 Verdict: fix
 Deployed: 3f2a1c9
+Base: main
 
 ## Cause
 - `quote()` drops the fee when the amount has decimals (src/quote.ts:42)
@@ -23,6 +24,7 @@ Deployed: 3f2a1c9
 
 - **`Verdict:`** is one line: `fix`, `not-code`, `cannot-reproduce` or `elsewhere`.
 - **`Deployed:`** is the 7–40 hex characters of the deployed commit, matching the run's `deployed_sha` (`init --deployed <ref>`, or `[release] deployed_ref_cmd`). Only `not-code` may omit it.
+- **`Base:`** is the proposed base, `main` or `hotfix` (the deployed ref). No line means `main`. The owner confirms it at the gate, and the contract's `## Repo reality` is checked on it.
 - Every bullet, table row and paragraph under **Cause** and **Evidence** is a claim, and each cites a file under `evidence/` (or `inputs.md`), or a `path:line` from the repo root. Fenced blocks are quotes, not claims. `cannot-reproduce` may leave Cause empty.
 - `fix` also needs **Reproduction**, and `contract.md` beside it: 2–6 acceptance items and a true `## Repo reality` table.
 - `harness diagnosis <T> check` enforces these.

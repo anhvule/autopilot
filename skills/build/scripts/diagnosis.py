@@ -9,6 +9,8 @@ import re
 import shutil
 import subprocess
 
+import hotfix
+
 KIND = "investigate"
 VERDICTS = ("fix", "not-code", "cannot-reproduce", "elsewhere")
 ANSWERS = ("go", "redirect", "stop")
@@ -18,6 +20,7 @@ DRAFT = "draft-contract.md"  # an `elsewhere` run's contract for the other repo
 _LABEL = r"^[\s>#*_-]*{}[*_]*\s*:(.*)$"
 VERDICT_LINE = re.compile(_LABEL.format("verdict"), re.IGNORECASE)
 DEPLOYED_LINE = re.compile(_LABEL.format("deployed(?: sha)?"), re.IGNORECASE)
+BASE_LINE = re.compile(_LABEL.format("base"), re.IGNORECASE)
 SHA = re.compile(r"^[0-9a-f]{7,40}$")
 EVIDENCE_REF = re.compile(r"(?<![\w./-])((?:evidence/[\w.@+/-]*[\w@+-])|inputs\.md)(?::(\d+)(?:-(\d+))?)?")
 BULLET = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+")
@@ -51,35 +54,38 @@ def resolve_ref(h, r, ref: str) -> str:
     return p.stdout.strip() if p.returncode == 0 else ""
 
 
-def deployed_ref(h, r, flag: str) -> tuple[str, str]:
-    """(sha, why there is none). `--deployed` wins over `[release] deployed_ref_cmd`."""
+def deployed_ref(h, r, flag: str) -> tuple[str, str, str]:
+    """(sha, why there is none, the ref it was named by). `--deployed` wins over `[release] deployed_ref_cmd`."""
     if flag:
         sha = resolve_ref(h, r, flag)
         if not sha:
             raise h.Usage(f"--deployed {flag}: git does not know that ref")
-        return sha, ""
+        return sha, "", flag
     cmd = r.config["release"].get("deployed_ref_cmd", "").strip()
     if not cmd:
-        return "", "no --deployed, and [release] deployed_ref_cmd is not set"
+        return "", "no --deployed, and [release] deployed_ref_cmd is not set", ""
     # Only the ref is taken from the output, and nothing the command prints is shown.
     p = subprocess.run(cmd, shell=True, cwd=r.main, capture_output=True, text=True)
     if p.returncode != 0:
-        return "", f"[release] deployed_ref_cmd exited {p.returncode}"
+        return "", f"[release] deployed_ref_cmd exited {p.returncode}", ""
     lines = [line.strip() for line in p.stdout.splitlines() if line.strip()]
     sha = resolve_ref(h, r, lines[-1]) if lines else ""
-    return sha, "" if sha else "[release] deployed_ref_cmd printed no ref git knows"
+    if not sha:
+        return "", "[release] deployed_ref_cmd printed no ref git knows", ""
+    return sha, "", lines[-1]
 
 
 def set_deployed(h, r, flag: str) -> None:
     """Apply `--deployed` to a run that already exists."""
     s = r.state()
-    sha, _ = deployed_ref(h, r, flag)
+    sha, _, ref = deployed_ref(h, r, flag)
     old = s.get("deployed_sha", "")
     if old == sha:
+        r.set(deployed_ref=ref)  # [release] branch_template is filled from the name
         return
     if old and s.get("gate") == "go":
         raise h.Usage(f"the owner said go on deployed {old[:12]}: record `harness owner {r.key} redirect` first")
-    r.set(deployed_sha=sha)
+    r.set(deployed_sha=sha, deployed_ref=ref)
     r.journal("decided", f"deployed ref {flag} = {sha}")
 
 
@@ -177,7 +183,13 @@ def read(r) -> tuple[str, str, str]:
     return text, verdict, sha
 
 
-def contract_problems(h, r, needed_by: str = "Verdict fix") -> list[str]:
+def proposed_base(text: str) -> str:
+    """The Diagnosis's `Base:` line; main when it has none, '' when it is unreadable."""
+    bases = labelled(BASE_LINE, text) or ["main"]
+    return bases[0] if len(bases) == 1 and bases[0] in hotfix.BASES else ""
+
+
+def contract_problems(h, r, needed_by: str = "Verdict fix", base: str = "") -> list[str]:
     path = r.dir / "contract.md"
     if not path.exists():
         return [f"{needed_by} needs the ticket contract at {path}"]
@@ -186,7 +198,9 @@ def contract_problems(h, r, needed_by: str = "Verdict fix") -> list[str]:
     out = [] if 2 <= n <= 6 else [h.count_problem("contract.md", n)]
     s = r.state()
     if s.get("no_reality_check") != "true":
-        out += h.reality.reality_problems(text, r.main, ref=s["base_sha"])
+        # The contract has to be true on the tree the fix is built from.
+        ref = hotfix.start_sha(s, base or proposed_base(read(r)[0]))
+        out += h.reality.reality_problems(text, r.main, ref=ref)
     return out
 
 
@@ -213,6 +227,8 @@ def problems(h, r) -> list[str]:
         out.append(f"the deployed ref is not resolved: `harness init {r.key} --deployed <ref>`")
     elif sha and resolved and not resolved.startswith(sha):
         out.append(f"`Deployed: {sha}` is not the run's deployed commit {resolved[:12]}")
+    if not proposed_base(text):
+        out.append(f"write at most one line `Base: <{' | '.join(hotfix.BASES)}>`")
     sections = h.sections(text)
     needed = ["evidence"] if verdict == "cannot-reproduce" else ["cause", "evidence"]
     for name in ("cause", "evidence"):
@@ -422,8 +438,11 @@ def disclosure_problems(h, r, handoff: str) -> list[str]:
     return ["the handoff must disclose it, on one line: the Reproduction is not-verified"]
 
 
-def answer(h, r, kind: str, words: str) -> None:
-    """Apply the owner's answer at the gate. `go` is refused until the Diagnosis is checked and read cold."""
+def answer(h, r, kind: str, words: str, base: str = "") -> str:
+    """Apply the owner's answer at the gate. `go` is refused until the Diagnosis is checked and read cold.
+
+    `base` overrides the Diagnosis's proposal. Returns what the run is now blocked on, or ''.
+    """
     s = r.state()
     if not investigates(s):
         raise h.Usage(f"{r.key} is not an investigate run: `{kind}` answers a diagnosis gate")
@@ -435,8 +454,19 @@ def answer(h, r, kind: str, words: str) -> None:
             refused += contract_problems(h, r, "go on cannot-reproduce")
         if refused:
             raise h.Fail("diagnosis gate: " + "; ".join(refused))
-    verdict = read(r)[1]
+    text, verdict, _ = read(r)
     approved = kind == "go" and builds(verdict, kind)
+    if base and not approved:
+        raise h.Usage("--base goes with a `go` that builds")
+    moved = ""
+    if approved:
+        chosen = base or proposed_base(text)
+        if chosen != proposed_base(text):
+            wrong = contract_problems(h, r, base=chosen)
+            if wrong:
+                raise h.Fail("diagnosis gate: " + "; ".join(wrong))
+        hotfix.move(h, r, chosen)  # refuses before anything is recorded
+        moved = f", base {chosen}"
     values = {"gate": kind, "verdict": verdict, "gate_read": fingerprint(r),
               "reproduction": "not-verified" if approved and verdict == "cannot-reproduce" else "",
               "closed_verdict": "",
@@ -449,7 +479,8 @@ def answer(h, r, kind: str, words: str) -> None:
     elif s.get("status") == "stopped":
         values["status"] = "intake"
     r.set(**values)
-    r.journal("decided", f"diagnosis gate: owner {kind} (Verdict {verdict or '-'}): {words}")
+    r.journal("decided", f"diagnosis gate: owner {kind} (Verdict {verdict or '-'}{moved}): {words}")
+    return hotfix.settle(h, r) if approved and hotfix.is_hotfix(r.state()) else ""
 
 
 def cmd_diagnosis(a, h) -> int:

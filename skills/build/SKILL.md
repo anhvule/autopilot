@@ -36,15 +36,20 @@ An **Incident** is a symptom seen in production, with at least one piece of evid
    - **Probes** are the only way to read production: `harness probe <T> <name> "<query>"`, with the names under `[probes]` in the config. Each call runs a script that holds its own key, saves the scrubbed output as `evidence/<n>-<name>.txt`, and counts against `[investigate] max_probes` (15) and `token_budget` (150000, estimated from the output). Until go, the guard refuses raw network and database clients, production MCP tools, WebFetch, browser tools and the probe scripts themselves; localhost stays open.
    - **The cap.** A call past either limit exits 3 and sets the Verdict to `cannot-reproduce`, keeping the Diagnosis so far. Tell the owner, go on to the cold read and the gate, and say `probe cap` in the handoff. Only a redirect gives a new budget.
    - **Describe, never paste.** The PR title and body, the handoff and a draft contract cite an evidence file; `pr` and `done` refuse a line copied from probe output.
-3. **Diagnose.** Write `task/<T>/diagnosis.md` ([run-files.md](references/run-files.md)): one `Verdict:` line, the `Deployed:` sha that `init` printed, the cause, the evidence and the Reproduction. Every claim under Cause and Evidence cites an evidence file or a `file:line`.
+3. **Diagnose.** Write `task/<T>/diagnosis.md` ([run-files.md](references/run-files.md)): one `Verdict:` line, the `Deployed:` sha that `init` printed, a `Base:` line, the cause, the evidence and the Reproduction. Every claim under Cause and Evidence cites an evidence file or a `file:line`.
 4. **Contract.** For `fix`, and for `cannot-reproduce` when you can still propose a fix, write `task/<T>/contract.md` ([ticket-contract.md](references/ticket-contract.md)), with the Reproduction as its first acceptance item. A revert of the culprit change is a `fix` under the same rule. Then run `harness diagnosis <T> check` until it passes. With the ref still unknown it files a blocking question and exits 3 (not for `not-code`): ask the owner, record the answer with `harness clarify <T> answer`, then `harness init <T> --deployed <ref>`.
 5. **Cold read.** Dispatch `harness:plan-reviewer` to review the Diagnosis, with ROOT, the run folder and the output path `task/<T>/reports/review-<n>-diagnosis.json`. Record it with `harness review <T> record --file <json>`. Settle every P1/P2 (`review resolve`). Any change to `diagnosis.md` or `contract.md` needs a new cold read.
-6. **Gate.** `harness wait <T> owner "diagnosis"`. Show the owner the Verdict, cause, evidence, Reproduction, deployed sha and open P3s, and ask: **go, redirect or stop**. Record only their answer, in their words: `harness owner <T> go|redirect|stop "<words>"`.
+6. **Gate.** `harness wait <T> owner "diagnosis"`. Show the owner the Verdict, cause, evidence, Reproduction, deployed sha, proposed base and open P3s, and ask: **go, redirect or stop**. Record only their answer, in their words: `harness owner <T> go|redirect|stop "<words>"`. A go confirms the proposed base; add `--base main|hotfix` when they chose the other one.
    - **go** on `fix` → `contract.md` becomes the run's contract. Continue the route below from step 3; the lane is always full, and `intent.md` still gets its own plan review.
    - **go** on `cannot-reproduce` → the same, with the Reproduction recorded `not-verified`: say so in the handoff, on one line.
    - **go** on `not-code` or `elsewhere` → the owner has seen it; end the run as below.
    - **redirect** → append their words to `inputs.md`, go back to step 3, and pass the gate again.
    - **stop** → nothing is built. A Verdict other than `fix` still ends as below.
+
+**The base.** Propose `Base: main` when main still has the bug and the next release is soon enough, and `Base: hotfix` (the **Hotfix**, built on the deployed ref) otherwise. The contract's `## Repo reality` must be true on that base.
+- **main** is an ordinary run: nothing moves.
+- **hotfix**: go moves ROOT to `hotfix/<T>` at the deployed sha, and `pr` opens the draft against the release branch from `[release] branch_template`. It refuses to move a branch that already has commits.
+- No template, a slot it cannot fill, or no such branch on the remote (or one without the deployed commit): exit 3 with a blocking question. Ask the owner, record the answer with `harness clarify`, then `harness init <T> --release-branch <name>`, or let them create the branch. **Never create or push a release branch.**
 
 The **Verdicts**, exactly one per Diagnosis:
 

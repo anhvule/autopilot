@@ -34,6 +34,10 @@ tasks_dir = ""                # absolute path to a hub's tasks/ folder, if this 
 # For `build --investigate`: a command whose last output line is the ref deployed to production
 # (tag, branch or sha). Runs in the main checkout. Empty: pass `--deployed <ref>`, or the run asks.
 deployed_ref_cmd = ""
+# The existing branch a Hotfix PR targets. `{ref}` is the deployed ref's name; `{version}`, `{major}` and
+# `{minor}` come from the number in it (v1.4.2 → release/{major}.{minor} = release/1.4). The harness never
+# creates or pushes it. Empty, or no such branch on the remote: the run asks.
+branch_template = ""
 
 [probes]
 # For `build --investigate`: read-only production reads, each a script that holds its own key. The command

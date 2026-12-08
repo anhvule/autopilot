@@ -151,6 +151,9 @@ def cmd_owner(a, h) -> int:
         return cmd_device_result(a, h)
     if a.note:
         raise h.Usage("--note is for device-result")
+    if a.base and a.kind != "go":
+        raise h.Usage("--base goes with a `go` that builds")
+    blocked = ""
     r, d = run_dir(h, a.key)
     if a.kind in ("fix", "correction") and not a.layer:
         raise h.Usage(f"a {a.kind} is an escape: --layer names what should have caught it ({', '.join(LAYERS)})")
@@ -158,7 +161,7 @@ def cmd_owner(a, h) -> int:
     if a.kind in diagnosis.ANSWERS:
         r = h.Run(a.key).require()  # a gate is only answered on a live run
         d = r.dir
-        diagnosis.answer(h, r, a.kind, ev["text"])  # a refused `go` records nothing
+        blocked = diagnosis.answer(h, r, a.kind, ev["text"], a.base or "")  # a refused `go` records nothing
     with (d / "owner-events.jsonl").open("a") as f:
         f.write(json.dumps(ev) + "\n")
     if a.kind not in diagnosis.ANSWERS:  # the gate has already journaled its answer
@@ -171,6 +174,9 @@ def cmd_owner(a, h) -> int:
         h.write_flat(d / "state.yaml", state)
     card = write_scorecard(h, r, d)
     print(f"RECORDED owner {a.kind} · grade now {card['grade']}")
+    if blocked:
+        print(f"BLOCKED by {blocked}")
+        return 3
     return 0
 
 
@@ -597,6 +603,8 @@ def register(sub, h) -> None:
     s.add_argument("kind", choices=(*EVENT_KINDS, "device-result", *diagnosis.ANSWERS))
     s.add_argument("text", nargs="+", help="what happened; for device-result: <item> pass|fail")
     s.add_argument("--note", help="for device-result: what the owner saw")
+    s.add_argument("--base", choices=diagnosis.hotfix.BASES,
+                   help="for go: build the fix on this base instead of the one the Diagnosis proposes")
     s.add_argument("--layer", choices=LAYERS, help="the layer that should have caught it; `review` on a change request drafts a review check")
     s.set_defaults(fn=bind(cmd_owner))
 

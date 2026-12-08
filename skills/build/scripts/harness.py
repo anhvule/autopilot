@@ -59,6 +59,7 @@ PLUGIN_ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # adapters/ package
 import diagnosis  # noqa: E402
 import flaky  # noqa: E402
+import hotfix  # noqa: E402
 import probes  # noqa: E402
 import reality  # noqa: E402
 TICKET_RE = re.compile(r"^[A-Za-z][A-Za-z0-9]*-[0-9]+$")
@@ -92,7 +93,7 @@ DEFAULT_CONFIG = {
     "done": {"extra": []},
     "hub": {"tasks_dir": ""},
     "secrets": {"patterns": []},
-    "release": {"deployed_ref_cmd": ""},
+    "release": {"deployed_ref_cmd": "", "branch_template": ""},
     "probes": {},
     "investigate": {"max_probes": 15, "token_budget": 150000},
 }
@@ -976,6 +977,10 @@ def cmd_init(a) -> int:
     if a.investigate and a.contract:
         raise Usage("--investigate takes no --contract: the Diagnosis writes the run's contract")
     r = Run(key)
+    if a.release_branch is not None:
+        if not a.investigate and not diagnosis.investigates(r.state()):
+            raise Usage("--release-branch names where a Hotfix lands: it belongs to an --investigate run")
+        hotfix.check_name(sys.modules[__name__], r, a.release_branch)
     if a.deployed and not a.investigate and not diagnosis.investigates(r.state()):
         raise Usage("--deployed names the broken release: it belongs to an --investigate run")
     ensure_excludes(r.main)
@@ -993,11 +998,16 @@ def cmd_init(a) -> int:
         settle_holder(r, lock, bool(a.take_over))
         if a.deployed:
             diagnosis.set_deployed(sys.modules[__name__], r, a.deployed)
+        blocked = ""
+        if a.release_branch:
+            blocked = hotfix.set_release_branch(sys.modules[__name__], r, a.release_branch)
         s = r.state()
         print(f"RESUME {key} status={s.get('status')} lane={s.get('lane') or '-'}")
         if diagnosis.investigates(s):
             print(f"KIND=investigate gate={s.get('gate') or 'open'}")
         print(f"ROOT={s.get('worktree')}\nRUN={r.dir}")
+        if blocked:
+            print(f"BLOCKED by {blocked}")
         return 0
 
     hub_slug = a.hub or ""
@@ -1027,8 +1037,8 @@ def cmd_init(a) -> int:
         if problems:
             raise Fail("; ".join(problems))
     base_sha = git(r.main, "rev-parse", start)
-    deployed_sha, no_deployed = (diagnosis.deployed_ref(sys.modules[__name__], r, a.deployed or "")
-                                 if a.investigate else ("", ""))
+    deployed_sha, no_deployed, deployed_name = (
+        diagnosis.deployed_ref(sys.modules[__name__], r, a.deployed or "") if a.investigate else ("", "", ""))
     r.dir.mkdir(parents=True, exist_ok=True)
     for sub in ("verify", "reports", "logs", *(["evidence"] if a.investigate else [])):
         (r.dir / sub).mkdir(exist_ok=True)
@@ -1049,7 +1059,8 @@ def cmd_init(a) -> int:
     investigation = {}
     if a.investigate:
         investigation = {"kind": diagnosis.KIND, "lane": "full", "lane_reason": "investigate run",
-                         "deployed_sha": deployed_sha,
+                         "deployed_sha": deployed_sha, "deployed_ref": deployed_name,
+                         "release_branch": a.release_branch or "",
                          "no_reality_check": str(bool(a.no_reality_check)).lower()}
     write_flat(r.state_path, {
         "ticket": key, "status": "intake", "lane": "", "lane_reason": "",
@@ -2353,6 +2364,12 @@ def cmd_pr(a) -> int:
     if problems:
         print("PR REFUSED:\n" + "\n".join(f"  - {p}" for p in problems))
         return 1
+    if hotfix.is_hotfix(s) and not s.get("pr"):
+        blocked = hotfix.settle(sys.modules[__name__], r)
+        if blocked:
+            print(f"PR REFUSED:\nBLOCKED by {blocked}")
+            return 3
+        s = r.state()
     remote = r.config["repo"]["remote"]
     git(r.root, "push", "--quiet", "-u", remote, s["branch"])
     if s.get("pr"):
@@ -2688,6 +2705,8 @@ def parser() -> argparse.ArgumentParser:
                    help="start from an Incident: phase 0 writes a Diagnosis, then the owner says go")
     s.add_argument("--deployed", metavar="REF",
                    help="investigate runs: the ref deployed to production (wins over [release] deployed_ref_cmd)")
+    s.add_argument("--release-branch", metavar="BRANCH",
+                   help="with an investigate run: the existing remote branch a Hotfix PR targets")
     s.add_argument("--no-reality-check", action="store_true",
                    help="skip the ## Repo reality check and record the override in the journal")
     s.add_argument("--take-over", action="store_true",
