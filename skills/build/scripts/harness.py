@@ -1062,7 +1062,9 @@ def cmd_init(a) -> int:
 
 def watcher_state(s: dict) -> dict:
     """The stable shape watchers (Autopilot, Tower) read. They never parse state.yaml themselves."""
-    ended = {"verdict": s["closed_verdict"]} if s.get("closed_verdict") else {}
+    # An owner fix reopens a closed run: its Verdict is not shown again until `done` closes it.
+    closed = s.get("closed_verdict") and s.get("status") in ("delivered", "cleaned")
+    ended = {"verdict": s["closed_verdict"]} if closed else {}
     return {
         **ended,
         "status": s.get("status", ""),
@@ -2475,7 +2477,7 @@ def finish_without_pr(r: Run, verdict: str, gate, gates: list, tree, questions) 
     h = sys.modules[__name__]
     gate("diagnosis answered", lambda: diagnosis.answer_problems(h, r))
     gate("tree clean", tree)
-    gate("no change in this repo", lambda: diagnosis.unchanged_problems(h, r))
+    gate("no change in this repo", lambda: diagnosis.unchanged_problems(r))
     gate("no blocking question open", questions)
     gate("handoff", lambda: handoff_problems(r) + diagnosis.ending_handoff_problems(h, r, verdict))
     if report_gates(gates):
@@ -2587,10 +2589,13 @@ def cmd_cleanup(a) -> int:
     s = r.state()
     v = pr_view(r)
     pr_state = (v or {}).get("state", "NONE")
-    # A run that ended without a PR has nothing to merge: it needs to be over, with nothing committed.
-    over = (diagnosis.investigates(s) and not s.get("pr") and s.get("status") in ("delivered", "stopped")
-            and not diagnosis.unchanged_problems(sys.modules[__name__], r))
-    if not over and pr_state != "MERGED" and not (a.closed and pr_state == "CLOSED"):
+    # An investigate run without a PR has nothing to merge. It must be over, with nothing committed:
+    # delivered, or stopped on a Verdict that owes no handoff (`fix`, or none yet).
+    ended_without_pr = (
+        diagnosis.investigates(s) and not s.get("pr")
+        and (s.get("status") == "delivered" or (s.get("status") == "stopped" and diagnosis.ending(r) in ("", "fix")))
+        and not diagnosis.unchanged_problems(r))
+    if not ended_without_pr and pr_state != "MERGED" and not (a.closed and pr_state == "CLOSED"):
         raise Fail(f"PR state is {pr_state}: cleanup runs after merge (or pass --closed for a closed PR)")
     root = Path(s["worktree"])
     cleanup_fn = getattr(adapter(r), "cleanup", None)

@@ -23,6 +23,11 @@ TABLE_RULE = re.compile(r"^\s*\|[\s:|-]+\|\s*$")
 HEADING = re.compile(r"^\s*#{1,6}\s")
 
 
+def builds(verdict: str, gate: str) -> bool:
+    """Whether this Verdict, with the owner's answer, goes on to a build and a PR."""
+    return verdict == "fix" or (verdict == "cannot-reproduce" and gate == "go")
+
+
 def investigates(state: dict) -> bool:
     return state.get("kind") == KIND
 
@@ -184,7 +189,7 @@ def build_problems(h, r) -> list[str]:
         return []
     if s.get("gate") != "go":
         return [f"diagnosis gate: the owner has not said go (`harness owner {r.key} go \"<their words>\"`)"]
-    if s.get("verdict") not in ("fix", "cannot-reproduce"):
+    if not builds(s.get("verdict", ""), "go"):
         return [f"diagnosis gate: Verdict {s.get('verdict')} ends without a build"]
     return []
 
@@ -195,9 +200,7 @@ def ending(r) -> str:
     if not investigates(s):
         return ""
     verdict = s.get("verdict", "") if s.get("gate") else read(r)[1]
-    if verdict == "fix" or (verdict == "cannot-reproduce" and s.get("gate") == "go"):
-        return ""
-    return verdict
+    return "" if builds(verdict, s.get("gate", "")) else verdict
 
 
 def answer_problems(h, r) -> list[str]:
@@ -212,7 +215,7 @@ def answer_problems(h, r) -> list[str]:
     return out
 
 
-def unchanged_problems(h, r) -> list[str]:
+def unchanged_problems(r) -> list[str]:
     """A run ending without a PR leaves this repo as it found it."""
     s = r.state()
     out = []
@@ -271,7 +274,7 @@ def answer(h, r, kind: str, words: str) -> None:
         if refused:
             raise h.Fail("diagnosis gate: " + "; ".join(refused))
     _, verdict, sha = read(r)
-    approved = kind == "go" and verdict in ("fix", "cannot-reproduce")
+    approved = kind == "go" and builds(verdict, kind)
     values = {"gate": kind, "verdict": verdict, "deployed_sha": sha, "gate_read": fingerprint(r),
               "reproduction": "not-verified" if approved and verdict == "cannot-reproduce" else "",
               "closed_verdict": "",

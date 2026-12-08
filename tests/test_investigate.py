@@ -502,6 +502,26 @@ class EndWithoutPR(NonFix):
         self.assertFalse((self.r.main / ".worktrees" / "ABC-1").exists())
 
 
+    def test_a_stopped_run_owes_its_handoff_before_cleanup(self):
+        self.answered("not-code", kind="stop")
+        self.assertEqual(self.r.h("cleanup", "ABC-1")[0], 1)
+        self.finish("not-code")
+        self.assertEqual(self.done()[0], 0)
+        self.assertEqual(self.r.h("cleanup", "ABC-1")[0], 0)
+
+    def test_a_stopped_fix_run_can_be_cleaned_up(self):
+        self.answered("fix", kind="stop", contract=CONTRACT)
+        code, out = self.r.h("cleanup", "ABC-1")
+        self.assertEqual(code, 0, out)
+
+    def test_an_owner_fix_after_done_hides_the_verdict(self):
+        self.answered("not-code")
+        self.finish("not-code")
+        self.assertEqual(self.done()[0], 0)
+        self.assertEqual(self.r.h("owner", "ABC-1", "fix", "still broken", "--layer", "plan")[0], 0)
+        self.assertNotIn("verdict", json.loads(self.r.h("state", "ABC-1", "--json")[1]))
+
+
 class CannotReproduceGo(NonFix):
     def test_go_needs_a_contract(self):
         self.start()
