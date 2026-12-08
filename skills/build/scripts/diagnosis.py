@@ -357,13 +357,14 @@ def check_reproduction_args(h, r, a, method: str) -> None:
                           "the command must start what it tests under {root}")
 
 
-def carry_tests(h, r, into) -> list[str]:
-    """Copy the test files this run added or changed, so the deployed tree can run the Reproduction."""
-    listed = (h.git(r.root, "diff", "--name-only", "--no-renames", "--diff-filter=d", "-z", r.state()["base_sha"])
-              + "\0" + h.git(r.root, "ls-files", "-o", "--exclude-standard", "-z"))
+def carry_tests(h, r, into, tree=None, since: str = "") -> list[str]:
+    """Copy the test files `tree` added or changed since `since`, so an older tree can run the Reproduction."""
+    tree, since = tree or r.root, since or r.state()["base_sha"]
+    listed = (h.git(tree, "diff", "--name-only", "--no-renames", "--diff-filter=d", "-z", since)
+              + "\0" + h.git(tree, "ls-files", "-o", "--exclude-standard", "-z"))
     carried = []
     for rel in sorted(set(listed.split("\0"))):
-        source = r.root / rel
+        source = tree / rel
         if (rel and TEST_PATH.search(rel) and source.is_file()
                 and not h.is_secret(rel, r.config["secrets"]["patterns"])):
             (into / rel).parent.mkdir(parents=True, exist_ok=True)
@@ -374,29 +375,41 @@ def carry_tests(h, r, into) -> list[str]:
 
 def run_on_deployed(h, r, a, log, regex: str, ad, step: str, redact) -> tuple[dict, str]:
     """Run the Reproduction on the deployed ref. Returns (what ran, why it showed no failure or '')."""
-    sha = r.state()["deployed_sha"]
+    ran, why = run_on_ref(h, r, a, log, regex, ad, step, redact, sha=r.state()["deployed_sha"],
+                          label="deployed", where="the deployed ref")
+    ran.pop("passed")
+    return ran, why
+
+
+def run_on_ref(h, r, a, log, regex: str, ad, step: str, redact, *, sha: str, label: str, where: str,
+               tests_from=None) -> tuple[dict, str]:
+    """Run the Reproduction on a scratch worktree of `sha`, where it should fail.
+
+    The tests come from the run's worktree, or from `tests_from` as they differ from `sha`. `passed` in
+    what ran means the command ran properly there and showed no failure.
+    """
     notes: list[str] = []
-    with h.worktree_at(r, sha, "deployed", notes) as root:
-        carried = carry_tests(h, r, root)
+    with h.worktree_at(r, sha, label, notes) as root:
+        carried = carry_tests(h, r, root, tests_from, sha if tests_from else "")
         res = h.run_command(h._expand_at(a.cmd, r, root), root, log, regex, ad.count_tests, redact=redact)
     ran = {"sha": sha, "exit": res["raw_exit"], "log": str(log), "carried": carried}
     short = sha[:12]
     output = log.read_text()
     klass = h.classify_failure(ad, step, output, r) if res["raw_exit"] else ""
-    why = ""
+    why, passed = "", False
     if any(n.startswith("WARN setup failed") for n in notes):
-        why = f"setup failed on the deployed ref {short}, so its failure says nothing"
+        why = f"setup failed on {where} {short}, so its failure says nothing"
     elif res.get("tests_ran") == 0:
-        why = f"0 tests ran on the deployed ref {short}"
+        why = f"0 tests ran on {where} {short}"
     elif res["raw_exit"] == 0:
-        why = f"the command passes on the deployed ref {short}: no failure was seen"
+        why, passed = f"the command passes on {where} {short}: no failure was seen", True
     elif res["raw_exit"] in (126, 127) or res["raw_exit"] < 0:
-        why = f"the command could not run on the deployed ref {short} (exit {res['raw_exit']})"
+        why = f"the command could not run on {where} {short} (exit {res['raw_exit']})"
     elif klass in ("BUILD_FAIL", "ENV_BLOCKED", "ENV_FLAKY", "UNVERIFIABLE"):
-        why = f"the run on the deployed ref {short} is {klass}, not a failure of the check"
+        why = f"the run on {where} {short} is {klass}, not a failure of the check"
     elif NOT_LOADED.search(output):
-        why = f"the check could not load or reach what it tests on the deployed ref {short}"
-    return ran, why
+        why = f"the check could not load or reach what it tests on {where} {short}"
+    return {**ran, "passed": passed}, why
 
 
 def reproductions(h, r) -> tuple[bool, list[dict]]:

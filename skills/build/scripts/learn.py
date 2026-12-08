@@ -142,7 +142,7 @@ def cmd_device_result(a, h) -> int:
         raise h.Fail("could not read the PR body; the result is recorded, update the PR by hand")
     body_file = d / "pr-body.md"
     body_file.write_text(with_device_line(v.get("body", ""), item, row))
-    return h.cmd_pr(argparse.Namespace(key=a.key, title="", body_file=str(body_file)))
+    return h.cmd_pr(argparse.Namespace(key=a.key, title="", body_file=str(body_file), forward_port=False))
 
 
 def cmd_owner(a, h) -> int:

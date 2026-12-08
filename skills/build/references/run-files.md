@@ -38,6 +38,8 @@ A run that ends without a PR owes, beside the usual `handoff.md` shape:
 | `cannot-reproduce` | `## Evidence so far` |
 | `elsewhere` | `draft-contract.md` in the run folder (a `Repo:` line and 2–6 acceptance items), named in the handoff |
 
+A Hotfix also writes `pr-body-forward-port.md`, in the shape of `pr-body.md`, with `## Proof` lines only for the items reproduced on the Forward-port. The script keeps those proofs in `verify/forward-port.jsonl`.
+
 ## `intent.md`
 
 ```markdown
