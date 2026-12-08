@@ -59,6 +59,7 @@ PLUGIN_ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # adapters/ package
 import diagnosis  # noqa: E402
 import flaky  # noqa: E402
+import forward_port  # noqa: E402
 import hotfix  # noqa: E402
 import probes  # noqa: E402
 import reality  # noqa: E402
@@ -1862,6 +1863,8 @@ def cmd_prove(a) -> int:
     problem = claimed_sim_problem(r)
     if problem:
         raise Fail(problem)
+    if a.forward_port:
+        return forward_port.prove(a, sys.modules[__name__])
     items = {i["id"]: i for i in parse_intent(r.dir / "intent.md")}
     if a.item not in items:
         raise Usage(f"{a.item} is not an acceptance item in intent.md ({', '.join(items)})")
@@ -2306,6 +2309,7 @@ def handoff_problems(r: Run) -> list[str]:
                  for t in flaky.unnamed(text, flaky.names(r.dir))]
     problems += failure_history_problems(r, text)
     problems += diagnosis.disclosure_problems(sys.modules[__name__], r, text)
+    problems += forward_port.disclosure_problems(sys.modules[__name__], r, text)
     problems += probes.cap_disclosure_problems(r, text)
     problems += probes.pasted_problems(r, text, "the handoff")
     draft = r.dir / diagnosis.DRAFT
@@ -2355,6 +2359,8 @@ def cmd_pr(a) -> int:
     body_file = Path(a.body_file).expanduser().resolve()  # gh runs in the run root, not where the caller stood
     if not body_file.is_file():
         raise Usage(f"--body-file not found: {a.body_file}")
+    if a.forward_port:
+        return forward_port.open_pr(a, sys.modules[__name__], r, body_file)
     body = body_file.read_text()
     problems = diagnosis.build_problems(sys.modules[__name__], r)
     problems += pr_body_problems(body, parse_intent(r.dir / "intent.md"), waived_ids(r), flaky.names(r.dir))
@@ -2624,6 +2630,8 @@ def cmd_done(a) -> int:
     if gate_fn:
         gate(f"{r.config['adapter']['name']} adapter gates", lambda: gate_fn(r, sys.modules[__name__]))
     gate("draft PR with ## Proof", pr)
+    if forward_port.owed(r.state()):
+        gate("Forward-port", lambda: forward_port.done_problems(sys.modules[__name__], r))
     gate("handoff shape", lambda: handoff_problems(r))
 
     for test in flaky.names(r.dir):
@@ -2664,6 +2672,9 @@ def cmd_cleanup(a) -> int:
         and not diagnosis.unchanged_problems(r))
     if not ended_without_pr and pr_state != "MERGED" and not (a.closed and pr_state == "CLOSED"):
         raise Fail(f"PR state is {pr_state}: cleanup runs after merge (or pass --closed for a closed PR)")
+    port_problems = forward_port.cleanup_problems(sys.modules[__name__], r, a.closed)
+    if port_problems:
+        raise Fail("; ".join(port_problems))
     root = Path(s["worktree"])
     cleanup_fn = getattr(adapter(r), "cleanup", None)
     if cleanup_fn:
@@ -2674,6 +2685,7 @@ def cmd_cleanup(a) -> int:
             raise Fail(f"worktree {root} has uncommitted changes: look before removing")
         git(r.main, "worktree", "remove", str(root))
     git(r.main, "branch", "-D", s["branch"], check=False)
+    forward_port.cleanup(sys.modules[__name__], r)
     git(r.main, "worktree", "prune")
     r.set(status="cleaned")
     r.journal("cleaned", f"PR {pr_state}; worktree and branch removed")
@@ -2774,6 +2786,8 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--companion", action="store_true",
                    help="record an e2e companion on a device item, separate from its device result")
     s.add_argument("--cmd", help="run this in ROOT; its exit code decides pass/fail (required for unit/e2e/api passes)")
+    s.add_argument("--forward-port", action="store_true",
+                   help="with --reproduction: prove it on a Hotfix's Forward-port, red on main before it")
     s.add_argument("--reproduction", action="store_true",
                    help="investigate runs: --cmd must fail on the deployed ref and pass on this tree")
     s.add_argument("--result", choices=["pass", "fail", "not-verified"])
@@ -2794,6 +2808,8 @@ def parser() -> argparse.ArgumentParser:
     s = keyed("pr", cmd_pr, "push the branch and open (or update) the draft PR")
     s.add_argument("--title", required=True)
     s.add_argument("--body-file", required=True)
+    s.add_argument("--forward-port", action="store_true",
+                   help="open the second draft PR, from a Hotfix's Forward-port onto main")
 
     keyed("done", cmd_done, "the done checker: exit 0 only when the run is finished")
 
@@ -2805,6 +2821,7 @@ def parser() -> argparse.ArgumentParser:
     ios.register(sub, sys.modules[__name__])
     learn.register(sub, sys.modules[__name__])
     diagnosis.register(sub, sys.modules[__name__])
+    forward_port.register(sub, sys.modules[__name__])
     probes.register(sub, sys.modules[__name__])
 
     s = keyed("cleanup", cmd_cleanup, "after merge: remove worktree and branch, archive the run folder")

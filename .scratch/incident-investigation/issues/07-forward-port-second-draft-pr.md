@@ -4,12 +4,14 @@
 
 **Blocked by:** 01, 06
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] The run state records the Forward-port worktree, branch and PR alongside the Hotfix PR
-- [ ] A cherry-pick conflict stops the run with an owner wait, never a guessed resolution
-- [ ] The Reproduction is proven again on the Forward-port tree (fails on main before, passes after); when main never had the bug, that is recorded and disclosed
-- [ ] `pr --forward-port` opens the second draft PR against main, and both PRs stay drafts
-- [ ] `done` fails a Hotfix without its Forward-port PR or without the Forward-port Reproduction, and passes with both
-- [ ] Cleanup removes both worktrees
-- [ ] Selftests use a fake `gh`; `python3 selftest.py` is green
+`harness forward-port <T>` (`skills/build/scripts/forward_port.py`) cherry-picks onto `<branch_prefix><t>-forward-port` in `.worktrees/<T>-forward-port`; a conflict is aborted and waits on the owner, and any commit made there afterwards is taken as their resolution. `prove --reproduction --forward-port` records in `verify/forward-port.jsonl`; `pr --forward-port` opens the second draft. Only the Reproduction is proven on that tree (no `checks` or review there, no retry caps), and main is read when the worktree is first made. `cleanup` waits for both PRs. The version is `0.7.25`.
+
+- [x] The run state records the Forward-port worktree, branch and PR alongside the Hotfix PR
+- [x] A cherry-pick conflict stops the run with an owner wait, never a guessed resolution
+- [x] The Reproduction is proven again on the Forward-port tree (fails on main before, passes after); when main never had the bug, that is recorded and disclosed
+- [x] `pr --forward-port` opens the second draft PR against main, and both PRs stay drafts
+- [x] `done` fails a Hotfix without its Forward-port PR or without the Forward-port Reproduction, and passes with both
+- [x] Cleanup removes both worktrees
+- [x] Selftests use a fake `gh`; `python3 selftest.py` is green — macOS Python 3.12: 835 passed.

@@ -50,6 +50,14 @@ An **Incident** is a symptom seen in production, with at least one piece of evid
 - **main** is an ordinary run: nothing moves.
 - **hotfix**: go moves ROOT to `hotfix/<T>` at the deployed sha, and `pr` opens the draft against the release branch from `[release] branch_template`. It refuses to move a branch that already has commits.
 - No template, a slot it cannot fill, or no such branch on the remote (or one without the deployed commit): exit 3 with a blocking question. Ask the owner, record the answer with `harness clarify`, then `harness init <T> --release-branch <name>`, or let them create the branch. **Never create or push a release branch.**
+- A Hotfix also owes a **Forward-port**, below. `done` refuses without it.
+
+**The Forward-port** (Hotfix runs, once the Hotfix PR is open at route step 9):
+1. `harness forward-port <T>` makes a second worktree on main (`FORWARD_PORT_ROOT`) and cherry-picks the Hotfix's commits there. Run it again after any new Hotfix commit.
+2. **A conflict** exits 3 and waits on the owner, with nothing applied. They resolve and commit it; never resolve it yourself. Then run `forward-port` again.
+3. Prove the Reproduction there: `harness prove <T> A1 --method <m> --reproduction --forward-port --cmd "<the check>"`. It must fail on main as it was before the pick and pass after. When it passes on main already, it records `not-verified` and the handoff says `Forward-port: main never had the bug`. Any other `not-verified` is said as `The Forward-port Reproduction is not-verified: <why>`.
+4. Write `task/<T>/pr-body-forward-port.md` (`## What`, `## Proof` with a line for each item reproduced there, `## Notes`), then `harness pr <T> --forward-port --title "<T>: <title> (main)" --body-file <it>`. Both PRs stay drafts.
+Only the Reproduction is proven on that tree: say in the handoff that checks and review covered the Hotfix, not the Forward-port.
 
 The **Verdicts**, exactly one per Diagnosis:
 

@@ -15,22 +15,29 @@ def opt(name):
     return args[args.index(name) + 1] if name in args else None
 
 
+def named():
+    """The PR a view or edit is about: the first one at the top level, later ones under `more`."""
+    return state.get("more", {}).get(args[2], state)
+
+
 if args[:2] == ["auth", "status"]:
     sys.exit(0)
 elif args[:2] == ["pr", "create"]:
-    url = "https://github.com/acme/repo/pull/1"
-    state = {"url": url, "isDraft": "--draft" in args, "state": "OPEN",
-             "body": Path(opt("--body-file")).read_text(), "title": opt("--title"), "bodyFile": opt("--body-file"),
-             "base": opt("--base"), "head": opt("--head")}
+    second = bool(state) and state["head"] != opt("--head")
+    url = f"https://github.com/acme/repo/pull/{2 if second else 1}"
+    made = {"url": url, "isDraft": "--draft" in args, "state": "OPEN",
+            "body": Path(opt("--body-file")).read_text(), "title": opt("--title"), "bodyFile": opt("--body-file"),
+            "base": opt("--base"), "head": opt("--head")}
+    state = {**state, "more": {url: made}} if second else made
     print(url)
 elif args[:2] == ["pr", "edit"]:
-    state["body"] = Path(opt("--body-file")).read_text()
-    state["bodyFile"] = opt("--body-file")
+    named()["body"] = Path(opt("--body-file")).read_text()
+    named()["bodyFile"] = opt("--body-file")
 elif args[:2] == ["pr", "view"]:
     if not state:
         sys.exit(1)
     head = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
-    print(json.dumps({**state, "headRefOid": head}))
+    print(json.dumps({**named(), "headRefOid": head}))
 else:
     sys.exit(f"fake gh: unsupported {args}")
 state_path.write_text(json.dumps(state))
