@@ -141,7 +141,7 @@ Record each output file as usual.
 
 **`--fix`** (the owner reported a problem after the PR):
 1. Record it with `harness owner <T> fix "<the report>" --layer <plan|review|verify|spec|tooling|unknown>`, and append it to `inputs.md`.
-2. Reproduce it as a failing proof where you can.
+2. Before fixing, write the check that shows the bug. After the fix, prove it: `harness prove <T> A<n> --method <m> --reproduction --cmd "<the check>"`. It must fail on the PR head as it was when you recorded the fix, and pass on your tree; new test files are carried onto that head. A check that already passed there is recorded `not-verified`. A bug no command can show: `--reproduction --result not-verified --note <why>`. `done` refuses a fix with neither, and the handoff says each `not-verified` one on one line: `The Reproduction of fix <N> is not-verified: <why>`. With two fixes, prove each (`--owner-fix <N>`).
 3. Fix it, then review the delta.
 4. Re-prove, re-run `harness pr` (which updates the body), then run `done`.
 
