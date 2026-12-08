@@ -376,6 +376,13 @@ class Pass:
         if rec.get("active") != active:
             rec["active"] = active
             self.save()
+        # Only an owner can start an investigate run, so one that ends without a PR is always an adopted one.
+        # No state means the run folder was archived: keep what was last seen.
+        if s and rec.get("verdict") != s.get("verdict"):
+            rec["verdict"] = s.get("verdict")
+            self.save()
+            if rec["verdict"]:
+                self.event(f"{tid} delivered · Verdict {rec['verdict']}", notify=True)
 
     def watch_one(self, tid: str, rec: dict) -> None:
         path = self.cfg["repos"][rec["repo"]]["path"]
@@ -433,7 +440,8 @@ class Pass:
 # ---------------------------------------------------------------- CLI
 
 def board(ledger: Ledger) -> str:
-    rows = [(t, r["repo"], r.get("ai", "-"), r["status"]) for t, r in sorted(ledger.tickets.items())]
+    rows = [(t, r["repo"], r.get("ai", "-"),
+             f"delivered ({r['verdict']})" if r.get("verdict") else r["status"]) for t, r in sorted(ledger.tickets.items())]
     w = [max(len(str(r[i])) for r in rows + [("ticket", "repo", "ai", "status")]) for i in range(4)]
     fmt = "  ".join(f"{{:<{x}}}" for x in w)
     return "\n".join([fmt.format("ticket", "repo", "ai", "status"), *(fmt.format(*r) for r in rows)])

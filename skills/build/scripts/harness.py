@@ -1062,7 +1062,11 @@ def cmd_init(a) -> int:
 
 def watcher_state(s: dict) -> dict:
     """The stable shape watchers (Autopilot, Tower) read. They never parse state.yaml themselves."""
+    # An owner fix reopens a closed run: its Verdict is not shown again until `done` closes it.
+    closed = s.get("closed_verdict") and s.get("status") in ("delivered", "cleaned")
+    ended = {"verdict": s["closed_verdict"]} if closed else {}
     return {
+        **ended,
         "status": s.get("status", ""),
         "waiting": s.get("waiting", ""),
         "waiting_reason": s.get("waiting_reason", ""),
@@ -2248,6 +2252,7 @@ def handoff_problems(r: Run) -> list[str]:
     problems += [f"flaky test missing from handoff: {t}"
                  for t in flaky.unnamed(text, flaky.names(r.dir))]
     problems += failure_history_problems(r, text)
+    problems += diagnosis.disclosure_problems(r, text)
     return problems
 
 
@@ -2449,6 +2454,41 @@ def flaky_problems(r: Run) -> list[str]:
             for test, path in flaky.changed_by_run(tests, r.root, changed)]
 
 
+def report_gates(gates: list[tuple[str, list[str]]]) -> bool:
+    """Print PASS/FAIL per gate. True when any failed."""
+    for name, problems in gates:
+        print(f"{'PASS' if not problems else 'FAIL'} {name}")
+        for p in problems:
+            print(f"     - {p}")
+    return any(problems for _, problems in gates)
+
+
+def deliver(r: Run, note: str) -> dict:
+    """Mark the run delivered and return its scorecard."""
+    if r.state().get("status") != "delivered":
+        r.set(status="delivered", delivered=now(), waiting="", waiting_reason="", waiting_since="")
+        r.journal("shipped", note)
+    import learn
+    return learn.write_scorecard(sys.modules[__name__], r, r.dir)
+
+
+def finish_without_pr(r: Run, verdict: str, gate, gates: list, tree, questions) -> int:
+    """`done` for an investigate run whose Verdict builds nothing: no checks, proofs or PR."""
+    h = sys.modules[__name__]
+    gate("diagnosis answered", lambda: diagnosis.answer_problems(h, r))
+    gate("tree clean", tree)
+    gate("no change in this repo", lambda: diagnosis.unchanged_problems(r))
+    gate("no blocking question open", questions)
+    gate("handoff", lambda: handoff_problems(r) + diagnosis.ending_handoff_problems(h, r, verdict))
+    if report_gates(gates):
+        print("NOT DONE")
+        return 1
+    r.set(closed_verdict=verdict)
+    card = deliver(r, f"done checker passed: Verdict {verdict}, no PR")
+    print(f"DONE {r.key} no PR · Verdict {verdict} · scorecard grade {card['grade']}")
+    return 0
+
+
 def cmd_done(a) -> int:
     r = Run(a.key).require()
     gates: list[tuple[str, list[str]]] = []
@@ -2498,6 +2538,9 @@ def cmd_done(a) -> int:
         return out + pr_body_problems(v.get("body", ""), parse_intent(r.dir / "intent.md"), waived_ids(r),
                                       flaky.names(r.dir))
 
+    ended = diagnosis.ending(r)
+    if ended:
+        return finish_without_pr(r, ended, gate, gates, tree, questions)
     if diagnosis.investigates(r.state()):
         gate("diagnosis gate", lambda: diagnosis.build_problems(sys.modules[__name__], r))
     gate("tree clean", tree)
@@ -2518,12 +2561,7 @@ def cmd_done(a) -> int:
 
     for test in flaky.names(r.dir):
         print(f"FLAKY {test}")
-    failed = False
-    for name, problems in gates:
-        print(f"{'PASS' if not problems else 'FAIL'} {name}")
-        for p in problems:
-            print(f"     - {p}")
-        failed |= bool(problems)
+    failed = report_gates(gates)
     import learn
     draft = learn.draft_check(r.dir)
     if draft:
@@ -2532,10 +2570,7 @@ def cmd_done(a) -> int:
     if failed:
         print("NOT DONE")
         return 1
-    if r.state().get("status") != "delivered":
-        r.set(status="delivered", delivered=now(), waiting="", waiting_reason="", waiting_since="")
-        r.journal("shipped", "done checker passed")
-    card = learn.write_scorecard(sys.modules[__name__], r, r.dir)
+    card = deliver(r, "done checker passed")
     print(f"DONE {r.key} {r.state().get('pr')} · scorecard grade {card['grade']}")
     owed = learn.device_owed(sys.modules[__name__], r.dir)
     if owed:
@@ -2554,7 +2589,13 @@ def cmd_cleanup(a) -> int:
     s = r.state()
     v = pr_view(r)
     pr_state = (v or {}).get("state", "NONE")
-    if pr_state != "MERGED" and not (a.closed and pr_state == "CLOSED"):
+    # An investigate run without a PR has nothing to merge. It must be over, with nothing committed:
+    # delivered, or stopped on a Verdict that owes no handoff (`fix`, or none yet).
+    ended_without_pr = (
+        diagnosis.investigates(s) and not s.get("pr")
+        and (s.get("status") == "delivered" or (s.get("status") == "stopped" and diagnosis.ending(r) in ("", "fix")))
+        and not diagnosis.unchanged_problems(r))
+    if not ended_without_pr and pr_state != "MERGED" and not (a.closed and pr_state == "CLOSED"):
         raise Fail(f"PR state is {pr_state}: cleanup runs after merge (or pass --closed for a closed PR)")
     root = Path(s["worktree"])
     cleanup_fn = getattr(adapter(r), "cleanup", None)

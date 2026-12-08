@@ -34,12 +34,14 @@ An **Incident** is a symptom seen in production, with at least one piece of evid
 1. **Start.** `harness init <T> --investigate`, or `harness init --investigate --adhoc <slug>`.
 2. **Save what the owner gave, verbatim.** Append the Incident text to `inputs.md`, and put each pasted log, report or screenshot in `task/<T>/evidence/`. Evidence is what the owner pasted and what the repo holds: do not call production, and never fill in what is missing. Read as in route step 2.
 3. **Diagnose.** Write `task/<T>/diagnosis.md` ([run-files.md](references/run-files.md)): one `Verdict:` line, the `Deployed:` sha (ask the owner when you don't know it), the cause, the evidence and the Reproduction. Every claim under Cause and Evidence cites an evidence file or a `file:line`.
-4. **Contract.** For `fix`, write `task/<T>/contract.md` ([ticket-contract.md](references/ticket-contract.md)), with the Reproduction as its first acceptance item. A revert of the culprit change is a `fix` under the same rule. Then run `harness diagnosis <T> check` until it passes.
+4. **Contract.** For `fix`, and for `cannot-reproduce` when you can still propose a fix, write `task/<T>/contract.md` ([ticket-contract.md](references/ticket-contract.md)), with the Reproduction as its first acceptance item. A revert of the culprit change is a `fix` under the same rule. Then run `harness diagnosis <T> check` until it passes.
 5. **Cold read.** Dispatch `harness:plan-reviewer` to review the Diagnosis, with ROOT, the run folder and the output path `task/<T>/reports/review-<n>-diagnosis.json`. Record it with `harness review <T> record --file <json>`. Settle every P1/P2 (`review resolve`). Any change to `diagnosis.md` or `contract.md` needs a new cold read.
 6. **Gate.** `harness wait <T> owner "diagnosis"`. Show the owner the Verdict, cause, evidence, Reproduction, deployed sha and open P3s, and ask: **go, redirect or stop**. Record only their answer, in their words: `harness owner <T> go|redirect|stop "<words>"`.
-   - **go** → `contract.md` becomes the run's contract. Continue the route below from step 3; the lane is always full, and `intent.md` still gets its own plan review.
+   - **go** on `fix` → `contract.md` becomes the run's contract. Continue the route below from step 3; the lane is always full, and `intent.md` still gets its own plan review.
+   - **go** on `cannot-reproduce` → the same, with the Reproduction recorded `not-verified`: say so in the handoff, on one line.
+   - **go** on `not-code` or `elsewhere` → the owner has seen it; end the run as below.
    - **redirect** → append their words to `inputs.md`, go back to step 3, and pass the gate again.
-   - **stop** → the run ends. Nothing is built.
+   - **stop** → nothing is built. A Verdict other than `fix` still ends as below.
 
 The **Verdicts**, exactly one per Diagnosis:
 
@@ -50,7 +52,9 @@ The **Verdicts**, exactly one per Diagnosis:
 | `cannot-reproduce` | the evidence does not let you show the failure |
 | `elsewhere` | the cause is in another repo, or needs several tickets; never fix part of it here |
 
-Only `fix` builds: `intent`, `pr` and `done` refuse before go, and for any other Verdict. For those, give the owner the next step and end the turn; `done` does not close such a run yet.
+`intent` and `pr` refuse before go, and always for `not-code` and `elsewhere`.
+
+**Ending without a PR** (`not-code`, `elsewhere`, or `cannot-reproduce` answered with stop): change nothing in the repo, write `handoff.md` ([run-files.md](references/run-files.md)), and run `harness done <T>`. It checks the Diagnosis, the owner's answer and the handoff, and asks for no PR. `harness cleanup <T>` then removes the worktree. It also removes a stopped `fix` run's.
 
 ## Route
 

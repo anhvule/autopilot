@@ -1,8 +1,14 @@
 """Incident investigation 02: an investigate run reaches the gate with a Diagnosis (ADR 0006)."""
 import json
+import sys
 import unittest
+from pathlib import Path
+from types import SimpleNamespace
 
-from support import Repo
+from support import PLUGIN, Repo
+
+sys.path.insert(0, str(PLUGIN / "autopilot"))
+import autopilot  # noqa: E402
 
 BUG = "def greet():\n    return 'HI'\n"
 
@@ -383,6 +389,184 @@ class AfterGo(Investigation):
         code, out = r.h("done", "ABC-1")
         self.assertEqual(code, 0, out)
         self.assertIn("PASS diagnosis gate", out)
+
+
+def handoff(needs="Nothing needs you. Good to ship.", extra=""):
+    return f"# ABC-1 handoff\n\n## Needs you\n{needs}\n\n## Decided for you\n- Changed nothing here.\n{extra}"
+
+
+STEPS = "- [approval] Set GREETING_CASE=lower in the production config. Recommended: today."
+ENDINGS = {
+    "not-code": handoff(STEPS),
+    "cannot-reproduce": handoff(extra="\n## Evidence so far\n- The report shows HI (evidence/report.txt)\n"),
+    "elsewhere": handoff(extra="\nThe draft contract for the web repo is draft-contract.md.\n"),
+}
+DRAFT = CONTRACT.split("## Repo reality")[0].replace("Repo: demo", "Repo: web")
+
+
+class NonFix(Investigation):
+    def answered(self, verdict, kind=None, contract=None):
+        kind = kind or ("stop" if verdict == "cannot-reproduce" else "go")
+        self.start()
+        self.diagnose(DIAGNOSIS.replace("Verdict: fix", f"Verdict: {verdict}"), contract=contract)
+        self.cold_read()
+        code, out = self.owner(kind, "seen")
+        self.assertEqual(code, 0, out)
+
+    def write(self, name, text):
+        (self.r.run_dir / name).write_text(text)
+
+    def finish(self, verdict):
+        self.write("handoff.md", ENDINGS[verdict])
+        if verdict == "elsewhere":
+            self.write("draft-contract.md", DRAFT)
+
+    def done(self):
+        return self.r.h("done", "ABC-1")
+
+    def assert_not_done(self, words):
+        code, out = self.done()
+        self.assertEqual(code, 1, out)
+        self.assertIn(words, out)
+        self.assertNotEqual(self.state("status"), "delivered")
+
+
+class EndWithoutPR(NonFix):
+    def test_each_non_fix_verdict_is_done_without_a_pr(self):
+        for verdict in ENDINGS:
+            with self.subTest(verdict=verdict):
+                self.setUp()
+                self.answered(verdict)
+                self.finish(verdict)
+                code, out = self.done()
+                self.assertEqual(code, 0, out)
+                self.assertIn(f"Verdict {verdict}", out)
+                self.assertNotIn("draft PR", out)
+                self.assertEqual(self.state("status"), "delivered")
+                state = json.loads(self.r.h("state", "ABC-1", "--json")[1])
+                self.assertEqual(state["verdict"], verdict)
+                self.assertFalse(self.r.gh_state.exists())
+
+    def test_done_needs_the_diagnosis_the_handoff_and_the_answer(self):
+        self.start()
+        self.diagnose(DIAGNOSIS.replace("Verdict: fix", "Verdict: not-code"), contract=None)
+        self.cold_read()
+        self.finish("not-code")
+        self.assert_not_done("has not answered")
+        self.assertEqual(self.owner("redirect", "look again")[0], 0)
+        self.assert_not_done("has not answered")
+        self.assertEqual(self.owner("go", "seen")[0], 0)
+        (self.r.run_dir / "handoff.md").unlink()
+        self.assert_not_done("handoff.md")
+        self.finish("not-code")
+        diagnosis = (self.r.run_dir / "diagnosis.md").read_text()
+        self.write("diagnosis.md", diagnosis.replace("upper case", "capitals"))
+        self.assert_not_done("changed after the owner answered")
+        (self.r.run_dir / "diagnosis.md").unlink()
+        self.assert_not_done("missing")
+
+    def test_each_handoff_carries_what_its_verdict_owes(self):
+        for verdict, words in (("not-code", "steps"), ("cannot-reproduce", "Evidence so far"),
+                               ("elsewhere", "draft-contract.md")):
+            with self.subTest(verdict=verdict):
+                self.setUp()
+                self.answered(verdict)
+                self.write("handoff.md", handoff())
+                self.assert_not_done(words)
+
+    def test_elsewhere_needs_a_draft_contract_naming_a_repo(self):
+        self.answered("elsewhere")
+        self.write("handoff.md", ENDINGS["elsewhere"])
+        self.assert_not_done("draft-contract.md")
+        self.write("draft-contract.md", DRAFT.replace("Repo: web · Size: S\n", ""))
+        self.assert_not_done("Repo:")
+        self.write("draft-contract.md", DRAFT.replace("2. README mentions greet\n", ""))
+        self.assert_not_done("acceptance")
+
+    def test_a_run_that_changed_this_repo_is_not_done(self):
+        self.answered("elsewhere")
+        self.finish("elsewhere")
+        root = self.r.main / ".worktrees" / "ABC-1"
+        (root / "greet.py").write_text("changed\n")
+        self.assert_not_done("uncommitted")
+        self.r.sh("git", "commit", "-qam", "partial fix", cwd=root)
+        self.assert_not_done("no change in this repo")
+
+    def test_a_finished_run_can_be_cleaned_up(self):
+        self.answered("not-code")
+        self.assertEqual(self.r.h("cleanup", "ABC-1")[0], 1)
+        self.finish("not-code")
+        self.assertEqual(self.done()[0], 0)
+        code, out = self.r.h("cleanup", "ABC-1")
+        self.assertEqual(code, 0, out)
+        self.assertFalse((self.r.main / ".worktrees" / "ABC-1").exists())
+
+
+    def test_a_stopped_run_owes_its_handoff_before_cleanup(self):
+        self.answered("not-code", kind="stop")
+        self.assertEqual(self.r.h("cleanup", "ABC-1")[0], 1)
+        self.finish("not-code")
+        self.assertEqual(self.done()[0], 0)
+        self.assertEqual(self.r.h("cleanup", "ABC-1")[0], 0)
+
+    def test_a_stopped_fix_run_can_be_cleaned_up(self):
+        self.answered("fix", kind="stop", contract=CONTRACT)
+        code, out = self.r.h("cleanup", "ABC-1")
+        self.assertEqual(code, 0, out)
+
+    def test_an_owner_fix_after_done_hides_the_verdict(self):
+        self.answered("not-code")
+        self.finish("not-code")
+        self.assertEqual(self.done()[0], 0)
+        self.assertEqual(self.r.h("owner", "ABC-1", "fix", "still broken", "--layer", "plan")[0], 0)
+        self.assertNotIn("verdict", json.loads(self.r.h("state", "ABC-1", "--json")[1]))
+
+
+class CannotReproduceGo(NonFix):
+    def test_go_needs_a_contract(self):
+        self.start()
+        self.diagnose(DIAGNOSIS.replace("Verdict: fix", "Verdict: cannot-reproduce"), contract=None)
+        self.cold_read()
+        code, out = self.owner("go")
+        self.assertEqual(code, 1, out)
+        self.assertIn("contract.md", out)
+
+    def test_go_continues_the_run_and_the_handoff_discloses_it(self):
+        self.answered("cannot-reproduce", kind="go", contract=CONTRACT)
+        self.assertEqual(self.state("contract"), str(self.r.run_dir / "contract.md"))
+        self.assertEqual(self.state("reproduction"), "not-verified")
+        self.write("intent.md", INTENT)
+        code, out = self.r.h("intent", "ABC-1")
+        self.assertEqual(code, 0, out)
+        self.write("handoff.md", HANDOFF)
+        code, out = self.r.h("handoff-check", "ABC-1")
+        self.assertEqual(code, 1, out)
+        self.assertIn("Reproduction", out)
+        self.write("handoff.md", HANDOFF + "- The Reproduction is not-verified: no failing run was seen.\n")
+        code, out = self.r.h("handoff-check", "ABC-1")
+        self.assertEqual(code, 0, out)
+        # It builds, so it still owes a PR.
+        self.assertIn("draft PR", self.done()[1])
+
+
+class AutopilotShowsTheVerdict(unittest.TestCase):
+    def test_an_adopted_run_that_ended_without_a_pr_is_delivered_with_its_verdict(self):
+        rec = {"status": "adopted", "repo": "demo", "active": True}
+        ledger = autopilot.Ledger(Path("/nonexistent/ledger.json"))
+        ledger.tickets["ABC-1"] = rec
+        state = {"done": True, "verdict": "not-code"}
+        events = []
+        deps = SimpleNamespace(harness_state=lambda path, tid: state)
+        pilot = autopilot.Pass({"repos": {"demo": {"path": "."}}}, ledger, deps)
+        pilot.save = lambda: None
+        pilot.event = lambda text, notify=False: events.append(text)
+        pilot.watch()
+        pilot.watch()
+        self.assertEqual(events, ["ABC-1 delivered · Verdict not-code"])
+        self.assertIn("delivered (not-code)", autopilot.board(ledger))
+        state = None  # cleaned up: the board keeps the Verdict
+        pilot.watch()
+        self.assertIn("delivered (not-code)", autopilot.board(ledger))
 
 
 if __name__ == "__main__":
