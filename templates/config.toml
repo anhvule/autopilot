@@ -35,6 +35,15 @@ tasks_dir = ""                # absolute path to a hub's tasks/ folder, if this 
 # (tag, branch or sha). Runs in the main checkout. Empty: pass `--deployed <ref>`, or the run asks.
 deployed_ref_cmd = ""
 
+[probes]
+# For `build --investigate`: read-only production reads, each a script that holds its own key. The command
+# runs in the main checkout without a shell, `{query}` filled in; the output is scrubbed before it is saved.
+# logs = "scripts/probe-logs.sh {query}"
+
+[investigate]
+max_probes = 15               # probe calls in phase 0
+token_budget = 150000         # estimated tokens of probe output in phase 0
+
 [secrets]
 # Extra glob patterns the secret guard refuses to read, on top of the built-in list.
 patterns = []

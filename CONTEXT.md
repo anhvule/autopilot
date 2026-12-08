@@ -38,7 +38,10 @@ A sourced, append-only record of a settled fork, which later tickets inherit.
 The list of repos a spec touches, each tagged as reference (already ships the behavior), backend (serves the data) or client (where tickets land).
 
 **Probe**:
-A raw capture of a real upstream payload, taken by a script that holds the key itself, and stored as citable evidence for a spec or a Diagnosis.
+A capture of a real upstream payload, taken by a script that holds the key itself, and stored as citable evidence for a spec or a Diagnosis. For a Diagnosis it is a `[probes]` script run by `harness probe`, scrubbed before it is stored.
+
+**Probe cap**:
+The limit on Probe calls and their output in phase 0. Hitting it sets the Verdict to cannot-reproduce until the owner redirects.
 
 **Cold read**:
 A review in which an agent reads a ticket contract exactly as the builder will, and lists only the questions it would have to ask.

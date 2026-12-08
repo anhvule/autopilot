@@ -204,6 +204,8 @@ def problems(h, r) -> list[str]:
         out.append(f"{len(verdicts)} Verdict lines: {wanted}")
     elif not verdict:
         out.append(f"unknown Verdict `{verdicts[0]}`: {wanted}")
+    if r.state().get("probe_cap") and verdict != "cannot-reproduce":
+        out.append("the probe cap ended phase 0: the Verdict is cannot-reproduce until the owner says redirect")
     if verdict != "not-code" and not sha:
         out.append("needs one line `Deployed: <sha>`, the 7-40 hex characters of the deployed commit")
     resolved = r.state().get("deployed_sha", "")
@@ -440,6 +442,8 @@ def answer(h, r, kind: str, words: str) -> None:
               "closed_verdict": "",
               "contract": str(r.dir / "contract.md") if approved else "",
               "waiting": "", "waiting_reason": "", "waiting_since": ""}
+    if kind == "redirect":  # back to phase 0, with a fresh Probe budget
+        values.update(probe_calls="", probe_tokens="", probe_cap="")
     if kind == "stop":
         values["status"] = "stopped"
     elif s.get("status") == "stopped":
@@ -462,7 +466,8 @@ def cmd_diagnosis(a, h) -> int:
         if waiting:
             print(f"BLOCKED by {waiting}")
         return 3 if waiting else 1
-    print(f"DIAGNOSIS OK · Verdict {verdict}")
+    cap = r.state().get("probe_cap")
+    print(f"DIAGNOSIS OK · Verdict {verdict}" + (f" · probe cap hit: {cap}" if cap else ""))
     return 0
 
 

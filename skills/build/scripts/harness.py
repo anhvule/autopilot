@@ -59,6 +59,7 @@ PLUGIN_ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # adapters/ package
 import diagnosis  # noqa: E402
 import flaky  # noqa: E402
+import probes  # noqa: E402
 import reality  # noqa: E402
 TICKET_RE = re.compile(r"^[A-Za-z][A-Za-z0-9]*-[0-9]+$")
 SLUG_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+){0,3}$")
@@ -92,6 +93,8 @@ DEFAULT_CONFIG = {
     "hub": {"tasks_dir": ""},
     "secrets": {"patterns": []},
     "release": {"deployed_ref_cmd": ""},
+    "probes": {},
+    "investigate": {"max_probes": 15, "token_budget": 150000},
 }
 
 # Words in a contract's goal or acceptance that force the full lane on their own.
@@ -2292,6 +2295,11 @@ def handoff_problems(r: Run) -> list[str]:
                  for t in flaky.unnamed(text, flaky.names(r.dir))]
     problems += failure_history_problems(r, text)
     problems += diagnosis.disclosure_problems(sys.modules[__name__], r, text)
+    problems += probes.cap_disclosure_problems(r, text)
+    problems += probes.pasted_problems(r, text, "the handoff")
+    draft = r.dir / diagnosis.DRAFT
+    if draft.exists():
+        problems += probes.pasted_problems(r, draft.read_text(), diagnosis.DRAFT)
     return problems
 
 
@@ -2339,6 +2347,7 @@ def cmd_pr(a) -> int:
     body = body_file.read_text()
     problems = diagnosis.build_problems(sys.modules[__name__], r)
     problems += pr_body_problems(body, parse_intent(r.dir / "intent.md"), waived_ids(r), flaky.names(r.dir))
+    problems += probes.pasted_problems(r, f"{a.title}\n{body}", "the PR title or body")
     if r.dirty():
         problems.append("worktree has uncommitted changes")
     if problems:
@@ -2574,6 +2583,7 @@ def cmd_done(a) -> int:
         out = [] if v.get("isDraft") else ["PR is not a draft"]
         if v.get("headRefOid") and v["headRefOid"] != r.head():
             out.append("PR head is not the final HEAD: push it")
+        out += probes.pasted_problems(r, v.get("body", ""), "the PR body")
         return out + pr_body_problems(v.get("body", ""), parse_intent(r.dir / "intent.md"), waived_ids(r),
                                       flaky.names(r.dir))
 
@@ -2776,6 +2786,7 @@ def parser() -> argparse.ArgumentParser:
     ios.register(sub, sys.modules[__name__])
     learn.register(sub, sys.modules[__name__])
     diagnosis.register(sub, sys.modules[__name__])
+    probes.register(sub, sys.modules[__name__])
 
     s = keyed("cleanup", cmd_cleanup, "after merge: remove worktree and branch, archive the run folder")
     s.add_argument("--closed", action="store_true", help="also clean up when the PR was closed unmerged")
