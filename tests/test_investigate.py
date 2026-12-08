@@ -1,5 +1,6 @@
 """Incident investigation 02: an investigate run reaches the gate with a Diagnosis (ADR 0006)."""
 import json
+import re
 import sys
 import unittest
 from pathlib import Path
@@ -746,6 +747,44 @@ class ReproductionProof(Reproducing):
         self.assertEqual(self.row()["result"], "not-verified")
         self.assertIn("setup failed", self.row()["note"])
 
+    def test_a_check_that_could_not_load_on_deployed_proves_nothing(self):
+        self.approve()
+        self.r.write("greet.py", FIXED + "WORD = 'hi'\n")
+        self.r.write("test_greet.py", "from greet import WORD\n" + TEST_GREET)
+        self.r.commit("greet.py", "test_greet.py")
+        # The template leaves tests_ran_regex empty, so nothing else would notice.
+        config = self.r.main / ".harness" / "config.toml"
+        config.write_text(re.sub(r"(?m)^tests_ran_regex = .*$", 'tests_ran_regex = ""', config.read_text()))
+        self.prove()
+        self.assertEqual(self.row()["result"], "not-verified")
+        self.assertIn("could not load", self.row()["note"])
+
+    def test_a_deployed_run_its_own_output_calls_unverifiable_proves_nothing(self):
+        self.approve()
+        self.fix()
+        self.prove("python3 -c \"import greet,sys; print('Ran 2 tests'); "
+                   "ok = greet.greet() == 'hi'; ok or print('failure-class: UNVERIFIABLE'); sys.exit(not ok)\"")
+        self.assertEqual(self.row()["result"], "not-verified")
+        self.assertIn("UNVERIFIABLE", self.row()["note"])
+
+    def test_only_test_files_are_carried(self):
+        self.approve()
+        self.fix()
+        for rel in ("ProductSpec.py", "src/specs/api.py", "tests/data.txt", "spec/helper.py"):
+            self.r.write(rel, "x = 1\n")
+        self.prove()
+        self.assertEqual(self.row()["deployed"]["carried"],
+                         ["spec/helper.py", "test_greet.py", "tests/data.txt"])
+
+    def test_a_declared_secret_is_never_carried(self):
+        self.approve()
+        self.fix()
+        config = self.r.main / ".harness" / "config.toml"
+        config.write_text(config.read_text() + '\n[secrets]\npatterns = ["*.token"]\n')
+        self.r.write("tests/prod.token", "x\n")
+        self.prove()
+        self.assertEqual(self.row()["deployed"]["carried"], ["test_greet.py"])
+
     def test_it_can_be_recorded_as_not_verified_by_hand(self):
         self.approve()
         self.fix()
@@ -790,6 +829,37 @@ class ReproductionAtDone(Reproducing):
         self.r.write("greet.py", "# tidy\n" + FIXED)
         self.r.commit("greet.py")
         self.assertIn("FAIL Reproduction", self.done())
+
+    def test_a_proof_against_a_superseded_deployed_ref_does_not_count(self):
+        self.approve()
+        self.fix()
+        self.prove()
+        self.assertIn("PASS Reproduction", self.done())
+        self.assertEqual(self.owner("redirect", "wrong release")[0], 0)
+        newer = self.r.sh("git", "-C", str(self.r.root), "rev-parse", "HEAD")
+        self.assertEqual(self.r.h("init", "ABC-1", "--deployed", newer)[0], 0)
+        (self.r.run_dir / "diagnosis.md").write_text(DIAGNOSIS.replace("{sha}", newer))
+        self.cold_read(n=2)
+        self.assertEqual(self.owner("go")[0], 0)
+        self.assertIn("FAIL Reproduction", self.done())
+
+    def test_a_failed_reproduction_is_not_forgotten_by_a_new_commit(self):
+        self.approve("cannot-reproduce")
+        self.fix("def greet():\n    return 'Hi'\n")
+        self.assertEqual(self.prove()[0], 1)
+        self.r.write("README.md", "demo\nmore\n")
+        self.r.commit("README.md")
+        self.assertIn("FAIL Reproduction", self.done())
+
+    def test_a_line_about_something_else_is_not_the_disclosure(self):
+        self.approve()
+        self.fix()
+        self.prove("python3 -c \"print('Ran 1 tests')\"")
+        (self.r.run_dir / "handoff.md").write_text(
+            HANDOFF + "- A1: the Reproduction passes on HEAD; A2 is not verified.\n")
+        code, out = self.r.h("handoff-check", "ABC-1")
+        self.assertEqual(code, 1, out)
+        self.assertIn("Reproduction", out)
 
     def test_a_not_verified_reproduction_is_disclosed(self):
         self.approve()

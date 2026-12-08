@@ -55,9 +55,9 @@ The **Verdicts**, exactly one per Diagnosis:
 `intent` and `pr` refuse before go, and always for `not-code` and `elsewhere`.
 
 **Proving the Reproduction.** At route step 8, prove the first item with `harness prove <T> A1 --method <unit|e2e|api> --reproduction --cmd "<the check>"`. It runs the command in a scratch worktree of the deployed ref, where it must fail, and then in ROOT, where it must pass; both logs are kept. A revert is proven the same way.
-- The test files this run added or changed (a test directory, or a test-style file name) are copied into the deployed worktree first. Anything else the check needs is not there.
+- The test files this run added or changed (a `test/`, `tests/`, `__tests__/` or `*Tests/` folder, a top-level `spec/`, or a name like `test_x.py`, `x.test.ts`, `x_spec.rb`, `XTests.swift`) are copied into the deployed worktree first. Anything else the check needs is not there.
 - Read the `DEPLOYED` line and its log: the failure must be the Incident, not a missing import or fixture.
-- A command that passes on the deployed ref records `not-verified`, never pass. So do 0 tests, a failed `setup`, or a command that is not found there.
+- A command that passes on the deployed ref records `not-verified`, never pass. So do 0 tests, a failed `setup`, a command that is not found or is killed there, a missing import or refused connection, and a failure the adapter classes `BUILD_FAIL`, `ENV_*` or `UNVERIFIABLE`.
 - `{root}` is the tree being run. `{port}` and `{inspector}` are refused: that server runs ROOT's code.
 - When no command can show it: `--reproduction --result not-verified --note "<why>"`.
 - `done` wants it proven on the final tree, or `not-verified` and said on one line of the handoff: `The Reproduction is not-verified: <why>`.

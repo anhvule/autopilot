@@ -23,8 +23,11 @@ EVIDENCE_REF = re.compile(r"(?<![\w./-])((?:evidence/[\w.@+/-]*[\w@+-])|inputs\.
 BULLET = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+")
 DEPLOYED_QUESTION = "Which git ref is deployed to production? The Reproduction is proven against it."
 # A test directory, or a file named like a test.
-TEST_PATH = re.compile(r"(?:^|/)(?:tests?|specs?|__tests__|\w*Tests)/"
-                       r"|(?:^|/)(?:test_[^/]*|[^/]*(?:[._-](?:test|spec)|Tests?|Spec)\.[^/.]+)$")
+TEST_PATH = re.compile(r"(?:^|/)(?:tests?|__tests__|\w*Tests)/|^specs?/"
+                       r"|(?:^|/)(?:test_[^/]*|[^/]*(?:[._-](?:test|spec)|Tests?)\.[^/.]+)$")
+# The deployed run never got as far as the check.
+NOT_LOADED = re.compile(r"ModuleNotFoundError|ImportError|Cannot find module|Failed to resolve import"
+                        r"|ECONNREFUSED|Connection refused")
 TABLE_RULE = re.compile(r"^\s*\|[\s:|-]+\|\s*$")
 HEADING = re.compile(r"^\s*#{1,6}\s")
 
@@ -313,15 +316,15 @@ def ending_handoff_problems(h, r, verdict: str) -> list[str]:
     return []
 
 
-def reproduction_refusals(h, r, a, method: str) -> None:
-    """Why `prove --reproduction` cannot run as asked."""
+def check_reproduction_args(h, r, a, method: str) -> None:
+    """Refuse a `prove --reproduction` that cannot run as asked."""
     if not investigates(r.state()):
         raise h.Usage(f"{r.key} is not an investigate run: only an Incident has a Reproduction")
-    problems = build_problems(h, r)
+    refused = build_problems(h, r)
     if not r.state().get("deployed_sha"):
-        problems.append(f"no deployed ref: `harness init {r.key} --deployed <ref>`")
-    if problems:
-        raise h.Fail("; ".join(problems))
+        refused.append(f"no deployed ref: `harness init {r.key} --deployed <ref>`")
+    if refused:
+        raise h.Fail("; ".join(refused))
     if a.companion:
         raise h.Usage("--reproduction and --companion are different proofs; pass one")
     if not a.cmd:
@@ -343,22 +346,25 @@ def carry_tests(h, r, into) -> list[str]:
     carried = []
     for rel in sorted(set(listed.split("\0"))):
         source = r.root / rel
-        if rel and TEST_PATH.search(rel) and source.is_file() and not h.is_secret(rel):
+        if (rel and TEST_PATH.search(rel) and source.is_file()
+                and not h.is_secret(rel, r.config["secrets"]["patterns"])):
             (into / rel).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source, into / rel)
             carried.append(rel)
     return carried
 
 
-def run_on_deployed(h, r, a, log, regex: str, count_tests, redact) -> tuple[dict, str]:
+def run_on_deployed(h, r, a, log, regex: str, ad, step: str, redact) -> tuple[dict, str]:
     """Run the Reproduction on the deployed ref. Returns (what ran, why it showed no failure or '')."""
     sha = r.state()["deployed_sha"]
     notes: list[str] = []
     with h.worktree_at(r, sha, "deployed", notes) as root:
         carried = carry_tests(h, r, root)
-        res = h.run_command(h.expand(a.cmd, r, root), root, log, regex, count_tests, redact=redact)
+        res = h.run_command(h._expand_at(a.cmd, r, root), root, log, regex, ad.count_tests, redact=redact)
     ran = {"sha": sha, "exit": res["raw_exit"], "log": str(log), "carried": carried}
     short = sha[:12]
+    output = log.read_text()
+    klass = h.classify_failure(ad, step, output, r) if res["raw_exit"] else ""
     why = ""
     if any(n.startswith("WARN setup failed") for n in notes):
         why = f"setup failed on the deployed ref {short}, so its failure says nothing"
@@ -366,26 +372,37 @@ def run_on_deployed(h, r, a, log, regex: str, count_tests, redact) -> tuple[dict
         why = f"0 tests ran on the deployed ref {short}"
     elif res["raw_exit"] == 0:
         why = f"the command passes on the deployed ref {short}: no failure was seen"
-    elif res["raw_exit"] in (126, 127):
+    elif res["raw_exit"] in (126, 127) or res["raw_exit"] < 0:
         why = f"the command could not run on the deployed ref {short} (exit {res['raw_exit']})"
+    elif klass in ("BUILD_FAIL", "ENV_BLOCKED", "ENV_FLAKY", "UNVERIFIABLE"):
+        why = f"the run on the deployed ref {short} is {klass}, not a failure of the check"
+    elif NOT_LOADED.search(output):
+        why = f"the check could not load or reach what it tests on the deployed ref {short}"
     return ran, why
 
 
-def reproduction_rows(h, r) -> list[dict]:
-    """The latest Reproduction proof of each item on this build."""
-    if not any(p.get("reproduction") for p in h.proofs(r)):
-        return []
+def reproductions(h, r) -> tuple[bool, list[dict]]:
+    """Whether one was ever recorded against this deployed ref, and each item's latest on this build."""
+    sha = r.state().get("deployed_sha", "")
+    ever = [p for p in h.proofs(r) if p.get("reproduction") and p.get("deployed", {}).get("sha", sha) == sha]
+    if not ever:
+        return False, []
     build = r.build_id()
-    return list({p["item"]: p for p in h.proofs(r) if p.get("reproduction") and p["build"] == build}.values())
+    return True, list({p["item"]: p for p in ever if p["build"] == build}.values())
+
+
+def never_seen(r, ever: bool) -> bool:
+    """Go on cannot-reproduce stands as not-verified until someone tries to prove it."""
+    return not ever and r.state().get("reproduction") == "not-verified"
 
 
 def reproduction_problems(h, r) -> list[str]:
     """A fix is done when the Reproduction is proven here, or recorded not-verified."""
-    rows = reproduction_rows(h, r)
+    ever, rows = reproductions(h, r)
     if rows:
         return [f"{p['item']}: the Reproduction fails on this build ({p['note']})" for p in rows
                 if p["result"] == "fail"]
-    if r.state().get("reproduction") == "not-verified":  # go on cannot-reproduce
+    if never_seen(r, ever):
         return []
     return [f"no Reproduction proof on build {r.build_id()[:12]}: "
             f"`harness prove {r.key} A1 --method <m> --reproduction --cmd \"<the check>\"`"]
@@ -395,12 +412,10 @@ def disclosure_problems(h, r, handoff: str) -> list[str]:
     """A fix built on a Reproduction nobody saw fail has to say so."""
     if not investigates(r.state()):
         return []
-    rows = reproduction_rows(h, r)
-    unseen = (any(p["result"] == "not-verified" for p in rows) if rows
-              else r.state().get("reproduction") == "not-verified")
-    if not unseen:
+    ever, rows = reproductions(h, r)
+    if not (never_seen(r, ever) or any(p["result"] == "not-verified" for p in rows)):
         return []
-    if re.search(r"(?im)reproduction\b.*\bnot[- ]verified", handoff):
+    if re.search(r"(?im)reproduction\b[^.;\n]*\bnot[- ]verified", handoff):
         return []
     return ["the handoff must disclose it, on one line: the Reproduction is not-verified"]
 

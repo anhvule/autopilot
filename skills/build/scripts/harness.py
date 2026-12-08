@@ -1341,7 +1341,7 @@ def adapter(r: Run):
         return importlib.import_module("adapters.generic")
 
 
-def expand(cmd: str, r: Run, root: Path | None = None) -> str:
+def expand(cmd: str, r: Run) -> str:
     """Fill run placeholders: {root}, {sim}, {mock_port}, {port}/{inspector} (API ledger)."""
     s = r.state()
     for key, field, how in (("{sim}", "sim_udid", "harness.py ios sim <T> claim"),
@@ -1352,7 +1352,7 @@ def expand(cmd: str, r: Run, root: Path | None = None) -> str:
             if not s.get(field):
                 raise Usage(f"{key} needs a value first: run `{how}`")
             cmd = cmd.replace(key, s[field])
-    return cmd.replace("{root}", shlex.quote(str(root or s.get("worktree", ""))))
+    return cmd.replace("{root}", shlex.quote(s.get("worktree", "")))
 
 
 def adapter_redact(ad, r):
@@ -1870,7 +1870,7 @@ def cmd_prove(a) -> int:
     if a.evidence and not Path(a.evidence).exists():
         raise Usage(f"evidence {a.evidence} does not exist")
     if a.reproduction:
-        diagnosis.reproduction_refusals(sys.modules[__name__], r, a, base_method)
+        diagnosis.check_reproduction_args(sys.modules[__name__], r, a, base_method)
     build = r.build_id()
     result, evidence = a.result, a.evidence or ""
     ad = adapter(r)
@@ -1901,7 +1901,7 @@ def cmd_prove(a) -> int:
         if a.reproduction:  # deployed first, so a simulator is left holding this run's build
             before = r.dir / "verify" / f"{a.item}-deployed-on-{build[:12]}.log"
             deployed, unseen = diagnosis.run_on_deployed(
-                sys.modules[__name__], r, a, before, regex, ad.count_tests, redact)
+                sys.modules[__name__], r, a, before, regex, ad, METHOD_STEP[base_method], redact)
         res = run_command(expanded, r.root, log, regex, ad.count_tests, redact=redact)
         evidence = str(log)
         stored_cmd = scrub(res["cmd"])
