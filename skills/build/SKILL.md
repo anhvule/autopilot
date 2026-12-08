@@ -120,7 +120,7 @@ Pick your own depth inside this route. The done checker is the bar.
    - Run `harness verify-index <T>`.
    - Proofs belong to the build fingerprint: the tree's contents, plus on iOS the scheme, the claimed simulator, the pinned runtime and the Xcode version. Committing that same tree keeps them. Changing a tracked file, or those inputs, means proving again.
 9. **Deliver.**
-   - Write `task/<T>/pr-body.md`, then run `harness pr <T> --title "<T>: <title>" --body-file task/<T>/pr-body.md`.
+   - Write `task/<T>/pr-body.md`, with the `## Risk` section exactly as `harness risk <T>` prints it, then run `harness pr <T> --title "<T>: <title>" --body-file task/<T>/pr-body.md`.
    - Write `task/<T>/handoff.md`. Quote each `## Removed tests` line and each declared break in it.
    - Run `harness done <T>` until it exits 0, then report the PR link and the Needs-you items. When `done` prints `RETRO DUE`, add a line suggesting `/harness:retro`.
 

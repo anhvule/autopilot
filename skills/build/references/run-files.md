@@ -108,10 +108,17 @@ Risk areas: auth
 
 ## Notes
 Statements only: assumed decisions, deferrals, open P3s.
+
+## Risk
+Lane: quick
+Risk area: auth
+Review depth: read the risky files
+- src/login.py
 ```
 
 - Every acceptance id must appear in `## Proof`.
 - No tool attribution.
+- `## Risk` is copied from `harness risk <T>`: the Lane, one line per name on `Risk areas:`, and the Review depth. A quick run with no area is `skim`; a quick run with an area is `read the risky files`, followed by those files (picked by the words in their paths; an area no path matches lists every changed file); every other run is `read the diff`. `pr` and `done` refuse a missing line or another depth. Run it again after a commit or a lane change.
 - Repo-specific sections (for example `## Production impact`, or `Closes <T>`) come from the repo guide.
 
 ## `handoff.md`

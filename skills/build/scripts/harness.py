@@ -62,7 +62,8 @@ import flaky  # noqa: E402
 import forward_port  # noqa: E402
 import hotfix  # noqa: E402
 import probes  # noqa: E402
-import reality  # noqa: E402
+import reality
+import risk  # noqa: E402
 TICKET_RE = re.compile(r"^[A-Za-z][A-Za-z0-9]*-[0-9]+$")
 SLUG_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+){0,3}$")
 METHODS = {"static", "unit", "e2e", "api", "sim", "mock", "tx", "device"}
@@ -2351,6 +2352,7 @@ def pr_body_problems(r: Run, body: str, forward: bool = False) -> list[str]:
             problems.append(f"`## Proof` must show {i['id']} as WAIVED")
         if any(line_says_pass(line) for line in lines):
             problems.append(f"`## Proof` shows {i['id']} as PASS; a waiver is WAIVED")
+    problems += risk.problems(sys.modules[__name__], r, body)
     problems += [f"PR body does not name flaky test {t}" for t in flaky.unnamed(body, flaky.names(r.dir))]
     if re.search(r"(generated with|co-authored-by)", body, re.I):
         problems.append("PR body carries tool attribution; registry convention is none")
@@ -2833,6 +2835,7 @@ def parser() -> argparse.ArgumentParser:
     diagnosis.register(sub, sys.modules[__name__])
     forward_port.register(sub, sys.modules[__name__])
     probes.register(sub, sys.modules[__name__])
+    risk.register(sub, sys.modules[__name__])
 
     s = keyed("cleanup", cmd_cleanup, "after merge: remove worktree and branch, archive the run folder")
     s.add_argument("--closed", action="store_true", help="also clean up when the PR was closed unmerged")
