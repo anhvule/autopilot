@@ -10,6 +10,7 @@ import re
 KIND = "investigate"
 VERDICTS = ("fix", "not-code", "cannot-reproduce", "elsewhere")
 ANSWERS = ("go", "redirect", "stop")
+DRAFT = "draft-contract.md"  # an `elsewhere` run's contract for the other repo
 
 # Lenient about markdown around the label, so a second, bolded verdict is still counted.
 _LABEL = r"^[\s>#*_-]*{}[*_]*\s*:(.*)$"
@@ -111,10 +112,10 @@ def read(r) -> tuple[str, str, str]:
     return text, verdict, sha
 
 
-def contract_problems(h, r) -> list[str]:
+def contract_problems(h, r, needed_by: str = "Verdict fix") -> list[str]:
     path = r.dir / "contract.md"
     if not path.exists():
-        return [f"Verdict fix needs the ticket contract at {path}"]
+        return [f"{needed_by} needs the ticket contract at {path}"]
     text = path.read_text()
     n = len(h.parse_contract(text)["acceptance"])
     out = [] if 2 <= n <= 6 else [h.count_problem("contract.md", n)]
@@ -183,9 +184,77 @@ def build_problems(h, r) -> list[str]:
         return []
     if s.get("gate") != "go":
         return [f"diagnosis gate: the owner has not said go (`harness owner {r.key} go \"<their words>\"`)"]
-    if s.get("verdict") != "fix":
+    if s.get("verdict") not in ("fix", "cannot-reproduce"):
         return [f"diagnosis gate: Verdict {s.get('verdict')} ends without a build"]
     return []
+
+
+def ending(r) -> str:
+    """The Verdict that ends this run without a PR, or '' while it builds."""
+    s = r.state()
+    if not investigates(s):
+        return ""
+    verdict = s.get("verdict", "") if s.get("gate") else read(r)[1]
+    if verdict == "fix" or (verdict == "cannot-reproduce" and s.get("gate") == "go"):
+        return ""
+    return verdict
+
+
+def answer_problems(h, r) -> list[str]:
+    """For a run ending without a PR: a checked Diagnosis, and the owner's answer to that very text."""
+    s = r.state()
+    out = problems(h, r)
+    if s.get("gate") not in ("go", "stop"):
+        out.append(f"diagnosis gate: the owner has not answered go or stop "
+                   f"(`harness owner {r.key} go|stop \"<their words>\"`)")
+    elif (r.dir / "diagnosis.md").exists() and s.get("gate_read") != fingerprint(r):
+        out.append("diagnosis.md or contract.md changed after the owner answered: pass the gate again")
+    return out
+
+
+def unchanged_problems(h, r) -> list[str]:
+    """A run ending without a PR leaves this repo as it found it."""
+    s = r.state()
+    out = []
+    if r.root.exists() and r.head() != s["base_sha"]:
+        out.append("this Verdict means no change in this repo, but the run's branch has commits")
+    if s.get("pr"):
+        out.append(f"this Verdict means no change in this repo, but the run has a PR: {s['pr']}")
+    return out
+
+
+def ending_handoff_problems(h, r, verdict: str) -> list[str]:
+    path = r.dir / "handoff.md"
+    if not path.exists():
+        return []  # the handoff shape check says so
+    text = path.read_text()
+    sections = h.sections(text)
+    if verdict == "not-code":
+        if sections.get("needs you", "").strip() == h.NOTHING_LINE:
+            return ["a not-code handoff lists the owner's steps under `## Needs you`"]
+    elif verdict == "cannot-reproduce":
+        if not sections.get("evidence so far", "").strip():
+            return ["a cannot-reproduce handoff needs `## Evidence so far`"]
+    elif verdict == "elsewhere":
+        draft = r.dir / DRAFT
+        if not draft.exists():
+            return [f"missing {draft}: the draft contract for the other repo"]
+        body = draft.read_text()
+        out = [] if DRAFT in text else [f"the handoff does not point to {DRAFT}"]
+        if not re.search(r"(?m)^Repo:[ \t]*[^\s<·]", body):
+            out.append(f"{DRAFT} needs a `Repo:` line naming the repo it is for")
+        n = len(h.parse_contract(body)["acceptance"])
+        return out if 2 <= n <= 6 else out + [h.count_problem(DRAFT, n)]
+    return []
+
+
+def disclosure_problems(r, handoff: str) -> list[str]:
+    """A fix built on a Reproduction nobody saw fail has to say so."""
+    if r.state().get("reproduction") != "not-verified":
+        return []
+    if re.search(r"(?im)reproduction\b.*\bnot[- ]verified", handoff):
+        return []
+    return ["the handoff must disclose it, on one line: the Reproduction is not-verified"]
 
 
 def answer(h, r, kind: str, words: str) -> None:
@@ -197,11 +266,15 @@ def answer(h, r, kind: str, words: str) -> None:
         raise h.Usage(f"{r.key} is delivered; report a problem with `harness owner {r.key} fix`")
     if kind == "go":
         refused = problems(h, r) + cold_read_problems(h, r)
+        if read(r)[1] == "cannot-reproduce":
+            refused += contract_problems(h, r, "go on cannot-reproduce")
         if refused:
             raise h.Fail("diagnosis gate: " + "; ".join(refused))
     _, verdict, sha = read(r)
-    approved = kind == "go" and verdict == "fix"
-    values = {"gate": kind, "verdict": verdict, "deployed_sha": sha,
+    approved = kind == "go" and verdict in ("fix", "cannot-reproduce")
+    values = {"gate": kind, "verdict": verdict, "deployed_sha": sha, "gate_read": fingerprint(r),
+              "reproduction": "not-verified" if approved and verdict == "cannot-reproduce" else "",
+              "closed_verdict": "",
               "contract": str(r.dir / "contract.md") if approved else "",
               "waiting": "", "waiting_reason": "", "waiting_since": ""}
     if kind == "stop":

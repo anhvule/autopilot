@@ -27,6 +27,14 @@ Deployed: 3f2a1c9
 - `fix` also needs **Reproduction**, and `contract.md` beside it: 2–6 acceptance items and a true `## Repo reality` table.
 - `harness diagnosis <T> check` enforces these.
 
+A run that ends without a PR owes, beside the usual `handoff.md` shape:
+
+| Verdict | also |
+|---|---|
+| `not-code` | the owner's steps, as `## Needs you` items |
+| `cannot-reproduce` | `## Evidence so far` |
+| `elsewhere` | `draft-contract.md` in the run folder (a `Repo:` line and 2–6 acceptance items), named in the handoff |
+
 ## `intent.md`
 
 ```markdown
