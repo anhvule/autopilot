@@ -1867,6 +1867,9 @@ def write_contract_artifacts(
 
 
 def _default_base_ref(r) -> str:
+    state = r.state()
+    if state.get("base_kind") == "hotfix":  # the run started at the deployed commit, not at repo.base
+        return state["base_sha"]
     repo = r.config.get("repo", {})
     return f"{repo.get('remote', 'origin')}/{repo.get('base', 'main')}"
 
