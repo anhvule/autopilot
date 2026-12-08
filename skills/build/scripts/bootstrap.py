@@ -12,6 +12,7 @@ import importlib.util
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -286,6 +287,11 @@ def cmd_bootstrap(a, h) -> int:
             raise h.Usage(f"--set expects section.key=value, got {kv}")
         key, value = kv.split("=", 1)
         section, name = key.split(".", 1)
+        if section == "probes":
+            if not value.strip():  # an empty value removes the probe
+                cfg.get("probes", {}).pop(name, None)
+                continue
+            check_probe(h, name, value)
         cfg.setdefault(section, {})[name] = value
     write_toml(main / ".harness" / "config.toml", cfg)
     print(f"WROTE .harness/config.toml (policy {a.policy}, adapter {a.adapter})")
@@ -308,6 +314,49 @@ def cmd_bootstrap(a, h) -> int:
         raise h.Fail(str(e)) from e
     print(f"MERGED {added} secret deny rule(s) into {settings.relative_to(main)}")
     return 0
+
+
+def check_probe(h, name: str, command: str) -> None:
+    """Refuse a Probe that `harness probe` would refuse on every call."""
+    if not re.fullmatch(r"[\w-]+", name):
+        raise h.Usage(f"probe name `{name}`: letters, digits, `_` and `-` only")
+    try:
+        words = shlex.split(command)
+    except ValueError as e:
+        raise h.Usage(f"probes.{name}: {e}") from e
+    if not any("{query}" in word for word in words):
+        raise h.Usage(f"probes.{name} has no {{query}} slot")
+
+
+INTERPRETERS = re.compile(r"(?:python[\d.]*|sh|bash|zsh|node|ruby|perl)$")
+
+
+def probe_problem(main: Path, command: str) -> str:
+    """Why this Probe's program or script cannot run from the main checkout, or ''."""
+    words = shlex.split(command)
+    if not any("{query}" in word for word in words):
+        return "no {query} slot"
+    program = words[0]
+    if "/" in program:
+        path = main / program
+        if not path.is_file():
+            return f"script {program} is missing"
+        if not os.access(path, os.X_OK):
+            return f"script {program} is not executable"
+    elif not shutil.which(program):
+        return f"`{program}` is not on PATH"
+    name = Path(program).name
+    if INTERPRETERS.match(name):
+        # After these the next word is code or a module, not a file. For a shell, -e is only an option.
+        inline = ("-c",) if name.endswith("sh") else ("-c", "-m", "-e")
+        for word in words[1:]:
+            if word in inline:
+                break
+            if not word.startswith("-"):
+                if "{query}" not in word and not (main / word).is_file():
+                    return f"script {word} is missing"
+                break
+    return ""
 
 
 def add_exclude(h, main: Path, entry: str) -> None:
@@ -467,6 +516,17 @@ def cmd_doctor(a, h) -> int:
             return "hub has no remote; backups stay on this machine"
         return ""
 
+    def probes():
+        found = []
+        for name, command in cfg["probes"].items():
+            try:
+                problem = probe_problem(main, str(command))
+            except ValueError as e:
+                problem = str(e)
+            if problem:
+                found.append(f"{name}: {problem}")
+        return "; ".join(found)
+
     round_note = [""]
 
     def round_trip():
@@ -550,6 +610,8 @@ def cmd_doctor(a, h) -> int:
     check("git excludes", excludes)
     check("secret deny rules", deny)
     check("no tracked secret files", leaked)
+    if cfg.get("probes"):
+        check("probe scripts", probes)
     check("worktree round trip: setup + tests on base" + ("" if a.full else " (skipped; --full)"), round_trip)
     hub_warn = hub_remote()
     try:

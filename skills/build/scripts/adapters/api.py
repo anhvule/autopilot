@@ -215,6 +215,10 @@ def api_markers(root: Path) -> list[str]:
     return found
 
 
+# What `build --investigate` most often needs to read from production (harness-init offers it).
+PROBE_SUGGESTION = {"logs": "scripts/probe-logs.sh {query}"}
+
+
 def detect(root: Path) -> dict:
     from adapters import generic
     found = generic.detect(root)
