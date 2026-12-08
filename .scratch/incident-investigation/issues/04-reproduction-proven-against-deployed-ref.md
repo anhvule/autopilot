@@ -12,4 +12,4 @@
 - [x] A command that passes on the deployed ref records `not-verified` with that reason, never pass
 - [x] The deployed-ref run does not count as the run's build fingerprint (ADR 0005)
 - [x] `done` for a `fix` run requires the Reproduction proven, or not-verified and disclosed
-- [x] Selftests use a throwaway repo with a tagged deployed commit that has the bug; `python3 selftest.py` is green
+- [x] Selftests use a throwaway repo with a tagged deployed commit that has the bug; `python3 selftest.py` is green (785 tests; the 2 that fail also fail on main at a97ede8)
