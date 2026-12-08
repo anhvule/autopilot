@@ -58,6 +58,7 @@ from pathlib import Path
 PLUGIN_ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # adapters/ package
 import diagnosis  # noqa: E402
+import docs_pass  # noqa: E402
 import flaky  # noqa: E402
 import forward_port  # noqa: E402
 import hotfix  # noqa: E402
@@ -2672,6 +2673,9 @@ def cmd_done(a) -> int:
     if gate_fn:
         gate(f"{r.config['adapter']['name']} adapter gates", lambda: gate_fn(r, sys.modules[__name__]))
     gate("draft PR with ## Proof", pr)
+    if docs_pass.watch(r.config):
+        gate("docs moved with the code", lambda: docs_pass.done_problems(
+            sys.modules[__name__], r, (pr_view(r) or {}).get("body", "")))
     if forward_port.owed(r.state()):
         gate("Forward-port", lambda: forward_port.done_problems(sys.modules[__name__], r))
     gate("handoff shape", lambda: handoff_problems(r))
