@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 
+import escape
 import hotfix
 
 KIND = "investigate"
@@ -21,6 +22,8 @@ _LABEL = r"^[\s>#*_-]*{}[*_]*\s*:(.*)$"
 VERDICT_LINE = re.compile(_LABEL.format("verdict"), re.IGNORECASE)
 DEPLOYED_LINE = re.compile(_LABEL.format("deployed(?: sha)?"), re.IGNORECASE)
 BASE_LINE = re.compile(_LABEL.format("base"), re.IGNORECASE)
+CULPRIT_LINE = re.compile(_LABEL.format("culprit(?: pr)?"), re.IGNORECASE)
+LAYER_LINE = re.compile(_LABEL.format("missed by"), re.IGNORECASE)
 SHA = re.compile(r"^[0-9a-f]{7,40}$")
 EVIDENCE_REF = re.compile(r"(?<![\w./-])((?:evidence/[\w.@+/-]*[\w@+-])|inputs\.md)(?::(\d+)(?:-(\d+))?)?")
 BULLET = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+")
@@ -189,6 +192,20 @@ def proposed_base(text: str) -> str:
     return bases[0] if len(bases) == 1 and bases[0] in hotfix.BASES else ""
 
 
+def culprit(text: str) -> tuple[str, str, list[str]]:
+    """(the PR a `Culprit:` line names or '', the layer that missed it, what is wrong with either line)."""
+    import learn
+    named, layers = labelled(CULPRIT_LINE, text), labelled(LAYER_LINE, text)
+    problems = []
+    pr = named[0] if named and named[0].lower() != "none" else ""
+    if len(named) > 1 or (pr and not escape.PR_REF.match(pr)):
+        problems.append("write at most one line `Culprit: <PR url, #number or none>`")
+    layer = layers[0].lower() if layers else "unknown"
+    if len(layers) > 1 or layer not in learn.LAYERS:
+        problems.append(f"write at most one line `Missed by: <{' | '.join(learn.LAYERS)}>`")
+    return ("", "unknown", problems) if problems else (pr, layer, [])
+
+
 def contract_problems(h, r, needed_by: str = "Verdict fix", base: str = "") -> list[str]:
     path = r.dir / "contract.md"
     if not path.exists():
@@ -229,6 +246,7 @@ def problems(h, r) -> list[str]:
         out.append(f"`Deployed: {sha}` is not the run's deployed commit {resolved[:12]}")
     if not proposed_base(text):
         out.append(f"write at most one line `Base: <{' | '.join(hotfix.BASES)}>`")
+    out += culprit(text)[2]
     sections = h.sections(text)
     needed = ["evidence"] if verdict == "cannot-reproduce" else ["cause", "evidence"]
     for name in ("cause", "evidence"):
@@ -493,6 +511,9 @@ def answer(h, r, kind: str, words: str, base: str = "") -> str:
         values["status"] = "intake"
     r.set(**values)
     r.journal("decided", f"diagnosis gate: owner {kind} (Verdict {verdict or '-'}{moved}): {words}")
+    named, layer, _ = culprit(text)
+    if kind == "go" and named:  # only a Diagnosis the owner accepted puts a fault on another run
+        escape.record(h, r, named, layer)
     return hotfix.settle(h, r) if approved and hotfix.is_hotfix(r.state()) else ""
 
 
