@@ -795,7 +795,8 @@ def _fetch_otp(cmd: str, cwd: Path) -> tuple[str | None, int]:
         except OSError:
             last = 1
             continue
-        last = proc.returncode
+        # Some shells exec a lone command, so a kill arrives as -signal. Report it as 128+signal.
+        last = proc.returncode if proc.returncode >= 0 else 128 - proc.returncode
         if last == 0:
             code = _otp_code(proc.stdout)
             if code:

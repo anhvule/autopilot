@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import hashlib
 import re
+import shutil
+import subprocess
 
 KIND = "investigate"
 VERDICTS = ("fix", "not-code", "cannot-reproduce", "elsewhere")
@@ -19,6 +21,13 @@ DEPLOYED_LINE = re.compile(_LABEL.format("deployed(?: sha)?"), re.IGNORECASE)
 SHA = re.compile(r"^[0-9a-f]{7,40}$")
 EVIDENCE_REF = re.compile(r"(?<![\w./-])((?:evidence/[\w.@+/-]*[\w@+-])|inputs\.md)(?::(\d+)(?:-(\d+))?)?")
 BULLET = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+")
+DEPLOYED_QUESTION = "Which git ref is deployed to production? The Reproduction is proven against it."
+# A test directory, or a file named like a test.
+TEST_PATH = re.compile(r"(?:^|/)(?:tests?|__tests__|\w*Tests)/|^specs?/"
+                       r"|(?:^|/)(?:test_[^/]*|[^/]*(?:[._-](?:test|spec)|Tests?)\.[^/.]+)$")
+# The deployed run never got as far as the check.
+NOT_LOADED = re.compile(r"ModuleNotFoundError|ImportError|Cannot find module|Failed to resolve import"
+                        r"|ECONNREFUSED|Connection refused")
 TABLE_RULE = re.compile(r"^\s*\|[\s:|-]+\|\s*$")
 HEADING = re.compile(r"^\s*#{1,6}\s")
 
@@ -30,6 +39,57 @@ def builds(verdict: str, gate: str) -> bool:
 
 def investigates(state: dict) -> bool:
     return state.get("kind") == KIND
+
+
+def resolve_ref(h, r, ref: str) -> str:
+    """The commit `ref` names, or ''. The remote's value wins, so a moved release tag is not read stale."""
+    if ref.startswith("-") or ":" in ref or len(ref.split()) != 1:
+        return ""
+    git = ["git", "-C", str(r.main)]
+    fetched = h.run([*git, "fetch", "--quiet", "--no-tags", r.config["repo"]["remote"], ref]).returncode == 0
+    p = h.run([*git, "rev-parse", "--verify", "--quiet", f"{'FETCH_HEAD' if fetched else ref}^{{commit}}"])
+    return p.stdout.strip() if p.returncode == 0 else ""
+
+
+def deployed_ref(h, r, flag: str) -> tuple[str, str]:
+    """(sha, why there is none). `--deployed` wins over `[release] deployed_ref_cmd`."""
+    if flag:
+        sha = resolve_ref(h, r, flag)
+        if not sha:
+            raise h.Usage(f"--deployed {flag}: git does not know that ref")
+        return sha, ""
+    cmd = r.config["release"].get("deployed_ref_cmd", "").strip()
+    if not cmd:
+        return "", "no --deployed, and [release] deployed_ref_cmd is not set"
+    # Only the ref is taken from the output, and nothing the command prints is shown.
+    p = subprocess.run(cmd, shell=True, cwd=r.main, capture_output=True, text=True)
+    if p.returncode != 0:
+        return "", f"[release] deployed_ref_cmd exited {p.returncode}"
+    lines = [line.strip() for line in p.stdout.splitlines() if line.strip()]
+    sha = resolve_ref(h, r, lines[-1]) if lines else ""
+    return sha, "" if sha else "[release] deployed_ref_cmd printed no ref git knows"
+
+
+def set_deployed(h, r, flag: str) -> None:
+    """Apply `--deployed` to a run that already exists."""
+    s = r.state()
+    sha, _ = deployed_ref(h, r, flag)
+    old = s.get("deployed_sha", "")
+    if old == sha:
+        return
+    if old and s.get("gate") == "go":
+        raise h.Usage(f"the owner said go on deployed {old[:12]}: record `harness owner {r.key} redirect` first")
+    r.set(deployed_sha=sha)
+    r.journal("decided", f"deployed ref {flag} = {sha}")
+
+
+def ask_deployed(h, r) -> str:
+    """File the blocking question once; return what the run is waiting on."""
+    asked = [q for q in h.parse_clarify(h.clarify_path(r)) if q.get("context") == DEPLOYED_QUESTION]
+    qid = asked[-1]["id"] if asked else h.add_question(
+        r, DEPLOYED_QUESTION, "a tag, branch or sha", blocking=True, stage="diagnosis")
+    return (f"{qid} ({h.clarify_path(r)}): ask the owner, record the answer with `harness clarify`, "
+            f"then `harness init {r.key} --deployed <ref>`")
 
 
 def unfenced(text: str) -> str:
@@ -146,6 +206,11 @@ def problems(h, r) -> list[str]:
         out.append(f"unknown Verdict `{verdicts[0]}`: {wanted}")
     if verdict != "not-code" and not sha:
         out.append("needs one line `Deployed: <sha>`, the 7-40 hex characters of the deployed commit")
+    resolved = r.state().get("deployed_sha", "")
+    if verdict != "not-code" and not resolved:
+        out.append(f"the deployed ref is not resolved: `harness init {r.key} --deployed <ref>`")
+    elif sha and resolved and not resolved.startswith(sha):
+        out.append(f"`Deployed: {sha}` is not the run's deployed commit {resolved[:12]}")
     sections = h.sections(text)
     needed = ["evidence"] if verdict == "cannot-reproduce" else ["cause", "evidence"]
     for name in ("cause", "evidence"):
@@ -251,11 +316,106 @@ def ending_handoff_problems(h, r, verdict: str) -> list[str]:
     return []
 
 
-def disclosure_problems(r, handoff: str) -> list[str]:
-    """A fix built on a Reproduction nobody saw fail has to say so."""
-    if r.state().get("reproduction") != "not-verified":
+def check_reproduction_args(h, r, a, method: str) -> None:
+    """Refuse a `prove --reproduction` that cannot run as asked."""
+    if not investigates(r.state()):
+        raise h.Usage(f"{r.key} is not an investigate run: only an Incident has a Reproduction")
+    refused = build_problems(h, r)
+    if not r.state().get("deployed_sha"):
+        refused.append(f"no deployed ref: `harness init {r.key} --deployed <ref>`")
+    if refused:
+        raise h.Fail("; ".join(refused))
+    if a.companion:
+        raise h.Usage("--reproduction and --companion are different proofs; pass one")
+    if not a.cmd:
+        if a.result != "not-verified":
+            raise h.Usage("a Reproduction is proven by running it: --cmd, or --result not-verified with --note")
+        return
+    if method not in h.CMD_METHODS:
+        raise h.Usage(f"--reproduction --cmd needs a unit, e2e or api item, not [{method}]")
+    for placeholder in ("{port}", "{inspector}"):
+        if placeholder in a.cmd:
+            raise h.Usage(f"{placeholder} reaches the server of the run's tree, not the deployed ref: "
+                          "the command must start what it tests under {root}")
+
+
+def carry_tests(h, r, into) -> list[str]:
+    """Copy the test files this run added or changed, so the deployed tree can run the Reproduction."""
+    listed = (h.git(r.root, "diff", "--name-only", "--no-renames", "--diff-filter=d", "-z", r.state()["base_sha"])
+              + "\0" + h.git(r.root, "ls-files", "-o", "--exclude-standard", "-z"))
+    carried = []
+    for rel in sorted(set(listed.split("\0"))):
+        source = r.root / rel
+        if (rel and TEST_PATH.search(rel) and source.is_file()
+                and not h.is_secret(rel, r.config["secrets"]["patterns"])):
+            (into / rel).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, into / rel)
+            carried.append(rel)
+    return carried
+
+
+def run_on_deployed(h, r, a, log, regex: str, ad, step: str, redact) -> tuple[dict, str]:
+    """Run the Reproduction on the deployed ref. Returns (what ran, why it showed no failure or '')."""
+    sha = r.state()["deployed_sha"]
+    notes: list[str] = []
+    with h.worktree_at(r, sha, "deployed", notes) as root:
+        carried = carry_tests(h, r, root)
+        res = h.run_command(h._expand_at(a.cmd, r, root), root, log, regex, ad.count_tests, redact=redact)
+    ran = {"sha": sha, "exit": res["raw_exit"], "log": str(log), "carried": carried}
+    short = sha[:12]
+    output = log.read_text()
+    klass = h.classify_failure(ad, step, output, r) if res["raw_exit"] else ""
+    why = ""
+    if any(n.startswith("WARN setup failed") for n in notes):
+        why = f"setup failed on the deployed ref {short}, so its failure says nothing"
+    elif res.get("tests_ran") == 0:
+        why = f"0 tests ran on the deployed ref {short}"
+    elif res["raw_exit"] == 0:
+        why = f"the command passes on the deployed ref {short}: no failure was seen"
+    elif res["raw_exit"] in (126, 127) or res["raw_exit"] < 0:
+        why = f"the command could not run on the deployed ref {short} (exit {res['raw_exit']})"
+    elif klass in ("BUILD_FAIL", "ENV_BLOCKED", "ENV_FLAKY", "UNVERIFIABLE"):
+        why = f"the run on the deployed ref {short} is {klass}, not a failure of the check"
+    elif NOT_LOADED.search(output):
+        why = f"the check could not load or reach what it tests on the deployed ref {short}"
+    return ran, why
+
+
+def reproductions(h, r) -> tuple[bool, list[dict]]:
+    """Whether one was ever recorded against this deployed ref, and each item's latest on this build."""
+    sha = r.state().get("deployed_sha", "")
+    ever = [p for p in h.proofs(r) if p.get("reproduction") and p.get("deployed", {}).get("sha", sha) == sha]
+    if not ever:
+        return False, []
+    build = r.build_id()
+    return True, list({p["item"]: p for p in ever if p["build"] == build}.values())
+
+
+def never_seen(r, ever: bool) -> bool:
+    """Go on cannot-reproduce stands as not-verified until someone tries to prove it."""
+    return not ever and r.state().get("reproduction") == "not-verified"
+
+
+def reproduction_problems(h, r) -> list[str]:
+    """A fix is done when the Reproduction is proven here, or recorded not-verified."""
+    ever, rows = reproductions(h, r)
+    if rows:
+        return [f"{p['item']}: the Reproduction fails on this build ({p['note']})" for p in rows
+                if p["result"] == "fail"]
+    if never_seen(r, ever):
         return []
-    if re.search(r"(?im)reproduction\b.*\bnot[- ]verified", handoff):
+    return [f"no Reproduction proof on build {r.build_id()[:12]}: "
+            f"`harness prove {r.key} A1 --method <m> --reproduction --cmd \"<the check>\"`"]
+
+
+def disclosure_problems(h, r, handoff: str) -> list[str]:
+    """A fix built on a Reproduction nobody saw fail has to say so."""
+    if not investigates(r.state()):
+        return []
+    ever, rows = reproductions(h, r)
+    if not (never_seen(r, ever) or any(p["result"] == "not-verified" for p in rows)):
+        return []
+    if re.search(r"(?im)reproduction\b[^.;\n]*\bnot[- ]verified", handoff):
         return []
     return ["the handoff must disclose it, on one line: the Reproduction is not-verified"]
 
@@ -273,9 +433,9 @@ def answer(h, r, kind: str, words: str) -> None:
             refused += contract_problems(h, r, "go on cannot-reproduce")
         if refused:
             raise h.Fail("diagnosis gate: " + "; ".join(refused))
-    _, verdict, sha = read(r)
+    verdict = read(r)[1]
     approved = kind == "go" and builds(verdict, kind)
-    values = {"gate": kind, "verdict": verdict, "deployed_sha": sha, "gate_read": fingerprint(r),
+    values = {"gate": kind, "verdict": verdict, "gate_read": fingerprint(r),
               "reproduction": "not-verified" if approved and verdict == "cannot-reproduce" else "",
               "closed_verdict": "",
               "contract": str(r.dir / "contract.md") if approved else "",
@@ -293,10 +453,16 @@ def cmd_diagnosis(a, h) -> int:
     if not investigates(r.state()):
         raise h.Usage(f"{r.key} is not an investigate run (`harness init {r.key} --investigate`)")
     found = problems(h, r)
+    verdict = read(r)[1]
+    waiting = ""
+    if verdict and verdict != "not-code" and not r.state().get("deployed_sha"):
+        waiting = ask_deployed(h, r)
     if found:
         print("DIAGNOSIS INVALID:\n" + "\n".join(f"  - {p}" for p in found))
-        return 1
-    print(f"DIAGNOSIS OK · Verdict {read(r)[1]}")
+        if waiting:
+            print(f"BLOCKED by {waiting}")
+        return 3 if waiting else 1
+    print(f"DIAGNOSIS OK · Verdict {verdict}")
     return 0
 
 

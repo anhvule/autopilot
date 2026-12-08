@@ -1698,7 +1698,7 @@ class OtpTyping(unittest.TestCase):
         self.assertEqual(self.leaked_in_run(), [])
 
     def test_a_killed_otp_cmd_exits_with_the_status_it_prints(self):
-        # The shell reports a killed command as 128+signal, not a negative wait status.
+        # 128+signal, whether the shell stays to report it or execs the command.
         self.mode.write_text("signal\n")
         self.show(axe_dump(secure_field()))
         code, out = self.type_otp()

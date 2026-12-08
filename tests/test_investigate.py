@@ -1,5 +1,6 @@
 """Incident investigation 02: an investigate run reaches the gate with a Diagnosis (ADR 0006)."""
 import json
+import re
 import sys
 import unittest
 from pathlib import Path
@@ -71,6 +72,23 @@ Greets in lower case.
 None.
 """
 
+FIXED = "def greet():\n    return 'hi'\n"
+TEST_GREET = """\
+import unittest
+
+import greet
+
+
+class Greet(unittest.TestCase):
+    def test_lower(self):
+        self.assertEqual(greet.greet(), "hi")
+
+    def test_is_text(self):
+        self.assertIsInstance(greet.greet(), str)
+"""
+REPRO = "python3 -m unittest test_greet"
+DISCLOSED = "- The Reproduction is not-verified: no failing run was seen.\n"
+
 HANDOFF = """\
 # ABC-1 handoff
 
@@ -89,9 +107,10 @@ class Investigation(unittest.TestCase):
         self.r = Repo(files={"greet.py": BUG})
         self.addCleanup(self.r.close)
         self.sha = self.r.sh("git", "rev-parse", "HEAD")
+        self.r.sh("git", "tag", "deployed")
 
-    def start(self):
-        code, out = self.r.h("init", "ABC-1", "--investigate")
+    def start(self, *extra):
+        code, out = self.r.h("init", "ABC-1", "--investigate", *(extra or ("--deployed", "deployed")))
         self.assertEqual(code, 0, out)
         (self.r.run_dir / "evidence" / "report.txt").write_text("the screen says HI\n")
         return out
@@ -367,14 +386,15 @@ class AfterGo(Investigation):
         (r.run_dir / "intent.md").write_text(INTENT)
         code, out = r.h("intent", "ABC-1")
         self.assertEqual(code, 0, out)
-        r.write("greet.py", "def greet():\n    return 'hi'\n")
+        r.write("greet.py", FIXED)
+        r.write("test_greet.py", TEST_GREET)
         r.write("README.md", "demo\nSee greet.\n")
-        head = r.commit("greet.py", "README.md")
+        head = r.commit("greet.py", "test_greet.py", "README.md")
         for n, kind in enumerate(("code", "fresh"), 2):
             self.assertEqual(r.h("review", "ABC-1", "record", "--file", r.review(kind, head, n=n))[0], 0)
         self.assertEqual(r.h("checks", "ABC-1")[0], 0)
-        self.assertEqual(r.h("prove", "ABC-1", "A1", "--method", "unit", "--cmd",
-                             "python3 -c \"print('Ran 1 tests')\"")[0], 0)
+        code, out = r.h("prove", "ABC-1", "A1", "--method", "unit", "--reproduction", "--cmd", REPRO)
+        self.assertEqual(code, 0, out)
         self.assertEqual(r.h("prove", "ABC-1", "A2", "--method", "static", "--result", "pass",
                              "--note", "README.md:1")[0], 0)
         (r.run_dir / "pr-body.md").write_text(PR_BODY)
@@ -389,6 +409,7 @@ class AfterGo(Investigation):
         code, out = r.h("done", "ABC-1")
         self.assertEqual(code, 0, out)
         self.assertIn("PASS diagnosis gate", out)
+        self.assertIn("PASS Reproduction", out)
 
 
 def handoff(needs="Nothing needs you. Good to ship.", extra=""):
@@ -547,6 +568,340 @@ class CannotReproduceGo(NonFix):
         self.assertEqual(code, 0, out)
         # It builds, so it still owes a PR.
         self.assertIn("draft PR", self.done()[1])
+
+
+class DeployedRef(Investigation):
+    def bare_start(self):
+        code, out = self.r.h("init", "ABC-1", "--investigate")
+        self.assertEqual(code, 0, out)
+        (self.r.run_dir / "evidence" / "report.txt").write_text("the screen says HI\n")
+        return out
+
+    def configure(self, cmd):
+        with (self.r.main / ".harness" / "config.toml").open("a") as f:
+            f.write(f"\n[release]\ndeployed_ref_cmd = {json.dumps(cmd)}\n")
+        self.r.sh("git", "commit", "-qam", "release config")
+        self.r.sh("git", "push", "-q", "origin", "main")
+
+    def newer_main(self):
+        """Move main past the deployed commit, so the two refs differ."""
+        (self.r.main / "README.md").write_text("demo\nnewer\n")
+        self.r.sh("git", "commit", "-qam", "newer")
+        self.r.sh("git", "push", "-q", "origin", "main")
+        return self.r.sh("git", "rev-parse", "HEAD")
+
+    def test_the_release_command_names_the_deployed_ref(self):
+        self.newer_main()
+        self.configure("echo deployed")
+        out = self.bare_start()
+        self.assertIn(f"DEPLOYED={self.sha}", out)
+        self.assertEqual(self.state("deployed_sha"), self.sha)
+
+    def test_the_flag_wins_over_the_release_command(self):
+        newer = self.newer_main()
+        self.configure("echo deployed")
+        self.start("--deployed", newer[:10])
+        self.assertEqual(self.state("deployed_sha"), newer)
+
+    def test_a_ref_git_does_not_know_is_refused(self):
+        code, out = self.r.h("init", "ABC-1", "--investigate", "--deployed", "v9.9.9")
+        self.assertEqual(code, 2, out)
+        self.assertIn("v9.9.9", out)
+
+    def test_without_a_ref_the_check_asks_the_owner_once(self):
+        out = self.bare_start()
+        self.assertIn("DEPLOYED=unknown", out)
+        self.diagnose()
+        for _ in range(2):
+            code, out = self.check()
+            self.assertEqual(code, 3, out)
+            self.assertIn("Q1", out)
+        self.assertEqual((self.r.run_dir / "clarify.md").read_text().count("## Q"), 1)
+        self.assertEqual(self.owner("go")[0], 1)
+        code, out = self.r.h("clarify", "ABC-1", "answer", "Q1", "the tag", "--by", "owner",
+                             "--source", "session")
+        self.assertEqual(code, 0, out)
+        code, out = self.r.h("init", "ABC-1", "--deployed", "deployed")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.state("deployed_sha"), self.sha)
+        code, out = self.check()
+        self.assertEqual(code, 0, out)
+
+    def test_a_failing_release_command_falls_back_to_the_question(self):
+        self.configure("echo deployed; exit 1")
+        out = self.bare_start()
+        self.assertIn("DEPLOYED=unknown", out)
+        self.assertIn("deployed_ref_cmd", out)
+        self.assertEqual(self.state("deployed_sha"), "")
+
+    def test_a_not_code_incident_asks_nothing(self):
+        self.bare_start()
+        self.diagnose(DIAGNOSIS.replace("Verdict: fix", "Verdict: not-code").replace("Deployed: {sha}\n", ""),
+                      contract=None)
+        code, out = self.check()
+        self.assertEqual(code, 0, out)
+        self.assertFalse((self.r.run_dir / "clarify.md").exists())
+
+    def test_the_diagnosis_records_the_resolved_sha(self):
+        newer = self.newer_main()
+        self.start()
+        self.diagnose(DIAGNOSIS.replace("{sha}", newer))
+        code, out = self.check()
+        self.assertEqual(code, 1, out)
+        self.assertIn(self.sha[:12], out)
+        self.diagnose(DIAGNOSIS.replace("{sha}", self.sha[:8]))
+        self.assertEqual(self.check()[0], 0)
+
+    def test_the_ref_cannot_move_under_an_approved_diagnosis(self):
+        newer = self.newer_main()
+        self.to_gate()
+        self.assertEqual(self.owner("go")[0], 0)
+        code, out = self.r.h("init", "ABC-1", "--deployed", newer)
+        self.assertEqual(code, 2, out)
+        self.assertEqual(self.state("deployed_sha"), self.sha)
+
+    def test_the_flag_belongs_to_an_investigate_run(self):
+        code, out = self.r.h("init", "ABC-1", "--deployed", "deployed")
+        self.assertEqual(code, 2, out)
+        self.assertIn("--investigate", out)
+
+
+class Reproducing(Investigation):
+    """A run past the gate, with its fix and the test for it committed."""
+
+    def approve(self, verdict="fix"):
+        self.start()
+        self.diagnose(DIAGNOSIS.replace("Verdict: fix", f"Verdict: {verdict}"))
+        self.cold_read()
+        self.assertEqual(self.owner("go")[0], 0)
+        (self.r.run_dir / "intent.md").write_text(INTENT)
+
+    def fix(self, source=FIXED):
+        self.r.write("greet.py", source)
+        self.r.write("test_greet.py", TEST_GREET)
+        self.r.commit("greet.py", "test_greet.py")
+
+    def prove(self, cmd=REPRO, *extra, method="unit", item="A1"):
+        args = ("--cmd", cmd) if cmd else ()
+        return self.r.h("prove", "ABC-1", item, "--method", method, "--reproduction", *args, *extra)
+
+    def row(self):
+        return json.loads((self.r.run_dir / "verify" / "proofs.jsonl").read_text().splitlines()[-1])
+
+    def done(self):
+        return self.r.h("done", "ABC-1")[1]
+
+
+class ReproductionProof(Reproducing):
+    def test_red_on_deployed_and_green_on_the_fix_is_a_pass(self):
+        self.approve()
+        self.fix()
+        code, out = self.prove()
+        self.assertEqual(code, 0, out)
+        self.assertIn("A1 pass", out)
+        row = self.row()
+        self.assertEqual(row["result"], "pass")
+        self.assertEqual(row["deployed"]["sha"], self.sha)
+        self.assertEqual(row["deployed"]["carried"], ["test_greet.py"])
+        self.assertIn("AssertionError: 'HI' != 'hi'", Path(row["deployed"]["log"]).read_text())
+        self.assertIn("OK", Path(row["evidence"]).read_text())
+        # ADR 0005: the proof belongs to the fixed tree, not the deployed one.
+        self.assertEqual(row["build"], self.r.sh("git", "-C", str(self.r.root), "rev-parse", "HEAD^{tree}"))
+        self.assertFalse((self.r.main / ".worktrees" / "_deployed-ABC-1").exists())
+        self.assertFalse((self.r.run_dir / "verify" / "flaky.jsonl").exists())
+        self.assertIn(row["deployed"]["log"], self.r.h("verify-index", "ABC-1")[1])
+
+    def test_a_check_that_passes_on_deployed_is_never_a_pass(self):
+        self.approve()
+        self.fix()
+        code, out = self.prove("python3 -c \"print('Ran 1 tests')\"")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.row()["result"], "not-verified")
+        self.assertIn("passes on the deployed ref", self.row()["note"])
+
+    def test_a_check_that_still_fails_on_the_fix_is_a_fail(self):
+        self.approve()
+        self.fix("def greet():\n    return 'Hi'\n")
+        code, out = self.prove()
+        self.assertEqual(code, 1, out)
+        row = self.row()
+        self.assertEqual(row["result"], "fail")
+        self.assertTrue(Path(row["deployed"]["log"]).is_file())
+        self.assertTrue(Path(row["evidence"]).is_file())
+
+    def test_a_deployed_run_with_no_tests_proves_nothing(self):
+        self.approve()
+        self.fix()
+        self.prove("python3 -c \"import greet,sys; ok = greet.greet() == 'hi'; "
+                   "print('Ran', int(ok), 'tests'); sys.exit(not ok)\"")
+        self.assertEqual(self.row()["result"], "not-verified")
+        self.assertIn("0 tests", self.row()["note"])
+
+    def test_a_deployed_tree_that_will_not_set_up_proves_nothing(self):
+        self.approve()
+        self.fix()
+        config = self.r.main / ".harness" / "config.toml"
+        config.write_text(config.read_text().replace(
+            "[commands]", "[commands]\nsetup = \"grep -q 'hi' greet.py\""))
+        self.prove()
+        self.assertEqual(self.row()["result"], "not-verified")
+        self.assertIn("setup failed", self.row()["note"])
+
+    def test_a_check_that_could_not_load_on_deployed_proves_nothing(self):
+        self.approve()
+        self.r.write("greet.py", FIXED + "WORD = 'hi'\n")
+        self.r.write("test_greet.py", "from greet import WORD\n" + TEST_GREET)
+        self.r.commit("greet.py", "test_greet.py")
+        # The template leaves tests_ran_regex empty, so nothing else would notice.
+        config = self.r.main / ".harness" / "config.toml"
+        config.write_text(re.sub(r"(?m)^tests_ran_regex = .*$", 'tests_ran_regex = ""', config.read_text()))
+        self.prove()
+        self.assertEqual(self.row()["result"], "not-verified")
+        self.assertIn("could not load", self.row()["note"])
+
+    def test_a_deployed_run_its_own_output_calls_unverifiable_proves_nothing(self):
+        self.approve()
+        self.fix()
+        self.prove("python3 -c \"import greet,sys; print('Ran 2 tests'); "
+                   "ok = greet.greet() == 'hi'; ok or print('failure-class: UNVERIFIABLE'); sys.exit(not ok)\"")
+        self.assertEqual(self.row()["result"], "not-verified")
+        self.assertIn("UNVERIFIABLE", self.row()["note"])
+
+    def test_only_test_files_are_carried(self):
+        self.approve()
+        self.fix()
+        for rel in ("ProductSpec.py", "src/specs/api.py", "tests/data.txt", "spec/helper.py"):
+            self.r.write(rel, "x = 1\n")
+        self.prove()
+        self.assertEqual(self.row()["deployed"]["carried"],
+                         ["spec/helper.py", "test_greet.py", "tests/data.txt"])
+
+    def test_a_declared_secret_is_never_carried(self):
+        self.approve()
+        self.fix()
+        config = self.r.main / ".harness" / "config.toml"
+        config.write_text(config.read_text() + '\n[secrets]\npatterns = ["*.token"]\n')
+        self.r.write("tests/prod.token", "x\n")
+        self.prove()
+        self.assertEqual(self.row()["deployed"]["carried"], ["test_greet.py"])
+
+    def test_it_can_be_recorded_as_not_verified_by_hand(self):
+        self.approve()
+        self.fix()
+        code, out = self.prove("", "--result", "not-verified", "--note", "needs production data")
+        self.assertEqual(code, 0, out)
+        self.assertTrue(self.row()["reproduction"])
+
+    def test_refusals(self):
+        self.to_gate()
+        (self.r.run_dir / "intent.md").write_text(INTENT)
+        code, out = self.prove()
+        self.assertEqual(code, 1, out)
+        self.assertIn("diagnosis gate", out)
+        self.assertEqual(self.owner("go")[0], 0)
+        for cmd, extra, item, method, words in (
+                ("", ("--result", "pass"), "A1", "unit", "--cmd"),
+                ("true", (), "A2", "static", "unit, e2e or api"),
+                ("curl localhost:{port}", (), "A1", "unit", "{port}"),
+                ("true", ("--companion",), "A1", "e2e", "--companion")):
+            with self.subTest(words=words):
+                code, out = self.prove(cmd, *extra, method=method, item=item)
+                self.assertNotEqual(code, 0, out)
+                self.assertIn(words, out)
+        self.assertFalse((self.r.run_dir / "verify" / "proofs.jsonl").exists())
+
+    def test_an_ordinary_run_has_no_reproduction(self):
+        self.assertEqual(self.r.h("init", "ABC-1")[0], 0)
+        (self.r.run_dir / "intent.md").write_text(INTENT)
+        code, out = self.prove()
+        self.assertEqual(code, 2, out)
+        self.assertNotIn("Reproduction", self.done())
+
+
+class ReproductionAtDone(Reproducing):
+    def test_a_fix_run_owes_the_reproduction(self):
+        self.approve()
+        self.fix()
+        self.r.h("prove", "ABC-1", "A1", "--method", "unit", "--cmd", REPRO)
+        self.assertIn("FAIL Reproduction", self.done())
+        self.prove()
+        self.assertIn("PASS Reproduction", self.done())
+        self.r.write("greet.py", "# tidy\n" + FIXED)
+        self.r.commit("greet.py")
+        self.assertIn("FAIL Reproduction", self.done())
+
+    def test_a_proof_against_a_superseded_deployed_ref_does_not_count(self):
+        self.approve()
+        self.fix()
+        self.prove()
+        self.assertIn("PASS Reproduction", self.done())
+        self.assertEqual(self.owner("redirect", "wrong release")[0], 0)
+        newer = self.r.sh("git", "-C", str(self.r.root), "rev-parse", "HEAD")
+        self.assertEqual(self.r.h("init", "ABC-1", "--deployed", newer)[0], 0)
+        (self.r.run_dir / "diagnosis.md").write_text(DIAGNOSIS.replace("{sha}", newer))
+        self.cold_read(n=2)
+        self.assertEqual(self.owner("go")[0], 0)
+        self.assertIn("FAIL Reproduction", self.done())
+
+    def test_a_failed_reproduction_is_not_forgotten_by_a_new_commit(self):
+        self.approve("cannot-reproduce")
+        self.fix("def greet():\n    return 'Hi'\n")
+        self.assertEqual(self.prove()[0], 1)
+        self.r.write("README.md", "demo\nmore\n")
+        self.r.commit("README.md")
+        self.assertIn("FAIL Reproduction", self.done())
+
+    def test_a_line_about_something_else_is_not_the_disclosure(self):
+        self.approve()
+        self.fix()
+        self.prove("python3 -c \"print('Ran 1 tests')\"")
+        (self.r.run_dir / "handoff.md").write_text(
+            HANDOFF + "- A1: the Reproduction passes on HEAD; A2 is not verified.\n")
+        code, out = self.r.h("handoff-check", "ABC-1")
+        self.assertEqual(code, 1, out)
+        self.assertIn("Reproduction", out)
+
+    def test_a_not_verified_reproduction_is_disclosed(self):
+        self.approve()
+        self.fix()
+        self.prove("python3 -c \"print('Ran 1 tests')\"")
+        self.assertIn("PASS Reproduction", self.done())
+        (self.r.run_dir / "handoff.md").write_text(HANDOFF + "- A1: see the proof.\n")
+        code, out = self.r.h("handoff-check", "ABC-1")
+        self.assertEqual(code, 1, out)
+        self.assertIn("Reproduction", out)
+        (self.r.run_dir / "handoff.md").write_text(HANDOFF + "- A1: see the proof.\n" + DISCLOSED)
+        code, out = self.r.h("handoff-check", "ABC-1")
+        self.assertEqual(code, 0, out)
+
+    def test_cannot_reproduce_go_is_already_not_verified_until_proven(self):
+        self.approve("cannot-reproduce")
+        self.fix()
+        self.assertIn("PASS Reproduction", self.done())
+        self.prove()
+        (self.r.run_dir / "handoff.md").write_text(HANDOFF)
+        code, out = self.r.h("handoff-check", "ABC-1")
+        self.assertEqual(code, 0, out)
+
+
+class RevertTheCulprit(Reproducing):
+    def setUp(self):
+        self.r = Repo(files={"greet.py": FIXED})
+        self.addCleanup(self.r.close)
+        (self.r.main / "greet.py").write_text(BUG)
+        self.r.sh("git", "commit", "-qam", "culprit")
+        self.r.sh("git", "push", "-q", "origin", "main")
+        self.sha = self.r.sh("git", "rev-parse", "HEAD")
+        self.r.sh("git", "tag", "deployed")
+
+    def test_a_revert_is_proven_like_any_fix(self):
+        self.approve()
+        self.r.sh("git", "-C", str(self.r.root), "revert", "--no-edit", self.sha)
+        self.r.write("test_greet.py", TEST_GREET)
+        self.r.commit("test_greet.py")
+        code, out = self.prove()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.row()["result"], "pass")
 
 
 class AutopilotShowsTheVerdict(unittest.TestCase):
