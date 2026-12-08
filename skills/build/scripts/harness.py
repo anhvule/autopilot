@@ -36,6 +36,7 @@ def _reexec_py311():
 _reexec_py311()
 
 import argparse
+import contextlib
 import datetime as dt
 import fcntl
 import fnmatch
@@ -931,6 +932,26 @@ def prepare_worktree(main: Path, cfg: dict, root: Path, log: Path) -> list[str]:
     return notes
 
 
+@contextlib.contextmanager
+def worktree_at(r: Run, ref: str, label: str):
+    """A prepared, throwaway, detached worktree of `ref` (sha, tag or branch).
+
+    Lives at `.worktrees/_<label>-<key>` and is removed on the way out, however
+    the block ends. A leftover from a killed run is removed first. Preparing is
+    best effort: a failed setup only shows in `logs/setup-<label>.log`.
+    """
+    root = r.main / ".worktrees" / f"_{label}-{r.key}"
+    if root.exists():
+        git(r.main, "worktree", "remove", "--force", str(root))
+    try:
+        git(r.main, "worktree", "add", "--quiet", "--detach", str(root), ref)
+        prepare_worktree(r.main, r.config, root, r.dir / "logs" / f"setup-{label}.log")
+        yield root
+    finally:
+        git(r.main, "worktree", "remove", "--force", str(root), check=False)
+        git(r.main, "worktree", "prune", check=False)
+
+
 def cmd_init(a) -> int:
     if a.adhoc:
         if not SLUG_RE.match(a.adhoc):
@@ -1677,12 +1698,7 @@ def baseline_known_red(r: Run, results: list[dict]) -> None:
     failing = [res for res in results if res["exit"] != 0 and "why" not in res]
     if not failing:
         return
-    base_root = r.main / ".worktrees" / f"_base-{r.key}"
-    if base_root.exists():
-        git(r.main, "worktree", "remove", "--force", str(base_root))
-    git(r.main, "worktree", "add", "--quiet", "--detach", str(base_root), r.state()["base_sha"])
-    try:
-        prepare_worktree(r.main, r.config, base_root, r.dir / "logs" / "setup-base.log")
+    with worktree_at(r, r.state()["base_sha"], "base") as base_root:
         for res in failing:
             log = Path(res["log"]).with_name(Path(res["log"]).stem + "-base.log")
             base = run_command(res["cmd"], base_root, log)
@@ -1690,9 +1706,6 @@ def baseline_known_red(r: Run, results: list[dict]) -> None:
             theirs = failure_signature(log.read_text(), base_root)
             res["baseline"] = {"exit": base["exit"], "log": str(log), "same_signature": mine == theirs}
             res["known_red"] = base["exit"] != 0 and mine == theirs
-    finally:
-        git(r.main, "worktree", "remove", "--force", str(base_root), check=False)
-        git(r.main, "worktree", "prune", check=False)
 
 
 def cmd_detect(a) -> int:
@@ -2362,12 +2375,7 @@ def base_test_count(r: Run) -> tuple[int | None, str]:
     counter = getattr(ad, "count_tests", None)
     if not cmd or not regex or not callable(counter):
         return None, "adapter cannot count tests"
-    base_root = r.main / ".worktrees" / f"_count-base-{r.key}"
-    if base_root.exists():
-        git(r.main, "worktree", "remove", "--force", str(base_root))
-    try:
-        git(r.main, "worktree", "add", "--quiet", "--detach", str(base_root), r.state()["base_sha"])
-        prepare_worktree(r.main, r.config, base_root, r.dir / "logs" / "setup-count-base.log")
+    with worktree_at(r, r.state()["base_sha"], "count-base") as base_root:
         scrub = adapter_redact(ad, r)
         typecheck = (cmds.get("typecheck") or "").strip()
         if typecheck:
@@ -2378,9 +2386,6 @@ def base_test_count(r: Run) -> tuple[int | None, str]:
         res = run_command(
             _expand_at(cmd, r, base_root), base_root, log, regex, counter, redact=scrub)
         logged = log.read_text()
-    finally:
-        git(r.main, "worktree", "remove", "--force", str(base_root), check=False)
-        git(r.main, "worktree", "prune", check=False)
     count = _usable_count(res.get("tests_ran"))
     # A crash, or a zero printed by a command that already failed, is not a real
     # zero: a fake base of zero would let every head pass. A clean exit that
