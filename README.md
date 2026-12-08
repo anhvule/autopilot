@@ -7,6 +7,7 @@ A Claude Code plugin that turns one ticket into one worktree and one proven draf
 | Piece | Path |
 |---|---|
 | `/harness:build <T>`: the goal-first run | `skills/build/SKILL.md` |
+| `/harness:build --investigate <T>`: from a production Incident to a Diagnosis, an owner gate, then the same run | `skills/build/SKILL.md` |
 | `/harness:build-cleanup <T>`: after merge | `skills/build-cleanup/SKILL.md` |
 | `/harness:harness-init`: bootstrap a repo (config, secret deny rules, excludes, review checks, doctor, backup) | `skills/harness-init/SKILL.md` |
 | Run-state and checkers (`init`, `lane`, `clarify`, `prove`, `verify-index`, `review`, `pr`, `done`, …) | `skills/build/scripts/harness.py` |

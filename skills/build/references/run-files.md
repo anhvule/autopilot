@@ -2,6 +2,31 @@
 
 Everything a run writes lives in `task/<T>/` in the main checkout. That folder is git-excluded, and code lives only in ROOT. The scripts own `state.yaml`, `journal.md`, `.lock`, `verify/` and `reports/reviews.json`. `.lock` records the one-shot shell's pid and start time, the session process (the shell's parent, or `CLAUDE_PID` when that is set) and its start time, a heartbeat, and a session id when the environment has one. You write the files below.
 
+## `diagnosis.md` (investigate runs)
+
+```markdown
+# <T> diagnosis
+
+Verdict: fix
+Deployed: 3f2a1c9
+
+## Cause
+- `quote()` drops the fee when the amount has decimals (src/quote.ts:42)
+
+## Evidence
+- The crash report shows a 500 on `/quote` (evidence/crash.txt:12)
+- The owner first saw it after Tuesday's release (inputs.md)
+
+## Reproduction
+`pnpm test quote-decimals` fails on 3f2a1c9 and should pass after the fix.
+```
+
+- **`Verdict:`** is one line: `fix`, `not-code`, `cannot-reproduce` or `elsewhere`.
+- **`Deployed:`** is the 7–40 hex characters of the deployed commit. Only `not-code` may omit it.
+- Every bullet, table row and paragraph under **Cause** and **Evidence** is a claim, and each cites a file under `evidence/` (or `inputs.md`), or a `path:line` from the repo root. Fenced blocks are quotes, not claims. `cannot-reproduce` may leave Cause empty.
+- `fix` also needs **Reproduction**, and `contract.md` beside it: 2–6 acceptance items and a true `## Repo reality` table.
+- `harness diagnosis <T> check` enforces these.
+
 ## `intent.md`
 
 ```markdown
@@ -50,7 +75,7 @@ Risk areas: auth
                "tags": ["data-integrity"]}]}
 ```
 
-- `kind` is one of `plan | code | fresh`. Code and fresh reviews must cover the current HEAD.
+- `kind` is one of `plan | diagnosis | code | fresh`. Code and fresh reviews must cover the current HEAD. `diagnosis` is the cold read of an investigate run's Diagnosis; it does not count as the plan review of `intent.md`.
 - `check` is optional. Citing a learned review check raises a P3 to P2 (the lesson floor).
 - A plan review may include `"exemptions": [{"item": "A3", "reason": "needs the camera"}]` when no simulator test can drive that device item. `review record` keeps the reason. `done` reads the latest plan review: a later plan review that omits the item needs a companion again. Any other review kind with `exemptions` is refused. A blank reason is refused and nothing is written.
 - `tags` is optional. Tag `data-integrity` when a user following the UI saves or shows a wrong amount, date or record.
