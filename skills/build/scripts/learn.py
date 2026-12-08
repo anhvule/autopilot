@@ -12,6 +12,8 @@ import os
 import re
 from pathlib import Path
 
+import diagnosis
+
 GRADES = "ABCD"
 RETRO_EVERY = 5
 MAX_CHECKS = 30
@@ -153,10 +155,15 @@ def cmd_owner(a, h) -> int:
     if a.kind in ("fix", "correction") and not a.layer:
         raise h.Usage(f"a {a.kind} is an escape: --layer names what should have caught it ({', '.join(LAYERS)})")
     ev = {"kind": a.kind, "text": " ".join(a.text), "layer": a.layer or "", "at": h.now()}
+    if a.kind in diagnosis.ANSWERS:
+        r = h.Run(a.key).require()  # a gate is only answered on a live run
+        d = r.dir
+        diagnosis.answer(h, r, a.kind, ev["text"])  # a refused `go` records nothing
     with (d / "owner-events.jsonl").open("a") as f:
         f.write(json.dumps(ev) + "\n")
-    with (d / "journal.md").open("a") as f:
-        f.write(f"- {ev['at']} **found** owner {a.kind}: {ev['text']} (missed by {ev['layer'] or '-'})\n")
+    if a.kind not in diagnosis.ANSWERS:  # the gate has already journaled its answer
+        with (d / "journal.md").open("a") as f:
+            f.write(f"- {ev['at']} **found** owner {a.kind}: {ev['text']} (missed by {ev['layer'] or '-'})\n")
     state = h.read_flat(d / "state.yaml")
     if a.kind == "fix" and state.get("status") == "delivered":
         # A fix round makes the run active again, so the main-checkout guard and `done` apply to it.
@@ -340,7 +347,9 @@ def write_scorecard(h, r, d: Path) -> dict:
         "known_red": [c["name"] for c in checks.get("results", []) if c.get("known_red")],
         "needs_you": needs_you(d),
         "questions": {"asked": len(clarify), "blocking": sum(q.get("blocking") == "true" for q in clarify)},
-        "owner": {k: sum(e["kind"] == k for e in ev) for k in EVENT_KINDS},
+        # A redirect is feedback on the Diagnosis. It is counted, and does not lower the grade.
+        "owner": {k: sum(e["kind"] == k for e in ev)
+                  for k in (*EVENT_KINDS, *(["redirect"] if any(e["kind"] == "redirect" for e in ev) else []))},
         "escapes": [e for e in ev if e["kind"] in ("fix", "correction")],
         "grade": grade(ev),
         "tokens": transcript_tokens(r, s),
@@ -362,7 +371,7 @@ def transcript_tokens(r, s: dict) -> dict | str:
     key = s.get("ticket", "")
     if not key:
         return "unknown"
-    pattern = re.compile(rf"/(?:harness:)?build\s+{re.escape(key)}\b|harness\.py\"?\s+\w[\w-]*\s+{re.escape(key)}\b")
+    pattern = re.compile(rf"/(?:harness:)?build\s+(?:--investigate\s+)?{re.escape(key)}\b|harness\.py\"?\s+\w[\w-]*\s+{re.escape(key)}\b")
     totals, seen, sessions = {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, set(), 0
     for folder in transcript_dirs(r.main):
         for f in sorted(folder.glob("*.jsonl")):
@@ -582,9 +591,10 @@ def register(sub, h) -> None:
     def bind(fn):
         return lambda a: fn(a, h)
 
-    s = sub.add_parser("owner", help="record an owner event on a run (active or archived): fix, correction, …")
+    s = sub.add_parser("owner", help="record an owner event on a run (active or archived): fix, correction, …; "
+                                     "go, redirect or stop answer a diagnosis gate")
     s.add_argument("key")
-    s.add_argument("kind", choices=(*EVENT_KINDS, "device-result"))
+    s.add_argument("kind", choices=(*EVENT_KINDS, "device-result", *diagnosis.ANSWERS))
     s.add_argument("text", nargs="+", help="what happened; for device-result: <item> pass|fail")
     s.add_argument("--note", help="for device-result: what the owner saw")
     s.add_argument("--layer", choices=LAYERS, help="the layer that should have caught it; `review` on a change request drafts a review check")

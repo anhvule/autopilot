@@ -1,8 +1,8 @@
 ---
 name: build
-description: One ticket → one worktree → proven, independently reviewed draft PR with a handoff. Usage — /harness:build <TICKET> [--hub <slug>] [--unattended] [--fix] | /harness:build --adhoc <slug>
+description: One ticket → one worktree → proven, independently reviewed draft PR with a handoff. Usage — /harness:build <TICKET> [--hub <slug>] [--unattended] [--fix] | /harness:build --adhoc <slug> | /harness:build --investigate <TICKET> | --investigate --adhoc <slug>
 disable-model-invocation: true
-argument-hint: <TICKET> [--hub <slug>] [--unattended] [--fix]
+argument-hint: <TICKET> [--hub <slug>] [--unattended] [--fix] [--investigate]
 ---
 
 # Build
@@ -26,6 +26,31 @@ argument-hint: <TICKET> [--hub <slug>] [--unattended] [--fix]
 11. **Unattended runs never open a dialog.** Questions go to `harness clarify`, and owner stops go to `harness wait`.
 12. **Never weaken, skip or delete a test to get green (I6).** `harness done` fails when the final build ran fewer tests than the base commit, unless `## Removed tests` declares that drop with a reason (a bare integer covers that many, a name covers one) and the handoff quotes each line.
 13. **Never fabricate a result, proof or output (I7).** A missing input means stop or ask. Do not invent a count, a proof, or a command's output.
+
+## Investigate (`--investigate`): phase 0
+
+An **Incident** is a symptom seen in production, with at least one piece of evidence and no known cause. Phase 0 turns it into a **Diagnosis** and a ticket contract, the owner says go at the gate, and the same run then fixes it (ADR 0006). It is always attended: `--unattended` is refused, and so is `--contract`.
+
+1. **Start.** `harness init <T> --investigate`, or `harness init --investigate --adhoc <slug>`.
+2. **Save what the owner gave, verbatim.** Append the Incident text to `inputs.md`, and put each pasted log, report or screenshot in `task/<T>/evidence/`. Evidence is what the owner pasted and what the repo holds: do not call production, and never fill in what is missing. Read as in route step 2.
+3. **Diagnose.** Write `task/<T>/diagnosis.md` ([run-files.md](references/run-files.md)): one `Verdict:` line, the `Deployed:` sha (ask the owner when you don't know it), the cause, the evidence and the Reproduction. Every claim under Cause and Evidence cites an evidence file or a `file:line`.
+4. **Contract.** For `fix`, write `task/<T>/contract.md` ([ticket-contract.md](references/ticket-contract.md)), with the Reproduction as its first acceptance item. A revert of the culprit change is a `fix` under the same rule. Then run `harness diagnosis <T> check` until it passes.
+5. **Cold read.** Dispatch `harness:plan-reviewer` to review the Diagnosis, with ROOT, the run folder and the output path `task/<T>/reports/review-<n>-diagnosis.json`. Record it with `harness review <T> record --file <json>`. Settle every P1/P2 (`review resolve`). Any change to `diagnosis.md` or `contract.md` needs a new cold read.
+6. **Gate.** `harness wait <T> owner "diagnosis"`. Show the owner the Verdict, cause, evidence, Reproduction, deployed sha and open P3s, and ask: **go, redirect or stop**. Record only their answer, in their words: `harness owner <T> go|redirect|stop "<words>"`.
+   - **go** → `contract.md` becomes the run's contract. Continue the route below from step 3; the lane is always full, and `intent.md` still gets its own plan review.
+   - **redirect** → append their words to `inputs.md`, go back to step 3, and pass the gate again.
+   - **stop** → the run ends. Nothing is built.
+
+The **Verdicts**, exactly one per Diagnosis:
+
+| Verdict | means |
+|---|---|
+| `fix` | the cause is in this repo |
+| `not-code` | config, infra, data or a third party; no PR |
+| `cannot-reproduce` | the evidence does not let you show the failure |
+| `elsewhere` | the cause is in another repo, or needs several tickets; never fix part of it here |
+
+Only `fix` builds: `intent`, `pr` and `done` refuse before go, and for any other Verdict. For those, give the owner the next step and end the turn; `done` does not close such a run yet.
 
 ## Route
 

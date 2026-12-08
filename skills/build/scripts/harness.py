@@ -57,6 +57,7 @@ from pathlib import Path
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # adapters/ package
+import diagnosis  # noqa: E402
 import flaky  # noqa: E402
 import reality  # noqa: E402
 TICKET_RE = re.compile(r"^[A-Za-z][A-Za-z0-9]*-[0-9]+$")
@@ -511,7 +512,7 @@ def intent_problems(r: Run) -> list[str]:
 
 def cmd_intent(a) -> int:
     r = Run(a.key).require()
-    problems = intent_problems(r)
+    problems = diagnosis.build_problems(sys.modules[__name__], r) + intent_problems(r)
     if problems:
         print("INTENT INVALID:\n" + "\n".join(f"  - {p}" for p in problems))
         return 1
@@ -964,6 +965,10 @@ def cmd_init(a) -> int:
         raise Usage("--no-reality-check is the owner's override; an unattended run cannot skip the repo reality check")
     if a.take_over and a.unattended:
         raise Usage("--take-over needs the owner; an unattended run cannot take a live holder")
+    if a.investigate and a.unattended:
+        raise Usage("--investigate waits on the owner at the diagnosis gate; it cannot run --unattended")
+    if a.investigate and a.contract:
+        raise Usage("--investigate takes no --contract: the Diagnosis writes the run's contract")
     r = Run(key)
     ensure_excludes(r.main)
     cfg = r.config["repo"]
@@ -972,17 +977,24 @@ def cmd_init(a) -> int:
     lock = acquire_run_lock(r)  # held until this process exits; the file keeps the holder after that
 
     if r.exists():
+        s = r.state()
+        if a.investigate and not diagnosis.investigates(s):
+            raise Usage(f"{key} is already an ordinary build run; --investigate only starts a new run")
+        if a.unattended and diagnosis.investigates(s):
+            raise Usage(f"{key} is an investigate run; it cannot run --unattended")
         settle_holder(r, lock, bool(a.take_over))
         s = r.state()
         print(f"RESUME {key} status={s.get('status')} lane={s.get('lane') or '-'}")
+        if diagnosis.investigates(s):
+            print(f"KIND=investigate gate={s.get('gate') or 'open'}")
         print(f"ROOT={s.get('worktree')}\nRUN={r.dir}")
         return 0
 
     hub_slug = a.hub or ""
     if hub_slug and not r.config["hub"].get("tasks_dir"):
         raise Usage("--hub given but [hub] tasks_dir is empty in .harness/config.toml")
-    contract = find_contract(r, key, hub_slug, a.contract or "")
-    if not contract and not a.adhoc:
+    contract = "" if a.investigate else find_contract(r, key, hub_slug, a.contract or "")
+    if not contract and not a.adhoc and not a.investigate:
         raise Usage(f"no contract for {key}: pass --contract <file>, put it at tickets/{key}.md, "
                     f"or write one with `autopilot ticket {key} --contract <file>`")
 
@@ -1006,7 +1018,7 @@ def cmd_init(a) -> int:
             raise Fail("; ".join(problems))
     base_sha = git(r.main, "rev-parse", start)
     r.dir.mkdir(parents=True, exist_ok=True)
-    for sub in ("verify", "reports", "logs"):
+    for sub in ("verify", "reports", "logs", *(["evidence"] if a.investigate else [])):
         (r.dir / sub).mkdir(exist_ok=True)
     if not root.exists():
         git(r.main, "worktree", "add", "--quiet", "-b", branch, str(root), start)
@@ -1022,19 +1034,26 @@ def cmd_init(a) -> int:
         if src != dest:
             shutil.copyfile(src, dest)
         contract = str(dest)
+    investigation = {}
+    if a.investigate:
+        investigation = {"kind": diagnosis.KIND, "lane": "full", "lane_reason": "investigate run",
+                         "no_reality_check": str(bool(a.no_reality_check)).lower()}
     write_flat(r.state_path, {
         "ticket": key, "status": "intake", "lane": "", "lane_reason": "",
         "contract": contract, "hub_slug": hub_slug, "unattended": str(bool(a.unattended)).lower(),
         "branch": branch, "worktree": str(root), "base": base, "base_sha": base_sha,
         "waiting": "", "waiting_reason": "", "waiting_since": "", "pr": "",
         "harness_version": harness_version(), "started": now(), "delivered": "",
+        **investigation,
     })
     snapshot_main(r)
     r.journal("started", f"worktree {root} on {branch} from {start}@{base_sha[:10]}")
     if a.no_reality_check:
         r.journal("decided", "repo reality check skipped (--no-reality-check)")
     write_holder_fd(lock, holder_identity())
-    print(f"NEW {key}\nROOT={root}\nRUN={r.dir}\nCONTRACT={contract or '(adhoc: write intent.md from inputs.md)'}")
+    todo = ("(investigate: write diagnosis.md and contract.md in RUN)" if a.investigate
+            else "(adhoc: write intent.md from inputs.md)")
+    print(f"NEW {key}\nROOT={root}\nRUN={r.dir}\nCONTRACT={contract or todo}")
     notes_fn = getattr(adapter(r), "init_notes", None)
     for line in notes_fn(r, sys.modules[__name__]) if notes_fn else []:
         print(line)
@@ -1048,7 +1067,7 @@ def watcher_state(s: dict) -> dict:
         "waiting": s.get("waiting", ""),
         "waiting_reason": s.get("waiting_reason", ""),
         "pr": s.get("pr", ""),
-        "done": s.get("status") in ("delivered", "cleaned"),
+        "done": s.get("status") in ("delivered", "cleaned", "stopped"),
     }
 
 
@@ -1104,6 +1123,11 @@ def cmd_lane(a) -> int:
         r.set(lane="full", lane_reason=f"escalated: {a.escalate}")
         r.journal("decided", f"lane full (escalated: {a.escalate})")
         print(f"LANE full · escalated: {a.escalate}")
+        return 0
+    if diagnosis.investigates(r.state()):
+        r.set(lane="full", lane_reason="investigate run")
+        r.journal("decided", "lane full (investigate run)")
+        print("LANE full · investigate run")
         return 0
     full_if = set(r.config["lane"]["full_if"])
     reasons = [f"touches {t}" for t in categories if t in full_if]
@@ -1756,8 +1780,8 @@ _NUMBERS = r"(\d+(?:-\d+)?(?:,\d+(?:-\d+)?)*)"
 CITATION = re.compile(rf"`([^`\n]+):{_NUMBERS}`|([^\s`'\"()\[\]<>,;:=]+):{_NUMBERS}")
 
 
-def cited_lines(root: Path, note: str) -> list[dict]:
-    """Every `path:line` in a static proof's note, with that line's text from the built tree."""
+def find_citations(root: Path, note: str) -> tuple[list[dict], list[str]]:
+    """The `path:line` citations in a text: those in the built tree (with the line), and those that are not."""
     cites, missing = [], []
     for m in CITATION.finditer(note):
         rel, numbers = m.group(1) or m.group(3), m.group(2) or m.group(4)
@@ -1783,6 +1807,12 @@ def cited_lines(root: Path, note: str) -> list[dict]:
                 continue
             cites += [{"path": rel, "line": n, "text": lines[n - 1].rstrip("\r")}
                       for n in range(start, end + 1)]
+    return cites, missing
+
+
+def cited_lines(root: Path, note: str) -> list[dict]:
+    """Every `path:line` in a static proof's note, with that line's text from the built tree."""
+    cites, missing = find_citations(root, note)
     if missing:
         raise Fail(f"not in this build: {', '.join(missing)} (cite paths from the repo root)")
     if not cites:
@@ -2072,10 +2102,12 @@ def cmd_review(a) -> int:
     if a.action == "record":
         data = json.loads(Path(a.file).read_text())
         kind = data.get("kind")
-        if kind not in ("plan", "code", "fresh"):
-            raise Usage("review kind must be plan | code | fresh")
+        if kind not in ("plan", "diagnosis", "code", "fresh"):
+            raise Usage("review kind must be plan | diagnosis | code | fresh")
+        if kind == "diagnosis" and not (diagnosis.investigates(r.state()) and (r.dir / "diagnosis.md").exists()):
+            raise Usage("a diagnosis review needs an investigate run with a diagnosis.md")
         head = r.head()
-        if kind != "plan" and data.get("head") != head:
+        if kind in ("code", "fresh") and data.get("head") != head:
             raise Fail(f"review covers {str(data.get('head'))[:12]}, but HEAD is {head[:12]}: re-review HEAD")
         exemptions = recorded_exemptions(r, data["exemptions"], kind) if "exemptions" in data else None
         checks, n, raised = known_checks(r.main), len(reviews) + 1, []
@@ -2106,6 +2138,8 @@ def cmd_review(a) -> int:
                  "file": str(Path(a.file).resolve()), "findings": findings}
         if exemptions is not None:
             entry["exemptions"] = exemptions
+        if kind == "diagnosis":
+            entry["diagnosis"] = diagnosis.fingerprint(r)
         reviews.append(entry)
         reviews_path(r).write_text(json.dumps(reviews, indent=2))
         counts = {s: sum(f["severity"] == s for f in findings) for s in SEVERITIES}
@@ -2259,7 +2293,8 @@ def cmd_pr(a) -> int:
     if not body_file.is_file():
         raise Usage(f"--body-file not found: {a.body_file}")
     body = body_file.read_text()
-    problems = pr_body_problems(body, parse_intent(r.dir / "intent.md"), waived_ids(r), flaky.names(r.dir))
+    problems = diagnosis.build_problems(sys.modules[__name__], r)
+    problems += pr_body_problems(body, parse_intent(r.dir / "intent.md"), waived_ids(r), flaky.names(r.dir))
     if r.dirty():
         problems.append("worktree has uncommitted changes")
     if problems:
@@ -2463,6 +2498,8 @@ def cmd_done(a) -> int:
         return out + pr_body_problems(v.get("body", ""), parse_intent(r.dir / "intent.md"), waived_ids(r),
                                       flaky.names(r.dir))
 
+    if diagnosis.investigates(r.state()):
+        gate("diagnosis gate", lambda: diagnosis.build_problems(sys.modules[__name__], r))
     gate("tree clean", tree)
     gate("checks on final tree", checks)
     gate("test count", lambda: test_count_problems(r))
@@ -2556,6 +2593,8 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--hub", help="hub task slug whose spec this run reads")
     s.add_argument("--contract", help="path to the ticket contract file")
     s.add_argument("--unattended", action="store_true")
+    s.add_argument("--investigate", action="store_true",
+                   help="start from an Incident: phase 0 writes a Diagnosis, then the owner says go")
     s.add_argument("--no-reality-check", action="store_true",
                    help="skip the ## Repo reality check and record the override in the journal")
     s.add_argument("--take-over", action="store_true",
@@ -2651,6 +2690,7 @@ def parser() -> argparse.ArgumentParser:
     api.register(sub, sys.modules[__name__])
     ios.register(sub, sys.modules[__name__])
     learn.register(sub, sys.modules[__name__])
+    diagnosis.register(sub, sys.modules[__name__])
 
     s = keyed("cleanup", cmd_cleanup, "after merge: remove worktree and branch, archive the run folder")
     s.add_argument("--closed", action="store_true", help="also clean up when the PR was closed unmerged")

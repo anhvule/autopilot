@@ -80,6 +80,10 @@ _Avoid_: repro test, regression test
 A Diagnosis's conclusion, exactly one of: fix (the cause is in this repo), not-code (config, infra, data or a third party; no PR), cannot-reproduce, or elsewhere (the cause is in another repo or needs several tickets).
 _Avoid_: outcome, result, status
 
+**Diagnosis gate**:
+Where an investigate run waits for the owner: go, redirect or stop. Go is refused until the Diagnosis passes its checker and a cold read of that exact Diagnosis is recorded.
+_Avoid_: approval step, checkpoint
+
 **Hotfix**:
 A fix whose base is the deployed ref instead of main, because production lags main. It names where a fix lands, never the Incident itself.
 _Avoid_: patch, urgent fix
