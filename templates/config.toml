@@ -30,6 +30,11 @@ extra = []
 [hub]
 tasks_dir = ""                # absolute path to a hub's tasks/ folder, if this repo has a hub
 
+[release]
+# For `build --investigate`: a command whose last output line is the ref deployed to production
+# (tag, branch or sha). Runs in the main checkout. Empty: pass `--deployed <ref>`, or the run asks.
+deployed_ref_cmd = ""
+
 [secrets]
 # Extra glob patterns the secret guard refuses to read, on top of the built-in list.
 patterns = []

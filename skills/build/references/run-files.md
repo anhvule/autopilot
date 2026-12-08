@@ -22,7 +22,7 @@ Deployed: 3f2a1c9
 ```
 
 - **`Verdict:`** is one line: `fix`, `not-code`, `cannot-reproduce` or `elsewhere`.
-- **`Deployed:`** is the 7–40 hex characters of the deployed commit. Only `not-code` may omit it.
+- **`Deployed:`** is the 7–40 hex characters of the deployed commit, matching the run's `deployed_sha` (`init --deployed <ref>`, or `[release] deployed_ref_cmd`). Only `not-code` may omit it.
 - Every bullet, table row and paragraph under **Cause** and **Evidence** is a claim, and each cites a file under `evidence/` (or `inputs.md`), or a `path:line` from the repo root. Fenced blocks are quotes, not claims. `cannot-reproduce` may leave Cause empty.
 - `fix` also needs **Reproduction**, and `contract.md` beside it: 2–6 acceptance items and a true `## Repo reality` table.
 - `harness diagnosis <T> check` enforces these.

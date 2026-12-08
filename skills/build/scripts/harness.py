@@ -91,6 +91,7 @@ DEFAULT_CONFIG = {
     "done": {"extra": []},
     "hub": {"tasks_dir": ""},
     "secrets": {"patterns": []},
+    "release": {"deployed_ref_cmd": ""},
 }
 
 # Words in a contract's goal or acceptance that force the full lane on their own.
@@ -933,19 +934,21 @@ def prepare_worktree(main: Path, cfg: dict, root: Path, log: Path) -> list[str]:
 
 
 @contextlib.contextmanager
-def worktree_at(r: Run, ref: str, label: str):
+def worktree_at(r: Run, ref: str, label: str, notes: list | None = None):
     """A prepared, throwaway, detached worktree of `ref` (sha, tag or branch).
 
     Lives at `.worktrees/_<label>-<key>` and is removed on the way out, however
     the block ends. A leftover from a killed run is removed first. Preparing is
-    best effort: a failed setup only shows in `logs/setup-<label>.log`.
+    best effort: a failed setup shows in `logs/setup-<label>.log`, and in `notes` when given.
     """
     root = r.main / ".worktrees" / f"_{label}-{r.key}"
     if root.exists():
         git(r.main, "worktree", "remove", "--force", str(root))
     try:
         git(r.main, "worktree", "add", "--quiet", "--detach", str(root), ref)
-        prepare_worktree(r.main, r.config, root, r.dir / "logs" / f"setup-{label}.log")
+        prepared = prepare_worktree(r.main, r.config, root, r.dir / "logs" / f"setup-{label}.log")
+        if notes is not None:
+            notes.extend(prepared)
         yield root
     finally:
         git(r.main, "worktree", "remove", "--force", str(root), check=False)
@@ -970,6 +973,8 @@ def cmd_init(a) -> int:
     if a.investigate and a.contract:
         raise Usage("--investigate takes no --contract: the Diagnosis writes the run's contract")
     r = Run(key)
+    if a.deployed and not a.investigate and not diagnosis.investigates(r.state()):
+        raise Usage("--deployed names the broken release: it belongs to an --investigate run")
     ensure_excludes(r.main)
     cfg = r.config["repo"]
 
@@ -983,6 +988,8 @@ def cmd_init(a) -> int:
         if a.unattended and diagnosis.investigates(s):
             raise Usage(f"{key} is an investigate run; it cannot run --unattended")
         settle_holder(r, lock, bool(a.take_over))
+        if a.deployed:
+            diagnosis.set_deployed(sys.modules[__name__], r, a.deployed)
         s = r.state()
         print(f"RESUME {key} status={s.get('status')} lane={s.get('lane') or '-'}")
         if diagnosis.investigates(s):
@@ -1017,6 +1024,8 @@ def cmd_init(a) -> int:
         if problems:
             raise Fail("; ".join(problems))
     base_sha = git(r.main, "rev-parse", start)
+    deployed_sha, no_deployed = (diagnosis.deployed_ref(sys.modules[__name__], r, a.deployed or "")
+                                 if a.investigate else ("", ""))
     r.dir.mkdir(parents=True, exist_ok=True)
     for sub in ("verify", "reports", "logs", *(["evidence"] if a.investigate else [])):
         (r.dir / sub).mkdir(exist_ok=True)
@@ -1037,6 +1046,7 @@ def cmd_init(a) -> int:
     investigation = {}
     if a.investigate:
         investigation = {"kind": diagnosis.KIND, "lane": "full", "lane_reason": "investigate run",
+                         "deployed_sha": deployed_sha,
                          "no_reality_check": str(bool(a.no_reality_check)).lower()}
     write_flat(r.state_path, {
         "ticket": key, "status": "intake", "lane": "", "lane_reason": "",
@@ -1054,6 +1064,8 @@ def cmd_init(a) -> int:
     todo = ("(investigate: write diagnosis.md and contract.md in RUN)" if a.investigate
             else "(adhoc: write intent.md from inputs.md)")
     print(f"NEW {key}\nROOT={root}\nRUN={r.dir}\nCONTRACT={contract or todo}")
+    if a.investigate:
+        print(f"DEPLOYED={deployed_sha or f'unknown ({no_deployed})'}")
     notes_fn = getattr(adapter(r), "init_notes", None)
     for line in notes_fn(r, sys.modules[__name__]) if notes_fn else []:
         print(line)
@@ -1244,6 +1256,21 @@ def answer_clarify(r: Run, path: Path, qs: list[dict], a) -> int:
     return 0
 
 
+def add_question(r: Run, context: str, options: str, blocking: bool, assumed: str = "", stage: str = "work") -> str:
+    """Append one `## Qn` block to the run's clarify file and return its id."""
+    path = clarify_path(r)
+    qid = f"Q{len(parse_clarify(path)) + 1}"
+    block = (f"\n## {qid}\nstatus: OPEN\nblocking: {str(blocking).lower()}\n"
+             f"asked: {now()} ({stage})\ncontext: {context}\noptions: {options}\n"
+             f"assumed: {assumed}\nanswer:\nsource:\nanswered:\nanswered_by:\ncause:\n")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a") as f:
+        f.write(block)
+    r.journal("blocked" if blocking else "decided",
+              f"{qid} {'blocking' if blocking else 'assumed: ' + assumed} → {path}")
+    return qid
+
+
 def cmd_clarify(a) -> int:
     r = Run(a.key).require()
     path = clarify_path(r)
@@ -1255,15 +1282,7 @@ def cmd_clarify(a) -> int:
             raise Usage("clarify ask needs --context and --options")
         if not a.blocking and not a.assumed:
             raise Usage("a non-blocking question needs --assumed (what the run does meanwhile)")
-        qid = f"Q{len(qs) + 1}"
-        block = (f"\n## {qid}\nstatus: OPEN\nblocking: {str(a.blocking).lower()}\n"
-                 f"asked: {now()} ({a.stage})\ncontext: {a.context}\noptions: {a.options}\n"
-                 f"assumed: {a.assumed or ''}\nanswer:\nsource:\nanswered:\nanswered_by:\ncause:\n")
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("a") as f:
-            f.write(block)
-        r.journal("blocked" if a.blocking else "decided",
-                  f"{qid} {'blocking' if a.blocking else 'assumed: ' + a.assumed} → {path}")
+        qid = add_question(r, a.context, a.options, a.blocking, a.assumed or "", a.stage)
         if a.blocking and r.state().get("unattended") == "true":
             r.set(waiting="clarify", waiting_reason=f"{qid} {path}", waiting_since=now())
             print(f"WAITING-HUB {r.key} {qid} {path}")
@@ -1322,7 +1341,7 @@ def adapter(r: Run):
         return importlib.import_module("adapters.generic")
 
 
-def expand(cmd: str, r: Run) -> str:
+def expand(cmd: str, r: Run, root: Path | None = None) -> str:
     """Fill run placeholders: {root}, {sim}, {mock_port}, {port}/{inspector} (API ledger)."""
     s = r.state()
     for key, field, how in (("{sim}", "sim_udid", "harness.py ios sim <T> claim"),
@@ -1333,7 +1352,7 @@ def expand(cmd: str, r: Run) -> str:
             if not s.get(field):
                 raise Usage(f"{key} needs a value first: run `{how}`")
             cmd = cmd.replace(key, s[field])
-    return cmd.replace("{root}", shlex.quote(s.get("worktree", "")))
+    return cmd.replace("{root}", shlex.quote(str(root or s.get("worktree", ""))))
 
 
 def adapter_redact(ad, r):
@@ -1850,6 +1869,8 @@ def cmd_prove(a) -> int:
         raise Usage("not-verified needs --note with the reason")
     if a.evidence and not Path(a.evidence).exists():
         raise Usage(f"evidence {a.evidence} does not exist")
+    if a.reproduction:
+        diagnosis.reproduction_refusals(sys.modules[__name__], r, a, base_method)
     build = r.build_id()
     result, evidence = a.result, a.evidence or ""
     ad = adapter(r)
@@ -1858,6 +1879,7 @@ def cmd_prove(a) -> int:
     stored_cmd = a.cmd or ""
     class_note, capped = "", None
     cites = []
+    deployed, unseen = None, ""
     # With --cmd the run may turn into a pass, so its citations are checked before it starts.
     if base_method == "static" and (a.cmd or result == "pass"):
         cites = cited_lines(r.root, a.note or "")
@@ -1876,6 +1898,10 @@ def cmd_prove(a) -> int:
         if twin:
             raise Fail(f"{twin} is already proven by this command on build {build[:12]}; "
                        f"give {a.item} a command that selects its own test")
+        if a.reproduction:  # deployed first, so a simulator is left holding this run's build
+            before = r.dir / "verify" / f"{a.item}-deployed-on-{build[:12]}.log"
+            deployed, unseen = diagnosis.run_on_deployed(
+                sys.modules[__name__], r, a, before, regex, ad.count_tests, redact)
         res = run_command(expanded, r.root, log, regex, ad.count_tests, redact=redact)
         evidence = str(log)
         stored_cmd = scrub(res["cmd"])
@@ -1911,11 +1937,17 @@ def cmd_prove(a) -> int:
             raise Fail(f"a [{base_method}] pass is recorded by running it: use --cmd \"<the test or call>\"")
         if base_method in EVIDENCE_METHODS and not evidence:
             raise Fail(f"a [{base_method}] pass needs --evidence (screenshot, UI dump, or log)")
+    if unseen and result == "pass":
+        result, a.note = "not-verified", unseen
     note = scrub(a.note) if a.note else ""
     row = {"item": a.item, "method": a.method, "result": result, "build": build,
            "evidence": evidence, "note": note, "cmd": stored_cmd, "at": now()}
     if companion:
         row["companion"] = True
+    if a.reproduction:
+        row["reproduction"] = True
+    if deployed:
+        row["deployed"] = deployed
     if cites:
         row["cites"] = [{**c, "text": scrub(c["text"])} for c in cites]
     with (r.dir / "verify" / "proofs.jsonl").open("a") as f:
@@ -1923,6 +1955,10 @@ def cmd_prove(a) -> int:
     shown = f"{a.item} companion {result}" if companion else f"{a.item} {result}"
     print(f"PROOF {shown} [{a.method}] on {build[:12]}{' · ' + note if note else ''}"
           f"{' · ' + class_note if class_note else ''}{' → ' + evidence if evidence else ''}")
+    if deployed:
+        carried = f" with {', '.join(deployed['carried'])}" if deployed["carried"] else ""
+        seen = failure_evidence(Path(deployed["log"]).read_text())
+        print(f"DEPLOYED {deployed['sha'][:12]} exit {deployed['exit']}{carried} · {seen} → {deployed['log']}")
     if capped:
         write_needs_you(r, *capped)
         return 3
@@ -1970,6 +2006,9 @@ def verify_problems(r: Run) -> tuple[list[str], list[str], list[dict]]:
              "| Item | Method | State | Evidence | What |", "|---|---|---|---|---|"]
     for row in rows:
         ev = (row["proof"] or {}).get("evidence", "")
+        ran = (row["proof"] or {}).get("deployed")
+        if ran:
+            ev = f"{ev} · deployed {ran['log']}"
         comp = companions.get(row["id"])
         if comp:
             mark = f"companion {comp['result']}"
@@ -2252,7 +2291,7 @@ def handoff_problems(r: Run) -> list[str]:
     problems += [f"flaky test missing from handoff: {t}"
                  for t in flaky.unnamed(text, flaky.names(r.dir))]
     problems += failure_history_problems(r, text)
-    problems += diagnosis.disclosure_problems(r, text)
+    problems += diagnosis.disclosure_problems(sys.modules[__name__], r, text)
     return problems
 
 
@@ -2543,6 +2582,7 @@ def cmd_done(a) -> int:
         return finish_without_pr(r, ended, gate, gates, tree, questions)
     if diagnosis.investigates(r.state()):
         gate("diagnosis gate", lambda: diagnosis.build_problems(sys.modules[__name__], r))
+        gate("Reproduction", lambda: diagnosis.reproduction_problems(sys.modules[__name__], r))
     gate("tree clean", tree)
     gate("checks on final tree", checks)
     gate("test count", lambda: test_count_problems(r))
@@ -2636,6 +2676,8 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--unattended", action="store_true")
     s.add_argument("--investigate", action="store_true",
                    help="start from an Incident: phase 0 writes a Diagnosis, then the owner says go")
+    s.add_argument("--deployed", metavar="REF",
+                   help="investigate runs: the ref deployed to production (wins over [release] deployed_ref_cmd)")
     s.add_argument("--no-reality-check", action="store_true",
                    help="skip the ## Repo reality check and record the override in the journal")
     s.add_argument("--take-over", action="store_true",
@@ -2703,6 +2745,8 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--companion", action="store_true",
                    help="record an e2e companion on a device item, separate from its device result")
     s.add_argument("--cmd", help="run this in ROOT; its exit code decides pass/fail (required for unit/e2e/api passes)")
+    s.add_argument("--reproduction", action="store_true",
+                   help="investigate runs: --cmd must fail on the deployed ref and pass on this tree")
     s.add_argument("--result", choices=["pass", "fail", "not-verified"])
     s.add_argument("--evidence")
     s.add_argument("--note")

@@ -31,10 +31,10 @@ argument-hint: <TICKET> [--hub <slug>] [--unattended] [--fix] [--investigate]
 
 An **Incident** is a symptom seen in production, with at least one piece of evidence and no known cause. Phase 0 turns it into a **Diagnosis** and a ticket contract, the owner says go at the gate, and the same run then fixes it (ADR 0006). It is always attended: `--unattended` is refused, and so is `--contract`.
 
-1. **Start.** `harness init <T> --investigate`, or `harness init --investigate --adhoc <slug>`.
+1. **Start.** `harness init <T> --investigate`, or `harness init --investigate --adhoc <slug>`. Add `--deployed <ref>` when the owner named the broken release; it wins over `[release] deployed_ref_cmd`. `init` prints `DEPLOYED=<sha>`, or `DEPLOYED=unknown` when neither gave a ref: never guess one.
 2. **Save what the owner gave, verbatim.** Append the Incident text to `inputs.md`, and put each pasted log, report or screenshot in `task/<T>/evidence/`. Evidence is what the owner pasted and what the repo holds: do not call production, and never fill in what is missing. Read as in route step 2.
-3. **Diagnose.** Write `task/<T>/diagnosis.md` ([run-files.md](references/run-files.md)): one `Verdict:` line, the `Deployed:` sha (ask the owner when you don't know it), the cause, the evidence and the Reproduction. Every claim under Cause and Evidence cites an evidence file or a `file:line`.
-4. **Contract.** For `fix`, and for `cannot-reproduce` when you can still propose a fix, write `task/<T>/contract.md` ([ticket-contract.md](references/ticket-contract.md)), with the Reproduction as its first acceptance item. A revert of the culprit change is a `fix` under the same rule. Then run `harness diagnosis <T> check` until it passes.
+3. **Diagnose.** Write `task/<T>/diagnosis.md` ([run-files.md](references/run-files.md)): one `Verdict:` line, the `Deployed:` sha that `init` printed, the cause, the evidence and the Reproduction. Every claim under Cause and Evidence cites an evidence file or a `file:line`.
+4. **Contract.** For `fix`, and for `cannot-reproduce` when you can still propose a fix, write `task/<T>/contract.md` ([ticket-contract.md](references/ticket-contract.md)), with the Reproduction as its first acceptance item. A revert of the culprit change is a `fix` under the same rule. Then run `harness diagnosis <T> check` until it passes. With the ref still unknown it files a blocking question and exits 3 (not for `not-code`): ask the owner, record the answer with `harness clarify <T> answer`, then `harness init <T> --deployed <ref>`.
 5. **Cold read.** Dispatch `harness:plan-reviewer` to review the Diagnosis, with ROOT, the run folder and the output path `task/<T>/reports/review-<n>-diagnosis.json`. Record it with `harness review <T> record --file <json>`. Settle every P1/P2 (`review resolve`). Any change to `diagnosis.md` or `contract.md` needs a new cold read.
 6. **Gate.** `harness wait <T> owner "diagnosis"`. Show the owner the Verdict, cause, evidence, Reproduction, deployed sha and open P3s, and ask: **go, redirect or stop**. Record only their answer, in their words: `harness owner <T> go|redirect|stop "<words>"`.
    - **go** on `fix` → `contract.md` becomes the run's contract. Continue the route below from step 3; the lane is always full, and `intent.md` still gets its own plan review.
@@ -53,6 +53,14 @@ The **Verdicts**, exactly one per Diagnosis:
 | `elsewhere` | the cause is in another repo, or needs several tickets; never fix part of it here |
 
 `intent` and `pr` refuse before go, and always for `not-code` and `elsewhere`.
+
+**Proving the Reproduction.** At route step 8, prove the first item with `harness prove <T> A1 --method <unit|e2e|api> --reproduction --cmd "<the check>"`. It runs the command in a scratch worktree of the deployed ref, where it must fail, and then in ROOT, where it must pass; both logs are kept. A revert is proven the same way.
+- The test files this run added or changed (a test directory, or a test-style file name) are copied into the deployed worktree first. Anything else the check needs is not there.
+- Read the `DEPLOYED` line and its log: the failure must be the Incident, not a missing import or fixture.
+- A command that passes on the deployed ref records `not-verified`, never pass. So do 0 tests, a failed `setup`, or a command that is not found there.
+- `{root}` is the tree being run. `{port}` and `{inspector}` are refused: that server runs ROOT's code.
+- When no command can show it: `--reproduction --result not-verified --note "<why>"`.
+- `done` wants it proven on the final tree, or `not-verified` and said on one line of the handoff: `The Reproduction is not-verified: <why>`.
 
 **Ending without a PR** (`not-code`, `elsewhere`, or `cannot-reproduce` answered with stop): change nothing in the repo, write `handoff.md` ([run-files.md](references/run-files.md)), and run `harness done <T>`. It checks the Diagnosis, the owner's answer and the handoff, and asks for no PR. `harness cleanup <T>` then removes the worktree. It also removes a stopped `fix` run's.
 
