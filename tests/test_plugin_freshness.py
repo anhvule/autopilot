@@ -186,7 +186,8 @@ class DoctorPluginFreshness(unittest.TestCase):
         self.assertIn("WARN plugin", out)
         self.assertIn("branch feature", out)
         self.assertIn("2 commits behind origin/main", out)
-        self.assertIn(f"claude --plugin-dir {root}", out)
+        # git names a worktree by its real path; macOS temp dirs sit behind a symlink.
+        self.assertIn(f"claude --plugin-dir {root.resolve()}", out)
         self.assertNotIn("checkout main", out)
 
 
