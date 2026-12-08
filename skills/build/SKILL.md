@@ -46,6 +46,8 @@ An **Incident** is a symptom seen in production, with at least one piece of evid
    - **redirect** → append their words to `inputs.md`, go back to step 3, and pass the gate again.
    - **stop** → nothing is built. A Verdict other than `fix` still ends as below.
 
+**The culprit.** When the evidence shows which PR caused the Incident, add `Culprit: <PR url or #number>` and `Missed by: <layer>` to the Diagnosis, and show both at the gate. On go, a PR an earlier harness run delivered is recorded as an Escape (an owner `fix`) on that run; for any other, nothing is recorded and the output says so. Don't record it by hand.
+
 **The base.** Propose `Base: main` when main still has the bug and the next release is soon enough, and `Base: hotfix` (the **Hotfix**, built on the deployed ref) otherwise. The contract's `## Repo reality` must be true on that base.
 - **main** is an ordinary run: nothing moves.
 - **hotfix**: go moves ROOT to `hotfix/<T>` at the deployed sha, and `pr` opens the draft against the release branch from `[release] branch_template`. It refuses to move a branch that already has commits.

@@ -25,6 +25,7 @@ Base: main
 - **`Verdict:`** is one line: `fix`, `not-code`, `cannot-reproduce` or `elsewhere`.
 - **`Deployed:`** is the 7–40 hex characters of the deployed commit, matching the run's `deployed_sha` (`init --deployed <ref>`, or `[release] deployed_ref_cmd`). Only `not-code` may omit it.
 - **`Base:`** is the proposed base, `main` or `hotfix` (the deployed ref). No line means `main`. The owner confirms it at the gate, and the contract's `## Repo reality` is checked on it.
+- **`Culprit:`** (optional) is the PR that caused the Incident: its URL, `#number` or `none`. **`Missed by:`** names the layer that should have caught it (`plan`, `review`, `verify`, `spec`, `tooling`, `unknown`; no line means `unknown`).
 - Every bullet, table row and paragraph under **Cause** and **Evidence** is a claim, and each cites a file under `evidence/` (or `inputs.md`), or a `path:line` from the repo root. Fenced blocks are quotes, not claims. `cannot-reproduce` may leave Cause empty.
 - `fix` also needs **Reproduction**, and `contract.md` beside it: 2–6 acceptance items and a true `## Repo reality` table.
 - `harness diagnosis <T> check` enforces these.

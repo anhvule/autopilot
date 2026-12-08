@@ -421,8 +421,25 @@ def cards(main: Path) -> list[dict]:
 
 def since_last_retro(main: Path) -> list[dict]:
     log = retro_log(main)
-    covered = {t for entry in log for t in entry.get("runs", [])}
-    return [c for c in cards(main) if c.get("delivered") and c["ticket"] not in covered]
+    return [c for c in cards(main) if c.get("delivered") and not covered(log, c)]
+
+
+def covered(log: list[dict], card: dict) -> bool:
+    """Whether a retro has seen this run, escapes included: one recorded afterwards brings the run back."""
+    seen = [entry for entry in log if card["ticket"] in entry.get("runs", [])]
+    if not seen:
+        return False
+    last, escapes = seen[-1], card.get("escapes", [])
+    if "escapes" in last:
+        return len(escapes) <= last["escapes"].get(card["ticket"], 0)
+    return not any(_after(e.get("at"), last.get("at")) for e in escapes)  # an entry from before the count
+
+
+def _after(a: str | None, b: str | None) -> bool:
+    try:
+        return dt.datetime.fromisoformat(a) > dt.datetime.fromisoformat(b)
+    except (TypeError, ValueError):
+        return False
 
 
 def retro_due_line(main: Path) -> str:
@@ -561,7 +578,8 @@ def cmd_retro(a, h) -> int:
     log_path = main / ".harness" / "retro.json"
     previous_log = log_path.read_text() if log_path.exists() else None
     log = retro_log(main)
-    log.append({"at": h.now(), "runs": runs, "bytes_before": before, "bytes_after": after,
+    seen = {c["ticket"]: len(c.get("escapes", [])) for c in cards(main) if c["ticket"] in runs}
+    log.append({"at": h.now(), "runs": runs, "escapes": seen, "bytes_before": before, "bytes_after": after,
                 "candidates": data.get("candidates", []), "escalations": data.get("escalations", [])})
     proposals = [c for c in data.get("candidates", []) if c.get("decision") == "PROPOSE"]
     proposal_path = main / ".harness" / "retro" / f"proposals-{dt.date.today()}.md" if proposals else None
