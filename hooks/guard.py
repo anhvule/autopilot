@@ -17,6 +17,8 @@
   `harness ios type --text-env … --env-file …` may name a secret file, and `harness ios type --otp`
   may run as that whole command. Assigning `HARNESS_AXE` on either swaps the program that receives the
   secret and is refused. Any other shell use of axe or `idb ui` stays refused.
+- phase 0: while an investigate run has not had the owner's go, raw network and production clients, production
+  MCP tools, WebFetch and the probe scripts themselves are refused. `harness probe` is the way out.
 - Tower free-text: when HARNESS_TOWER=1 or cwd has `.tower-session`, refuse every write and outbound action.
 - Tower Slack Send (M4): Slack write tools stay refused unless `.tower-slack-send` (or HARNESS_TOWER_SLACK_SEND=1) is armed by an owner Send tap.
 - stale plugin: when this checkout is not on main or is behind the last-fetched origin/main, warn once per session. Exit stays 0. The warning is a JSON systemMessage plus additionalContext, because stderr from an exit-0 hook is not shown. A blocked call carries the same line on stderr instead.
@@ -41,6 +43,7 @@ def _run() -> None:
     sys.path.insert(0, str(_PLUGIN / "skills" / "build" / "scripts"))
     sys.path.insert(0, str(_PLUGIN / "tower"))
     import harness  # noqa: E402
+    import probes  # noqa: E402
     from adapters import ios  # noqa: E402
     from markers import TOWER_SESSION_MARKER, TOWER_SLACK_SEND_MARKER  # noqa: E402
 
@@ -1293,6 +1296,116 @@ def _run() -> None:
         return scripts
 
 
+    PHASE0_MSG = ("{what} is refused in phase 0 of an investigate run: production is read only through "
+                  "`harness.py probe <T> <name> \"<query>\"`, which scrubs and records it.")
+    # Clients whose whole job is to reach another machine or a hosted service.
+    REMOTE_CLIENTS = {"curl", "wget", "http", "https", "xh", "curlie", "grpcurl", "websocat", "ssh", "scp",
+                      "sftp", "nc", "ncat", "netcat", "socat", "telnet", "psql", "pg_dump", "mysql",
+                      "mysqldump", "mongosh", "mongo", "redis-cli", "kubectl", "helm", "aws", "gcloud",
+                      "bq", "gsutil", "az", "heroku", "fly", "flyctl", "vercel", "netlify", "wrangler",
+                      "supabase", "firebase", "railway", "doctl", "sentry-cli", "datadog", "logcli", "stern"}
+    URL_CLIENTS = {"curl", "wget", "http", "https", "xh", "curlie"}
+    LOCAL_URL = re.compile(r"(?i)^(?:https?://)?(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(?::\d+)?(?:[/?#]|$)")
+    # Where a client sends the request, or what it reads the request from, could be anywhere.
+    REDIRECTING = re.compile(r"^(?:-K|-x|--config|--proxy|--resolve|--connect-to|--next|--input-file)")
+    VALUE_FLAGS = {"-o", "--output", "-H", "--header", "-d", "--data", "-w", "--write-out", "-X", "--request"}
+    NETWORK_CODE = re.compile(r"https?://(?!localhost|127\.0\.0\.1)|urllib|http\.client|\brequests\b|\bsocket\b"
+                              r"|\bfetch\(|net/http|require\(['\"](?:node:)?https?['\"]\)")
+    # Matched against the server's name, not the tool's.
+    PRODUCTION_SERVER = re.compile(
+        r"(?i)sentry|datadog|grafana|newrelic|honeycomb|splunk|logtail|pagerduty|cloudwatch|aws"
+        r"|gcp|azure|supabase|cloudflare|vercel|netlify|heroku|firebase|posthog|amplitude|mixpanel|pendo"
+        r"|intercom|postgres|mysql|mongo|redis|snowflake|bigquery|kubernetes|stripe|chrome|browser"
+        r"|computer-use")
+
+    def phase0_runs(main_dir: Path | None) -> list[dict]:
+        return [run for run in harness.active_runs(main_dir) if probes.in_phase0(run)] if main_dir else []
+
+    def probe_scripts(main_dir: Path) -> set[str]:
+        """File names of the declared probe scripts: run directly, their output is not scrubbed."""
+        names = set()
+        for template in (harness.load_config(main_dir).get("probes") or {}).values():
+            tokens = [word for word, _exp in _peel_to_command(_shell_tokens(str(template)))[1]]
+            if tokens and (_basename(tokens[0]) in _NESTED_SHELLS or _interp_flag(tokens[0])):
+                tokens = [_first_operand(tokens) or ""]
+            # A bare program (`logcli {query}`) is a client; only a script of the repo or machine is named here.
+            if tokens and ("/" in tokens[0] or re.search(r"\.(sh|py|js|mjs|ts|rb|pl)$", tokens[0])):
+                names.add(_basename(tokens[0]))
+        return names
+
+    def local_only(name: str, args: list[str]) -> bool:
+        local, value = False, False
+        for arg in args:
+            if REDIRECTING.match(arg) or "$" in arg or (name == "wget" and arg == "-i"):
+                return False
+            if value or arg in VALUE_FLAGS:
+                value = not value
+                continue
+            if LOCAL_URL.match(arg):
+                local = True
+            elif "://" in arg or re.match(r"(?i)^(?:[\w-]+(?:\.[\w-]+)*\.[a-z]{2,}|\d+(?:\.\d+){3})(?::\d+)?(?:/|$)", arg):
+                return False
+        return local
+
+    def raw_call(cmd: str, scripts: set[str], depth: int = 0) -> str | None:
+        """The program in `cmd` that would reach production directly, or None."""
+        if depth > 4:
+            return "a deeply nested command"
+        if "/dev/tcp/" in cmd or "/dev/udp/" in cmd:
+            return "/dev/tcp"
+        for part, _piped in _split_marked(_join_continuations(cmd)):
+            for body in _command_subs(part):
+                hit = raw_call(body, scripts, depth + 1)
+                if hit:
+                    return hit
+            env_scripts, words = _peel_to_command(_strip_comment(_shell_tokens(part)))
+            for script in env_scripts:
+                hit = raw_call(script, scripts, depth + 1)
+                if hit:
+                    return hit
+            for idx in _command_indexes(words):
+                while idx is not None:
+                    name = _basename(words[idx][0])
+                    inner = {"timeout": _timeout_command_index, "stdbuf": _stdbuf_command_index,
+                             "xargs": _xargs_command_index}.get(name)
+                    if not inner:
+                        break
+                    idx = inner(words, idx)
+                if idx is None:
+                    continue
+                tokens = [word for word, _exp in words[idx:]]
+                script = nested_script(tokens)
+                if script:
+                    hit = raw_call(script, scripts, depth + 1)
+                    if hit:
+                        return hit
+                if name in REMOTE_CLIENTS and not (name in URL_CLIENTS and local_only(name, tokens[1:])):
+                    return name
+                runner = name in _NESTED_SHELLS or name in ("source", ".") or _interp_flag(name)
+                operand = _first_operand(tokens) if runner else None
+                for target in (tokens[0], operand):
+                    if target and _basename(target) in scripts:
+                        return f"running the probe script {_basename(target)}"
+                if (any(_basename(t) == "harness.py" for t in tokens[:2]) and "api" in tokens
+                        and any("://" in t and not LOCAL_URL.match(t.split("=", 1)[-1]) for t in tokens)):
+                    return "`harness api` against a remote server"
+                flag = _interp_flag(name)
+                if flag and any(t.startswith(flag) for t in tokens[1:]) and NETWORK_CODE.search(" ".join(tokens[1:])):
+                    return f"a network call from {name}"
+        return None
+
+    def phase0_guard(tool: str, inp: dict, main_dir: Path | None) -> None:
+        if not phase0_runs(main_dir):
+            return
+        what = None
+        if tool == "Bash":
+            what = raw_call(inp.get("command", ""), probe_scripts(main_dir))
+        elif tool == "WebFetch" or (tool.startswith("mcp__") and PRODUCTION_SERVER.search(tool.split("__")[1])):
+            what = tool
+        if what:
+            block(PHASE0_MSG.format(what=what))
+
+
     def choose_armed(runs: list[dict], cwd: str):
         """The one armed run this tap belongs to, or 'many' when that is ambiguous."""
         armed = [run for run in runs if ios.tx_armed(run)]
@@ -1709,6 +1822,7 @@ def _run() -> None:
         tower_readonly_guard(tool, cwd)
         tap_guard(tool, inp, main_dir, cwd)
         remote_write_guard(tool, main_dir)
+        phase0_guard(tool, inp, main_dir)
         extra = []
         if main_dir:
             extra = list(harness.load_config(main_dir).get("secrets", {}).get("patterns", []))

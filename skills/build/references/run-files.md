@@ -26,6 +26,7 @@ Deployed: 3f2a1c9
 - Every bullet, table row and paragraph under **Cause** and **Evidence** is a claim, and each cites a file under `evidence/` (or `inputs.md`), or a `path:line` from the repo root. Fenced blocks are quotes, not claims. `cannot-reproduce` may leave Cause empty.
 - `fix` also needs **Reproduction**, and `contract.md` beside it: 2–6 acceptance items and a true `## Repo reality` table.
 - `harness diagnosis <T> check` enforces these.
+- Probe output is saved as `evidence/<n>-<name>.txt`. Cite it; never copy its lines into the PR, handoff or draft contract. After a `probe cap`, the handoff says so.
 
 A run that ends without a PR owes, beside the usual `handoff.md` shape:
 
