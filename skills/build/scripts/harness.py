@@ -2865,6 +2865,7 @@ def parser() -> argparse.ArgumentParser:
     forward_port.register(sub, sys.modules[__name__])
     probes.register(sub, sys.modules[__name__])
     risk.register(sub, sys.modules[__name__])
+    stale_base.register(sub, sys.modules[__name__])
 
     s = keyed("cleanup", cmd_cleanup, "after merge: remove worktree and branch, archive the run folder")
     s.add_argument("--closed", action="store_true", help="also clean up when the PR was closed unmerged")
