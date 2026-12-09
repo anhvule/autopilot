@@ -61,6 +61,7 @@ import diagnosis  # noqa: E402
 import flaky  # noqa: E402
 import forward_port  # noqa: E402
 import hotfix  # noqa: E402
+import owner_fix  # noqa: E402
 import probes  # noqa: E402
 import reality
 import risk  # noqa: E402
@@ -1890,8 +1891,13 @@ def cmd_prove(a) -> int:
         raise Usage("not-verified needs --note with the reason")
     if a.evidence and not Path(a.evidence).exists():
         raise Usage(f"evidence {a.evidence} does not exist")
+    fix_n, fix_sha = None, ""
     if a.reproduction:
         diagnosis.check_reproduction_args(sys.modules[__name__], r, a, base_method)
+        if owner_fix.open_fixes(r.state()):
+            fix_n, fix_sha = owner_fix.target(sys.modules[__name__], r, a.owner_fix)
+    if a.owner_fix is not None and not fix_n:
+        raise Usage("--owner-fix goes with --reproduction on a run with an open owner fix")
     build = r.build_id()
     result, evidence = a.result, a.evidence or ""
     ad = adapter(r)
@@ -1900,7 +1906,7 @@ def cmd_prove(a) -> int:
     stored_cmd = a.cmd or ""
     class_note, capped = "", None
     cites = []
-    deployed, unseen = None, ""
+    deployed, before_fix, unseen = None, None, ""
     # With --cmd the run may turn into a pass, so its citations are checked before it starts.
     if base_method == "static" and (a.cmd or result == "pass"):
         cites = cited_lines(r.root, a.note or "")
@@ -1919,7 +1925,12 @@ def cmd_prove(a) -> int:
         if twin:
             raise Fail(f"{twin} is already proven by this command on build {build[:12]}; "
                        f"give {a.item} a command that selects its own test")
-        if a.reproduction:  # deployed first, so a simulator is left holding this run's build
+        if fix_n:
+            owner_fix.refuse_shared_check(sys.modules[__name__], r, fix_n, scrub(expanded))
+            before = r.dir / "verify" / f"{a.item}-before-fix{fix_n}-on-{build[:12]}.log"
+            before_fix, unseen = owner_fix.run_before(
+                sys.modules[__name__], r, a, fix_sha, before, regex, ad, METHOD_STEP[base_method], redact)
+        elif a.reproduction:  # deployed first, so a simulator is left holding this run's build
             before = r.dir / "verify" / f"{a.item}-deployed-on-{build[:12]}.log"
             deployed, unseen = diagnosis.run_on_deployed(
                 sys.modules[__name__], r, a, before, regex, ad, METHOD_STEP[base_method], redact)
@@ -1969,6 +1980,10 @@ def cmd_prove(a) -> int:
         row["reproduction"] = True
     if deployed:
         row["deployed"] = deployed
+    if fix_n:
+        row["fix"] = fix_n
+    if before_fix:
+        row["before"] = before_fix
     if cites:
         row["cites"] = [{**c, "text": scrub(c["text"])} for c in cites]
     with (r.dir / "verify" / "proofs.jsonl").open("a") as f:
@@ -1980,6 +1995,8 @@ def cmd_prove(a) -> int:
         carried = f" with {', '.join(deployed['carried'])}" if deployed["carried"] else ""
         seen = failure_evidence(Path(deployed["log"]).read_text())
         print(f"DEPLOYED {deployed['sha'][:12]} exit {deployed['exit']}{carried} · {seen} → {deployed['log']}")
+    if before_fix:
+        print(f"BEFORE-FIX {fix_n} {before_fix['sha'][:12]} exit {before_fix['exit']} → {before_fix['log']}")
     if capped:
         write_needs_you(r, *capped)
         return 3
@@ -2313,6 +2330,7 @@ def handoff_problems(r: Run) -> list[str]:
                  for t in flaky.unnamed(text, flaky.names(r.dir))]
     problems += failure_history_problems(r, text)
     problems += diagnosis.disclosure_problems(sys.modules[__name__], r, text)
+    problems += owner_fix.disclosure_problems(sys.modules[__name__], r, text)
     problems += forward_port.disclosure_problems(sys.modules[__name__], r, text)
     problems += probes.cap_disclosure_problems(r, text)
     problems += probes.pasted_problems(r, text, "the handoff")
@@ -2552,6 +2570,7 @@ def deliver(r: Run, note: str) -> dict:
     if r.state().get("status") != "delivered":
         r.set(status="delivered", delivered=now(), waiting="", waiting_reason="", waiting_since="")
         r.journal("shipped", note)
+    owner_fix.close(r)
     import learn
     return learn.write_scorecard(sys.modules[__name__], r, r.dir)
 
@@ -2628,6 +2647,8 @@ def cmd_done(a) -> int:
     if diagnosis.investigates(r.state()):
         gate("diagnosis gate", lambda: diagnosis.build_problems(sys.modules[__name__], r))
         gate("Reproduction", lambda: diagnosis.reproduction_problems(sys.modules[__name__], r))
+    if owner_fix.open_fixes(r.state()):
+        gate("owner fix reproduced", lambda: owner_fix.problems(sys.modules[__name__], r))
     gate("tree clean", tree)
     gate("checks on final tree", checks)
     gate("test count", lambda: test_count_problems(r))
@@ -2801,7 +2822,9 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--forward-port", action="store_true",
                    help="with --reproduction: prove it on a Hotfix's Forward-port, red on main before it")
     s.add_argument("--reproduction", action="store_true",
-                   help="investigate runs: --cmd must fail on the deployed ref and pass on this tree")
+                   help="investigate runs and owner fixes: --cmd must fail before the fix and pass on this tree")
+    s.add_argument("--owner-fix", type=int, metavar="N",
+                   help="with --reproduction: which open owner fix (default: the oldest unproven)")
     s.add_argument("--result", choices=["pass", "fail", "not-verified"])
     s.add_argument("--evidence")
     s.add_argument("--note")

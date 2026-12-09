@@ -165,6 +165,8 @@ def cmd_owner(a, h) -> int:
         r = h.Run(a.key).require()  # a gate is only answered on a live run
         d = r.dir
         blocked = diagnosis.answer(h, r, a.kind, ev["text"], a.base or "")  # a refused `go` records nothing
+    if a.kind == "fix" and d == r.dir:
+        h.owner_fix.record(h, r)  # refused before anything is recorded
     with (d / "owner-events.jsonl").open("a") as f:
         f.write(json.dumps(ev) + "\n")
     if a.kind not in diagnosis.ANSWERS:  # the gate has already journaled its answer

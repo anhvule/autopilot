@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 
 from support import Repo
-from test_harness import LifecycleBase
+from test_harness import LifecycleBase, HANDOFF
 
 
 def fake_run(main: Path, ticket: str, **card):
@@ -33,6 +33,9 @@ class Scorecard(LifecycleBase):
         self.assertEqual(r.h("owner", "ABC-1", "fix", "fee rounds wrong")[0], 2)  # an escape needs its layer
         self.assertIn("grade now C", r.h("owner", "ABC-1", "fix", "fee rounds wrong", "--layer", "review")[1])
         self.assertIn("status: work", r.h("state", "ABC-1")[1])  # the fix round is an active run again
+        self.assertEqual(r.h("prove", "ABC-1", "A1", "--method", "unit", "--reproduction",
+                             "--result", "not-verified", "--note", "needs live fees")[0], 0)
+        (r.run_dir / "handoff.md").write_text(HANDOFF + "- A1: the Reproduction of fix 1 is not-verified.\n")
         self.assertEqual(r.h("done", "ABC-1")[0], 0)
         self.assertIn("grade now D", r.h("owner", "ABC-1", "fix", "again", "--layer", "verify")[1])
         # owner events still land after cleanup archives the run

@@ -354,13 +354,15 @@ def ending_handoff_problems(h, r, verdict: str) -> list[str]:
 
 def check_reproduction_args(h, r, a, method: str) -> None:
     """Refuse a `prove --reproduction` that cannot run as asked."""
-    if not investigates(r.state()):
-        raise h.Usage(f"{r.key} is not an investigate run: only an Incident has a Reproduction")
-    refused = build_problems(h, r)
-    if not r.state().get("deployed_sha"):
-        refused.append(f"no deployed ref: `harness init {r.key} --deployed <ref>`")
-    if refused:
-        raise h.Fail("; ".join(refused))
+    if investigates(r.state()):
+        refused = build_problems(h, r)
+        if not r.state().get("deployed_sha"):
+            refused.append(f"no deployed ref: `harness init {r.key} --deployed <ref>`")
+        if refused:
+            raise h.Fail("; ".join(refused))
+    elif not h.owner_fix.open_fixes(r.state()):
+        raise h.Usage(f"{r.key} is not an investigate run and has no open owner fix: "
+                      "only an Incident or a `--fix` has a Reproduction")
     if a.companion:
         raise h.Usage("--reproduction and --companion are different proofs; pass one")
     if not a.cmd:
