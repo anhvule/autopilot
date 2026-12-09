@@ -7,7 +7,8 @@ from __future__ import annotations
 
 import re
 
-WAIVER = re.compile(r"(?m)^\W*Docs: none needed[ \t]*(?:—|-)[ \t]*\S")
+# The reason must be words: not blank, not more punctuation, not an unfilled `<reason>`.
+NONE_NEEDED = re.compile(r"(?m)^\W*Docs: none needed[ \t]*(?:—|-)[ \t]*[^\s<>—–.-]")
 
 
 def watch(cfg: dict) -> dict:
@@ -29,13 +30,15 @@ def matches(glob: str, path: str) -> bool:
 
 def done_problems(h, r, body: str) -> list[str]:
     """`body` is the PR's. Changed files are from the merge base, so a `sync` brings in none."""
+    if not isinstance(watch(r.config), dict):
+        return config_problems(r.config, [])
     changed = h.changed_files(r)
-    if WAIVER.search(h.sections(body).get("notes", "")):
+    if NONE_NEEDED.search(h.sections(body).get("notes", "")):
         return []
     return [f"`{glob}` changed ({', '.join(hits[:3])}) but {doc} did not: update it, or write "
             "`Docs: none needed — <reason>` under the PR's `## Notes`"
             for glob, doc in watch(r.config).items()
-            if (hits := [p for p in changed if matches(glob, p) and p != doc]) and doc not in changed]
+            if (hits := [p for p in changed if matches(glob, p) and p != doc]) and not (doc in changed and (r.root / doc).is_file())]
 
 
 def config_problems(cfg: dict, files: list[str]) -> list[str]:

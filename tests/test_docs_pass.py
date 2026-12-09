@@ -24,6 +24,9 @@ class DocsGate(Moved):
         self.assertIn("`*.py` changed (greet.py) but GUIDE.md did not", out)
         self.notes("Docs: none needed —")
         self.assertEqual(self.done()[0], 1)
+        for unfilled in ("Docs: none needed --", "Docs: none needed — <reason>"):
+            self.notes(unfilled)
+            self.assertEqual(self.done()[0], 1, unfilled)
         self.notes("Docs: none needed — internal helper")
         code, out = self.done()
         self.assertEqual(code, 0, out)

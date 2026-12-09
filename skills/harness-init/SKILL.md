@@ -35,7 +35,7 @@ disable-model-invocation: true
    harness bootstrap --policy <team|solo> --adapter <a> --money <yes|no> --base <b> --copy <files…> --set commands.setup="…" commands.typecheck="…" commands.lint="…" commands.test="…" commands.tests_ran_regex="…"
    ```
    For what the owner gave for production investigation, add to `--set`: `release.deployed_ref_cmd="…" release.branch_template="…" probes.<name>="<script> {query}"`. The command runs without a shell. `--set probes.<name>=` removes one.
-   For docs rules the owner agreed to, add `docs.watch.<glob>=<doc path>` to `--set`; an empty value removes one.
+   For docs rules the owner agreed to, add `"docs.watch.<glob>=<doc path>"` to `--set` (quoted, so the shell leaves the glob alone); an empty value removes one.
    Then turn each bug the owner gave into one check, appended to `.harness/review-checks.md`:
    ```
    ### RC-<n> <short name>

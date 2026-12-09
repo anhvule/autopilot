@@ -64,9 +64,9 @@ import forward_port  # noqa: E402
 import hotfix  # noqa: E402
 import owner_fix  # noqa: E402
 import probes  # noqa: E402
-import reality
-import risk
-import stale_base  # noqa: E402  # noqa: E402
+import reality  # noqa: E402
+import risk  # noqa: E402
+import stale_base  # noqa: E402
 TICKET_RE = re.compile(r"^[A-Za-z][A-Za-z0-9]*-[0-9]+$")
 SLUG_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+){0,3}$")
 METHODS = {"static", "unit", "e2e", "api", "sim", "mock", "tx", "device"}

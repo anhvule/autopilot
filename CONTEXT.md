@@ -76,7 +76,7 @@ What a run's investigation produces from an Incident: the cause, the evidence th
 _Avoid_: RCA, investigation report, findings
 
 **Reproduction**:
-The acceptance item that captures an Incident as a check, proven only when it fails on the deployed ref and passes on the fixed tree; one that never failed is not verified.
+The acceptance item that captures an Incident, or an owner fix, as a check, proven only when it fails before the fix (on the deployed ref for an Incident, on the PR head as it was reported for an owner fix) and passes on the fixed tree; one that never failed is not verified.
 _Avoid_: repro test, regression test
 
 **Verdict**:
@@ -121,6 +121,10 @@ _Avoid_: risk score, priority
 **Stale base**:
 A base that has moved since the run took it, where the new commits touch files the run changed or do not merge cleanly. A base that moved only elsewhere is not stale.
 _Avoid_: out of date, behind
+
+**Docs pass**:
+The done checker's rule, for a repo that opts in, that a change to watched code moves its doc or says why none is needed.
+_Avoid_: docs waiver
 
 **Done checker**:
 The checker that decides when a run is finished; a goal-first run ends only when it exits 0.
