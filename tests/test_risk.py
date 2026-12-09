@@ -63,7 +63,8 @@ class Risk(LifecycleBase):
         for bad, named in ((section.replace("Risk area: auth\n", ""), "Risk area: auth"),
                            (section.replace("Lane: quick\n", ""), "Lane: quick"),
                            (section.replace("- login.py\n", ""), "- login.py"),
-                           (section.replace("read the risky files", "skim"), "computed line is")):
+                           (section.replace("read the risky files", "skim"), "computed line is"),
+                           (section + "**Review depth:** skim\n", "computed line is")):
             code, out = self.pr(bad)
             self.assertEqual(code, 1, out)
             self.assertIn(named, out)

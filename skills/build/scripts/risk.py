@@ -67,7 +67,7 @@ def problems(h, r, body: str) -> list[str]:
     out = [f"`## Risk` is missing the line `{line}`" for line in want if line not in have]
     asked = next(line for line in want if line.startswith("Review depth:"))
     out += [f"`## Risk` says `{line}`; the computed line is `{asked}`"
-            for line in have if line.lower().startswith("review depth:") and line != asked]
+            for line in have if re.search(r"(?i)review depth", line) and line != asked]
     return out
 
 
