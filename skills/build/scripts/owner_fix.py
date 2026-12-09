@@ -33,10 +33,13 @@ def record(h, r) -> None:
         return
     view = h.pr_view(r) if r.root.exists() else None
     sha = (view or {}).get("headRefOid") or ""
-    if not sha or h.run(["git", "-C", str(r.main), "cat-file", "-e", f"{sha}^{{commit}}"]).returncode:
-        remote = f"refs/remotes/{r.config['repo']['remote']}/{state['branch']}"
-        sha = h.git(r.main, "rev-parse", "--verify", "--quiet", remote, check=False)
-    if not sha:
+    remote = r.config["repo"]["remote"]
+    missing = lambda: h.run(["git", "-C", str(r.main), "cat-file", "-e", f"{sha}^{{commit}}"]).returncode  # noqa: E731
+    if not sha or missing():  # pushed from elsewhere, or gh did not say
+        h.git(r.main, "fetch", "--quiet", remote, state["branch"], check=False)
+        sha = sha or h.git(r.main, "rev-parse", "--verify", "--quiet",
+                           f"refs/remotes/{remote}/{state['branch']}", check=False)
+    if not sha or missing():
         raise h.Fail(f"cannot read the head of {state['pr']}, so the fix has no tree to reproduce on")
     r.set(fix_from_sha=",".join([*pins(state), sha]))
 
@@ -63,6 +66,15 @@ def target(h, r, asked: int | None) -> tuple[int, str]:
     done = _latest(h, r)
     n = next((n for n in opened if n not in done or done[n]["result"] == "fail"), max(opened))
     return n, opened[n]
+
+
+def refuse_shared_check(h, r, n: int, cmd: str) -> None:
+    """One fix's check cannot be another's."""
+    for p in h.proofs(r):
+        other = p.get("fix")
+        if other and other != n and other in open_fixes(r.state()) and h.selection(p["cmd"]) == h.selection(cmd):
+            raise h.Fail(f"this command is fix {other}'s Reproduction: give fix {n} a check of its own, "
+                         f"or name the fix with --owner-fix {other}")
 
 
 def run_before(h, r, a, sha: str, log, regex: str, ad, step: str, redact) -> tuple[dict, str]:

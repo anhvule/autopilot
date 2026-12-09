@@ -1926,6 +1926,7 @@ def cmd_prove(a) -> int:
             raise Fail(f"{twin} is already proven by this command on build {build[:12]}; "
                        f"give {a.item} a command that selects its own test")
         if fix_n:
+            owner_fix.refuse_shared_check(sys.modules[__name__], r, fix_n, scrub(expanded))
             before = r.dir / "verify" / f"{a.item}-before-fix{fix_n}-on-{build[:12]}.log"
             before_fix, unseen = owner_fix.run_before(
                 sys.modules[__name__], r, a, fix_sha, before, regex, ad, METHOD_STEP[base_method], redact)

@@ -108,6 +108,9 @@ class OwnerFix(LifecycleBase):
         self.assertEqual(code, 1, out)
         self.assertIn("fix 2: no Reproduction proof", out)
         self.assertNotIn("fix 1:", out)
+        code, out = self.reproduce(1)  # now aimed at fix 2 by default
+        self.assertEqual(code, 1, out)
+        self.assertIn("fix 1's Reproduction", out)
         code, out = self.reproduce(2, item="A1")
         self.assertEqual(code, 0, out)
         self.assertEqual((self.last_row()["fix"], self.last_row()["result"]), (2, "pass"))
