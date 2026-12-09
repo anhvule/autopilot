@@ -81,7 +81,7 @@ def merging(h, r) -> bool:
 def settle(h, r) -> None:
     """Record the base a `sync` merged in, once the run has committed a merge it had to resolve."""
     sha = r.state().get("sync_base")
-    if not sha or merging(h, r):
+    if not sha or not r.root.exists() or merging(h, r):
         return
     if not h.run(["git", "-C", str(r.root), "merge-base", "--is-ancestor", sha, "HEAD"]).returncode:
         r.set(base_sha=sha)

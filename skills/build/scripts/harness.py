@@ -1641,6 +1641,7 @@ def claimed_sim_problem(r: Run) -> str:
 
 def cmd_checks(a) -> int:
     r = Run(a.key).require()
+    stale_base.settle(sys.modules[__name__], r)
     problem = claimed_sim_problem(r)
     if problem:
         raise Fail(problem)
@@ -1866,6 +1867,7 @@ def cited_lines(root: Path, note: str) -> list[dict]:
 
 def cmd_prove(a) -> int:
     r = Run(a.key).require()
+    stale_base.settle(sys.modules[__name__], r)
     problem = claimed_sim_problem(r)
     if problem:
         raise Fail(problem)
@@ -2180,6 +2182,7 @@ def migration_problems(r: Run) -> list[str]:
 
 def cmd_review(a) -> int:
     r = Run(a.key).require()
+    stale_base.settle(sys.modules[__name__], r)
     reviews = load_reviews(r)
     if a.action == "record":
         data = json.loads(Path(a.file).read_text())
