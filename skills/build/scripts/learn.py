@@ -141,7 +141,10 @@ def cmd_device_result(a, h) -> int:
     if not v:
         raise h.Fail("could not read the PR body; the result is recorded, update the PR by hand")
     body_file = d / "pr-body.md"
-    body_file.write_text(with_device_line(v.get("body", ""), item, row))
+    body = with_device_line(v.get("body", ""), item, row)
+    if "risk" not in h.sections(body):  # delivered before PR bodies carried the section
+        body += "\n## Risk\n" + "\n".join(h.risk.lines(h, r)) + "\n"
+    body_file.write_text(body)
     return h.cmd_pr(argparse.Namespace(key=a.key, title="", body_file=str(body_file), forward_port=False))
 
 
@@ -342,6 +345,7 @@ def write_scorecard(h, r, d: Path) -> dict:
         "ticket": s.get("ticket"), "version": s.get("harness_version", "unknown"),
         "adapter": h.load_config(r.main)["adapter"].get("name", "generic"), "lane": s.get("lane") or "unknown",
         "escalated": s.get("lane_reason", "").startswith("escalated"),
+        "review_depth": h.risk.depth(s, h.risk.areas(h, d / "intent.md")),
         "started": s.get("started"), "delivered": s.get("delivered") or "", "pr": s.get("pr", ""),
         "hours_to_pr": hours(s.get("started"), s.get("delivered")) if s.get("delivered") and not s.get("closed_verdict") else "unknown",
         "review_rounds": sum(rv["kind"] in ("code", "fresh") for rv in reviews),

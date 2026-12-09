@@ -82,11 +82,24 @@ class Repo:
             raise AssertionError(f"{cmd} failed: {p.stderr}")
         return p.stdout.strip()
 
-    def h(self, *args, cwd=None):
-        """Run harness.py; returns (exit code, stdout+stderr)."""
+    def h(self, *args, cwd=None, raw=False):
+        """Run harness.py; returns (exit code, stdout+stderr).
+
+        A `pr` body that has no `## Risk` gets the section `harness risk` prints, so a test about
+        something else need not spell it out. `raw` sends the body as written.
+        """
+        if not raw and args[:1] == ("pr",) and "--body-file" in args:
+            self._add_risk(args[1], Path(args[args.index("--body-file") + 1]), cwd or self.main)
         p = subprocess.run([sys.executable, str(HARNESS), *args], cwd=cwd or self.main,
                            env=self.env, capture_output=True, text=True)
         return p.returncode, p.stdout + p.stderr
+
+    def _add_risk(self, key, body: Path, cwd):
+        body = body if body.is_absolute() else Path(cwd) / body
+        if body.is_file() and "## Risk" not in body.read_text():
+            code, section = self.h("risk", key)
+            if code == 0:
+                body.write_text(body.read_text() + "\n" + section)
 
     @property
     def run_dir(self):

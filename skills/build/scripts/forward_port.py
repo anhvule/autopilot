@@ -231,7 +231,7 @@ def open_pr(a, h, r, body_file: Path) -> int:
     unready = current_problems(h, r)
     problems += unready or reproduction_problems(h, r)
     if not unready:
-        problems += h.pr_body_problems(body, body_items(h, r), h.waived_ids(r), h.flaky.names(r.dir))
+        problems += h.pr_body_problems(r, body, forward=True)
     problems += h.probes.pasted_problems(r, f"{a.title}\n{body}", "the PR title or body")
     if problems:
         print("PR REFUSED:\n" + "\n".join(f"  - {p}" for p in problems))
@@ -270,7 +270,7 @@ def done_problems(h, r) -> list[str]:
         problems.append("the Forward-port PR head is not its final HEAD: push it")
     body = v.get("body", "")
     problems += h.probes.pasted_problems(r, body, "the Forward-port PR body")
-    return problems + h.pr_body_problems(body, body_items(h, r), h.waived_ids(r), h.flaky.names(r.dir))
+    return problems + h.pr_body_problems(r, body, forward=True)
 
 
 def disclosure_problems(h, r, handoff: str) -> list[str]:

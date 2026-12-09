@@ -62,7 +62,8 @@ import flaky  # noqa: E402
 import forward_port  # noqa: E402
 import hotfix  # noqa: E402
 import probes  # noqa: E402
-import reality  # noqa: E402
+import reality
+import risk  # noqa: E402
 TICKET_RE = re.compile(r"^[A-Za-z][A-Za-z0-9]*-[0-9]+$")
 SLUG_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+){0,3}$")
 METHODS = {"static", "unit", "e2e", "api", "sim", "mock", "tx", "device"}
@@ -2333,12 +2334,13 @@ def cmd_handoff_check(a) -> int:
 
 # ---------------------------------------------------------------- PR
 
-def pr_body_problems(body: str, items: list[dict], waived: set[str] | None = None,
-                     flaky_tests: list[str] | None = None) -> list[str]:
+def pr_body_problems(r: Run, body: str, forward: bool = False) -> list[str]:
+    """What a draft PR body of this run lacks. `forward`: the Forward-port's body."""
+    items = forward_port.body_items(sys.modules[__name__], r) if forward else parse_intent(r.dir / "intent.md")
     sec = sections(body)
     problems = [f"PR body missing `## {s}`" for s in ("What", "Proof", "Notes") if s.lower() not in sec]
     proof = sec.get("proof", "")
-    waived = waived or set()
+    waived = waived_ids(r)
     for i in items:
         lines = [line for line in proof.splitlines() if re.search(rf"\b{i['id']}\b", line)]
         if not lines:
@@ -2350,7 +2352,8 @@ def pr_body_problems(body: str, items: list[dict], waived: set[str] | None = Non
             problems.append(f"`## Proof` must show {i['id']} as WAIVED")
         if any(line_says_pass(line) for line in lines):
             problems.append(f"`## Proof` shows {i['id']} as PASS; a waiver is WAIVED")
-    problems += [f"PR body does not name flaky test {t}" for t in flaky.unnamed(body, flaky_tests or [])]
+    problems += risk.problems(sys.modules[__name__], r, body)
+    problems += [f"PR body does not name flaky test {t}" for t in flaky.unnamed(body, flaky.names(r.dir))]
     if re.search(r"(generated with|co-authored-by)", body, re.I):
         problems.append("PR body carries tool attribution; registry convention is none")
     return problems
@@ -2366,7 +2369,7 @@ def cmd_pr(a) -> int:
         return forward_port.open_pr(a, sys.modules[__name__], r, body_file)
     body = body_file.read_text()
     problems = diagnosis.build_problems(sys.modules[__name__], r)
-    problems += pr_body_problems(body, parse_intent(r.dir / "intent.md"), waived_ids(r), flaky.names(r.dir))
+    problems += pr_body_problems(r, body)
     problems += probes.pasted_problems(r, f"{a.title}\n{body}", "the PR title or body")
     if r.dirty():
         problems.append("worktree has uncommitted changes")
@@ -2514,18 +2517,25 @@ def test_count_problems(r: Run) -> list[str]:
     return problems
 
 
+def changed_files(r: Run) -> list[str]:
+    """The files this run changed, measured from the merge base with the remote base.
+
+    From the merge base, so a merge or rebase onto a newer base does not count other
+    people's files. With no merge base, from the recorded base sha.
+    """
+    s = r.state()
+    since = git(r.root, "merge-base", "HEAD", f"{r.config['repo']['remote']}/{s['base']}", check=False)
+    diff = git(r.root, "diff", "--name-only", "--no-renames", "-z", since or s["base_sha"], "HEAD")
+    return [path for path in diff.split("\0") if path]
+
+
 def flaky_problems(r: Run) -> list[str]:
     """A flaky test blocks only when this run added or changed its file."""
     tests = flaky.names(r.dir)
     if not tests:
         return []
-    s = r.state()
-    # From the merge base, so a rebase onto a newer base does not count other people's files.
-    since = git(r.root, "merge-base", "HEAD", f"{r.config['repo']['remote']}/{s['base']}", check=False)
-    diff = git(r.root, "diff", "--name-only", "--no-renames", "-z", since or s["base_sha"], "HEAD")
-    changed = [path for path in diff.split("\0") if path]
     return [f"{test} is flaky and this run changed {path}: fix it"
-            for test, path in flaky.changed_by_run(tests, r.root, changed)]
+            for test, path in flaky.changed_by_run(tests, r.root, changed_files(r))]
 
 
 def report_gates(gates: list[tuple[str, list[str]]]) -> bool:
@@ -2610,8 +2620,7 @@ def cmd_done(a) -> int:
         if v.get("headRefOid") and v["headRefOid"] != r.head():
             out.append("PR head is not the final HEAD: push it")
         out += probes.pasted_problems(r, v.get("body", ""), "the PR body")
-        return out + pr_body_problems(v.get("body", ""), parse_intent(r.dir / "intent.md"), waived_ids(r),
-                                      flaky.names(r.dir))
+        return out + pr_body_problems(r, v.get("body", ""))
 
     ended = diagnosis.ending(r)
     if ended:
@@ -2826,6 +2835,7 @@ def parser() -> argparse.ArgumentParser:
     diagnosis.register(sub, sys.modules[__name__])
     forward_port.register(sub, sys.modules[__name__])
     probes.register(sub, sys.modules[__name__])
+    risk.register(sub, sys.modules[__name__])
 
     s = keyed("cleanup", cmd_cleanup, "after merge: remove worktree and branch, archive the run folder")
     s.add_argument("--closed", action="store_true", help="also clean up when the PR was closed unmerged")

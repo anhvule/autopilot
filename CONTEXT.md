@@ -114,6 +114,10 @@ _Avoid_: allowed break, accepted breaking change
 The depth of a run, quick or full, chosen by a scripted consequence test rather than by the run's judgment.
 _Avoid_: mode, track
 
+**Review depth**:
+The reading the PR asks of the owner, set by a script from the Lane and the risk areas: skim, read the risky files, or read the diff.
+_Avoid_: risk score, priority
+
 **Done checker**:
 The checker that decides when a run is finished; a goal-first run ends only when it exits 0.
 _Avoid_: definition of done (as prose)
