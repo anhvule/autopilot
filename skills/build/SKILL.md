@@ -122,7 +122,7 @@ Pick your own depth inside this route. The done checker is the bar.
 9. **Deliver.**
    - Write `task/<T>/pr-body.md`, with the `## Risk` section exactly as `harness risk <T>` prints it, then run `harness pr <T> --title "<T>: <title>" --body-file task/<T>/pr-body.md`.
    - Write `task/<T>/handoff.md`. Quote each `## Removed tests` line and each declared break in it.
-   - Run `harness done <T>` until it exits 0, then report the PR link and the Needs-you items. When `done` prints `RETRO DUE`, add a line suggesting `/harness:retro`.
+   - Run `harness done <T>` until it exits 0, then report the PR link and the Needs-you items. When `done` reports a `stale base`, run `harness sync <T>`: it merges the base in (never rebase), after which you review the delta it names, re-run checks and proofs, `harness pr` and `done`. A conflict in files you changed is left for you to resolve and commit; a conflict in any other file aborts the merge and waits on the owner (exit 3). When `done` prints `RETRO DUE`, add a line suggesting `/harness:retro`.
 
 **Running reviewers without the plugin.** Outside a plugin session the agents `harness:plan-reviewer`, `harness:code-reviewer` and `harness:fresh-eyes-reviewer` don't exist. Run each from its file, `<this skill's base directory>/../../agents/<name>.md`:
 - **Prompt:** the file's text below the frontmatter, then the values its `**Inputs**` line names, with absolute paths. `fresh-eyes-reviewer` gets no run folder. For the other two, also give the path of [run-files.md](references/run-files.md), which holds their findings schema.

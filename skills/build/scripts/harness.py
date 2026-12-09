@@ -64,7 +64,8 @@ import hotfix  # noqa: E402
 import owner_fix  # noqa: E402
 import probes  # noqa: E402
 import reality
-import risk  # noqa: E402
+import risk
+import stale_base  # noqa: E402  # noqa: E402
 TICKET_RE = re.compile(r"^[A-Za-z][A-Za-z0-9]*-[0-9]+$")
 SLUG_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+){0,3}$")
 METHODS = {"static", "unit", "e2e", "api", "sim", "mock", "tx", "device"}
@@ -1640,6 +1641,7 @@ def claimed_sim_problem(r: Run) -> str:
 
 def cmd_checks(a) -> int:
     r = Run(a.key).require()
+    stale_base.settle(sys.modules[__name__], r)
     problem = claimed_sim_problem(r)
     if problem:
         raise Fail(problem)
@@ -1865,6 +1867,7 @@ def cited_lines(root: Path, note: str) -> list[dict]:
 
 def cmd_prove(a) -> int:
     r = Run(a.key).require()
+    stale_base.settle(sys.modules[__name__], r)
     problem = claimed_sim_problem(r)
     if problem:
         raise Fail(problem)
@@ -2179,6 +2182,7 @@ def migration_problems(r: Run) -> list[str]:
 
 def cmd_review(a) -> int:
     r = Run(a.key).require()
+    stale_base.settle(sys.modules[__name__], r)
     reviews = load_reviews(r)
     if a.action == "record":
         data = json.loads(Path(a.file).read_text())
@@ -2647,6 +2651,11 @@ def cmd_done(a) -> int:
     if diagnosis.investigates(r.state()):
         gate("diagnosis gate", lambda: diagnosis.build_problems(sys.modules[__name__], r))
         gate("Reproduction", lambda: diagnosis.reproduction_problems(sys.modules[__name__], r))
+    if stale_base.applies(r.state()):
+        stale_base.settle(sys.modules[__name__], r)
+        # First, so the base is fetched before anything is judged against it.
+        gate("base is fresh", lambda: stale_base.done_problems(
+            sys.modules[__name__], r, (pr_view(r) or {}).get("body")))
     if owner_fix.open_fixes(r.state()):
         gate("owner fix reproduced", lambda: owner_fix.problems(sys.modules[__name__], r))
     gate("tree clean", tree)
@@ -2859,6 +2868,7 @@ def parser() -> argparse.ArgumentParser:
     forward_port.register(sub, sys.modules[__name__])
     probes.register(sub, sys.modules[__name__])
     risk.register(sub, sys.modules[__name__])
+    stale_base.register(sub, sys.modules[__name__])
 
     s = keyed("cleanup", cmd_cleanup, "after merge: remove worktree and branch, archive the run folder")
     s.add_argument("--closed", action="store_true", help="also clean up when the PR was closed unmerged")
