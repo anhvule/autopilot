@@ -23,6 +23,12 @@ tests_ran_regex = ""
 # Consequence categories that force the full lane.
 full_if = ["public-schema", "migration", "auth", "keys", "value-transfer", "user-data"]
 
+[docs]
+# Optional. Code glob → the doc that has to change with it. `*` stays inside one folder, `**` crosses folders.
+# `done` fails when a run changed a watched file and not its doc, unless the PR's `## Notes` says
+# `Docs: none needed — <reason>`. `doctor` checks that each glob matches a file and each doc exists at base.
+# watch = { "api/openapi.yaml" = "docs/api.md", "bin/**" = "README.md" }
+
 [done]
 # Extra shell commands (run from the worktree root) that must exit 0 before a run is done.
 extra = []

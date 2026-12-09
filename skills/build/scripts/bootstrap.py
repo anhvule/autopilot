@@ -71,6 +71,10 @@ def toml_value(v) -> str:
         return str(v)
     if isinstance(v, list):
         return "[" + ", ".join(toml_value(x) for x in v) + "]"
+    if isinstance(v, dict):
+        if not v:
+            return "{}"
+        return "{ " + ", ".join(f"{json.dumps(str(k))} = {toml_value(x)}" for k, x in v.items()) + " }"
     return json.dumps(str(v))
 
 
@@ -246,6 +250,7 @@ def cmd_inspect(a, h) -> int:
         "guides": [g for g in GUIDES if (main / g).exists()],
         "ci": [f for f in files if f.startswith(".github/workflows/")],
         "untracked_secret_files": secrets,
+        "docs_watch": h.docs_pass.suggest(files),
         "has_config": (main / ".harness" / "config.toml").exists(),
     }
     print(json.dumps(facts, indent=2))
@@ -287,6 +292,15 @@ def cmd_bootstrap(a, h) -> int:
             raise h.Usage(f"--set expects section.key=value, got {kv}")
         key, value = kv.split("=", 1)
         section, name = key.split(".", 1)
+        if section == "docs":
+            if not name.startswith("watch."):
+                raise h.Usage(f"--set expects docs.watch.<glob>=<doc path>, got {kv}")
+            rules = cfg.setdefault("docs", {}).setdefault("watch", {})
+            if value.strip():
+                rules[name[len("watch."):]] = value
+            else:  # an empty value removes the rule
+                rules.pop(name[len("watch."):], None)
+            continue
         if section == "probes":
             if not value.strip():  # an empty value removes the probe
                 cfg.get("probes", {}).pop(name, None)
@@ -600,6 +614,15 @@ def cmd_doctor(a, h) -> int:
                 h.git(main, "worktree", "remove", "--force", str(root), check=False)
                 h.git(main, "worktree", "prune", check=False)
 
+    def docs():
+        remote, b = cfg["repo"]["remote"], cfg["repo"]["base"]
+        for ref in (f"{remote}/{b}", b):
+            p = subprocess.run(["git", "-C", str(main), "ls-tree", "-r", "--name-only", "-z", ref],
+                               capture_output=True, text=True)
+            if p.returncode == 0:
+                return "; ".join(h.docs_pass.config_problems(cfg, [f for f in p.stdout.split("\0") if f]))
+        return f"cannot list the files at {b}"
+
     check("main checkout (single root)", single_root)
     check("python ≥ 3.11", python)
     check("hooks interpreter", hooks_interpreter)
@@ -612,6 +635,8 @@ def cmd_doctor(a, h) -> int:
     check("no tracked secret files", leaked)
     if cfg.get("probes"):
         check("probe scripts", probes)
+    if h.docs_pass.watch(cfg):
+        check("docs watch rules", docs)
     check("worktree round trip: setup + tests on base" + ("" if a.full else " (skipped; --full)"), round_trip)
     hub_warn = hub_remote()
     try:

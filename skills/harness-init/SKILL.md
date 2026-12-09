@@ -24,6 +24,7 @@ disable-model-invocation: true
      - Team: harness files stay git-excluded and backed up.
      - Solo: they're committed.
    - **Does this app move money or other irreversible value?** Ask only when `money_count > 0` or the adapter is `ios`, and cite two or three of the `money_files`. "Yes" turns on the iOS tap guard.
+   - **Docs pass?** Ask only when `inspect` lists `docs_watch` suggestions or the repo has public docs you can name. Show each rule as `<code glob>` → `<doc>`, correct the suggestions from what you read, and write only what the owner agrees to. A run that changes a watched file then has to change its doc, or say why not.
    - **3–5 real bugs this repo shipped before** (optional). These seed the review checks.
    - **Production investigation?** (optional; ask on first setup only, when `inspect` shows no config, or when the owner asks.) These feed `/harness:build --investigate`, and skipping all of them is fine:
      - **Deployed ref:** a command whose last output line is the tag, branch or sha in production. Without one, the owner passes `--deployed <ref>`.
@@ -34,6 +35,7 @@ disable-model-invocation: true
    harness bootstrap --policy <team|solo> --adapter <a> --money <yes|no> --base <b> --copy <files…> --set commands.setup="…" commands.typecheck="…" commands.lint="…" commands.test="…" commands.tests_ran_regex="…"
    ```
    For what the owner gave for production investigation, add to `--set`: `release.deployed_ref_cmd="…" release.branch_template="…" probes.<name>="<script> {query}"`. The command runs without a shell. `--set probes.<name>=` removes one.
+   For docs rules the owner agreed to, add `"docs.watch.<glob>=<doc path>"` to `--set` (quoted, so the shell leaves the glob alone); an empty value removes one.
    Then turn each bug the owner gave into one check, appended to `.harness/review-checks.md`:
    ```
    ### RC-<n> <short name>
