@@ -439,12 +439,17 @@ _USER_ID = re.compile(r"[UW][A-Z0-9]+")
 
 
 def keychain_slack_token(service: str = "harness-tower-slack") -> str:
-    """macOS Keychain lookup. No `security` tool (Linux, CI) means no token."""
+    """macOS Keychain lookup. No runnable `security` tool means no token.
+
+    Linux and CI have none. WSL also has a `C:\\Windows\\security` directory on
+    PATH, and executing that directory raises PermissionError rather than
+    FileNotFoundError. Either way there is no token.
+    """
     try:
         return subprocess.run(
             ["security", "find-generic-password", "-s", service, "-w"],
             capture_output=True, text=True).stdout.strip()
-    except FileNotFoundError:
+    except OSError:
         return ""
 
 
