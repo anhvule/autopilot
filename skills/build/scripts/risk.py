@@ -5,8 +5,8 @@ The depth is computed here from state the run already has, so the run copies it 
 """
 from __future__ import annotations
 
+import json
 import re
-from pathlib import PurePosixPath
 
 import diagnosis
 
@@ -62,9 +62,32 @@ def extra_globs(cfg: dict) -> list[str]:
     return [g for g in raw if str(g).strip()]
 
 
+def _glob_re(pattern: str) -> re.Pattern:
+    """`*` stays inside one path segment. `**` crosses directories, including none."""
+    parts, i = ["^"], 0
+    while i < len(pattern):
+        if pattern.startswith("**/", i):
+            parts.append("(?:.*/)?")
+            i += 3
+        elif pattern.startswith("**", i):
+            parts.append(".*")
+            i += 2
+        elif pattern[i] == "*":
+            parts.append("[^/]*")
+            i += 1
+        elif pattern[i] == "?":
+            parts.append("[^/]")
+            i += 1
+        else:
+            parts.append(re.escape(pattern[i]))
+            i += 1
+    parts.append("$")
+    return re.compile("".join(parts))
+
+
 def glob_match(path: str, pattern: str) -> bool:
-    """True when `path` matches `pattern`, without regard to case. `**` crosses directories."""
-    return PurePosixPath(path.replace("\\", "/").lower()).full_match(pattern.replace("\\", "/").lower())
+    """True when `path` matches `pattern`, without regard to case."""
+    return _glob_re(pattern.replace("\\", "/").lower()).fullmatch(path.replace("\\", "/").lower()) is not None
 
 
 def sensitive_in(changed: list[str], cfg: dict) -> list[str]:
@@ -79,17 +102,31 @@ def unmatched_globs(tracked: list[str], cfg: dict) -> list[str]:
 
 
 def saved_paths(state: dict) -> list[str]:
-    return [path for path in (state.get("sensitive_paths") or "").split(",") if path]
+    raw = (state.get("sensitive_paths") or "").strip()
+    if not raw:
+        return []
+    if raw.startswith("["):
+        try:
+            data = json.loads(raw)
+        except json.JSONDecodeError:
+            return []
+        return [path for path in data if isinstance(path, str)]
+    return [path for path in raw.split(",") if path]
+
+
+def remember(h, r) -> list[str]:
+    """The run's Sensitive paths, saved on state so a scorecard still has them after cleanup."""
+    paths = sensitive_in(h.changed_files(r), r.config)
+    r.set(sensitive_paths=json.dumps(paths))
+    return paths
 
 
 def snapshot(h, r) -> list[str]:
-    """The run's Sensitive paths, saved on state so a scorecard still has them after cleanup."""
+    """Paths for a scorecard. A missing worktree keeps the paths saved while the diff could be read."""
     try:
-        paths = sensitive_in(h.changed_files(r), r.config)
+        return remember(h, r)
     except (h.Usage, OSError):
         return saved_paths(r.state())
-    r.set(sensitive_paths=",".join(paths))
-    return paths
 
 
 def risky_files(named: list[str], changed: list[str]) -> list[str]:
@@ -105,16 +142,12 @@ def risky_files(named: list[str], changed: list[str]) -> list[str]:
 def lines(h, r) -> list[str]:
     """The lines `## Risk` has to carry, in order."""
     state, named = r.state(), areas(h, r.dir / "intent.md")
-    paths = snapshot(h, r)
+    paths = remember(h, r)
     asked = depth(state, named, paths)
     out = [f"Lane: {state.get('lane') or 'unset'}", *(f"Risk area: {name}" for name in named),
            f"Review depth: {asked}", *(f"Sensitive path: {path}" for path in paths)]
     if asked == RISKY_FILES:
-        try:
-            changed = h.changed_files(r)
-        except (h.Usage, OSError):
-            changed = list(paths)
-        listed = sorted(set(risky_files(named, changed)) | set(paths))
+        listed = sorted(set(risky_files(named, h.changed_files(r))) | set(paths))
         out += [f"- {path}" for path in listed]
     return out
 

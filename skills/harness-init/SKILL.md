@@ -19,13 +19,13 @@ disable-model-invocation: true
      - `typecheck`, `lint` and `test` are the commands CI runs. `test` must print a count that `tests_ran_regex` captures.
      - `{files}` marks where a focused run's file list goes, when the runner accepts files.
    - **copy:** the untracked files a worktree needs to build, such as `untracked_secret_files` and any git-ignored config the guides mention. They're copied by script, never read.
-   - **Sensitive paths:** `[review] sensitive` adds globs to the built-in list (CI workflows, Dockerfiles, migrations, auth, login, Fastfile, entitlements). Offer it when the repo has paths that list misses. A glob here cannot remove a built-in one. `doctor` warns when one matches no tracked file.
 3. **Ask the owner once**, as one message. Each question is self-contained and puts your recommendation first:
    - **Team or solo repo?** Recommend team when `authors > 1` or the remote belongs to an organization.
      - Team: harness files stay git-excluded and backed up.
      - Solo: they're committed.
    - **Does this app move money or other irreversible value?** Ask only when `money_count > 0` or the adapter is `ios`, and cite two or three of the `money_files`. "Yes" turns on the iOS tap guard.
    - **3–5 real bugs this repo shipped before** (optional). These seed the review checks.
+   - **Sensitive paths** (optional). Recommend no extra globs when the built-in list already covers CI workflows, Dockerfiles, migrations, auth, login, Fastfile and entitlements. Otherwise recommend the extra globs. They are written as `[review] sensitive` and are added to that list; they cannot remove a built-in glob. `doctor` warns when one matches no tracked file.
    - **Production investigation?** (optional; ask on first setup only, when `inspect` shows no config, or when the owner asks.) These feed `/harness:build --investigate`, and skipping all of them is fine:
      - **Deployed ref:** a command whose last output line is the tag, branch or sha in production. Without one, the owner passes `--deployed <ref>`.
      - **Release branch:** the template a Hotfix PR targets, from `{ref}`, `{version}`, `{major}`, `{minor}` of the deployed ref's name (`release/{major}.{minor}`). Without one, the run asks.

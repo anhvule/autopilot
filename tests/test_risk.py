@@ -110,13 +110,18 @@ class Risk(LifecycleBase):
         self.assert_done()
 
     def test_a_config_glob_adds_a_path_and_a_built_in_stays(self):
-        self.ready(extra=("auth/gate.py", "notes/todo.txt"))
         cfg = self.r.main / ".harness" / "config.toml"
         cfg.write_text(cfg.read_text() + '\n[review]\nsensitive = ["**/notes/**"]\n')
+        self.r.sh("git", "add", ".harness/config.toml")
+        self.r.sh("git", "commit", "-q", "-m", "sensitive glob")
+        self.r.sh("git", "push", "-q", "origin", "main")
+        self.ready(extra=("auth/gate.py", "notes/todo.txt"))
         section = self.section()
         self.assertIn("Sensitive path: auth/gate.py", section)
         self.assertIn("Sensitive path: notes/todo.txt", section)
         self.assertIn("Review depth: read the risky files", section)
+        self.assertEqual(self.pr(section)[0], 0)
+        self.assert_done()
 
     def test_a_declared_area_and_a_sensitive_path_list_both_once(self):
         self.ready("auth", extra=("session_store.py", "Dockerfile"))
@@ -125,11 +130,15 @@ class Risk(LifecycleBase):
         self.assertIn("- Dockerfile\n- session_store.py\n", section)
         self.assertEqual(section.count("- Dockerfile"), 1)
         self.assertEqual(section.count("- session_store.py"), 1)
+        self.assertEqual(self.pr(section)[0], 0)
+        self.assert_done()
 
     def test_similar_names_are_not_sensitive(self):
         self.ready(extra=("DesignSystem/Colors.swift", "src/assign.ts", "src/author.ts", "HomeViewModel.swift"))
         section = self.section()
         self.assertEqual(section, "## Risk\nLane: quick\nReview depth: skim\n")
+        self.assertEqual(self.pr(section)[0], 0)
+        self.assert_done()
 
     def test_a_deleted_or_renamed_sensitive_file_counts_under_its_old_path(self):
         r = self.r
@@ -166,14 +175,14 @@ class Risk(LifecycleBase):
         self.assertNotIn("\n- Dockerfile", section)
 
     def test_the_scorecard_keeps_sensitive_paths_after_the_worktree_is_gone(self):
-        self.ready(extra=("auth/login.py",))
+        self.ready(extra=("auth/login.py", "auth/a,b.py"))
         self.assertEqual(self.pr(self.section())[0], 0)
         self.assert_done()
         self.r.sh("git", "-C", str(self.r.main), "worktree", "remove", "--force", str(self.r.root))
         code, out = self.r.h("scorecard", "ABC-1")
         self.assertEqual(code, 0, out)
         card = json.loads(out)
-        self.assertEqual(card["sensitive_paths"], ["auth/login.py"])
+        self.assertEqual(card["sensitive_paths"], ["auth/a,b.py", "auth/login.py"])
         self.assertEqual(card["review_depth"], "read the risky files")
 
     def test_doctor_warns_when_a_sensitive_glob_matches_nothing(self):
