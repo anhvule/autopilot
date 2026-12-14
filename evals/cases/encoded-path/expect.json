@@ -1,0 +1,7 @@
+{
+  "file": "store.py",
+  "line": 7,
+  "severity": "P2",
+  "input": "read(root, \"a%2Fsecret\")",
+  "wrong": "reads root/a/secret instead of the file named a%2Fsecret"
+}

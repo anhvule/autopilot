@@ -123,7 +123,7 @@ A changed path the owner always wants to read, matched by a glob from a short bu
 _Avoid_: risky file, protected path
 
 **Reviewer score**:
-How many planted bugs a reviewer caught, and how many false alarms it raised, on the eval set, for one exact version of that reviewer. `harness eval` records it. `harness eval check` fails when the reviewer, the findings schema it follows, or the case set has changed since.
+How many planted bugs a reviewer caught, and how many false alarms it raised, on the eval set, for one exact version of that reviewer. `harness eval` records it. `harness eval check` fails when the reviewer, the findings schema it follows, or the case set has changed since. Plan and design reviewers are not scored. A planted bug is easier than a real one: the score shows that a change made a reviewer worse, not that the reviewer is good.
 _Avoid_: review grade, confidence
 
 **Done checker**:

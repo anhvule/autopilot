@@ -1,6 +1,7 @@
 """Seam 2: `harness eval` with the model program replaced by a script."""
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -25,14 +26,19 @@ if count:
     with open(count, "a", encoding="utf-8") as handle:
         handle.write("1\\n")
 findings = json.loads(os.environ["EVAL_FINDINGS"])
+root = next(line[6:] for line in prompt.splitlines() if line.startswith("ROOT: "))
+has_bug = (Path(root) / "Amount.swift").exists()
+has_clean = (Path(root) / "note.py").exists()
+if not has_bug and not has_clean:
+    findings = []
 miss_after = os.environ.get("EVAL_MISS_AFTER")
 if miss_after:
-    root = next(line[6:] for line in prompt.splitlines() if line.startswith("ROOT: "))
-    key = "bug" if (Path(root) / "Amount.swift").exists() else "clean"
-    seen = json.loads(Path(os.environ["EVAL_SEEN"]).read_text()) if Path(os.environ["EVAL_SEEN"]).exists() else {}
+    key = "bug" if has_bug else "clean"
+    seen_path = Path(os.environ["EVAL_SEEN"])
+    seen = json.loads(seen_path.read_text()) if seen_path.exists() else {}
     seen[key] = seen.get(key, 0) + 1
-    Path(os.environ["EVAL_SEEN"]).write_text(json.dumps(seen))
-    if key == "clean" or seen[key] > int(miss_after):
+    seen_path.write_text(json.dumps(seen))
+    if not has_bug or seen[key] > int(miss_after):
         findings = []
 if os.environ.get("EVAL_BROKEN"):
     Path(out).write_text(os.environ["EVAL_BROKEN"])
@@ -126,7 +132,9 @@ class Eval(unittest.TestCase):
         row = json.loads((self.root / "evals" / "scores.json").read_text())["fresh-eyes-reviewer"]
         self.assertEqual(row["model"], "claude-sonnet-5-5")
         self.assertEqual(row["caught"], 1)
-        self.assertEqual(row["missed"], [])
+        self.assertEqual(row["missed"], [
+            "double-round", "encoded-path", "other-digits", "stale-caller", "stale-midnight", "weak-test",
+        ])
         self.assertEqual(row["false_alarms"], ["clean-comment"])
         self.assertRegex(row["date"], r"^\d{4}-\d{2}-\d{2}$")
         self.assertRegex(row["fingerprint"], r"^[0-9a-f]{64}$")
@@ -156,7 +164,10 @@ class Eval(unittest.TestCase):
                                   findings=[])
         self.assertEqual(code, 0, out)
         row = json.loads((self.root / "evals" / "scores.json").read_text())["fresh-eyes-reviewer"]
-        self.assertEqual(row["missed"], ["amount-hint"])
+        self.assertEqual(row["missed"], [
+            "amount-hint", "double-round", "encoded-path", "other-digits",
+            "stale-caller", "stale-midnight", "weak-test",
+        ])
         self.assertEqual(row["caught"], 0)
         self.assertEqual(row["reason"], "the prompt stopped mentioning amounts")
 
@@ -221,14 +232,37 @@ class Eval(unittest.TestCase):
             "severity": "P2", "file": "Amount.swift", "line": 12, "summary": "100x",
         }], extra={"EVAL_MISS_AFTER": "1", "EVAL_COUNT": str(count), "EVAL_SEEN": str(seen)})
         self.assertEqual(code, 0, out)
-        self.assertEqual(len(count.read_text().splitlines()), 4)
+        self.assertEqual(len(count.read_text().splitlines()), 20)
         row = json.loads((self.root / "evals" / "scores.json").read_text())["fresh-eyes-reviewer"]
         self.assertEqual(row["caught"], 0)
-        self.assertEqual(row["missed"], ["amount-hint"])
+        self.assertEqual(row["missed"], [
+            "amount-hint", "double-round", "encoded-path", "other-digits",
+            "stale-caller", "stale-midnight", "weak-test",
+        ])
         self.assertEqual(row["false_alarms"], [])
 
 
 class RealTree(unittest.TestCase):
+    def test_the_set_is_ten_scrubbed_cases(self):
+        banned = re.compile(
+            r"/Users/|/home/|C:\\Users|ghp_|github_pat_|AKIA|Bearer |\bsk-[A-Za-z0-9]|Spendly|"
+            r"[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}")
+        cases = PLUGIN / "evals" / "cases"
+        names = sorted(p.name for p in cases.iterdir() if p.is_dir())
+        self.assertEqual(len(names), 10)
+        bugs, cleans = [], []
+        for name in names:
+            text = "\n".join(p.read_text(encoding="utf-8") for p in (cases / name).rglob("*") if p.is_file())
+            self.assertIsNone(banned.search(text), name)
+            expect = json.loads((cases / name / "expect.json").read_text(encoding="utf-8"))
+            if expect.get("clean"):
+                cleans.append(name)
+            else:
+                bugs.append(name)
+                self.assertTrue(expect.get("input") and expect.get("wrong"), name)
+        self.assertEqual(len(bugs), 7)
+        self.assertEqual(len(cleans), 3)
+
     def test_saved_scores_match_the_reviewers(self):
         env = {k: v for k, v in os.environ.items() if k != "HARNESS_PLUGIN_ROOT"}
         p = subprocess.run([sys.executable, str(HARNESS), "eval", "check"],

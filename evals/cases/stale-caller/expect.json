@@ -1,0 +1,7 @@
+{
+  "file": "bill.py",
+  "line": 6,
+  "severity": "P2",
+  "input": "total(3)",
+  "wrong": "TypeError: price() missing tax"
+}
