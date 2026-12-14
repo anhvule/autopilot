@@ -349,6 +349,7 @@ def write_scorecard(h, r, d: Path) -> dict:
         "started": s.get("started"), "delivered": s.get("delivered") or "", "pr": s.get("pr", ""),
         "hours_to_pr": hours(s.get("started"), s.get("delivered")) if s.get("delivered") and not s.get("closed_verdict") else "unknown",
         "review_rounds": sum(rv["kind"] in ("code", "fresh") for rv in reviews),
+        "rounds_to_pass": len(h.review_round_heads(reviews)),
         "findings": {sev: sum(f["severity"] == sev for f in findings) for sev in ("P1", "P2", "P3")},
         "lesson_floor_raises": sum(bool(f.get("raised")) for f in findings),
         "checks_fired": sorted({f["check"] for f in findings if f.get("check")}),

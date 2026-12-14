@@ -118,6 +118,29 @@ _Avoid_: mode, track
 The reading the PR asks of the owner, set by a script from the Lane and the risk areas: skim, read the risky files, or read the diff.
 _Avoid_: risk score, priority
 
+**Review round**:
+One distinct commit SHA that received a `code` or `fresh` review in the run. Parallel reviewers at the same HEAD are one round. Cap is three.
+_Avoid_: review pass, review cycle
+
+**Rounds-to-pass**:
+The number of Review rounds on the Scorecard when `done` first exits 0.
+
+**Finding class**:
+`important`, `nit`, or `pre-existing` on a review finding. Required on every `code`, `fresh` and `security` finding. Not the same as severity.
+_Avoid_: priority label, vote tag
+
+**Security review**:
+A cold review whose only job is security-relevant defects; recorded as `kind: security`. Required on the full lane, and on the quick lane when `Risk areas:` includes `security`.
+_Avoid_: lens (for this blocking pass), OWASP sweep
+
+**Revert section**:
+The PR body's `## Revert` lines that say how to undo the change.
+_Avoid_: rollback plan (as prose outside the PR)
+
+**PR watch**:
+Autopilot's watch over a delivered draft PR for red CI and merge conflicts. Notify step moves the ticket to blocked and notifies once per state change.
+_Avoid_: CI babysitter, merge queue
+
 **Done checker**:
 The checker that decides when a run is finished; a goal-first run ends only when it exits 0.
 _Avoid_: definition of done (as prose)

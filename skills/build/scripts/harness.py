@@ -72,8 +72,14 @@ RISK_AREA_LINE = re.compile(r"(?m)^Risk areas:\s*(.*)$")
 CMD_METHODS = {"unit", "e2e", "api"}          # a pass is recorded only by running the command
 EVIDENCE_METHODS = {"sim", "mock", "tx", "device"}  # a pass needs an evidence file
 SEVERITIES = ("P1", "P2", "P3")
+FINDING_CLASSES = ("important", "nit", "pre-existing")
+REVIEW_KINDS = ("plan", "diagnosis", "code", "fresh", "security")
+CODE_REVIEW_KINDS = ("code", "fresh")  # count toward Review rounds
+CLASSIFIED_KINDS = ("code", "fresh", "security")  # findings need a Finding class
+REVIEW_ROUND_CAP = 3
 NEEDS_TAGS = ("[device]", "[product]", "[approval]", "[risk]")
 NOTHING_LINE = "Nothing needs you. Good to ship."
+DEFAULT_REVERT = "- Revert this PR's merge commit."
 ACTIVE_STATUSES = {"intake", "work"}
 EXCLUDES = ("task/", ".worktrees/", ".harness-dev.log", ".harness-port", ".harness/simulator-pin.json",
             ".harness/doctor/")
@@ -2160,19 +2166,49 @@ def migration_problems(r: Run) -> list[str]:
     return problems
 
 
+def review_round_heads(reviews: list[dict]) -> list[str]:
+    """Distinct HEADs that have a code or fresh review, in first-seen order."""
+    seen, out = set(), []
+    for rv in reviews:
+        if rv["kind"] not in CODE_REVIEW_KINDS:
+            continue
+        head = rv.get("head") or ""
+        if head and head not in seen:
+            seen.add(head)
+            out.append(head)
+    return out
+
+
+def security_review_required(r: Run) -> bool:
+    """Full lane always; quick lane only when the intent names the security risk area."""
+    if r.state().get("lane") == "full" or diagnosis.investigates(r.state()):
+        return True
+    return "security" in risk.areas(sys.modules[__name__], r.dir / "intent.md")
+
+
+def finding_class_tags(tags: list[str]) -> list[str]:
+    return [t for t in tags if t in FINDING_CLASSES]
+
+
 def cmd_review(a) -> int:
     r = Run(a.key).require()
     reviews = load_reviews(r)
     if a.action == "record":
         data = json.loads(Path(a.file).read_text())
         kind = data.get("kind")
-        if kind not in ("plan", "diagnosis", "code", "fresh"):
-            raise Usage("review kind must be plan | diagnosis | code | fresh")
+        if kind not in REVIEW_KINDS:
+            raise Usage("review kind must be plan | diagnosis | code | fresh | security")
         if kind == "diagnosis" and not (diagnosis.investigates(r.state()) and (r.dir / "diagnosis.md").exists()):
             raise Usage("a diagnosis review needs an investigate run with a diagnosis.md")
         head = r.head()
-        if kind in ("code", "fresh") and data.get("head") != head:
+        if kind in (*CODE_REVIEW_KINDS, "security") and data.get("head") != head:
             raise Fail(f"review covers {str(data.get('head'))[:12]}, but HEAD is {head[:12]}: re-review HEAD")
+        if kind in CODE_REVIEW_KINDS:
+            heads = review_round_heads(reviews)
+            if data.get("head") not in heads and len(heads) >= REVIEW_ROUND_CAP:
+                raise Fail(
+                    f"review round cap ({REVIEW_ROUND_CAP}): ask for a different approach "
+                    f"(already reviewed {', '.join(h[:12] for h in heads)})")
         exemptions = recorded_exemptions(r, data["exemptions"], kind) if "exemptions" in data else None
         checks, n, raised = known_checks(r.main), len(reviews) + 1, []
         findings = []
@@ -2188,6 +2224,12 @@ def cmd_review(a) -> int:
                 f = {**f, "tags": tags}
             else:
                 tags = []
+            if kind in CLASSIFIED_KINDS:
+                classes = finding_class_tags(tags)
+                if len(classes) != 1:
+                    raise Usage(
+                        f"finding {k}: needs exactly one of tags {', '.join(FINDING_CLASSES)} "
+                        f"(got {classes or 'none'})")
             if "data-integrity" in tags and sev not in ("P1", "P2"):
                 raise Fail(
                     f"finding {k} tagged data-integrity is {sev}; "
@@ -2220,9 +2262,15 @@ def cmd_review(a) -> int:
         for rv in reviews:
             for f in rv["findings"]:
                 if f["id"] == a.finding:
-                    f["status"], f["resolution"] = a.how, a.note or ""
+                    note = a.note or ""
+                    if a.how == "rejected" and "pre-existing" in finding_class_tags(f.get("tags") or []):
+                        if not note.lower().startswith("pre-existing:"):
+                            raise Usage(
+                                f"rejecting {a.finding} tagged pre-existing needs "
+                                "--note starting with 'pre-existing:'")
+                    f["status"], f["resolution"] = a.how, note
                     reviews_path(r).write_text(json.dumps(reviews, indent=2))
-                    r.journal("fixed" if a.how == "fixed" else "decided", f"{a.finding} {a.how} {a.note or ''}")
+                    r.journal("fixed" if a.how == "fixed" else "decided", f"{a.finding} {a.how} {note}")
                     print(f"{a.finding} {a.how}")
                     return 0
         raise Usage(f"no finding {a.finding}")
@@ -2241,18 +2289,45 @@ def cmd_review(a) -> int:
 def review_problems(r: Run, reviews: list[dict] | None = None) -> list[str]:
     reviews = load_reviews(r) if reviews is None else reviews
     lane, head, problems = r.state().get("lane"), r.head(), []
-    code = [rv for rv in reviews if rv["kind"] in ("code", "fresh")]
+    code = [rv for rv in reviews if rv["kind"] in CODE_REVIEW_KINDS]
     if not any(rv["head"] == head for rv in code):
         problems.append(f"no code review covers HEAD {head[:12]}")
     if lane == "full":
         for kind in ("plan", "code", "fresh"):
             if not any(rv["kind"] == kind for rv in reviews):
                 problems.append(f"full lane needs a {kind} review")
+    if security_review_required(r):
+        if not any(rv["kind"] == "security" and rv["head"] == head for rv in reviews):
+            problems.append(f"security review must cover HEAD {head[:12]}")
+    heads = review_round_heads(reviews)
+    if len(heads) > REVIEW_ROUND_CAP:
+        problems.append(
+            f"review round cap ({REVIEW_ROUND_CAP}): ask for a different approach "
+            f"({len(heads)} rounds)")
+    elif len(heads) == REVIEW_ROUND_CAP:
+        open_blockers = [
+            f for rv in reviews if rv["kind"] in CODE_REVIEW_KINDS
+            for f in rv["findings"]
+            if f["status"] == "open" and f["severity"] in ("P1", "P2")]
+        if open_blockers:
+            problems.append(
+                f"review round cap ({REVIEW_ROUND_CAP}): ask for a different approach "
+                f"(open P1/P2 after round {REVIEW_ROUND_CAP})")
     for rv in reviews:
         for f in rv["findings"]:
-            if f["status"] == "open" and f["severity"] in ("P1", "P2"):
+            if f["status"] == "open":
                 problems.append(f"{f['id']} {f['severity']} open: {f.get('summary', '')}")
     return problems
+
+
+def revert_problems(body: str) -> list[str]:
+    sec = sections(body).get("revert")
+    if sec is None:
+        return ["PR body missing `## Revert`"]
+    lines = [line.strip() for line in sec.splitlines() if line.strip()]
+    if not lines:
+        return ["`## Revert` needs at least one how-to-undo line"]
+    return []
 
 
 # ---------------------------------------------------------------- handoff
@@ -2353,6 +2428,7 @@ def pr_body_problems(r: Run, body: str, forward: bool = False) -> list[str]:
         if any(line_says_pass(line) for line in lines):
             problems.append(f"`## Proof` shows {i['id']} as PASS; a waiver is WAIVED")
     problems += risk.problems(sys.modules[__name__], r, body)
+    problems += revert_problems(body)
     problems += [f"PR body does not name flaky test {t}" for t in flaky.unnamed(body, flaky.names(r.dir))]
     if re.search(r"(generated with|co-authored-by)", body, re.I):
         problems.append("PR body carries tool attribution; registry convention is none")

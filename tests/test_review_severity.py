@@ -40,7 +40,7 @@ class DataIntegritySeverity(unittest.TestCase):
             self.assertNotIn(name.lower(), text.lower())
         finding = json.loads(text)["findings"][0]
         self.assertEqual(finding["severity"], "P3")
-        self.assertEqual(finding["tags"], ["data-integrity"])
+        self.assertEqual(finding["tags"], ["important", "data-integrity"])
         self.assertIn("1,234.56", finding["summary"])
         self.assertIn("123456", finding["summary"])
         self.assertEqual(finding["file"], "Spendly/ContentView.swift")
@@ -72,7 +72,7 @@ class DataIntegritySeverity(unittest.TestCase):
         self.assertNotIn("LESSON FLOOR", out)
         self.assertFalse((self.r.run_dir / "reports" / "reviews.json").exists())
 
-    def test_p1_data_integrity_is_accepted_and_an_untagged_p3_still_records(self):
+    def test_p1_data_integrity_is_accepted_and_a_class_tagged_p3_records(self):
         code, out = self.replay("P1", "r4-f1-p1.json")
         self.assertEqual(code, 0, out)
         saved = json.loads((self.r.run_dir / "reports" / "reviews.json").read_text())
@@ -81,11 +81,19 @@ class DataIntegritySeverity(unittest.TestCase):
         code, out = self.record({
             "kind": "fresh", "head": self.head,
             "findings": [{"severity": "P3", "file": "greet.py", "line": 1,
-                          "summary": "wording polish"}],
-        }, "untagged.json")
+                          "summary": "wording polish", "tags": ["nit"]}],
+        }, "nit.json")
         self.assertEqual(code, 0, out)
         self.assertIn("P3=1", out)
         self.assertNotIn("data-integrity", out)
+
+        code, out = self.record({
+            "kind": "fresh", "head": self.head,
+            "findings": [{"severity": "P3", "file": "greet.py", "line": 1,
+                          "summary": "wording polish"}],
+        }, "untagged.json")
+        self.assertEqual(code, 2, out)
+        self.assertIn("exactly one of tags", out)
 
     def test_tags_must_be_a_list_of_strings(self):
         data = json.loads(R4_F1.read_text())
@@ -101,8 +109,10 @@ class DataIntegritySeverity(unittest.TestCase):
             data = {
                 "kind": "fresh", "head": self.head,
                 "findings": [{"severity": "P3", "file": "greet.py", "line": 1,
-                              "summary": "wording polish", "tags": tags}],
+                              "summary": "wording polish", "tags": tags if tags is not None else ["nit"]}],
             }
+            if tags is None:
+                data["findings"][0]["tags"] = None
             code, out = self.record(data, name)
             self.assertEqual(code, 2, out)
             self.assertIn("non-empty strings", out)
@@ -111,7 +121,7 @@ class DataIntegritySeverity(unittest.TestCase):
     def test_a_padded_data_integrity_tag_is_still_refused_at_p3(self):
         data = json.loads(R4_F1.read_text())
         data["head"] = self.head
-        data["findings"][0]["tags"] = [" data-integrity "]
+        data["findings"][0]["tags"] = [" important ", " data-integrity "]
         code, out = self.record(data, "padded.json")
         self.assertEqual(code, 1, out)
         self.assertIn("data-integrity", out)
@@ -121,18 +131,18 @@ class DataIntegritySeverity(unittest.TestCase):
         code, out = self.record(data, "padded-p2.json")
         self.assertEqual(code, 0, out)
         saved = json.loads((self.r.run_dir / "reports" / "reviews.json").read_text())
-        self.assertEqual(saved[0]["findings"][0]["tags"], ["data-integrity"])
+        self.assertEqual(saved[0]["findings"][0]["tags"], ["important", "data-integrity"])
 
     def test_reviewer_instructions_state_the_data_integrity_floor(self):
         run_files = (PLUGIN / "skills" / "build" / "references" / "run-files.md").read_text()
         code = (PLUGIN / "agents" / "code-reviewer.md").read_text()
         fresh = (PLUGIN / "agents" / "fresh-eyes-reviewer.md").read_text()
+        security = (PLUGIN / "agents" / "security-reviewer.md").read_text()
         rule = "a user following the UI saves or shows a wrong amount, date or record is at least P2"
         for text in (run_files, code, fresh):
             self.assertIn(rule, text)
             self.assertIn("data-integrity", text)
         self.assertIn('"tags"', run_files)
-        # The fresh-eyes example is the schema a reviewer copies. The tag is
-        # named in the rule, not stuck on every finding.
-        self.assertNotIn('"tags"', fresh)
+        self.assertIn("important", fresh)
+        self.assertIn('"kind": "security"', security)
         self.assertIn("tagged `data-integrity`", fresh)

@@ -20,7 +20,7 @@ class Risk(LifecycleBase):
         self.assertEqual(code, 0, out)
         self.assertEqual(r.h("review", "ABC-1", "record", "--file", r.review("fresh", head))[0], 0)
         if touches:
-            for n, kind in enumerate(("plan", "code"), 2):
+            for n, kind in enumerate(("plan", "code", "security"), 2):
                 self.assertEqual(r.h("review", "ABC-1", "record", "--file", r.review(kind, head, n=n))[0], 0)
         self.assertEqual(r.h("checks", "ABC-1")[0], 0)
         self.assertEqual(r.h("prove", "ABC-1", "A1", "--method", "unit", "--cmd", PASSING_TEST)[0], 0)
@@ -30,7 +30,11 @@ class Risk(LifecycleBase):
 
     def pr(self, section):
         body = self.r.run_dir / "pr-body.md"
-        body.write_text(PR_BODY + "\n" + section)
+        revert = "## Revert\n- Revert this PR's merge commit.\n"
+        text = PR_BODY + "\n" + section
+        if "## Revert" not in text:
+            text += "\n" + revert
+        body.write_text(text)
         return self.r.h("pr", "ABC-1", "--title", "t", "--body-file", str(body), raw=True)
 
     def section(self):

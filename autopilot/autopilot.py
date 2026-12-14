@@ -229,6 +229,16 @@ class Real:
                            capture_output=True, text=True)
         return p.stdout.strip() or "UNKNOWN"
 
+    def pr_health(self, repo_path: str, pr: str) -> dict:
+        """CI and mergeability for a delivered PR. Used by PR watch."""
+        p = subprocess.run(
+            ["gh", "pr", "view", pr, "--json", "state,statusCheckRollup,mergeable"],
+            cwd=repo_path, capture_output=True, text=True)
+        if p.returncode != 0 or not p.stdout.strip():
+            return {"state": "UNKNOWN", "ci": "unknown", "failing": [], "mergeable": None}
+        data = json.loads(p.stdout)
+        return summarize_pr_health(data)
+
     def cleaned(self, repo_path: str, ticket: str) -> bool:
         # cleanup moves the whole run folder into the archive, so the folder going away is the signal.
         # (An archive entry can predate this run: a reset and re-run would look cleaned at once.)
@@ -240,6 +250,41 @@ class Real:
 
     def now(self) -> float:
         return time.time()
+
+
+def summarize_pr_health(data: dict) -> dict:
+    """Turn `gh pr view --json state,statusCheckRollup,mergeable` into a small health dict."""
+    rollup = data.get("statusCheckRollup") or []
+    failing = []
+    pending = False
+    for check in rollup:
+        name = check.get("name") or check.get("context") or "check"
+        conclusion = (check.get("conclusion") or "").upper()
+        status = (check.get("status") or "").upper()
+        state = (check.get("state") or "").upper()  # status contexts
+        if conclusion in ("FAILURE", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED") or state in ("FAILURE", "ERROR"):
+            failing.append(name)
+        elif status in ("QUEUED", "IN_PROGRESS", "PENDING") or state in ("PENDING", "EXPECTED") or (
+                not conclusion and not state and status not in ("COMPLETED",)):
+            if status or state or check.get("conclusion") is None:
+                pending = pending or status in ("QUEUED", "IN_PROGRESS", "PENDING") or state in ("PENDING", "EXPECTED")
+    if failing:
+        ci = "red"
+    elif pending:
+        ci = "pending"
+    elif rollup:
+        ci = "green"
+    else:
+        ci = "pending"  # no checks yet is not green
+    mergeable = data.get("mergeable")
+    clean = None if mergeable in (None, "UNKNOWN") else mergeable == "MERGEABLE"
+    return {
+        "state": data.get("state") or "UNKNOWN",
+        "ci": ci,
+        "failing": failing,
+        "mergeable": clean,
+        "mergeable_raw": mergeable,
+    }
 
 
 # ---------------------------------------------------------------- the pass
@@ -399,9 +444,7 @@ class Pass:
                 self.event(f"{tid}: no run state {GRACE_SECONDS // 60} min after dispatch", notify=True)
             return
         if s["done"]:
-            if rec["status"] != "delivered":
-                self.set_status(tid, rec, "delivered", f"{tid} delivered {s['pr']}", notify=True)
-            return self.try_cleanup(tid, rec, path, s, term)
+            return self.watch_delivered(tid, rec, path, s, term)
         if term in ("missing", "dead") and not s["pr"]:
             return self.set_status(tid, rec, "lost", f"{tid} lost: agent gone before a PR")
         if s["waiting"]:
@@ -409,6 +452,38 @@ class Pass:
                 self.set_status(tid, rec, "blocked", f"{tid} needs you: {s['waiting_reason']}", notify=True)
         elif rec["status"] != "running":
             self.set_status(tid, rec, "running", f"{tid} running")
+
+    def watch_delivered(self, tid: str, rec: dict, path: str, s: dict, term: str) -> None:
+        """PR watch: red CI or conflicts block and notify once; green returns to delivered; then merge cleanup."""
+        if not s.get("pr"):
+            return
+        if self.d.pr_state(path, s["pr"]) == "MERGED":
+            rec.pop("watch_problem", None)
+            if rec["status"] != "delivered":
+                self.set_status(tid, rec, "delivered", f"{tid} delivered {s['pr']}", notify=True)
+            return self.try_cleanup(tid, rec, path, s, term)
+        health = self.d.pr_health(path, s["pr"]) if hasattr(self.d, "pr_health") else {
+            "ci": "green", "failing": [], "mergeable": True}
+        problem = None
+        if health.get("ci") == "red":
+            names = ", ".join(health.get("failing") or ["check"])
+            problem = f"CI red: {names}"
+        elif health.get("mergeable") is False:
+            base = self.cfg["repos"][rec["repo"]].get("base", "main")
+            problem = f"conflicts with {base}"
+        prev = rec.get("watch_problem")
+        if problem:
+            if prev != problem or rec["status"] != "blocked":
+                rec["watch_problem"] = problem
+                self.set_status(tid, rec, "blocked", f"{tid} {problem}", notify=True)
+            return
+        if prev:
+            rec.pop("watch_problem", None)
+            self.set_status(tid, rec, "delivered", f"{tid} delivered {s['pr']} (CI green again)", notify=True)
+            return
+        if rec["status"] != "delivered":
+            self.set_status(tid, rec, "delivered", f"{tid} delivered {s['pr']}", notify=True)
+        return self.try_cleanup(tid, rec, path, s, term)
 
     def try_cleanup(self, tid: str, rec: dict, path: str, s: dict, term: str) -> None:
         if not s["pr"] or self.d.pr_state(path, s["pr"]) != "MERGED" or term != "idle":

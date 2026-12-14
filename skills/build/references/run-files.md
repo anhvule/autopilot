@@ -86,14 +86,17 @@ Risk areas: auth
 {"kind": "code", "head": "<full sha reviewed>",
  "findings": [{"severity": "P1", "file": "src/x.ts", "line": 42,
                "summary": "one sentence: what breaks and when", "check": "RC-3",
-               "tags": ["data-integrity"]}]}
+               "tags": ["important", "data-integrity"]}]}
 ```
 
-- `kind` is one of `plan | diagnosis | code | fresh`. Code and fresh reviews must cover the current HEAD. `diagnosis` is the cold read of an investigate run's Diagnosis; it does not count as the plan review of `intent.md`.
+- `kind` is one of `plan | diagnosis | code | fresh | security`. Code, fresh and security reviews must cover the current HEAD. `diagnosis` is the cold read of an investigate run's Diagnosis; it does not count as the plan review of `intent.md`.
+- A **Review round** is one distinct HEAD with a `code` or `fresh` review. Cap is 3; a fourth HEAD is refused. Scorecard `rounds_to_pass` is that count at `done`.
 - `check` is optional. Citing a learned review check raises a P3 to P2 (the lesson floor).
 - A plan review may include `"exemptions": [{"item": "A3", "reason": "needs the camera"}]` when no simulator test can drive that device item. `review record` keeps the reason. `done` reads the latest plan review: a later plan review that omits the item needs a companion again. Any other review kind with `exemptions` is refused. A blank reason is refused and nothing is written.
-- `tags` is optional. Tag `data-integrity` when a user following the UI saves or shows a wrong amount, date or record.
+- `tags` on `code` / `fresh` / `security` findings must include exactly one **Finding class**: `important`, `nit`, or `pre-existing`. Do not file style, diagnostics, or cleanup. Tag `data-integrity` when a user following the UI saves or shows a wrong amount, date or record.
+- Every finding must be `fixed` or `rejected` with a note before `done`. Rejecting a `pre-existing` finding needs a note that starts with `pre-existing:`.
 - Severity scale: P1 wrong or unsafe behavior a user would hit · P2 a defect or missing case that should block the merge · P3 polish. Any path where a user following the UI saves or shows a wrong amount, date or record is at least P2. `review record` refuses that finding below P2.
+- Full lane (and quick lane when `Risk areas:` includes `security`) needs a `security` review covering HEAD.
 
 ## `pr-body.md`
 
@@ -107,18 +110,22 @@ Risk areas: auth
 - A3 device — not verified: needs the owner's phone (in handoff)
 
 ## Notes
-Statements only: assumed decisions, deferrals, open P3s.
+Statements only: assumed decisions, deferrals.
 
 ## Risk
 Lane: quick
 Risk area: auth
 Review depth: read the risky files
 - src/login.py
+
+## Revert
+- Turn off the `greet_v2` flag, or revert this PR's merge commit.
 ```
 
 - Every acceptance id must appear in `## Proof`.
 - No tool attribution.
 - `## Risk` is copied from `harness risk <T>`: the Lane, one line per name on `Risk areas:`, and the Review depth. A quick run with no area is `skim`; a quick run with an area is `read the risky files`, followed by those files (picked by the words in their paths; an area no path matches lists every changed file); every other run is `read the diff`. `pr` and `done` refuse a missing line or another depth. Run it again after a commit or a lane change.
+- `## Revert` needs at least one concrete how-to-undo line (revert the merge commit, turn a named flag off, or roll back a named release).
 - Repo-specific sections (for example `## Production impact`, or `Closes <T>`) come from the repo guide.
 
 ## `handoff.md`

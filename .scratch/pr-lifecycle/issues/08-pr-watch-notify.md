@@ -4,17 +4,17 @@
 
 **Blocked by:** None (can start immediately, once the trigger fires)
 
-**Status:** waiting-on-trigger
+**Status:** done (notify step landed with review-and-landing; trigger lifted by 2026-12-14 grilling)
 
-**Trigger:** a delivered PR sat red or conflicted for more than 24 hours before the owner noticed. Record that PR and the gap here, then set the status to ready-for-agent.
+**Trigger:** lifted — see `docs/plans/2026-12-review-and-landing-roadmap.md` Q3.
 
-- [ ] Autopilot's dependency interface gains a PR-health call; the real one reads status checks and mergeability from `gh`
-- [ ] The fake `gh` answers status checks and mergeability from its state file
-- [ ] A red delivered PR moves to blocked with the failing check named, and notifies once
-- [ ] A conflicted delivered PR moves to blocked with the base named, and notifies once
-- [ ] Repeated passes in the same state send no further notices
-- [ ] Green again moves the ticket back to delivered
-- [ ] A merged PR is cleaned up exactly as before
-- [ ] PRs without a harness Ledger record are never read
-- [ ] "PR watch" is added to CONTEXT.md
-- [ ] Autopilot selftests cover each transition; `python3 selftest.py` passes; plugin version bumped
+- [x] Autopilot's dependency interface gains a PR-health call; the real one reads status checks and mergeability from `gh`
+- [x] Health is supplied by the Fake in Autopilot selftests (`pr_health`)
+- [x] A red delivered PR moves to blocked with the failing check named, and notifies once
+- [x] A conflicted delivered PR moves to blocked with the base named, and notifies once
+- [x] Repeated passes in the same state send no further notices
+- [x] Green again moves the ticket back to delivered
+- [x] A merged PR is cleaned up exactly as before
+- [x] PRs without a harness Ledger record are never read
+- [x] "PR watch" is added to CONTEXT.md
+- [x] Autopilot selftests cover each transition; plugin version bumped with the landing PR

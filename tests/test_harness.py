@@ -195,8 +195,9 @@ class Lifecycle(LifecycleBase):
     def test_open_p2_blocks_until_resolved_and_lesson_floor_raises_p3(self):
         r = self.r
         head = self.start()
-        f = [{"severity": "P2", "file": "greet.py", "line": 1, "summary": "x"},
-             {"severity": "P3", "file": "greet.py", "line": 2, "summary": "y", "check": "RC-1"}]
+        f = [{"severity": "P2", "file": "greet.py", "line": 1, "summary": "x", "tags": ["important"]},
+             {"severity": "P3", "file": "greet.py", "line": 2, "summary": "y", "check": "RC-1",
+              "tags": ["nit"]}]
         code, out = r.h("review", "ABC-1", "record", "--file", r.review("fresh", head, f))
         self.assertIn("LESSON FLOOR raised to P2: R1-F2", out)
         self.assertEqual(r.h("review", "ABC-1", "status")[0], 1)
@@ -214,7 +215,7 @@ class Lifecycle(LifecycleBase):
         self.assertEqual(code, 1)
         self.assertIn("re-review HEAD", out)
 
-    def test_full_lane_needs_plan_code_and_fresh_reviews(self):
+    def test_full_lane_needs_plan_code_fresh_and_security_reviews(self):
         r = self.r
         head = self.start()
         r.h("lane", "ABC-1", "--escalate", "found a second module")
@@ -223,6 +224,7 @@ class Lifecycle(LifecycleBase):
         self.assertEqual(code, 1)
         self.assertIn("full lane needs a plan review", out)
         self.assertIn("full lane needs a code review", out)
+        self.assertIn("security review must cover HEAD", out)
 
     def test_relabeled_proof_is_refused_and_not_verified_needs_a_reason(self):
         r = self.r

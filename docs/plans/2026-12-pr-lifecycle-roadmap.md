@@ -101,9 +101,9 @@ House rules stay: a rule that matters is a checker that exits non-zero, and ever
 
 **Out of this slice:** checking what a doc says; generating docs; a reviewer prompt for docs.
 
-### E. PR watch (built when its trigger fires)
+### E. PR watch (notify landed; `--ci` still on trigger)
 
-**Trigger:** a delivered PR sat red or conflicted for more than 24 h before the owner noticed. Record the PR and the gap when it happens.
+**Trigger (notify):** lifted by the 2026-12-14 review-and-landing grilling — see [2026-12-review-and-landing-roadmap.md](2026-12-review-and-landing-roadmap.md) Q3. **Trigger (`--ci` step 2):** unchanged (a delivered PR sat red or conflicted for more than 24 h before the owner noticed).
 
 **Step 1, notify. Done when** selftests prove:
 

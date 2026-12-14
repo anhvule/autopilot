@@ -35,12 +35,14 @@ class Fake:
     def __init__(self):
         self.terminal, self.linear = FakeTerminal(), FakeLinear()
         self.tickets, self.states, self.existing_map, self.prs = [], {}, {}, {}
-        self.archived, self.notes, self.t = set(), [], 1000.0
+        self.health, self.archived, self.notes, self.t = {}, set(), [], 1000.0
 
     def candidates(self): return self.tickets
     def harness_state(self, path, t): return self.states.get(t)
     def existing(self, path, t): return self.existing_map.get(t)
     def pr_state(self, path, pr): return self.prs.get(pr, "OPEN")
+    def pr_health(self, path, pr):
+        return self.health.get(pr, {"ci": "green", "failing": [], "mergeable": True, "state": "OPEN"})
     def cleaned(self, path, t): return t in self.archived
     def notify(self, m): self.notes.append(m)
     def now(self): return self.t
@@ -275,6 +277,43 @@ class Loop(unittest.TestCase):
         self.go()
         self.assertEqual(self.status("IOS-1"), "cleaned")
         self.assertNotIn("IOS-1", self.d.terminal.windows)
+
+    def test_pr_watch_blocks_on_red_ci_notifies_once_and_recovers(self):
+        self.d.tickets = [ticket(1)]
+        self.go()
+        self.d.states["IOS-1"] = self.state(status="delivered", pr="https://x/7", done=True)
+        self.d.health["https://x/7"] = {"ci": "red", "failing": ["lint"], "mergeable": True}
+        self.go()
+        self.go()
+        self.assertEqual(self.status("IOS-1"), "blocked")
+        self.assertEqual(sum("CI red: lint" in n for n in self.d.notes), 1)
+        self.d.health["https://x/7"] = {"ci": "green", "failing": [], "mergeable": True}
+        self.go()
+        self.assertEqual(self.status("IOS-1"), "delivered")
+        self.assertTrue(any("CI green again" in n for n in self.d.notes))
+
+    def test_pr_watch_blocks_on_conflicts_once(self):
+        self.d.tickets = [ticket(1)]
+        self.go()
+        self.d.states["IOS-1"] = self.state(status="delivered", pr="https://x/7", done=True)
+        self.d.health["https://x/7"] = {"ci": "green", "failing": [], "mergeable": False}
+        self.go()
+        self.go()
+        self.assertEqual(self.status("IOS-1"), "blocked")
+        self.assertEqual(sum("conflicts with main" in n for n in self.d.notes), 1)
+
+    def test_summarize_pr_health_reads_rollup_failures(self):
+        h = ap.summarize_pr_health({
+            "state": "OPEN",
+            "mergeable": "CONFLICTING",
+            "statusCheckRollup": [
+                {"name": "test", "status": "COMPLETED", "conclusion": "FAILURE"},
+                {"name": "lint", "status": "COMPLETED", "conclusion": "SUCCESS"},
+            ],
+        })
+        self.assertEqual(h["ci"], "red")
+        self.assertEqual(h["failing"], ["test"])
+        self.assertIs(h["mergeable"], False)
 
     def test_cleanup_that_returns_without_archiving_is_blocked_and_nothing_is_closed(self):
         self.d.tickets = [ticket(1)]

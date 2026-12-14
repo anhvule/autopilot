@@ -16,4 +16,6 @@ argument-hint: start | status | pause | resume | check | ticket
 - **pause / resume**: create or delete `~/.harness/autopilot/PAUSE`. Paused, it still watches and cleans up, but picks up nothing new.
 - **A stuck ticket**: `autopilot adopt <T>` leaves it to the owner. `autopilot reset <T>` forgets it, so it may be picked up again. Both are the owner's call, never yours.
 
+**PR watch.** On each pass, a delivered draft is checked for red CI and merge conflicts. Either moves the ticket to blocked and notifies once per state change; green again returns it to delivered. Cleanup still waits for MERGED. The Autopilot never marks ready or merges.
+
 The Autopilot never writes into a run folder and never decides a product question. Blocked runs reach the owner as a macOS notification.

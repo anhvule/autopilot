@@ -390,7 +390,7 @@ class AfterGo(Investigation):
         r.write("test_greet.py", TEST_GREET)
         r.write("README.md", "demo\nSee greet.\n")
         head = r.commit("greet.py", "test_greet.py", "README.md")
-        for n, kind in enumerate(("code", "fresh"), 2):
+        for n, kind in enumerate(("code", "fresh", "security"), 2):
             self.assertEqual(r.h("review", "ABC-1", "record", "--file", r.review(kind, head, n=n))[0], 0)
         self.assertEqual(r.h("checks", "ABC-1")[0], 0)
         code, out = r.h("prove", "ABC-1", "A1", "--method", "unit", "--reproduction", "--cmd", REPRO)
@@ -405,7 +405,7 @@ class AfterGo(Investigation):
         code, out = r.h("done", "ABC-1")
         self.assertEqual(code, 1, out)
         self.assertIn("full lane needs a plan review", out)
-        self.assertEqual(r.h("review", "ABC-1", "record", "--file", r.review("plan", head, n=4))[0], 0)
+        self.assertEqual(r.h("review", "ABC-1", "record", "--file", r.review("plan", head, n=5))[0], 0)
         code, out = r.h("done", "ABC-1")
         self.assertEqual(code, 0, out)
         self.assertIn("PASS diagnosis gate", out)

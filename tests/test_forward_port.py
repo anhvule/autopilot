@@ -68,7 +68,7 @@ class Port(Release):
     def finish_the_hotfix(self):
         """Everything `done` wants apart from the Forward-port."""
         r = self.r
-        for n, kind in enumerate(("plan", "code", "fresh"), 2):
+        for n, kind in enumerate(("plan", "code", "fresh", "security"), 2):
             self.assertEqual(r.h("review", "ABC-1", "record", "--file", r.review(kind, self.head, n=n))[0], 0)
         self.assertEqual(r.h("checks", "ABC-1")[0], 0)
         self.assertEqual(r.h("prove", "ABC-1", "A2", "--method", "static", "--result", "pass",

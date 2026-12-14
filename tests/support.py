@@ -64,6 +64,7 @@ class Repo:
         self.sh("git", "init", "-q", "--bare", "-b", "main", str(self.origin), cwd=base)
         self.sh("git", "clone", "-q", str(self.origin), str(self.main), cwd=base)
         (self.main / "README.md").write_text("demo\n")
+        (self.main / ".gitignore").write_text("__pycache__/\n*.pyc\n")
         (self.main / ".harness").mkdir()
         test_cmd = test_cmd or f"python3 -c \"print('Ran {tests_ran} tests')\""
         (self.main / ".harness" / "config.toml").write_text(CONFIG.replace("{test}", json.dumps(test_cmd)))
@@ -72,7 +73,7 @@ class Repo:
         (self.main / ".harness" / "review-checks.md").write_text("### RC-1 Errors carry a code\n")
         (self.main / "tickets").mkdir()
         (self.main / "tickets" / "ABC-1.md").write_text(contract)
-        self.sh("git", "add", "README.md", ".harness", "tickets", *(files or {}))
+        self.sh("git", "add", "README.md", ".gitignore", ".harness", "tickets", *(files or {}))
         self.sh("git", "commit", "-q", "-m", "init")
         self.sh("git", "push", "-q", "origin", "main")
 
@@ -85,11 +86,14 @@ class Repo:
     def h(self, *args, cwd=None, raw=False):
         """Run harness.py; returns (exit code, stdout+stderr).
 
-        A `pr` body that has no `## Risk` gets the section `harness risk` prints, so a test about
-        something else need not spell it out. `raw` sends the body as written.
+        A `pr` body that has no `## Risk` gets the section `harness risk` prints, and a missing
+        `## Revert` gets a default undo line, so a test about something else need not spell them
+        out. `raw` sends the body as written.
         """
         if not raw and args[:1] == ("pr",) and "--body-file" in args:
-            self._add_risk(args[1], Path(args[args.index("--body-file") + 1]), cwd or self.main)
+            path = Path(args[args.index("--body-file") + 1])
+            self._add_risk(args[1], path, cwd or self.main)
+            self._add_revert(path, cwd or self.main)
         p = subprocess.run([sys.executable, str(HARNESS), *args], cwd=cwd or self.main,
                            env=self.env, capture_output=True, text=True)
         return p.returncode, p.stdout + p.stderr
@@ -100,6 +104,11 @@ class Repo:
             code, section = self.h("risk", key)
             if code == 0:
                 body.write_text(body.read_text() + "\n" + section)
+
+    def _add_revert(self, body: Path, cwd):
+        body = body if body.is_absolute() else Path(cwd) / body
+        if body.is_file() and "## Revert" not in body.read_text():
+            body.write_text(body.read_text() + "\n## Revert\n- Revert this PR's merge commit.\n")
 
     @property
     def run_dir(self):
