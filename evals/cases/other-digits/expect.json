@@ -1,0 +1,7 @@
+{
+  "file": "parse.py",
+  "line": 2,
+  "severity": "P2",
+  "input": "parse_amount('١٢')",
+  "wrong": "0 instead of 12"
+}

@@ -51,3 +51,8 @@ token_budget = 150000         # estimated tokens of probe output in phase 0
 [secrets]
 # Extra glob patterns the secret guard refuses to read, on top of the built-in list.
 patterns = []
+
+[review]
+# Extra Sensitive path globs, added to the built-in list (CI, Docker, migrations, auth, entitlements).
+# A glob here cannot remove a built-in one. `doctor` warns when one matches no tracked file.
+sensitive = []

@@ -11,6 +11,7 @@ A Claude Code plugin that turns one ticket into one worktree and one proven draf
 | `/harness:build-cleanup <T>`: after merge | `skills/build-cleanup/SKILL.md` |
 | `/harness:harness-init`: bootstrap a repo (config, secret deny rules, excludes, review checks, doctor, backup) | `skills/harness-init/SKILL.md` |
 | Run-state and checkers (`init`, `lane`, `clarify`, `prove`, `verify-index`, `review`, `pr`, `done`, …) | `skills/build/scripts/harness.py` |
+| Reviewer score: `harness eval` runs one reviewer or one case; `harness eval check` fails when a saved score is out of date. Plan and design reviewers are not scored. A planted bug is easier than a real one. A full baseline is 20 reviewer runs | `skills/build/scripts/review_eval.py`, `evals/cases/` |
 | `/harness:hub`: optional planning repo for multi-repo projects (registry, answer, investigate, clarify) | `skills/hub/SKILL.md`, `skills/hub/scripts/hub.py` |
 | `/harness:hub` spec pipeline: feature → cold-read ticket contracts, gated by `spec-check` | [references/spec.md](skills/hub/references/spec.md), `skills/hub/scripts/spec.py` |
 | `/harness:retro`: scorecards → escapes → fix ladder (code → replay-gated review check → prose), no net prose growth; core changes only proposed | `skills/retro/SKILL.md`, `skills/build/scripts/learn.py` |

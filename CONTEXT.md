@@ -115,8 +115,16 @@ The depth of a run, quick or full, chosen by a scripted consequence test rather 
 _Avoid_: mode, track
 
 **Review depth**:
-The reading the PR asks of the owner, set by a script from the Lane and the risk areas: skim, read the risky files, or read the diff.
+The reading the PR asks of the owner. The first row that applies wins: a full, escalated or investigate run is read the diff; a one-way change or more than 1,000 counted lines is read the diff; a Risk area or a Sensitive path is read the risky files; otherwise skim. Undo and Size can only raise it. The run cannot lower it.
 _Avoid_: risk score, priority
+
+**Sensitive path**:
+A changed path the owner always wants to read, matched by a glob from a short built-in list or `[review] sensitive` in the repo's config. It is found in the diff, unlike a Risk area, which the run declares. A config glob is added to the built-in list and cannot remove one.
+_Avoid_: risky file, protected path
+
+**Reviewer score**:
+How many planted bugs a reviewer caught, and how many false alarms it raised, on the eval set, for one exact version of that reviewer. `harness eval` records it. `harness eval check` fails when the reviewer, the findings schema it follows, or the case set has changed since. Plan and design reviewers are not scored. A planted bug is easier than a real one: the score shows that a change made a reviewer worse, not that the reviewer is good.
+_Avoid_: review grade, confidence
 
 **Done checker**:
 The checker that decides when a run is finished; a goal-first run ends only when it exits 0.

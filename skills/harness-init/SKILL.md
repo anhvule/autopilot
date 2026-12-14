@@ -25,6 +25,7 @@ disable-model-invocation: true
      - Solo: they're committed.
    - **Does this app move money or other irreversible value?** Ask only when `money_count > 0` or the adapter is `ios`, and cite two or three of the `money_files`. "Yes" turns on the iOS tap guard.
    - **3–5 real bugs this repo shipped before** (optional). These seed the review checks.
+   - **Sensitive paths** (optional). Recommend no extra globs when the built-in list already covers CI workflows, Dockerfiles, migrations, auth, login, Fastfile and entitlements. Otherwise recommend the extra globs. They are written as `[review] sensitive` and are added to that list; they cannot remove a built-in glob. `doctor` warns when one matches no tracked file.
    - **Production investigation?** (optional; ask on first setup only, when `inspect` shows no config, or when the owner asks.) These feed `/harness:build --investigate`, and skipping all of them is fine:
      - **Deployed ref:** a command whose last output line is the tag, branch or sha in production. Without one, the owner passes `--deployed <ref>`.
      - **Release branch:** the template a Hotfix PR targets, from `{ref}`, `{version}`, `{major}`, `{minor}` of the deployed ref's name (`release/{major}.{minor}`). Without one, the run asks.

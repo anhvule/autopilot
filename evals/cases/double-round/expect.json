@@ -1,0 +1,7 @@
+{
+  "file": "edit.py",
+  "line": 2,
+  "severity": "P2",
+  "input": "on_edit('1.005', 0)",
+  "wrong": "1.0 instead of 1.005"
+}

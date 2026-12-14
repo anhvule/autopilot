@@ -1,0 +1,7 @@
+{
+  "file": "clock.py",
+  "line": 3,
+  "severity": "P2",
+  "input": "a task due yesterday, checked after midnight",
+  "wrong": "yesterday is not before the frozen today, so it is not overdue"
+}

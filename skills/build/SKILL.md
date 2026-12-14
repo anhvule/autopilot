@@ -105,7 +105,7 @@ Pick your own depth inside this route. The done checker is the bar.
 7. **Review** the committed HEAD before verifying.
    - Dispatch reviewers in one message, each with ROOT, the range `<base_sha>..HEAD`, the run folder and an output path `task/<T>/reports/review-<n>-<kind>.json`.
    - Quick lane: `harness:fresh-eyes-reviewer`. Full lane: `harness:code-reviewer` + `harness:fresh-eyes-reviewer`.
-   - Record each review with `harness review <T> record --file <json>`. Fix P1/P2 findings, then `review resolve <id> --how fixed|rejected --note`, then send the reviewers the delta at the new HEAD.
+   - Record each review with `harness review <T> record --file <json>`. Fix P1/P2 findings, then `review resolve <id> --how fixed` or `--how rejected --reason wrong|intentional|not-worth-it --note "<why>"`. A rejection without one of those reasons is refused. Then send the reviewers the delta at the new HEAD.
    - A third round only happens for an unresolved P1/P2. A P3 never opens a round.
 8. **Verify once on the final candidate.**
    - Run `harness checks <T>` on the clean tree. If a failure looks like it already happens on base, run `harness checks <T> --baseline`: an identical failure on base counts as known-red and must be named in the handoff. Any other failure is yours to fix. Each failure is recorded with a failure class and a retry cap: `BUILD_FAIL`, `TEST_FAIL` and `RUNTIME_BROKEN` wait on the owner at the third in a row (exit 3, a Needs-you entry with the last evidence line). `LINT` has no cap. An adapter `failure_class(step, output, run)` hook may refine the class; the generic adapter honours a `failure-class: NAME` line (`ENV_FLAKY` one free retry that does not count, `ENV_BLOCKED` stops that step only, `UNVERIFIABLE` records the item `not-verified`). A pass resets that class's count. The handoff lists each class with its count (`TEST_FAIL 2`).
@@ -120,7 +120,7 @@ Pick your own depth inside this route. The done checker is the bar.
    - Run `harness verify-index <T>`.
    - Proofs belong to the build fingerprint: the tree's contents, plus on iOS the scheme, the claimed simulator, the pinned runtime and the Xcode version. Committing that same tree keeps them. Changing a tracked file, or those inputs, means proving again.
 9. **Deliver.**
-   - Write `task/<T>/pr-body.md`, with the `## Risk` section exactly as `harness risk <T>` prints it, then run `harness pr <T> --title "<T>: <title>" --body-file task/<T>/pr-body.md`.
+   - Write `task/<T>/pr-body.md`, with the `## Risk` section exactly as `harness risk <T> --undo "<text>"` prints it, then run `harness pr <T> --title "<T>: <title>" --body-file task/<T>/pr-body.md`. The undo text is `revert the PR`, the steps when a revert is not enough, or `one-way — <why>`. A migration, a changed config, or data already written usually needs more than `revert the PR`. The section names each Sensitive path and a `Size:` line. A Sensitive path means Review depth is at least `read the risky files` on a quick run. A one-way change, or more than 1,000 counted lines, makes it `read the diff`. Over that limit, `## Decided for you` says the PR is over 1,000 lines and why the ticket was not split. None of this changes the Lane. A Forward-port body carries the same lines.
    - Write `task/<T>/handoff.md`. Quote each `## Removed tests` line and each declared break in it.
    - Run `harness done <T>` until it exits 0, then report the PR link and the Needs-you items. When `done` prints `RETRO DUE`, add a line suggesting `/harness:retro`.
 

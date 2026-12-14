@@ -97,7 +97,10 @@ class Repo:
     def _add_risk(self, key, body: Path, cwd):
         body = body if body.is_absolute() else Path(cwd) / body
         if body.is_file() and "## Risk" not in body.read_text():
-            code, section = self.h("risk", key)
+            # A default undo, so a test about something else need not invent one.
+            _code, undo = self.h("state", key, "--get", "undo")
+            args = ("risk", key) if undo.strip() else ("risk", key, "--undo", "revert the PR")
+            code, section = self.h(*args)
             if code == 0:
                 body.write_text(body.read_text() + "\n" + section)
 

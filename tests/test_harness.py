@@ -202,7 +202,8 @@ class Lifecycle(LifecycleBase):
         self.assertEqual(r.h("review", "ABC-1", "status")[0], 1)
         r.h("review", "ABC-1", "resolve", "R1-F1", "--how", "fixed")
         self.assertEqual(r.h("review", "ABC-1", "resolve", "R1-F2", "--how", "rejected")[0], 2)
-        r.h("review", "ABC-1", "resolve", "R1-F2", "--how", "rejected", "--note", "intended")
+        r.h("review", "ABC-1", "resolve", "R1-F2", "--how", "rejected", "--reason", "intentional",
+            "--note", "intended")
         self.assertEqual(r.h("review", "ABC-1", "status")[0], 0)
 
     def test_review_of_an_old_head_is_refused(self):

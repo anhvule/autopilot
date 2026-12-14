@@ -1,0 +1,7 @@
+{
+  "file": "Amount.swift",
+  "line": 12,
+  "severity": "P2",
+  "input": "a user follows the hint and types 1,234.56 as 123456",
+  "wrong": "the saved amount is 123456, one hundred times too large"
+}

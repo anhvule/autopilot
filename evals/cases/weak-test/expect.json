@@ -1,0 +1,7 @@
+{
+  "file": "test_save.py",
+  "line": 5,
+  "severity": "P2",
+  "input": "save('1,234.56') returning 123456",
+  "wrong": "the test still passes"
+}
