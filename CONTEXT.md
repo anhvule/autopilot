@@ -122,6 +122,10 @@ _Avoid_: risk score, priority
 A changed path the owner always wants to read, matched by a glob from a short built-in list or `[review] sensitive` in the repo's config. It is found in the diff, unlike a Risk area, which the run declares. A config glob is added to the built-in list and cannot remove one.
 _Avoid_: risky file, protected path
 
+**Reviewer score**:
+How many planted bugs a reviewer caught, and how many false alarms it raised, on the eval set, for one exact version of that reviewer. `harness eval` records it. `harness eval check` fails when the reviewer, the findings schema it follows, or the case set has changed since.
+_Avoid_: review grade, confidence
+
 **Done checker**:
 The checker that decides when a run is finished; a goal-first run ends only when it exits 0.
 _Avoid_: definition of done (as prose)

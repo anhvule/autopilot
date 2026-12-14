@@ -63,6 +63,7 @@ import forward_port  # noqa: E402
 import hotfix  # noqa: E402
 import probes  # noqa: E402
 import reality
+import review_eval  # noqa: E402
 import risk  # noqa: E402
 TICKET_RE = re.compile(r"^[A-Za-z][A-Za-z0-9]*-[0-9]+$")
 SLUG_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+){0,3}$")
@@ -2848,6 +2849,7 @@ def parser() -> argparse.ArgumentParser:
     diagnosis.register(sub, sys.modules[__name__])
     forward_port.register(sub, sys.modules[__name__])
     probes.register(sub, sys.modules[__name__])
+    review_eval.register(sub, sys.modules[__name__])
     risk.register(sub, sys.modules[__name__])
 
     s = keyed("cleanup", cmd_cleanup, "after merge: remove worktree and branch, archive the run folder")
