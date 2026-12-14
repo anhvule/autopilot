@@ -2298,6 +2298,10 @@ def handoff_problems(r: Run) -> list[str]:
     for l in sec.get("decided for you", "").splitlines():
         if l.strip().endswith("?"):
             problems.append(f"Decided-for-you holds statements, not questions: {l.strip()[:60]}")
+    if int(r.state().get("size_counted") or 0) > 1000:
+        decided = sec.get("decided for you", "")
+        if not re.search(r"over 1,?000 lines", decided, re.I) or "split" not in decided.lower():
+            problems.append("## Decided for you must say the PR is over 1,000 lines and why it was not split")
     text = path.read_text()
     checks = r.dir / "verify" / "checks.json"
     if checks.exists():

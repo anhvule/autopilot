@@ -115,7 +115,7 @@ The depth of a run, quick or full, chosen by a scripted consequence test rather 
 _Avoid_: mode, track
 
 **Review depth**:
-The reading the PR asks of the owner, set by a script from the Lane, the risk areas and any Sensitive path: skim, read the risky files, or read the diff. A Sensitive path raises a quick run to at least read the risky files. The run cannot lower it.
+The reading the PR asks of the owner. The first row that applies wins: a full, escalated or investigate run is read the diff; a one-way change or more than 1,000 counted lines is read the diff; a Risk area or a Sensitive path is read the risky files; otherwise skim. Undo and Size can only raise it. The run cannot lower it.
 _Avoid_: risk score, priority
 
 **Sensitive path**:

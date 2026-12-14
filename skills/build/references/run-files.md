@@ -114,13 +114,15 @@ Statements only: assumed decisions, deferrals, open P3s.
 Lane: quick
 Risk area: auth
 Review depth: read the risky files
+Undo: revert the PR
+Size: +40 −2, 3 files
 Sensitive path: src/login.py
 - src/login.py
 ```
 
 - Every acceptance id must appear in `## Proof`.
 - No tool attribution.
-- `## Risk` is copied from `harness risk <T>`: the Lane, one line per name on `Risk areas:`, the Review depth, and one `Sensitive path:` line per changed file that matches a built-in glob or `[review] sensitive`. A quick run with no area and no Sensitive path is `skim`; a quick run with an area or a Sensitive path is `read the risky files`, followed by both sets of files with no duplicate; every other run is `read the diff` and still names each Sensitive path. `pr` and `done` refuse a missing line or another depth. Run it again after a commit or a lane change. A Sensitive path does not change the Lane.
+- `## Risk` is copied from `harness risk <T> --undo "<text>"`: the Lane, one line per name on `Risk areas:`, the Review depth, `Undo:`, `Size:`, and one `Sensitive path:` line per changed file that matches a built-in glob or `[review] sensitive`. The undo text is `revert the PR`, the steps when a revert is not enough, or `one-way — <why>`. `Size:` is added lines, removed lines and file count from the merge base (`Size: +40 −2, 3 files`). Lock files and files marked `linguist-generated` count in that line and not toward the 1,000-line limit. A quick run with no area and no Sensitive path is `skim`; a quick run with an area or a Sensitive path is `read the risky files`, followed by both sets of files with no duplicate. A full, escalated or investigate run, a one-way change, or more than 1,000 counted lines is `read the diff`. `pr` and `done` refuse a missing line or a different depth, undo or size, including on a Forward-port body. Over 1,000 counted lines, `## Decided for you` says the PR is over 1,000 lines and why the ticket was not split. Run it again after a commit or a lane change. Neither line changes the Lane.
 - Repo-specific sections (for example `## Production impact`, or `Closes <T>`) come from the repo guide.
 
 ## `handoff.md`

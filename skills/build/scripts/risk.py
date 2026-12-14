@@ -7,10 +7,22 @@ from __future__ import annotations
 
 import json
 import re
+from pathlib import Path
 
 import diagnosis
 
 SKIM, RISKY_FILES, DIFF = "skim", "read the risky files", "read the diff"
+LIMIT = 1000
+MINUS = "\u2212"
+ONE_WAY = "one-way \u2014 "
+
+# Filenames whose lines are printed in Size and left out of the 1,000-line limit.
+LOCK_NAMES = frozenset({
+    "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "npm-shrinkwrap.json",
+    "gemfile.lock", "poetry.lock", "cargo.lock", "composer.lock", "pipfile.lock",
+    "package.resolved", "packages.lock.json", "bun.lock", "bun.lockb",
+    "flake.lock", "pubspec.lock",
+})
 
 # Changed paths the owner always wants named. A repo's `[review] sensitive` adds to this list.
 BUILTIN_SENSITIVE = (
@@ -46,13 +58,33 @@ def areas(h, intent: Path) -> list[str]:
 
 
 def depth(state: dict, named: list[str], sensitive: list[str] | None = None) -> str:
-    """Only a run the consequence test put in the quick lane may ask for less than the whole diff.
+    """The first row that applies wins. Undo and Size can only raise it.
 
-    A Sensitive path raises a quick run to `read the risky files`. It never lowers the depth.
+    Full, escalated or investigate reads the diff. A one-way change, or more than 1,000 counted
+    lines, reads the diff. A Risk area or a Sensitive path reads the risky files. Otherwise skim.
     """
     if state.get("lane") != "quick" or diagnosis.investigates(state):
         return DIFF
+    counted = int(state.get("size_counted") or 0)
+    if (state.get("undo") or "").startswith(ONE_WAY) or counted > LIMIT:
+        return DIFF
     return RISKY_FILES if named or sensitive else SKIM
+
+
+def clean_undo(text: str, h) -> str:
+    """`revert the PR`, the steps a revert needs, or `one-way — <why>`."""
+    text = (text or "").strip()
+    if not text:
+        raise h.Usage("undo text is empty: say `revert the PR`, the steps, or `one-way — <why>`")
+    if text.startswith("one-way"):
+        reason = text[len(ONE_WAY):].strip() if text.startswith(ONE_WAY) else ""
+        if not reason:
+            raise h.Usage("one-way needs a reason: `one-way — <why>`")
+    return text
+
+
+def one_way(state: dict) -> bool:
+    return (state.get("undo") or "").startswith(ONE_WAY)
 
 
 def extra_globs(cfg: dict) -> list[str]:
@@ -139,13 +171,75 @@ def risky_files(named: list[str], changed: list[str]) -> list[str]:
     return sorted(found)
 
 
+def numstat(h, r) -> list[tuple[int, int, str]]:
+    """Added lines, removed lines and path, from the same merge base as the changed-file list."""
+    s = r.state()
+    since = h.git(r.root, "merge-base", "HEAD", f"{r.config['repo']['remote']}/{s['base']}", check=False)
+    text = h.git(r.root, "diff", "--numstat", "--no-renames", since or s["base_sha"], "HEAD")
+    rows = []
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        added, removed, path = line.split("\t", 2)
+        rows.append((0 if added == "-" else int(added), 0 if removed == "-" else int(removed), path))
+    return rows
+
+
+def generated_paths(h, r, paths: list[str]) -> set[str]:
+    """Paths marked `linguist-generated` in the worktree. They stay in the Size line."""
+    if not paths:
+        return set()
+    text = h.git(r.root, "check-attr", "linguist-generated", "--", *paths, check=False)
+    marker = ": linguist-generated: "
+    return {line.split(marker, 1)[0] for line in text.splitlines() if marker in line and line.endswith("true")}
+
+
+def counted_lines(rows: list[tuple[int, int, str]], generated: set[str]) -> int:
+    """Lines toward the 1,000 limit. Lock files and generated files are left out."""
+    total = 0
+    for added, removed, path in rows:
+        if Path(path).name.lower() in LOCK_NAMES or path in generated:
+            continue
+        total += added + removed
+    return total
+
+
+def format_size(added: int, removed: int, files: int) -> str:
+    noun = "file" if files == 1 else "files"
+    return f"Size: +{added} {MINUS}{removed}, {files} {noun}"
+
+
+def measure(h, r) -> tuple[int, int, int, int]:
+    """Added, removed, file count and counted lines. Saved on state for the scorecard."""
+    rows = numstat(h, r)
+    added = sum(row[0] for row in rows)
+    removed = sum(row[1] for row in rows)
+    generated = generated_paths(h, r, [row[2] for row in rows])
+    counted = counted_lines(rows, generated)
+    r.set(size_added=added, size_removed=removed, size_files=len(rows), size_counted=counted)
+    return added, removed, len(rows), counted
+
+
+def size_line(state: dict) -> str:
+    if "size_added" not in state:
+        return ""
+    return format_size(int(state.get("size_added") or 0), int(state.get("size_removed") or 0),
+                       int(state.get("size_files") or 0))
+
+
 def lines(h, r) -> list[str]:
     """The lines `## Risk` has to carry, in order."""
-    state, named = r.state(), areas(h, r.dir / "intent.md")
+    undo = (r.state().get("undo") or "").strip()
+    if not undo:
+        raise h.Usage('pass --undo "revert the PR", the steps, or "one-way — <why>"')
+    named = areas(h, r.dir / "intent.md")
     paths = remember(h, r)
+    added, removed, files, _counted = measure(h, r)
+    state = r.state()
     asked = depth(state, named, paths)
     out = [f"Lane: {state.get('lane') or 'unset'}", *(f"Risk area: {name}" for name in named),
-           f"Review depth: {asked}", *(f"Sensitive path: {path}" for path in paths)]
+           f"Review depth: {asked}", f"Undo: {undo}", format_size(added, removed, files),
+           *(f"Sensitive path: {path}" for path in paths)]
     if asked == RISKY_FILES:
         listed = sorted(set(risky_files(named, h.changed_files(r))) | set(paths))
         out += [f"- {path}" for path in listed]
@@ -159,14 +253,20 @@ def problems(h, r, body: str) -> list[str]:
     have = [line.strip() for line in section.splitlines() if line.strip()]
     want = lines(h, r)
     out = [f"`## Risk` is missing the line `{line}`" for line in want if line not in have]
-    asked = next(line for line in want if line.startswith("Review depth:"))
-    out += [f"`## Risk` says `{line}`; the computed line is `{asked}`"
-            for line in have if re.search(r"(?i)review depth", line) and line != asked]
+    for label, pattern in (("Review depth", r"(?i)review depth"), ("Undo", r"(?i)undo\s*:"),
+                           ("Size", r"(?i)size\s*:")):
+        asked = next(line for line in want if line.startswith(label + ":") or line.startswith(label + ": "))
+        out += [f"`## Risk` says `{line}`; the computed line is `{asked}`"
+                for line in have if re.search(pattern, line) and line != asked]
     return out
 
 
 def cmd_risk(a, h) -> int:
     r = h.Run(a.key).require()
+    if a.undo is not None:
+        r.set(undo=clean_undo(a.undo, h))
+    elif not (r.state().get("undo") or "").strip():
+        raise h.Usage('pass --undo "revert the PR", the steps, or "one-way — <why>"')
     print("\n".join(["## Risk", *lines(h, r)]))
     return 0
 
@@ -174,4 +274,5 @@ def cmd_risk(a, h) -> int:
 def register(sub, h) -> None:
     s = sub.add_parser("risk", help="print the `## Risk` section the PR body has to carry")
     s.add_argument("key")
+    s.add_argument("--undo", help="revert the PR, the steps a revert needs, or one-way — <why>")
     s.set_defaults(fn=lambda a: cmd_risk(a, h))

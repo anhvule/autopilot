@@ -352,6 +352,10 @@ def rejection_counts(reviews: list[dict]) -> dict:
 
 
 def write_scorecard(h, r, d: Path) -> dict:
+    try:
+        h.risk.lines(h, r)
+    except (h.Usage, OSError):
+        pass
     s = h.read_flat(d / "state.yaml")
     reviews = json.loads((d / "reports" / "reviews.json").read_text()) if (d / "reports" / "reviews.json").exists() else []
     findings = [f for rv in reviews for f in rv["findings"]]
@@ -373,6 +377,8 @@ def write_scorecard(h, r, d: Path) -> dict:
         "escalated": s.get("lane_reason", "").startswith("escalated"),
         "review_depth": h.risk.depth(s, h.risk.areas(h, d / "intent.md"), h.risk.snapshot(h, r)),
         "sensitive_paths": h.risk.snapshot(h, r),
+        "size": h.risk.size_line(s) or "unknown",
+        "one_way": h.risk.one_way(s),
         "started": s.get("started"), "delivered": s.get("delivered") or "", "pr": s.get("pr", ""),
         "hours_to_pr": hours(s.get("started"), s.get("delivered")) if s.get("delivered") and not s.get("closed_verdict") else "unknown",
         "review_rounds": sum(rv["kind"] in ("code", "fresh") for rv in reviews),
