@@ -13,6 +13,7 @@ import re
 from pathlib import Path
 
 import diagnosis
+import review_rounds
 
 GRADES = "ABCD"
 RETRO_EVERY = 5
@@ -160,6 +161,14 @@ def cmd_owner(a, h) -> int:
     r, d = run_dir(h, a.key)
     if a.kind in ("fix", "correction") and not a.layer:
         raise h.Usage(f"a {a.kind} is an escape: --layer names what should have caught it ({', '.join(LAYERS)})")
+    if a.kind == "another-round":
+        words = " ".join(a.text).strip()
+        if not words:
+            raise h.Usage("another-round needs the owner's words")
+        if not r.exists() or not (h.read_flat(r.state_path).get("review_cap_head") or ""):
+            raise h.Usage("no review round is waiting on the owner")
+        # The answer allows exactly one more round. Clearing the wait does not.
+        r.set(review_extra="1", waiting="", waiting_reason="", waiting_since="")
     ev = {"kind": a.kind, "text": " ".join(a.text), "layer": a.layer or "", "at": h.now()}
     if a.kind in diagnosis.ANSWERS:
         r = h.Run(a.key).require()  # a gate is only answered on a live run
@@ -175,6 +184,10 @@ def cmd_owner(a, h) -> int:
         # A fix round makes the run active again, so the main-checkout guard and `done` apply to it.
         state["status"] = "work"
         h.write_flat(d / "state.yaml", state)
+    if a.kind == "fix" and r.exists():
+        path = d / "reports" / "reviews.json"
+        count = len(json.loads(path.read_text())) if path.is_file() else 0
+        review_rounds.reset_cap(r, count)
     card = write_scorecard(h, r, d)
     print(f"RECORDED owner {a.kind} · grade now {card['grade']}")
     if blocked:
@@ -381,8 +394,12 @@ def write_scorecard(h, r, d: Path) -> dict:
         "one_way": h.risk.one_way(s),
         "started": s.get("started"), "delivered": s.get("delivered") or "", "pr": s.get("pr", ""),
         "hours_to_pr": hours(s.get("started"), s.get("delivered")) if s.get("delivered") and not s.get("closed_verdict") else "unknown",
-        "review_rounds": sum(rv["kind"] in ("code", "fresh") for rv in reviews),
+        "review_rounds": review_rounds.round_count(
+            review_rounds.since_reset(reviews, s),
+            review_rounds.required(s.get("lane") or "", security=bool(review_rounds.security_triggers(h, r))),
+            s.get("base_sha") or ""),
         "rejections": rejection_counts(reviews),
+        "pre_existing": review_rounds.pre_existing_counts(reviews),
         "findings": {sev: sum(f["severity"] == sev for f in findings) for sev in ("P1", "P2", "P3")},
         "lesson_floor_raises": sum(bool(f.get("raised")) for f in findings),
         "checks_fired": sorted({f["check"] for f in findings if f.get("check")}),
@@ -393,7 +410,9 @@ def write_scorecard(h, r, d: Path) -> dict:
         "questions": {"asked": len(clarify), "blocking": sum(q.get("blocking") == "true" for q in clarify)},
         # A redirect is feedback on the Diagnosis. It is counted, and does not lower the grade.
         "owner": {k: sum(e["kind"] == k for e in ev)
-                  for k in (*EVENT_KINDS, *(["redirect"] if any(e["kind"] == "redirect" for e in ev) else []))},
+                  for k in (*EVENT_KINDS, *[
+                      name for name in ("redirect", "another-round")
+                      if any(e["kind"] == name for e in ev)])},
         "escapes": [e for e in ev if e["kind"] in ("fix", "correction")],
         "grade": grade(ev),
         "tokens": transcript_tokens(r, s),
@@ -672,7 +691,7 @@ def register(sub, h) -> None:
     s = sub.add_parser("owner", help="record an owner event on a run (active or archived): fix, correction, …; "
                                      "go, redirect or stop answer a diagnosis gate")
     s.add_argument("key")
-    s.add_argument("kind", choices=(*EVENT_KINDS, "device-result", *diagnosis.ANSWERS))
+    s.add_argument("kind", choices=(*EVENT_KINDS, "another-round", "device-result", *diagnosis.ANSWERS))
     s.add_argument("text", nargs="+", help="what happened; for device-result: <item> pass|fail")
     s.add_argument("--note", help="for device-result: what the owner saw")
     s.add_argument("--base", choices=diagnosis.hotfix.BASES,

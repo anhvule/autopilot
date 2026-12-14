@@ -129,6 +129,7 @@ Under [`agents/`](../agents/):
 |---|---|---|
 | `plan-reviewer` | `claude-opus-5-5` | Reviews `intent.md` before implementation (full lane) |
 | `code-reviewer` | `claude-opus-5-5` | Checklist review vs contract, intent, review-checks |
+| `security-reviewer` | `claude-opus-5-5` | Cold review for auth, injection, secrets, unsafe input and weakened controls. Required when a Risk area is declared or a Sensitive path changed |
 | `design-reviewer` | `claude-opus-5-5` | Figma vs built screens; MATCH/MISMATCH gates PR |
 | `repo-reader` | `claude-opus-5-5` | Hub: answer from one repo at a pinned sha |
 | `fresh-eyes-reviewer` | `claude-sonnet-5-5` | Adversarial cold review, no checklist |

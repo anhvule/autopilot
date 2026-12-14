@@ -65,15 +65,38 @@ def agent_parts(path: Path) -> tuple[str, str, str]:
     return model, effort, body.strip()
 
 
+def case_triggers(case: Path, repo: Path) -> list[str]:
+    """The triggers a real run would name for this case: a Risk area, or a Sensitive path in the diff."""
+    import risk
+    text = (case / "intent.md").read_text() if (case / "intent.md").is_file() else ""
+    names = []
+    for line in text.splitlines():
+        if line.startswith("Risk areas:"):
+            names = [part.strip().lower() for part in line.split(":", 1)[1].split(",")
+                     if part.strip() and part.strip().lower() != "none"]
+            break
+    changed = [path for path in _git(repo, "diff", "--name-only", "HEAD~1", "HEAD").splitlines() if path]
+    paths = risk.sensitive_in(changed, {})
+    out = []
+    if names:
+        out.append("risk area " + ", ".join(names))
+    if paths:
+        out.append("sensitive path " + ", ".join(paths))
+    return out
+
+
 def prompt_for(reviewer: str, body: str, repo: Path, range_: str, out: Path, case: Path) -> str:
     """The same inputs a real run gives this reviewer. Fresh-eyes gets no contract or run folder."""
     lines = [body, "", f"ROOT: {repo}", f"RANGE: {range_}", f"OUT: {out}"]
-    if reviewer != "fresh-eyes-reviewer":
+    schema = _root() / "skills" / "build" / "references" / "run-files.md"
+    if reviewer == "security-reviewer":
+        triggers = "; ".join(case_triggers(case, repo)) or "none"
+        lines += [f"TRIGGERS: {triggers}", f"SCHEMA: {schema}"]
+    elif reviewer != "fresh-eyes-reviewer":
         run = Path(tempfile.mkdtemp(prefix="eval-run-"))
         (run / "intent.md").write_text((case / "intent.md").read_text())
         contract = (case / "contract.md").resolve()
         (run / "state.yaml").write_text(f'contract: "{contract}"\n')
-        schema = _root() / "skills" / "build" / "references" / "run-files.md"
         lines += [f"RUN: {run}", f"SCHEMA: {schema}"]
     return "\n".join(lines) + "\n"
 
@@ -105,6 +128,8 @@ def caught(findings: list, expect: dict) -> bool:
         if path != want and not path.endswith("/" + want):
             continue
         if abs(int(finding["line"]) - int(expect["line"])) > WITHIN:
+            continue
+        if expect.get("origin") and finding.get("origin") != expect["origin"]:
             continue
         if RANK[finding["severity"]] <= floor:
             return True

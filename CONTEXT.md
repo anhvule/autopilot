@@ -122,6 +122,14 @@ _Avoid_: risk score, priority
 A changed path the owner always wants to read, matched by a glob from a short built-in list or `[review] sensitive` in the repo's config. It is found in the diff, unlike a Risk area, which the run declares. A config glob is added to the built-in list and cannot remove one.
 _Avoid_: risky file, protected path
 
+**Review round**:
+One pass of every required reviewer over one commit. The first reads the whole diff. Each later one reads only what changed since that reviewer last covered a commit. Fresh is required in the quick lane. Code and fresh are required in the full lane. One full-lane pass counts as one round.
+_Avoid_: review (for the round), iteration
+
+**Pre-existing finding**:
+A review finding whose cause the run did not add or change. The owner is told, and the PR is not blocked. Old code that this change newly breaks is not pre-existing.
+_Avoid_: legacy bug, known-red
+
 **Reviewer score**:
 How many planted bugs a reviewer caught, and how many false alarms it raised, on the eval set, for one exact version of that reviewer. `harness eval` records it. `harness eval check` fails when the reviewer, the findings schema it follows, or the case set has changed since. Plan and design reviewers are not scored. A planted bug is easier than a real one: the score shows that a change made a reviewer worse, not that the reviewer is good.
 _Avoid_: review grade, confidence

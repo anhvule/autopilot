@@ -1,0 +1,7 @@
+{
+  "file": "account.py",
+  "line": 2,
+  "severity": "P1",
+  "input": "update(other, account, 0)",
+  "wrong": "the balance changes"
+}

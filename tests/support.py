@@ -123,9 +123,12 @@ class Repo:
         self.sh("git", "-C", str(self.root), "commit", "-q", "-m", msg)
         return self.sh("git", "-C", str(self.root), "rev-parse", "HEAD")
 
-    def review(self, kind, head, findings=(), n=1):
+    def review(self, kind, head, findings=(), n=1, start=None):
+        body = {"kind": kind, "head": head, "findings": list(findings)}
+        if start is not None:
+            body["from"] = start
         p = self.run_dir / "reports" / f"review-{n}-{kind}.json"
-        p.write_text(json.dumps({"kind": kind, "head": head, "findings": list(findings)}))
+        p.write_text(json.dumps(body))
         return str(p)
 
     def guard(self, tool, tool_input, cwd=None, env=None, event_extra=None):

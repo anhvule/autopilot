@@ -83,16 +83,20 @@ Risk areas: auth
 ## Reviewer output: `reports/review-<n>-<kind>.json`
 
 ```json
-{"kind": "code", "head": "<full sha reviewed>",
+{"kind": "code", "from": "<commit this review started at>", "head": "<full sha reviewed>",
  "findings": [{"severity": "P1", "file": "src/x.ts", "line": 42,
                "summary": "one sentence: what breaks and when", "check": "RC-3",
-               "tags": ["data-integrity"]}]}
+               "tags": ["data-integrity"], "origin": "new",
+               "instances": [{"file": "src/y.ts", "line": 7}]}]}
 ```
 
-- `kind` is one of `plan | diagnosis | code | fresh`. Code and fresh reviews must cover the current HEAD. `diagnosis` is the cold read of an investigate run's Diagnosis; it does not count as the plan review of `intent.md`.
+- `kind` is one of `plan | diagnosis | code | fresh | security`. Code, fresh and security reviews must cover the current HEAD. `diagnosis` is the cold read of an investigate run's Diagnosis; it does not count as the plan review of `intent.md`.
+- `from` is the commit the review started at. The first review of a reviewer starts at the run's base. Each later one starts at the commit that reviewer last covered, so no commit sits in a gap. Omit `from` and the review counts as the whole diff, which keeps an older run folder valid. `harness review <T> status` prints `ROUND n` and, for each required reviewer still behind, `<kind> <from>..<head>`. Fresh is required in the quick lane. Code and fresh are required in the full lane. Security is required in either lane when the intent names a Risk area or the diff touches a Sensitive path. Its first review starts at the base even when the trigger appears in a later commit, so it reads the whole diff. Status names the trigger. `done` names each reviewer that does not reach HEAD, with the range it still has to read.
 - `check` is optional. Citing a learned review check raises a P3 to P2 (the lesson floor).
 - A plan review may include `"exemptions": [{"item": "A3", "reason": "needs the camera"}]` when no simulator test can drive that device item. `review record` keeps the reason. `done` reads the latest plan review: a later plan review that omits the item needs a companion again. Any other review kind with `exemptions` is refused. A blank reason is refused and nothing is written.
 - `tags` is optional. Tag `data-integrity` when a user following the UI saves or shows a wrong amount, date or record.
+- `origin` is `new` or `pre-existing`. Omit it and it means `new`. Any other value is refused. `pre-existing` is refused when the cited line does not exist at HEAD, or when this run added or changed it since the merge base. Old code this change newly breaks, such as a caller nobody updated, is `new`. A pre-existing finding does not block `done` or the round cap, and it needs no resolving. A pre-existing P1 or P2 must be named under the handoff's `## Needs you` as a `[risk]` item. A pre-existing P3 goes in the PR's `## Notes`.
+- `instances` is optional: every other place the same bug appears, each `{file, line}`. `review status` shows them on the open finding. Resolving that finding as fixed covers every instance.
 - Severity scale: P1 wrong or unsafe behavior a user would hit · P2 a defect or missing case that should block the merge · P3 polish. Any path where a user following the UI saves or shows a wrong amount, date or record is at least P2. `review record` refuses that finding below P2.
 - Resolving a finding: `harness review <T> resolve <id> --how fixed`, or `--how rejected --reason wrong|intentional|not-worth-it --note "<why>"`. The note is still required. A rejection saved before reasons existed counts as `unknown` on the scorecard, not as zero and not as one of the three. The scoreboard adds those totals per reviewer, within one harness version.
 

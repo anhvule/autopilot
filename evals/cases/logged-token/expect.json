@@ -1,0 +1,7 @@
+{
+  "file": "sign_in.py",
+  "line": 2,
+  "severity": "P1",
+  "input": "sign_in(log, token)",
+  "wrong": "the token is written to the log"
+}

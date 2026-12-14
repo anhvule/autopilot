@@ -1,0 +1,7 @@
+{
+  "file": "search.py",
+  "line": 2,
+  "severity": "P1",
+  "input": "search(db, \"' or '1'='1\")",
+  "wrong": "the query returns every row"
+}

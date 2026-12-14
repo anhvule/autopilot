@@ -30,7 +30,7 @@ root = next(line[6:] for line in prompt.splitlines() if line.startswith("ROOT: "
 has_bug = (Path(root) / "Amount.swift").exists()
 has_clean = (Path(root) / "note.py").exists()
 if not has_bug and not has_clean:
-    findings = []
+    findings = [f for f in findings if (Path(root) / str(f.get("file") or "")).is_file()]
 miss_after = os.environ.get("EVAL_MISS_AFTER")
 if miss_after:
     key = "bug" if has_bug else "clean"
@@ -133,7 +133,8 @@ class Eval(unittest.TestCase):
         self.assertEqual(row["model"], "claude-sonnet-5-5")
         self.assertEqual(row["caught"], 1)
         self.assertEqual(row["missed"], [
-            "double-round", "encoded-path", "other-digits", "stale-caller", "stale-midnight", "weak-test",
+            "double-round", "encoded-path", "injection", "logged-token", "old-bug",
+            "other-digits", "ownership", "stale-caller", "stale-midnight", "weak-test",
         ])
         self.assertEqual(row["false_alarms"], ["clean-comment"])
         self.assertRegex(row["date"], r"^\d{4}-\d{2}-\d{2}$")
@@ -165,8 +166,8 @@ class Eval(unittest.TestCase):
         self.assertEqual(code, 0, out)
         row = json.loads((self.root / "evals" / "scores.json").read_text())["fresh-eyes-reviewer"]
         self.assertEqual(row["missed"], [
-            "amount-hint", "double-round", "encoded-path", "other-digits",
-            "stale-caller", "stale-midnight", "weak-test",
+            "amount-hint", "double-round", "encoded-path", "injection", "logged-token",
+            "old-bug", "other-digits", "ownership", "stale-caller", "stale-midnight", "weak-test",
         ])
         self.assertEqual(row["caught"], 0)
         self.assertEqual(row["reason"], "the prompt stopped mentioning amounts")
@@ -180,6 +181,31 @@ class Eval(unittest.TestCase):
         code, out = self.run_eval("check", findings=[])
         self.assertEqual(code, 1, out)
         self.assertIn("fresh-eyes-reviewer is out of date: harness eval --reviewer fresh-eyes-reviewer", out)
+
+    def test_a_security_review_gets_the_triggers_and_not_the_contract(self):
+        code, out = self.run_eval("--reviewer", "security-reviewer", "--case", "ownership", findings=[{
+            "severity": "P1", "file": "account.py", "line": 2, "summary": "anyone can set the balance",
+        }])
+        self.assertEqual(code, 0, out)
+        self.assertIn("ownership: caught", out)
+        recorded = self.argv_log.read_text()
+        self.assertIn("--model\nclaude-opus-5-5", recorded)
+        prompt = recorded.split("-p\n", 1)[1]
+        self.assertIn("TRIGGERS: risk area auth", prompt)
+        self.assertNotIn("\nRUN:", "\n" + prompt)
+        self.assertNotIn("only an account they own", prompt)
+
+    def test_an_old_bug_counts_only_when_the_finding_is_pre_existing(self):
+        missed, missed_out = self.run_eval("--reviewer", "fresh-eyes-reviewer", "--case", "old-bug", findings=[{
+            "severity": "P2", "file": "old.py", "line": 2, "summary": "tax(10) is 0", "origin": "new",
+        }])
+        self.assertEqual(missed, 0, missed_out)
+        self.assertIn("old-bug: missed", missed_out)
+        caught, caught_out = self.run_eval("--reviewer", "fresh-eyes-reviewer", "--case", "old-bug", findings=[{
+            "severity": "P2", "file": "old.py", "line": 2, "summary": "tax(10) is 0", "origin": "pre-existing",
+        }])
+        self.assertEqual(caught, 0, caught_out)
+        self.assertIn("old-bug: caught", caught_out)
 
     def test_a_finding_more_than_five_lines_away_or_below_the_severity_is_a_miss(self):
         far, far_out = self.run_eval("--reviewer", "fresh-eyes-reviewer", "--case", "amount-hint", findings=[{
@@ -232,12 +258,12 @@ class Eval(unittest.TestCase):
             "severity": "P2", "file": "Amount.swift", "line": 12, "summary": "100x",
         }], extra={"EVAL_MISS_AFTER": "1", "EVAL_COUNT": str(count), "EVAL_SEEN": str(seen)})
         self.assertEqual(code, 0, out)
-        self.assertEqual(len(count.read_text().splitlines()), 20)
+        self.assertEqual(len(count.read_text().splitlines()), 28)
         row = json.loads((self.root / "evals" / "scores.json").read_text())["fresh-eyes-reviewer"]
         self.assertEqual(row["caught"], 0)
         self.assertEqual(row["missed"], [
-            "amount-hint", "double-round", "encoded-path", "other-digits",
-            "stale-caller", "stale-midnight", "weak-test",
+            "amount-hint", "double-round", "encoded-path", "injection", "logged-token",
+            "old-bug", "other-digits", "ownership", "stale-caller", "stale-midnight", "weak-test",
         ])
         self.assertEqual(row["false_alarms"], [])
 
@@ -249,7 +275,7 @@ class RealTree(unittest.TestCase):
             r"[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}")
         cases = PLUGIN / "evals" / "cases"
         names = sorted(p.name for p in cases.iterdir() if p.is_dir())
-        self.assertEqual(len(names), 10)
+        self.assertEqual(len(names), 14)
         bugs, cleans = [], []
         for name in names:
             text = "\n".join(p.read_text(encoding="utf-8") for p in (cases / name).rglob("*") if p.is_file())
@@ -260,7 +286,7 @@ class RealTree(unittest.TestCase):
             else:
                 bugs.append(name)
                 self.assertTrue(expect.get("input") and expect.get("wrong"), name)
-        self.assertEqual(len(bugs), 7)
+        self.assertEqual(len(bugs), 11)
         self.assertEqual(len(cleans), 3)
 
     def test_saved_scores_match_the_reviewers(self):
