@@ -305,7 +305,8 @@ class Gate(Investigation):
         code, out = self.owner("go")
         self.assertEqual(code, 1, out)
         self.assertIn("R1-F1", out)
-        self.r.h("review", "ABC-1", "resolve", "R1-F1", "--how", "rejected", "--note", "cause is right")
+        self.r.h("review", "ABC-1", "resolve", "R1-F1", "--how", "rejected", "--reason", "wrong",
+                 "--note", "cause is right")
         self.assertEqual(self.owner("go")[0], 0)
 
     def test_nothing_is_built_before_go(self):

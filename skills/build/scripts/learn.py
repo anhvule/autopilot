@@ -325,6 +325,32 @@ def needs_you(d: Path) -> dict:
             for tag in ("[device]", "[product]", "[approval]", "[risk]")}
 
 
+REJECTION_REASONS = ("wrong", "intentional", "not-worth-it")
+
+
+def rejection_counts(reviews: list[dict]) -> dict:
+    """Per reviewer kind: findings filed, fixed, and rejected by reason.
+
+    A rejection with no reason, or a reason from before this list existed, is `unknown`.
+    It is not counted as zero and it is not folded into one of the three reasons.
+    """
+    out: dict = {}
+    for rv in reviews:
+        row = out.setdefault(rv["kind"], {
+            "filed": 0, "fixed": 0,
+            "rejected": {reason: 0 for reason in (*REJECTION_REASONS, "unknown")},
+        })
+        for finding in rv.get("findings", []):
+            row["filed"] += 1
+            status = finding.get("status")
+            if status == "fixed":
+                row["fixed"] += 1
+            elif status == "rejected":
+                reason = finding.get("reason")
+                row["rejected"][reason if reason in REJECTION_REASONS else "unknown"] += 1
+    return out
+
+
 def write_scorecard(h, r, d: Path) -> dict:
     s = h.read_flat(d / "state.yaml")
     reviews = json.loads((d / "reports" / "reviews.json").read_text()) if (d / "reports" / "reviews.json").exists() else []
@@ -350,6 +376,7 @@ def write_scorecard(h, r, d: Path) -> dict:
         "started": s.get("started"), "delivered": s.get("delivered") or "", "pr": s.get("pr", ""),
         "hours_to_pr": hours(s.get("started"), s.get("delivered")) if s.get("delivered") and not s.get("closed_verdict") else "unknown",
         "review_rounds": sum(rv["kind"] in ("code", "fresh") for rv in reviews),
+        "rejections": rejection_counts(reviews),
         "findings": {sev: sum(f["severity"] == sev for f in findings) for sev in ("P1", "P2", "P3")},
         "lesson_floor_raises": sum(bool(f.get("raised")) for f in findings),
         "checks_fired": sorted({f["check"] for f in findings if f.get("check")}),
@@ -486,6 +513,22 @@ def cmd_scoreboard(a, h) -> int:
         print(f"   median hours to PR {sorted(hrs)[len(hrs) // 2] if hrs else 'unknown'} · "
               f"output tokens {sum(t['output'] for t in tokens) if tokens else 'unknown'}"
               f"{f' ({len(group) - len(tokens)} runs unknown)' if tokens and len(tokens) < len(group) else ''}")
+        totals: dict = {}
+        for card in group:
+            for kind, row in (card.get("rejections") or {}).items():
+                acc = totals.setdefault(kind, {
+                    "filed": 0, "fixed": 0,
+                    "rejected": {reason: 0 for reason in (*REJECTION_REASONS, "unknown")},
+                })
+                acc["filed"] += row.get("filed", 0)
+                acc["fixed"] += row.get("fixed", 0)
+                for reason in acc["rejected"]:
+                    acc["rejected"][reason] += (row.get("rejected") or {}).get(reason, 0)
+        for kind, row in sorted(totals.items()):
+            rejected = row["rejected"]
+            print(f"   {kind} filed {row['filed']} · fixed {row['fixed']} · "
+                  f"rejected wrong {rejected['wrong']} intentional {rejected['intentional']} "
+                  f"not-worth-it {rejected['not-worth-it']} unknown {rejected['unknown']}")
         for c in group:
             for e in c["escapes"]:
                 print(f"   ESCAPE {c['ticket']} {e['kind']} missed by {e['layer']}: {e['text']}")

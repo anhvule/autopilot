@@ -94,6 +94,7 @@ Risk areas: auth
 - A plan review may include `"exemptions": [{"item": "A3", "reason": "needs the camera"}]` when no simulator test can drive that device item. `review record` keeps the reason. `done` reads the latest plan review: a later plan review that omits the item needs a companion again. Any other review kind with `exemptions` is refused. A blank reason is refused and nothing is written.
 - `tags` is optional. Tag `data-integrity` when a user following the UI saves or shows a wrong amount, date or record.
 - Severity scale: P1 wrong or unsafe behavior a user would hit · P2 a defect or missing case that should block the merge · P3 polish. Any path where a user following the UI saves or shows a wrong amount, date or record is at least P2. `review record` refuses that finding below P2.
+- Resolving a finding: `harness review <T> resolve <id> --how fixed`, or `--how rejected --reason wrong|intentional|not-worth-it --note "<why>"`. The note is still required. A rejection saved before reasons existed counts as `unknown` on the scorecard, not as zero and not as one of the three. The scoreboard adds those totals per reviewer, within one harness version.
 
 ## `pr-body.md`
 

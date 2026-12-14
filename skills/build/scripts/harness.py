@@ -112,6 +112,9 @@ CONSEQUENCE_WORDS = {
 }
 
 
+REJECTION_REASONS = ("wrong", "intentional", "not-worth-it")
+
+
 class Fail(Exception):
     """A rule failed (exit 1)."""
 
@@ -2216,15 +2219,22 @@ def cmd_review(a) -> int:
             print(f"LESSON FLOOR raised to P2: {', '.join(raised)}")
         return 0
     if a.action == "resolve":
+        if a.how == "fixed" and a.reason:
+            raise Usage("marking a finding fixed takes no --reason")
         if a.how == "rejected" and not a.note:
             raise Usage("rejecting a finding needs --note with the reason")
+        if a.how == "rejected" and a.reason not in REJECTION_REASONS:
+            raise Usage("rejecting a finding needs --reason wrong, intentional or not-worth-it")
         for rv in reviews:
             for f in rv["findings"]:
                 if f["id"] == a.finding:
                     f["status"], f["resolution"] = a.how, a.note or ""
+                    if a.how == "rejected":
+                        f["reason"] = a.reason
                     reviews_path(r).write_text(json.dumps(reviews, indent=2))
-                    r.journal("fixed" if a.how == "fixed" else "decided", f"{a.finding} {a.how} {a.note or ''}")
-                    print(f"{a.finding} {a.how}")
+                    r.journal("fixed" if a.how == "fixed" else "decided",
+                              f"{a.finding} {a.how} {a.reason or ''} {a.note or ''}".strip())
+                    print(f"{a.finding} {a.how}" + (f" {a.reason}" if a.reason else ""))
                     return 0
         raise Usage(f"no finding {a.finding}")
     problems = review_problems(r, reviews)
@@ -2814,6 +2824,8 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("finding", nargs="?")
     s.add_argument("--file", help="findings JSON written by the reviewer (record)")
     s.add_argument("--how", choices=["fixed", "rejected"])
+    s.add_argument("--reason", choices=REJECTION_REASONS,
+                   help="why a rejected finding is not a fix: wrong, intentional or not-worth-it")
     s.add_argument("--note")
 
     keyed("handoff-check", cmd_handoff_check, "validate handoff.md")

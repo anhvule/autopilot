@@ -13,7 +13,7 @@ disable-model-invocation: true
 ## Steps
 
 1. **Measure first.** Run `harness retro size` and keep the byte count. When the repo is linked to a hub, `retro size` also takes the before snapshot in the hub. Then run `harness retro status` and `harness scoreboard --since-retro`. Compare runs only within one version; a version line with `unknown` data is unknown, not zero.
-2. **Start from escapes.** For each `ESCAPE` line, read that run's folder (`task/<T>/` or `task/_archive/<T>/`): its journal, reviews, verify index and handoff. Name **the layer that missed it** and the concrete signal it would have needed. Then scan for repeats: the same cause across runs, Needs-you items a standing flag could answer, `not verified` items that keep recurring, and lesson-floor raises.
+2. **Start from escapes.** For each `ESCAPE` line, read that run's folder (`task/<T>/` or `task/_archive/<T>/`): its journal, reviews, verify index and handoff. Name **the layer that missed it** and the concrete signal it would have needed. Then scan for repeats: the same cause across runs, Needs-you items a standing flag could answer, `not verified` items that keep recurring, and lesson-floor raises. Read the scoreboard's rejection totals. A reviewer that is often `wrong` is noise; say so in the retro, and do not add a check to silence it.
 3. **Climb the fix ladder.** For each cause, take the first rung that holds:
    1. **Code, repo-local:** a script under `.harness/checks/` wired into `[done] extra`, a lint rule, a nav-doc fix, or an adapter config value. Apply it.
    2. **A review check** in `.harness/review-checks.md`: `### RC-<n>`, a `Trigger:` that names a diff shape, and a `Check:` of at most two sentences. It is **replay-gated**:
