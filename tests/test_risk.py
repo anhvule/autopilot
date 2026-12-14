@@ -59,7 +59,8 @@ class Risk(LifecycleBase):
         self.ready("auth", extra=("login.py",))
         section = self.section()
         self.assertEqual(section, "## Risk\nLane: quick\nRisk area: auth\n"
-                                  "Review depth: read the risky files\n- login.py\n")
+                                  "Review depth: read the risky files\n"
+                                  "Sensitive path: login.py\n- login.py\n")
         for bad, named in ((section.replace("Risk area: auth\n", ""), "Risk area: auth"),
                            (section.replace("Lane: quick\n", ""), "Lane: quick"),
                            (section.replace("- login.py\n", ""), "- login.py"),
@@ -94,6 +95,93 @@ class Risk(LifecycleBase):
         self.ready()
         self.assertEqual(self.r.h("lane", "ABC-1", "--escalate", "wider than planned")[0], 0)
         self.assertIn("Review depth: read the diff", self.section())
+
+    def test_a_sensitive_path_raises_depth_and_leaves_the_lane(self):
+        self.ready(extra=("auth/login.py",))
+        self.assertIn("lane: quick", self.r.h("state", "ABC-1")[1])
+        section = self.section()
+        self.assertIn("Review depth: read the risky files", section)
+        self.assertIn("Sensitive path: auth/login.py", section)
+        self.assertIn("- auth/login.py\n", section)
+        code, out = self.pr(section.replace("Sensitive path: auth/login.py\n", ""))
+        self.assertEqual(code, 1, out)
+        self.assertIn("Sensitive path: auth/login.py", out)
+        self.assertEqual(self.pr(section)[0], 0)
+        self.assert_done()
+
+    def test_a_config_glob_adds_a_path_and_a_built_in_stays(self):
+        self.ready(extra=("auth/gate.py", "notes/todo.txt"))
+        cfg = self.r.main / ".harness" / "config.toml"
+        cfg.write_text(cfg.read_text() + '\n[review]\nsensitive = ["**/notes/**"]\n')
+        section = self.section()
+        self.assertIn("Sensitive path: auth/gate.py", section)
+        self.assertIn("Sensitive path: notes/todo.txt", section)
+        self.assertIn("Review depth: read the risky files", section)
+
+    def test_a_declared_area_and_a_sensitive_path_list_both_once(self):
+        self.ready("auth", extra=("session_store.py", "Dockerfile"))
+        section = self.section()
+        self.assertIn("Sensitive path: Dockerfile", section)
+        self.assertIn("- Dockerfile\n- session_store.py\n", section)
+        self.assertEqual(section.count("- Dockerfile"), 1)
+        self.assertEqual(section.count("- session_store.py"), 1)
+
+    def test_similar_names_are_not_sensitive(self):
+        self.ready(extra=("DesignSystem/Colors.swift", "src/assign.ts", "src/author.ts", "HomeViewModel.swift"))
+        section = self.section()
+        self.assertEqual(section, "## Risk\nLane: quick\nReview depth: skim\n")
+
+    def test_a_deleted_or_renamed_sensitive_file_counts_under_its_old_path(self):
+        r = self.r
+        (r.main / "auth").mkdir()
+        (r.main / "auth" / "token.py").write_text("x = 1\n")
+        (r.main / "login.py").write_text("y = 1\n")
+        r.sh("git", "add", "auth/token.py", "login.py")
+        r.sh("git", "commit", "-q", "-m", "seed sensitive")
+        r.sh("git", "push", "-q", "origin", "main")
+        self.start()
+        (r.root / "auth" / "token.py").unlink()
+        r.commit("auth/token.py")
+        r.sh("git", "-C", str(r.root), "mv", "login.py", "plain.py")
+        r.sh("git", "-C", str(r.root), "commit", "-q", "-m", "rename")
+        head = r.sh("git", "-C", str(r.root), "rev-parse", "HEAD")
+        (r.run_dir / "intent.md").write_text(f"Risk areas: none\n{INTENT}")
+        self.assertEqual(r.h("lane", "ABC-1")[0], 0)
+        self.assertEqual(r.h("review", "ABC-1", "record", "--file", r.review("fresh", head))[0], 0)
+        self.assertEqual(r.h("checks", "ABC-1")[0], 0)
+        self.assertEqual(r.h("prove", "ABC-1", "A1", "--method", "unit", "--cmd", PASSING_TEST)[0], 0)
+        self.assertEqual(r.h("prove", "ABC-1", "A2", "--method", "static", "--result", "pass",
+                             "--note", "README.md:1")[0], 0)
+        (r.run_dir / "handoff.md").write_text(HANDOFF)
+        section = self.section()
+        self.assertIn("Sensitive path: auth/token.py", section)
+        self.assertIn("Sensitive path: login.py", section)
+
+    def test_a_full_run_names_the_path_and_still_reads_the_diff(self):
+        self.ready(touches="auth", extra=("Dockerfile",))
+        section = self.section()
+        self.assertIn("Lane: full\n", section)
+        self.assertIn("Review depth: read the diff", section)
+        self.assertIn("Sensitive path: Dockerfile", section)
+        self.assertNotIn("\n- Dockerfile", section)
+
+    def test_the_scorecard_keeps_sensitive_paths_after_the_worktree_is_gone(self):
+        self.ready(extra=("auth/login.py",))
+        self.assertEqual(self.pr(self.section())[0], 0)
+        self.assert_done()
+        self.r.sh("git", "-C", str(self.r.main), "worktree", "remove", "--force", str(self.r.root))
+        code, out = self.r.h("scorecard", "ABC-1")
+        self.assertEqual(code, 0, out)
+        card = json.loads(out)
+        self.assertEqual(card["sensitive_paths"], ["auth/login.py"])
+        self.assertEqual(card["review_depth"], "read the risky files")
+
+    def test_doctor_warns_when_a_sensitive_glob_matches_nothing(self):
+        self.start()
+        cfg = self.r.main / ".harness" / "config.toml"
+        cfg.write_text(cfg.read_text() + '\n[review]\nsensitive = ["no/such/**"]\n')
+        _code, out = self.r.h("doctor")
+        self.assertIn("WARN sensitive — glob matches no file: no/such/**", out)
 
 
 if __name__ == "__main__":

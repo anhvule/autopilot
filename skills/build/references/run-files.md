@@ -113,12 +113,13 @@ Statements only: assumed decisions, deferrals, open P3s.
 Lane: quick
 Risk area: auth
 Review depth: read the risky files
+Sensitive path: src/login.py
 - src/login.py
 ```
 
 - Every acceptance id must appear in `## Proof`.
 - No tool attribution.
-- `## Risk` is copied from `harness risk <T>`: the Lane, one line per name on `Risk areas:`, and the Review depth. A quick run with no area is `skim`; a quick run with an area is `read the risky files`, followed by those files (picked by the words in their paths; an area no path matches lists every changed file); every other run is `read the diff`. `pr` and `done` refuse a missing line or another depth. Run it again after a commit or a lane change.
+- `## Risk` is copied from `harness risk <T>`: the Lane, one line per name on `Risk areas:`, the Review depth, and one `Sensitive path:` line per changed file that matches a built-in glob or `[review] sensitive`. A quick run with no area and no Sensitive path is `skim`; a quick run with an area or a Sensitive path is `read the risky files`, followed by both sets of files with no duplicate; every other run is `read the diff` and still names each Sensitive path. `pr` and `done` refuse a missing line or another depth. Run it again after a commit or a lane change. A Sensitive path does not change the Lane.
 - Repo-specific sections (for example `## Production impact`, or `Closes <T>`) come from the repo guide.
 
 ## `handoff.md`

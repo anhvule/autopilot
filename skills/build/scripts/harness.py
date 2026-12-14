@@ -95,6 +95,7 @@ DEFAULT_CONFIG = {
     "done": {"extra": []},
     "hub": {"tasks_dir": ""},
     "secrets": {"patterns": []},
+    "review": {"sensitive": []},
     "release": {"deployed_ref_cmd": "", "branch_template": ""},
     "probes": {},
     "investigate": {"max_probes": 15, "token_budget": 150000},

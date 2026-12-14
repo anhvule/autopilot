@@ -632,6 +632,9 @@ def cmd_doctor(a, h) -> int:
         failed |= bool(problem)
     if hub_warn:
         print(f"WARN hub remote — {hub_warn}")
+    missing_globs = h.risk.unmatched_globs(tracked_files(main), cfg)
+    if missing_globs:
+        print(f"WARN sensitive — glob matches no file: {', '.join(missing_globs)}")
     try:
         plugin_detail = plugin_freshness.plugin_warning(plugin_freshness.plugin_root())
     except Exception as e:  # a stale-plugin warning never fails doctor

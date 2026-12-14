@@ -19,6 +19,7 @@ disable-model-invocation: true
      - `typecheck`, `lint` and `test` are the commands CI runs. `test` must print a count that `tests_ran_regex` captures.
      - `{files}` marks where a focused run's file list goes, when the runner accepts files.
    - **copy:** the untracked files a worktree needs to build, such as `untracked_secret_files` and any git-ignored config the guides mention. They're copied by script, never read.
+   - **Sensitive paths:** `[review] sensitive` adds globs to the built-in list (CI workflows, Dockerfiles, migrations, auth, login, Fastfile, entitlements). Offer it when the repo has paths that list misses. A glob here cannot remove a built-in one. `doctor` warns when one matches no tracked file.
 3. **Ask the owner once**, as one message. Each question is self-contained and puts your recommendation first:
    - **Team or solo repo?** Recommend team when `authors > 1` or the remote belongs to an organization.
      - Team: harness files stay git-excluded and backed up.

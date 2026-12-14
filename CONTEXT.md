@@ -115,8 +115,12 @@ The depth of a run, quick or full, chosen by a scripted consequence test rather 
 _Avoid_: mode, track
 
 **Review depth**:
-The reading the PR asks of the owner, set by a script from the Lane and the risk areas: skim, read the risky files, or read the diff.
+The reading the PR asks of the owner, set by a script from the Lane, the risk areas and any Sensitive path: skim, read the risky files, or read the diff. A Sensitive path raises a quick run to at least read the risky files. The run cannot lower it.
 _Avoid_: risk score, priority
+
+**Sensitive path**:
+A changed path the owner always wants to read, matched by a glob from a short built-in list or `[review] sensitive` in the repo's config. It is found in the diff, unlike a Risk area, which the run declares. A config glob is added to the built-in list and cannot remove one.
+_Avoid_: risky file, protected path
 
 **Done checker**:
 The checker that decides when a run is finished; a goal-first run ends only when it exits 0.
