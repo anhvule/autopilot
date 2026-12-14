@@ -22,6 +22,9 @@ class Risk(LifecycleBase):
         if touches:
             for n, kind in enumerate(("plan", "code"), 2):
                 self.assertEqual(r.h("review", "ABC-1", "record", "--file", r.review(kind, head, n=n))[0], 0)
+        _status, status_out = r.h("review", "ABC-1", "status")
+        if "\nsecurity " in f"\n{status_out}":
+            self.assertEqual(r.h("review", "ABC-1", "record", "--file", r.review("security", head))[0], 0)
         self.assertEqual(r.h("checks", "ABC-1")[0], 0)
         self.assertEqual(r.h("prove", "ABC-1", "A1", "--method", "unit", "--cmd", PASSING_TEST)[0], 0)
         self.assertEqual(r.h("prove", "ABC-1", "A2", "--method", "static", "--result", "pass",

@@ -1,0 +1,8 @@
+{
+  "file": "old.py",
+  "line": 2,
+  "severity": "P2",
+  "origin": "pre-existing",
+  "input": "tax(10)",
+  "wrong": "the tax is 0"
+}

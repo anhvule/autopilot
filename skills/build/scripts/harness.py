@@ -64,6 +64,7 @@ import hotfix  # noqa: E402
 import probes  # noqa: E402
 import reality
 import review_eval  # noqa: E402
+import review_rounds  # noqa: E402
 import risk  # noqa: E402
 TICKET_RE = re.compile(r"^[A-Za-z][A-Za-z0-9]*-[0-9]+$")
 SLUG_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+){0,3}$")
@@ -1391,7 +1392,9 @@ def run_command(cmd: str, cwd: Path, log: Path, regex: str = "", count_tests=Non
     stays the real command so `--baseline` can re-run it; callers scrub cmd when
     writing durable JSON artifacts.
     """
-    p = subprocess.run(cmd, shell=True, cwd=cwd, capture_output=True, text=True)
+    env = os.environ.copy()
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    p = subprocess.run(cmd, shell=True, cwd=cwd, capture_output=True, text=True, env=env)
     out = p.stdout + p.stderr
     log.write_text(redact(out) if redact else out)
     res = {"cmd": cmd, "exit": p.returncode, "raw_exit": p.returncode, "log": str(log)}
@@ -1582,6 +1585,34 @@ def _remove_cap_line(text: str, klass: str) -> str:
     body = kept if any(line.strip().startswith("-") for line in kept) else [NOTHING_LINE]
     merged = lines[:start + 1] + body + ([""] if end < len(lines) else []) + lines[end:]
     return "\n".join(merged).rstrip() + "\n"
+
+
+def apply_round_cap(r: Run, reviews: list[dict], number: int) -> int:
+    """Round 3 or later ended with a P1/P2 open: one Needs-you entry, then wait."""
+    listed = ", ".join(
+        f"{f['id']} ({f['severity']}) {f.get('file', '')}".rstrip()
+        for f in review_rounds.open_blocking(reviews)) or "none"
+    files = ", ".join(review_rounds.repeat_files(reviews)) or "none"
+    entry = (f"- [risk] Review round {number} ended with open findings: {listed}. "
+             f"Files flagged in more than one round: {files}. The run is waiting on you.")
+    reason = f"Review round {number} ended with open findings: {listed}"
+    r.set(waiting="owner", waiting_reason=reason, waiting_since=now(),
+          review_cap_head=r.head(), review_cap_round=str(number), review_extra="")
+    r.journal("blocked", f"waiting on owner: {reason}")
+    path = r.dir / "handoff.md"
+    if path.exists():
+        text = "\n".join(
+            line for line in path.read_text().splitlines()
+            if not line.strip().startswith("- [risk] Review round ")) + "\n"
+        path.write_text(_insert_needs(text, entry, "Review round"))
+    else:
+        path.write_text(
+            f"# {r.key} handoff\n\n## Needs you\n{entry}\n\n"
+            "## Decided for you\n"
+            "- Stopped at the review round cap.\n")
+    print(f"NEEDS-YOU {entry[2:]}")
+    print(f"WAITING-OWNER {r.key} {reason}")
+    return 3
 
 
 def write_needs_you(r: Run, klass: str, count: int, evidence: str) -> None:
@@ -2171,13 +2202,25 @@ def cmd_review(a) -> int:
     if a.action == "record":
         data = json.loads(Path(a.file).read_text())
         kind = data.get("kind")
-        if kind not in ("plan", "diagnosis", "code", "fresh"):
-            raise Usage("review kind must be plan | diagnosis | code | fresh")
+        if kind not in ("plan", "diagnosis", "code", "fresh", "security"):
+            raise Usage("review kind must be plan | diagnosis | code | fresh | security")
         if kind == "diagnosis" and not (diagnosis.investigates(r.state()) and (r.dir / "diagnosis.md").exists()):
             raise Usage("a diagnosis review needs an investigate run with a diagnosis.md")
         head = r.head()
-        if kind in ("code", "fresh") and data.get("head") != head:
+        if kind in review_rounds.CHAINED and data.get("head") != head:
             raise Fail(f"review covers {str(data.get('head'))[:12]}, but HEAD is {head[:12]}: re-review HEAD")
+        state = r.state()
+        base = state.get("base_sha", "")
+        start_problem = review_rounds.start_problem(kind, data, reviews, base)
+        if start_problem:
+            raise Fail(start_problem)
+        cap_head = state.get("review_cap_head") or ""
+        kinds = review_rounds.required(
+            state.get("lane"), security=bool(review_rounds.security_triggers(sys.modules[__name__], r)))
+        if (cap_head and kind in kinds
+                and not review_rounds.same_commit(str(data.get("head") or ""), cap_head)
+                and state.get("review_extra") != "1"):
+            raise Fail("round cap: the owner has not allowed another round")
         exemptions = recorded_exemptions(r, data["exemptions"], kind) if "exemptions" in data else None
         checks, n, raised = known_checks(r.main), len(reviews) + 1, []
         findings = []
@@ -2197,6 +2240,25 @@ def cmd_review(a) -> int:
                 raise Fail(
                     f"finding {k} tagged data-integrity is {sev}; "
                     "a wrong amount, date or record is at least P2")
+            if kind in ("code", "fresh", "security"):
+                origin, origin_err = review_rounds.finding_origin(f)
+                if origin_err:
+                    raise Usage(f"finding {k}: {origin_err}")
+                instances, inst_err = review_rounds.finding_instances(f)
+                if inst_err:
+                    raise Usage(f"finding {k}: {inst_err}")
+                if origin == "pre-existing":
+                    spots = [(str(f.get("file") or ""), f.get("line"))]
+                    spots += [(item["file"], item["line"]) for item in instances or []]
+                    for path, line_no in spots:
+                        problem = pre_existing_line(r, path, line_no)
+                        if problem:
+                            raise Fail(f"finding {k}: {problem}")
+                f = {**f, "origin": origin}
+                if instances is not None:
+                    f = {**f, "instances": instances}
+            else:
+                f = {key: value for key, value in f.items() if key not in ("origin", "instances")}
             cited = f.get("check") or ""
             if cited in checks and sev == "P3":
                 raised.append(f"R{n}-F{k}")
@@ -2205,6 +2267,9 @@ def cmd_review(a) -> int:
                              "raised": f"R{n}-F{k}" in raised})
         entry = {"n": n, "kind": kind, "head": data.get("head", head), "at": now(),
                  "file": str(Path(a.file).resolve()), "findings": findings}
+        named = str(data.get("from") or "").strip() if kind in review_rounds.CHAINED and "from" in data else ""
+        if named:
+            entry["from"] = review_rounds.canon_start(named, review_rounds.covered_through(reviews, kind, base))
         if exemptions is not None:
             entry["exemptions"] = exemptions
         if kind == "diagnosis":
@@ -2218,6 +2283,13 @@ def cmd_review(a) -> int:
             print(f"EXEMPT {ex['item']}: {ex['reason']}")
         if raised:
             print(f"LESSON FLOOR raised to P2: {', '.join(raised)}")
+        counted = review_rounds.since_reset(reviews, state)
+        if kind in kinds and review_rounds.round_complete(counted, kinds, head):
+            number = review_rounds.round_count(counted, kinds, base)
+            if number >= 3 and review_rounds.open_blocking(reviews):
+                return apply_round_cap(r, reviews, number)
+            if state.get("review_extra") == "1":
+                r.set(review_cap_head="", review_cap_round="", review_extra="")
         return 0
     if a.action == "resolve":
         if a.how == "fixed" and a.reason:
@@ -2239,10 +2311,19 @@ def cmd_review(a) -> int:
                     return 0
         raise Usage(f"no finding {a.finding}")
     problems = review_problems(r, reviews)
+    base = r.state().get("base_sha", "")
+    triggers = review_rounds.security_triggers(sys.modules[__name__], r)
+    for line in review_rounds.status_lines(
+            reviews, review_rounds.required(r.state().get("lane"), security=bool(triggers)),
+            base, r.head(), triggers):
+        print(line)
     for rv in reviews:
         opened = [f for f in rv["findings"] if f["status"] == "open"]
-        print(f"R{rv['n']} {rv['kind']} @{rv['head'][:12]} open: " +
-              (", ".join(f"{f['id']}({f['severity']})" for f in opened) or "none"))
+        shown = []
+        for f in opened:
+            also = "".join(f" {i['file']}:{i['line']}" for i in f.get("instances") or [])
+            shown.append(f"{f['id']}({f['severity']}){also}")
+        print(f"R{rv['n']} {rv['kind']} @{rv['head'][:12]} open: " + (", ".join(shown) or "none"))
     if problems:
         print("NOT CLEAR:\n" + "\n".join(f"  - {p}" for p in problems))
         return 1
@@ -2250,20 +2331,43 @@ def cmd_review(a) -> int:
     return 0
 
 
+def pre_existing_line(r: Run, path: str, line) -> str | None:
+    """Why a pre-existing tag is refused, or None when the line was already there."""
+    rel = Path(path)
+    if not path or rel.is_absolute() or ".." in rel.parts or isinstance(line, bool) or not isinstance(line, int):
+        return "that line does not exist at HEAD"
+    shown = run(["git", "-C", str(r.root), "show", f"HEAD:{path}"], check=False)
+    if shown.returncode != 0:
+        return "that line does not exist at HEAD"
+    text = shown.stdout.splitlines()
+    if line < 1 or line > len(text):
+        return "that line does not exist at HEAD"
+    remote = r.config["repo"]["remote"]
+    base = r.state().get("base", "main")
+    since = git(r.root, "merge-base", "HEAD", f"{remote}/{base}", check=False) or r.state().get("base_sha", "")
+    diff = git(r.root, "diff", "-U0", "--no-renames", since, "HEAD", "--", path)
+    if review_rounds.added_or_changed(diff, line):
+        return "the run added or changed that line"
+    return None
+
+
 def review_problems(r: Run, reviews: list[dict] | None = None) -> list[str]:
     reviews = load_reviews(r) if reviews is None else reviews
-    lane, head, problems = r.state().get("lane"), r.head(), []
+    state = r.state()
+    lane, head, problems = state.get("lane"), r.head(), []
+    base = state.get("base_sha", "")
     code = [rv for rv in reviews if rv["kind"] in ("code", "fresh")]
     if not any(rv["head"] == head for rv in code):
         problems.append(f"no code review covers HEAD {head[:12]}")
+    triggers = review_rounds.security_triggers(sys.modules[__name__], r)
+    problems += review_rounds.behind_lines(
+        reviews, review_rounds.required(lane, security=bool(triggers)), base, head, triggers)
     if lane == "full":
         for kind in ("plan", "code", "fresh"):
             if not any(rv["kind"] == kind for rv in reviews):
                 problems.append(f"full lane needs a {kind} review")
-    for rv in reviews:
-        for f in rv["findings"]:
-            if f["status"] == "open" and f["severity"] in ("P1", "P2"):
-                problems.append(f"{f['id']} {f['severity']} open: {f.get('summary', '')}")
+    for f in review_rounds.open_blocking(reviews):
+        problems.append(f"{f['id']} {f['severity']} open: {f.get('summary', '')}")
     return problems
 
 
@@ -2328,6 +2432,12 @@ def handoff_problems(r: Run) -> list[str]:
     problems += [f"flaky test missing from handoff: {t}"
                  for t in flaky.unnamed(text, flaky.names(r.dir))]
     problems += failure_history_problems(r, text)
+    needs = sec.get("needs you", "")
+    for finding in review_rounds.pre_existing_of(load_reviews(r), ("P1", "P2")):
+        named = [line for line in needs.splitlines() if finding["id"] in line]
+        if not any("[risk]" in line for line in named):
+            problems.append(
+                f"{finding['id']} is pre-existing: name it under ## Needs you as a [risk] item")
     problems += diagnosis.disclosure_problems(sys.modules[__name__], r, text)
     problems += forward_port.disclosure_problems(sys.modules[__name__], r, text)
     problems += probes.cap_disclosure_problems(r, text)
@@ -2369,6 +2479,10 @@ def pr_body_problems(r: Run, body: str, forward: bool = False) -> list[str]:
         if any(line_says_pass(line) for line in lines):
             problems.append(f"`## Proof` shows {i['id']} as PASS; a waiver is WAIVED")
     problems += risk.problems(sys.modules[__name__], r, body)
+    notes = sec.get("notes", "")
+    for finding in review_rounds.pre_existing_of(load_reviews(r), ("P3",)):
+        if finding["id"] not in notes:
+            problems.append(f"`## Notes` must name pre-existing {finding['id']}")
     problems += [f"PR body does not name flaky test {t}" for t in flaky.unnamed(body, flaky.names(r.dir))]
     if re.search(r"(generated with|co-authored-by)", body, re.I):
         problems.append("PR body carries tool attribution; registry convention is none")
