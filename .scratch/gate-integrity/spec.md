@@ -4,10 +4,10 @@
 
 Source: the two-axis code review of 2026-12-26 at `6ad8e80` (PR #93). Vocabulary: `CONTEXT.md`, plus "New terms" below. Architecture: ADR 0001 (shared core + stack adapter), ADR 0002 (goal-first), ADR 0004 (hooks fail closed), ADR 0007 (the run is not trusted with its own gates).
 
-Ordered delivery, in four milestones and 22 tickets. One ticket and one draft PR at a time. Milestone M1 has no blockers and goes first.
+Ordered delivery, in four milestones and 24 tickets. One ticket and one draft PR at a time. Milestone M1 has no blockers and goes first.
 
 - **M1 Honest checkers** (01–07): each gate does what `CONTEXT.md` says, even for an honest run.
-- **M2 Verifier** (08–13): delivery is decided outside the run.
+- **M2 Verifier** (08–13, 23, 24): delivery is decided outside the run.
 - **M3 Operating** (14–16): Tower, Autopilot and the Reviewer score.
 - **M4 Speed and structure** (17–22): the guard's latency, the selftest's time, and the core/adapter seam.
 
@@ -87,6 +87,8 @@ The owner reads a draft PR because the harness says it is proven and reviewed. T
 38. As the owner, I want the guard to deny a run's edits to gate files and its use of owner verbs, so that a fallible run is stopped early, even though the Verifier is the boundary.
 39. As a Retro, I want Scorecards built from Verifications, so that Grades rest on evidence the run could not write.
 40. As the owner, I want every difference between the run's claim and the Verification recorded as an Escape of layer `run`, so that I can see how often a run overstates.
+60. As the owner of a Team repo, I want the Verifier to use a config I approved, so that a run cannot swap the check commands in a file git does not track.
+61. As the owner, I want the Verifier to decide the test count, `[done] extra` and the adapter gates again, so that deleting a failing test does not pass Verification.
 
 ### Operating
 

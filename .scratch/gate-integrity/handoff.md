@@ -8,7 +8,7 @@ Read this, then `spec.md`, then only the tickets in your batch. Work a small bat
 |---|---|
 | 01–08, 18, 19 | done, one commit each |
 | 20 | done, three commits (siblings with generic and iOS, then API, then the contract step) |
-| 09–17, 21, 22 | not started |
+| 09–17, 21–24 | not started |
 
 18 and 19 came first because neither is blocked and both help the rest: a faster suite, and a core module for new code to import.
 
@@ -82,10 +82,10 @@ Choices made in 06 and 07 that the tickets left open:
 Choices made in 08 that the ticket left open:
 
 - **Who may verify**: any agent session is refused, not only the run's own (`CLAUDECODE` and the two session ids), then the recorded session, then any process above the caller that holds the run. So Autopilot must not be started from an agent session; the ticket would show as blocked with that reason.
-- **Team repo**: the base has no committed config, so the main checkout's file is used and the record's `config` says so. The run can edit that file. This is a real gap for team repos, and no ticket covers it. The hub's backup could serve as the trusted copy.
+- **Team repo**: the base has no committed config, so the main checkout's file is used and the record's `config` says so. The run can edit that file. This is a real gap for team repos: ticket 23. It waits on triage for where the approved copy lives.
 - **Which PR**: it must come from this ticket's branch (`<prefix><t>` or `hotfix/<T>`), target the base (a Hotfix may target any release branch), and have the head that the remote branch has.
 - **Known-red**: the Verifier decides it again, by running the failed command where the PR head left the base. The run's own claim is not read.
-- **Not checked yet**: the I6 test count, `[done] extra` and the adapter's done gates, so deleting a test still passes here. No ticket has this. A Hotfix's Forward-port PR is not verified either.
+- **Not checked yet**: the I6 test count, `[done] extra` and the adapter's done gates, so deleting a test still passes here: ticket 24. A Hotfix's Forward-port PR is not verified either, and no ticket has that.
 - **`{port}`, `{inspector}` and `{mock_port}`** in a check command fail Verification, because only the run has those servers. 09 needs a server of its own for `api` replay and can lift this. `{sim}` uses the simulator the run claimed.
 - **No PR**: an investigate run that ends without one is still set to delivered by `done`; the owner's answer at the gate closes it. Autopilot never calls such a ticket delivered.
 - **After a failure** the run stays `claimed-done` and the ticket is blocked. 10 sends it back to running as a Review round. The Verifier runs once per claim and head; the owner can run it again by hand.
