@@ -87,7 +87,8 @@ def device_owed(d: Path) -> list[str]:
 def proof_line(item: dict, row: dict) -> str:
     word = "PASS" if row["result"] == "pass" else "FAIL"
     note = f": {row['note']}" if row.get("note") else ""
-    return f"- {item['id']} {item['method']} — {word} (owner device result{note})"
+    attested = " · Run-attested" if row["result"] == "pass" else ""
+    return f"- {item['id']} {item['method']} — {word} (owner device result{note}){attested}"
 
 
 def with_device_line(body: str, item: dict, row: dict) -> str:

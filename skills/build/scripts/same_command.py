@@ -102,6 +102,11 @@ def selection(cmd: str, ad) -> tuple:
     return tuple(sorted(set(found)))
 
 
+def checks_nothing(cmd: str) -> bool:
+    """Whether every step of the command is one that cannot fail on what the item claims."""
+    return all(words[0] in NO_OPS for _, words in _links(cmd))
+
+
 def item_with_same_selection(r: core.Run, item: str, cmd: str, latest: tuple[dict, ...], ad) -> str:
     """The other item whose current proof on this build selects what `cmd` selects, or ""."""
     wanted = selection(cmd, ad)

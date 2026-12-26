@@ -115,7 +115,7 @@ The depth of a run, quick or full, chosen by a scripted consequence test rather 
 _Avoid_: mode, track
 
 **Review depth**:
-The reading the PR asks of the owner. The first row that applies wins: a full, escalated or investigate run is read the diff; a one-way change, more than 1,000 counted lines, or a rule the run added that would lower its own count is read the diff; a Risk area or a Sensitive path is read the risky files; otherwise skim. Undo and Size can only raise it. The run cannot lower it.
+The reading the PR asks of the owner. The first row that applies wins: a full, escalated or investigate run is read the diff; a one-way change, more than 1,000 counted lines, or a rule the run added that would lower its own count is read the diff; a Risk area, a Sensitive path or a Run-attested item on a Risk area is read the risky files; otherwise skim. Undo and Size can only raise it. The run cannot lower it.
 _Avoid_: risk score, priority
 
 **Sensitive path**:
@@ -139,12 +139,16 @@ The checker that decides when a run is finished; a goal-first run ends only when
 _Avoid_: definition of done (as prose)
 
 **Verifier**:
-The harness process, not started by the run, that decides whether a run is delivered. Autopilot starts it when a run claims done; the owner starts it with `harness verify`. It takes the tree from the PR head and the check commands from the base, and reads the run folder only for the claim it is checking.
+The harness process, not started by the run, that decides whether a run is delivered. Autopilot starts it when a run claims done; the owner starts it with `harness verify`. It takes the tree from the PR head and the check commands from the base, runs each Proof's command again there, and reads the run folder only for the claim it is checking.
 _Avoid_: auditor, second run
 
 **Verification**:
-The Verifier's record for one PR head: what the checks did there, and pass or fail. It is kept under the owner's home, never in the repo. One that is missing, altered or about another head is never a pass.
+The Verifier's record for one PR head: what the checks did there, what each replayed Proof did, which items are Run-attested, and pass or fail. It is kept under the owner's home, never in the repo. One that is missing, altered or about another head is never a pass.
 _Avoid_: verdict (that is a Diagnosis's conclusion), attestation
+
+**Run-attested**:
+A passed Proof the Verifier could not replay on the PR head, so only the run vouches for it: a device, tx or simulator result, a live probe, or one with no command that can run again. The Verification and the PR's `## Proof` both say so. One on a Risk area raises Review depth. It is not a failure, and not the same as not verified.
+_Avoid_: unverified, trusted
 
 **Unattended**:
 A run that never opens a dialog: it parks questions in the clarify file and records its waiting state on disk.

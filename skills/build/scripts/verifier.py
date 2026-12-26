@@ -2,6 +2,7 @@
 
 A run's `done` is a claim. `harness verify <T>` reads that claim from the run folder and nothing else. The
 tree is the PR head, in a fresh worktree. The check commands come from the config committed on the base.
+The Proofs are the run's commands, run again here (`replay.py`).
 What it finds is a Verification, stored where Autopilot looks for it (`verification.py`).
 """
 from __future__ import annotations
@@ -14,13 +15,14 @@ from pathlib import Path
 
 import core
 import known_red
+import replay
 import session
 import verification
 
 CHECKS = ("typecheck", "lint", "test")
 # A run starts these for its own tree. The Verifier has none of its own yet, and the run's would answer for the run.
 RUN_SERVERS = ("{port}", "{inspector}", "{mock_port}")
-PR_FIELDS = "url,state,headRefOid,headRefName,baseRefName"
+PR_FIELDS = "url,state,headRefOid,headRefName,baseRefName,body"
 
 
 class Candidate(core.Run):
@@ -36,6 +38,12 @@ class Candidate(core.Run):
 
     def state(self) -> dict:
         return dict(self._state)
+
+    def set(self, **values) -> None:
+        self._state.update({k: str(v) for k, v in values.items()})  # in memory: a server's port, for one replay
+
+    def journal(self, kind: str, text: str) -> None:
+        """The run's journal is the run's. What the Verifier does goes into the Verification."""
 
     def at(self, root: Path) -> None:
         self._state["worktree"] = str(root)
@@ -141,17 +149,22 @@ def run_check(c: Candidate, name: str, root: Path, base_sha: str) -> dict:
     return {**res, "why": f"exit {ran['raw_exit']}"}
 
 
-def check_head(c: Candidate, head: str, base_sha: str) -> tuple[list[dict], list[str]]:
-    """Run the base's check commands on a fresh worktree of the PR head: (results, problems)."""
+def check_head(claimed: core.Run, c: Candidate, head: str, base_sha: str) -> tuple[list[dict], list[dict], list[str]]:
+    """Run the base's check commands and the run's Proofs on a fresh worktree of the PR head.
+
+    Returns (check results, Proof rows, problems).
+    """
     names = [name for name in CHECKS if (c.config["commands"].get(name) or "").strip()]
     if not names:
-        return [], ["no check commands are configured on the base"]
+        return [], [], ["no check commands are configured on the base"]
     fork = core.git(c.main, "merge-base", head, base_sha)
     with core.worktree_at(c, head, "verify") as root:
         if core.git(root, "rev-parse", "HEAD") != head:
             raise core.Usage(f"the worktree {root} is not at the PR head {head[:12]}")
         results = [run_check(c, name, root, fork) for name in names]
-    return results, [f"{res['name']} failed on the PR head: {res['why']}" for res in results if res["result"] == "FAIL"]
+        proofs, unproven = replay.replay_all(claimed, c, root)
+    failed = [f"{res['name']} failed on the PR head: {res['why']}" for res in results if res["result"] == "FAIL"]
+    return results, proofs, failed + unproven
 
 
 # ---------------------------------------------------------------- the command
@@ -204,7 +217,7 @@ def cmd_verify(a) -> int:
         config, base, base_sha, source = base_config(r.main, r.config)
         pr = view_pr(r)
         head = pr["headRefOid"]
-        problems, results = pr_problems(r.key, pr, config, base), []
+        problems, results, proofs = pr_problems(r.key, pr, config, base), [], []
         print(f"VERIFY {r.key} {pr['url']} at {head[:12]} · checks from {source}")
         if not problems:
             remote = config["repo"]["remote"]
@@ -214,15 +227,21 @@ def cmd_verify(a) -> int:
         if not problems:
             if core.git_run(r.main, "cat-file", "-e", f"{head}^{{commit}}").returncode:
                 raise core.Usage(f"cannot fetch the PR head {head[:12]}")
-            results, problems = check_head(Candidate(r, config, store), head, base_sha)
+            results, proofs, problems = check_head(r, Candidate(r, config, store), head, base_sha)
+            problems += replay.body_problems(pr.get("body") or "", proofs)
         said = claimed_checks(r)
         path = verification.save(r.main, {
             "ticket": r.key, "head": head, "pr": pr["url"], "base": base, "base_sha": base_sha, "config": source,
-            "claim": {"status": status, "checks": said}, "checks": results, "problems": problems,
+            "claim": {"status": status, "checks": said}, "checks": results, "proofs": proofs,
+            "run_attested": [row["item"] for row in proofs if row["result"] == replay.ATTESTED], "problems": problems,
             "result": verification.FAIL if problems else verification.PASS, "at": core.now()})
     for res in results:
         why = f" ({res['why']})" if res["why"] else ""
         print(f"{res['result']} {res['name']}{why}" + (f"  → tail -50 {res['log']}" if res["result"] == "FAIL" else ""))
+    for row in proofs:
+        why = f": {row['why']}" if row["why"] else ""
+        print(f"{row['result']} {row['item']}{' companion' if row.get('companion') else ''} [{row['method']}]{why}"
+              + (f"  → tail -50 {row['log']}" if row["result"] == "FAIL" and row["log"] else ""))
     for problem in problems:
         print(f"     - {problem}")
     if said == "pass" and any(res["result"] == "FAIL" for res in results):

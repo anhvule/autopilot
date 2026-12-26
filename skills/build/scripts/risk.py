@@ -14,6 +14,7 @@ from pathlib import Path
 
 import core
 import diagnosis
+import verify_index
 
 SKIM, RISKY_FILES, DIFF = "skim", "read the risky files", "read the diff"
 LIMIT = 1000
@@ -62,18 +63,19 @@ def areas(intent: Path) -> list[str]:
     return [name for name in names or [] if name != "none"]
 
 
-def depth(state: dict, named: list[str], sensitive: list[str] | None = None) -> str:
+def depth(state: dict, named: list[str], sensitive: list[str] | None = None, attested: bool = False) -> str:
     """The first row that applies wins. Undo and Size can only raise it.
 
     Full, escalated or investigate reads the diff. A one-way change, or more than 1,000 counted
-    lines, or a rule the run added that would lower the count, reads the diff. A Risk area or a Sensitive path reads the risky files. Otherwise skim.
+    lines, or a rule the run added that would lower the count, reads the diff. A Risk area, a Sensitive path or a
+    Run-attested item on a Risk area reads the risky files. Otherwise skim.
     """
     if state.get("lane") != "quick" or diagnosis.investigates(state):
         return DIFF
     counted = int(state.get("size_counted") or 0)
     if (state.get("undo") or "").startswith(ONE_WAY) or counted > LIMIT or size_rules(state):
         return DIFF
-    return RISKY_FILES if named or sensitive else SKIM
+    return RISKY_FILES if named or sensitive or attested else SKIM
 
 
 def clean_undo(text: str) -> str:
@@ -300,13 +302,14 @@ def lines(r) -> list[str]:
     paths = remember(r)
     added, removed, files, _counted = measure(r)
     state = r.state()
-    asked = depth(state, named, paths)
+    vouched = {area for found in verify_index.run_attested(r).values() for area in found["areas"]}
+    asked = depth(state, named, paths, bool(vouched))
     out = [f"Lane: {state.get('lane') or 'unset'}", *(f"Risk area: {name}" for name in named),
            f"Review depth: {asked}", f"Undo: {undo}", format_size(added, removed, files),
            *(f"Size rule not used: {rule}" for rule in size_rules(state)),
            *(f"Sensitive path: {path}" for path in paths)]
     if asked == RISKY_FILES:
-        listed = sorted(set(risky_files(named, core.changed_files(r))) | set(paths))
+        listed = sorted(set(risky_files(sorted({*named, *vouched}), core.changed_files(r))) | set(paths))
         out += [f"- {path}" for path in listed]
     return out
 
@@ -324,6 +327,12 @@ def problems(r, body: str) -> list[str]:
         out += [f"`## Risk` says `{line}`; the computed line is `{asked}`"
                 for line in have if re.search(pattern, line) and line != asked]
     return out
+
+
+def too_shallow(body: str) -> bool:
+    """Whether a PR body asks for less than reading the risky files."""
+    asked = re.findall(r"(?im)^\s*Review depth:\s*(.+?)\s*$", core.sections(body).get("risk", ""))
+    return not asked or any(line not in (RISKY_FILES, DIFF) for line in asked)
 
 
 def cmd_risk(a) -> int:

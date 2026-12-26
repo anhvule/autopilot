@@ -5,6 +5,7 @@ Core hooks: detect · count_tests · done_gates · doctor_checks · cleanup · f
 """
 from __future__ import annotations
 
+import contextlib
 import fnmatch
 import json
 import os
@@ -450,7 +451,16 @@ def cmd_mock(a) -> int:
         return 0
     if not a.scenario:
         raise core.Usage("mock start needs a scenario name (a folder in .harness/mock/)")
-    pack = r.main / ".harness" / "mock" / a.scenario
+    requests = r.dir / "verify" / "mock-requests.jsonl"
+    port = start_mock(r, a.scenario, r.main, requests)
+    r.journal("decided", f"mock {a.scenario} on port {port}")
+    print(f"MOCK up scenario={a.scenario} port={port} requests→ {requests}")
+    return 0
+
+
+def start_mock(r, scenario: str, root: Path, requests: Path) -> int:
+    """Serve the scenario pack under `root` for this run. Returns the port."""
+    pack = root / ".harness" / "mock" / scenario
     if not (pack / "routes.json").exists():
         raise core.Usage(f"no scenario pack at {pack}/routes.json")
     stop_mock(r)
@@ -459,7 +469,7 @@ def cmd_mock(a) -> int:
         port = sock.getsockname()[1]
     log = open(r.dir / "logs" / "mock.log", "a")
     proc = subprocess.Popen([sys.executable, "-I", str(MOCK_SERVER), "--pack", str(pack), "--port", str(port),
-                             "--log", str(r.dir / "verify" / "mock-requests.jsonl")],
+                             "--log", str(requests)],
                             stdout=log, stderr=log, start_new_session=True)
     for _ in range(50):
         try:
@@ -470,10 +480,28 @@ def cmd_mock(a) -> int:
     else:
         proc.kill()
         raise core.Fail(f"mock server did not come up → {r.dir / 'logs' / 'mock.log'}")
-    r.set(mock_pid=proc.pid, mock_port=port, mock_scenario=a.scenario)
-    r.journal("decided", f"mock {a.scenario} on port {port}")
-    print(f"MOCK up scenario={a.scenario} port={port} requests→ {r.dir / 'verify' / 'mock-requests.jsonl'}")
-    return 0
+    r.set(mock_pid=str(proc.pid), mock_port=str(port), mock_scenario=scenario)
+    return port
+
+
+def serves(config: dict, method: str) -> bool:
+    """Adapter hook: whether `server` can start what a Proof of this method calls."""
+    return method.startswith("mock:")
+
+
+@contextlib.contextmanager
+def server(r, method: str):
+    """Adapter hook: the mock backend for a `mock:<scenario>` Proof, for as long as the block lasts.
+
+    The pack comes from the tree itself; a Team repo keeps it out of git, so there it is the main checkout's.
+    """
+    scenario = method.split(":", 1)[1]
+    held = (r.root / ".harness" / "mock" / scenario / "routes.json").is_file()
+    try:
+        start_mock(r, scenario, r.root if held else r.main, r.dir / "logs" / "mock-requests.jsonl")
+        yield
+    finally:
+        stop_mock(r)
 
 
 # ---------------------------------------------------------------- tx arming (read by the tap guard)

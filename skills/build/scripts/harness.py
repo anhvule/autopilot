@@ -38,6 +38,7 @@ try:
     import hotfix
     import known_red
     import probes
+    import replay
     import pull_request
     import api_calls
     import core
@@ -1275,6 +1276,8 @@ def cmd_prove(a) -> int:
     note = scrub(a.note) if a.note else ""
     row = {"item": a.item, "method": a.method, "result": result, "build": build,
            "evidence": evidence, "note": note, "cmd": stored_cmd, "at": core.now()}
+    if a.cmd:
+        row["replay"] = scrub(replay.template(r, a.cmd))
     if companion:
         row["companion"] = True
     if a.reproduction:
@@ -1290,6 +1293,9 @@ def cmd_prove(a) -> int:
     shown = f"{a.item} companion {result}" if companion else f"{a.item} {result}"
     print(f"PROOF {shown} [{a.method}] on {build[:12]}{' · ' + note if note else ''}"
           f"{' · ' + class_note if class_note else ''}{' → ' + evidence if evidence else ''}")
+    attested = verify_index.why_not_replayed(row, r.config, ad) if result == "pass" else ""
+    if attested:
+        print(f"RUN-ATTESTED {a.item}: {attested}. The PR's `## Proof` line has to say Run-attested")
     if calls:
         listed = [f"{call['method']} {call['url']} {call['status']}" for call in calls]
         more = f" and {len(listed) - 5} more" if len(listed) > 5 else ""

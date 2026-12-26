@@ -52,11 +52,13 @@ API_MARKERS = (
     "openapi.yaml", "openapi.yml", "openapi.json",
     "swagger.yaml", "swagger.yml", "swagger.json",
 )
-# Scrub auth material from verify logs/evidence before it hits disk.
+# Scrub auth material from verify logs/evidence before it hits disk. `Bearer $TOKEN` names a variable and
+# holds no secret, so it stays: a Proof's command has to run again on the PR head.
+_VARIABLE = r"\$(?:\w+|\{\w+\})(?=[\s'\"\\]|$)"
 _AUTH_PATTERNS = (
-    (re.compile(r"(?i)(Authorization:\s*Bearer\s+)\S+"), r"\1***"),
-    (re.compile(r"(?i)(Authorization:\s+)\S+"), r"\1***"),
-    (re.compile(r"(?i)\b(Bearer\s+)[^\s'\"\\]+"), r"\1***"),
+    (re.compile(rf"(?i)(Authorization:\s*Bearer\s+)(?!{_VARIABLE})\S+"), r"\1***"),
+    (re.compile(rf"(?i)(Authorization:\s+)(?!(?:Bearer\s+)?{_VARIABLE})\S+"), r"\1***"),
+    (re.compile(rf"(?i)\b(Bearer\s+)(?!{_VARIABLE})[^\s'\"\\]+"), r"\1***"),
 )
 _FLAKE_PASS_RE = re.compile(r"\(retry\s*x?\d+\)", re.I)
 
@@ -1297,6 +1299,31 @@ def start_server(r, session: str = "") -> list[str]:
 
 def cleanup(r) -> list[str]:
     return stop_server(r, release=True)
+
+
+def serves(config: dict, method: str) -> bool:
+    """Adapter hook: whether `server` can start what a Proof of this method calls."""
+    return not method.startswith("mock") and bool(api_cfg(config)["server"])
+
+
+@contextmanager
+def server(r, method: str):
+    """Adapter hook: this tree's own server, on a port of its own, for as long as the block lasts."""
+    for row in _read_ledger(ledger_path(r.main)):
+        if row["key"] == r.key:  # left by a Verifier that was killed
+            _kill_pid(row.get("pid", ""))
+    release_port(r.main, r.key)
+    try:
+        try:
+            start_server(r, session=f"verifier-{r.key}")
+        except core.Fail as e:
+            log, kept = Path(r.root) / ".harness-dev.log", r.dir / "logs" / "server.log"
+            if log.is_file():  # the worktree goes; the log has to stay
+                kept.write_text(redact(log.read_text(errors="replace"), r))
+            raise core.Fail(str(e).replace(str(log), str(kept)))
+        yield
+    finally:
+        stop_server(r, release=True)
 
 
 # ---------------------------------------------------------------- OpenAPI contract-diff

@@ -47,7 +47,7 @@ def pr_body_problems(r: core.Run, body: str, forward: bool = False) -> list[str]
     proof = sec.get("proof", "")
     held = forward_states(r) if forward else index_states(r)
     for i in items:
-        lines = [line for line in proof.splitlines() if re.search(rf"\b{i['id']}\b", line)]
+        lines = verify_index.item_lines(proof, i["id"])
         if not lines:
             problems.append(f"`## Proof` has no line for {i['id']}")
             continue
@@ -60,6 +60,8 @@ def pr_body_problems(r: core.Run, body: str, forward: bool = False) -> list[str]
                 problems.append(f"`## Proof` shows {i['id']} as PASS; a waiver is WAIVED")
         elif said and state:
             problems.append(f"`## Proof` shows {i['id']} as PASS; the index holds it as {state}")
+    if not forward:
+        problems += verify_index.undisclosed(proof, verify_index.run_attested(r))
     problems += risk.problems(r, body)
     notes = sec.get("notes", "")
     for finding in review_rounds.pre_existing_of(core.load_reviews(r), ("P3",)):
