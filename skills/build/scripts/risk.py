@@ -1,7 +1,6 @@
 """The PR body's `## Risk` section: the Lane, the intent's risk areas, and the Review depth.
 
 The depth is computed here from state the run already has, so the run copies it and cannot soften it.
-`h` is the harness module, passed in the way `learn` takes it.
 """
 from __future__ import annotations
 
@@ -55,11 +54,11 @@ AREA_PATHS = {
 }
 
 
-def areas(h, intent: Path) -> list[str]:
+def areas(intent: Path) -> list[str]:
     """The names on the intent's `Risk areas:` line, without `none`."""
     if not intent.is_file():
         return []
-    names, _ = h.listed_areas(intent.read_text())
+    names, _ = core.listed_areas(intent.read_text())
     return [name for name in names or [] if name != "none"]
 
 
@@ -77,15 +76,15 @@ def depth(state: dict, named: list[str], sensitive: list[str] | None = None) -> 
     return RISKY_FILES if named or sensitive else SKIM
 
 
-def clean_undo(text: str, h) -> str:
+def clean_undo(text: str) -> str:
     """`revert the PR`, the steps a revert needs, or `one-way — <why>`."""
     text = (text or "").strip()
     if not text:
-        raise h.Usage("undo text is empty: say `revert the PR`, the steps, or `one-way — <why>`")
+        raise core.Usage("undo text is empty: say `revert the PR`, the steps, or `one-way — <why>`")
     if text.startswith("one-way"):
         reason = text[len(ONE_WAY):].strip() if text.startswith(ONE_WAY) else ""
         if not reason:
-            raise h.Usage("one-way needs a reason: `one-way — <why>`")
+            raise core.Usage("one-way needs a reason: `one-way — <why>`")
     return text
 
 
@@ -152,18 +151,18 @@ def saved_paths(state: dict) -> list[str]:
     return [path for path in raw.split(",") if path]
 
 
-def remember(h, r) -> list[str]:
+def remember(r) -> list[str]:
     """The run's Sensitive paths, saved on state so a scorecard still has them after cleanup."""
-    paths = sensitive_in(h.changed_files(r), r.config)
+    paths = sensitive_in(core.changed_files(r), r.config)
     r.set(sensitive_paths=json.dumps(paths))
     return paths
 
 
-def snapshot(h, r) -> list[str]:
+def snapshot(r) -> list[str]:
     """Paths for a scorecard. A missing worktree keeps the paths saved while the diff could be read."""
     try:
-        return remember(h, r)
-    except (h.Usage, OSError):
+        return remember(r)
+    except (core.Usage, OSError):
         return saved_paths(r.state())
 
 
@@ -177,10 +176,10 @@ def risky_files(named: list[str], changed: list[str]) -> list[str]:
     return sorted(found)
 
 
-def merge_base(h, r) -> str:
+def merge_base(r) -> str:
     """Where the changed-file list starts: the merge base with the remote base, else the recorded base."""
     s = r.state()
-    since = h.git(r.root, "merge-base", "HEAD", f"{r.config['repo']['remote']}/{s['base']}", check=False)
+    since = core.git(r.root, "merge-base", "HEAD", f"{r.config['repo']['remote']}/{s['base']}", check=False)
     return since or s["base_sha"]
 
 
@@ -213,7 +212,7 @@ def _numstat(text: str) -> list[tuple[int, int, str]]:
     return [(-1, -1, path) if added == "-" else (int(added), int(removed), path) for added, removed, path in rows]
 
 
-def numstat(h, r, since: str) -> tuple[list[tuple[int, int, str]], set[str], list[str]]:
+def numstat(r, since: str) -> tuple[list[tuple[int, int, str]], set[str], list[str]]:
     """(added, removed, path) for each file, the generated paths, and the text files the run hid.
 
     Attributes come from the base commit alone. There, `linguist-generated` leaves a file out of the
@@ -231,15 +230,15 @@ def numstat(h, r, since: str) -> tuple[list[tuple[int, int, str]], set[str], lis
             generated.add(path)
         elif name == "diff" and value == "unset":
             hidden.add(path)
-    unseen = {path for added, _, path in _numstat(h.git(r.root, *asked, since, "HEAD")) if added < 0}
+    unseen = {path for added, _, path in _numstat(core.git(r.root, *asked, since, "HEAD")) if added < 0}
     marked = [path for added, _, path in rows if added >= 0 and path in unseen - hidden]
     return ([(0, 0, path) if added < 0 or path in hidden else (added, removed, path)
              for added, removed, path in rows], generated, marked)
 
 
-def added_rules(h, r, since: str) -> list[str]:
+def added_rules(r, since: str) -> list[str]:
     """Each `linguist-generated` rule this run added to a `.gitattributes`, as `<file>: <rule>`."""
-    text = h.git(r.root, "diff", "-U0", "--text", "--no-color", "--no-renames", "--no-ext-diff", "--no-textconv",
+    text = core.git(r.root, "diff", "-U0", "--text", "--no-color", "--no-renames", "--no-ext-diff", "--no-textconv",
                  "--src-prefix=a/", "--dst-prefix=b/", since, "HEAD", "--", ":(glob)**/.gitattributes")
     found, where = [], ""
     for line in text.splitlines():
@@ -265,15 +264,15 @@ def format_size(added: int, removed: int, files: int) -> str:
     return f"Size: +{added} {MINUS}{removed}, {files} {noun}"
 
 
-def measure(h, r) -> tuple[int, int, int, int]:
+def measure(r) -> tuple[int, int, int, int]:
     """Added, removed, file count and counted lines. Saved on state for the scorecard."""
-    since = merge_base(h, r)
-    rows, generated, marked = numstat(h, r, since)
+    since = merge_base(r)
+    rows, generated, marked = numstat(r, since)
     added = sum(row[0] for row in rows)
     removed = sum(row[1] for row in rows)
     counted = counted_lines(rows, generated)
     r.set(size_added=added, size_removed=removed, size_files=len(rows), size_counted=counted,
-          size_rules=json.dumps(added_rules(h, r, since) + [f"{path} is text, marked as binary" for path in marked]))
+          size_rules=json.dumps(added_rules(r, since) + [f"{path} is text, marked as binary" for path in marked]))
     return added, removed, len(rows), counted
 
 
@@ -292,14 +291,14 @@ def size_line(state: dict) -> str:
                        int(state.get("size_files") or 0))
 
 
-def lines(h, r) -> list[str]:
+def lines(r) -> list[str]:
     """The lines `## Risk` has to carry, in order."""
     undo = (r.state().get("undo") or "").strip()
     if not undo:
-        raise h.Usage('pass --undo "revert the PR", the steps, or "one-way — <why>"')
-    named = areas(h, r.dir / "intent.md")
-    paths = remember(h, r)
-    added, removed, files, _counted = measure(h, r)
+        raise core.Usage('pass --undo "revert the PR", the steps, or "one-way — <why>"')
+    named = areas(r.dir / "intent.md")
+    paths = remember(r)
+    added, removed, files, _counted = measure(r)
     state = r.state()
     asked = depth(state, named, paths)
     out = [f"Lane: {state.get('lane') or 'unset'}", *(f"Risk area: {name}" for name in named),
@@ -307,17 +306,17 @@ def lines(h, r) -> list[str]:
            *(f"Size rule not used: {rule}" for rule in size_rules(state)),
            *(f"Sensitive path: {path}" for path in paths)]
     if asked == RISKY_FILES:
-        listed = sorted(set(risky_files(named, h.changed_files(r))) | set(paths))
+        listed = sorted(set(risky_files(named, core.changed_files(r))) | set(paths))
         out += [f"- {path}" for path in listed]
     return out
 
 
-def problems(h, r, body: str) -> list[str]:
-    section = h.sections(body).get("risk")
+def problems(r, body: str) -> list[str]:
+    section = core.sections(body).get("risk")
     if section is None:
         return [f"PR body missing `## Risk` (`harness risk {r.key}` prints it)"]
     have = [line.strip() for line in section.splitlines() if line.strip()]
-    want = lines(h, r)
+    want = lines(r)
     out = [f"`## Risk` is missing the line `{line}`" for line in want if line not in have]
     for label, pattern in (("Review depth", r"(?i)review depth"), ("Undo", r"(?i)undo\s*:"),
                            ("Size", r"(?i)size\s*:")):
@@ -327,18 +326,18 @@ def problems(h, r, body: str) -> list[str]:
     return out
 
 
-def cmd_risk(a, h) -> int:
-    r = h.Run(a.key).require()
+def cmd_risk(a) -> int:
+    r = core.Run(a.key).require()
     if a.undo is not None:
-        r.set(undo=clean_undo(a.undo, h))
+        r.set(undo=clean_undo(a.undo))
     elif not (r.state().get("undo") or "").strip():
-        raise h.Usage('pass --undo "revert the PR", the steps, or "one-way — <why>"')
-    print("\n".join(["## Risk", *lines(h, r)]))
+        raise core.Usage('pass --undo "revert the PR", the steps, or "one-way — <why>"')
+    print("\n".join(["## Risk", *lines(r)]))
     return 0
 
 
-def register(sub, h) -> None:
+def register(sub) -> None:
     s = sub.add_parser("risk", help="print the `## Risk` section the PR body has to carry")
     s.add_argument("key")
     s.add_argument("--undo", help="revert the PR, the steps a revert needs, or one-way — <why>")
-    s.set_defaults(fn=lambda a: cmd_risk(a, h))
+    s.set_defaults(fn=cmd_risk)

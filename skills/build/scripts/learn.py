@@ -1,6 +1,6 @@
 """Learning loop for harness.py: owner events, per-run scorecards, the scoreboard, and retro records.
 
-Registered by `register(sub, h)`. Scorecards are written by `done` and refreshed by owner events and cleanup.
+Registered by `register(sub)`. Scorecards are written by `done` and refreshed by owner events and cleanup.
 Missing data is "unknown", never zero. Runs are compared only within one harness version.
 """
 from __future__ import annotations
@@ -12,8 +12,10 @@ import os
 import re
 from pathlib import Path
 
+import core
 import diagnosis
 import review_rounds
+import risk
 
 GRADES = "ABCD"
 RETRO_EVERY = 5
@@ -25,14 +27,14 @@ EVENT_KINDS = ("fix", "correction", "change-request", "plan-defect")
 
 # ---------------------------------------------------------------- run lookup (active or archived)
 
-def run_dir(h, key: str) -> tuple[object, Path]:
-    r = h.Run(key)
+def run_dir(key: str) -> tuple[object, Path]:
+    r = core.Run(key)
     if r.exists():
         return r, r.dir
     archived = sorted((r.main / "task" / "_archive").glob(f"{key}*"))
     if archived and (archived[-1] / "state.yaml").exists():
         return r, archived[-1]
-    raise h.Usage(f"no run folder for {key} (active or archived)")
+    raise core.Usage(f"no run folder for {key} (active or archived)")
 
 
 def all_run_dirs(main: Path) -> list[Path]:
@@ -60,23 +62,23 @@ def device_results(d: Path) -> dict[str, dict]:
     return {row["item"]: row for row in rows}
 
 
-def device_owed(h, d: Path) -> list[str]:
+def device_owed(d: Path) -> list[str]:
     """Device items the owner still owes a result on: not passed on the device, not waived, no result recorded."""
     intent = d / "intent.md"
     if not intent.exists():
         return []
-    path = h.read_flat(d / "state.yaml").get("contract")
-    waivers = h.contract_waivers(Path(path).read_text()) if path and Path(path).exists() else {}
+    path = core.read_flat(d / "state.yaml").get("contract")
+    waivers = core.contract_waivers(Path(path).read_text()) if path and Path(path).exists() else {}
     proofs_path = d / "verify" / "proofs.jsonl"
     rows = [json.loads(l) for l in proofs_path.read_text().splitlines() if l.strip()] if proofs_path.exists() else []
     latest = {p["item"]: p for p in rows if not p.get("companion")}
     done = device_results(d)
     owed = []
-    for it in h.parse_intent_items(intent.read_text()):
+    for it in core.parse_intent_items(intent.read_text()):
         if it["method"].split(":")[0] != "device" or it["id"] in done:
             continue
         proof = latest.get(it["id"])
-        if (proof or {}).get("result") == "pass" or h.proof_is_waived(it, proof, waivers):
+        if (proof or {}).get("result") == "pass" or core.proof_is_waived(it, proof, waivers):
             continue
         owed.append(it["id"])
     return owed
@@ -107,23 +109,23 @@ def with_device_line(body: str, item: dict, row: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
-def cmd_device_result(a, h) -> int:
-    r, d = run_dir(h, a.key)
+def cmd_device_result(a) -> int:
+    r, d = run_dir(a.key)
     if len(a.text) != 2 or a.text[1] not in ("pass", "fail"):
-        raise h.Usage("usage: harness owner <T> device-result <item> pass|fail --note \"…\"")
+        raise core.Usage("usage: harness owner <T> device-result <item> pass|fail --note \"…\"")
     item_id, result = a.text
     if a.layer and result != "fail":
-        raise h.Usage("--layer goes with a failed device result")
-    items = {i["id"]: i for i in h.parse_intent(d / "intent.md")}
+        raise core.Usage("--layer goes with a failed device result")
+    items = {i["id"]: i for i in core.parse_intent(d / "intent.md")}
     if item_id not in items:
-        raise h.Usage(f"{item_id} is not an acceptance item ({', '.join(items)})")
+        raise core.Usage(f"{item_id} is not an acceptance item ({', '.join(items)})")
     item = items[item_id]
     if item["method"].split(":")[0] != "device":
-        raise h.Usage(f"{item_id} is planned as [{item['method']}]; a device result is only for a device item")
+        raise core.Usage(f"{item_id} is planned as [{item['method']}]; a device result is only for a device item")
     note = (a.note or "").strip()
     if result == "fail" and not note:
-        raise h.Usage("a failed device result needs --note: what the owner saw")
-    row = {"item": item_id, "result": result, "note": note, "at": h.now()}
+        raise core.Usage("a failed device result needs --note: what the owner saw")
+    row = {"item": item_id, "result": result, "note": note, "at": core.now()}
     with (d / DEVICE_RESULTS).open("a") as f:
         f.write(json.dumps(row) + "\n")
     with (d / "journal.md").open("a") as f:
@@ -132,62 +134,63 @@ def cmd_device_result(a, h) -> int:
         text = f"{item_id} failed on the device: {note}"
         with (d / "owner-events.jsonl").open("a") as f:
             f.write(json.dumps({"kind": "change-request", "text": text, "layer": a.layer or "", "at": row["at"]}) + "\n")
-    card = write_scorecard(h, r, d)
+    card = write_scorecard(r, d)
     print(f"RECORDED device result {item_id} {result} · grade now {card['grade']}")
-    state = h.read_flat(d / "state.yaml")
+    state = core.read_flat(d / "state.yaml")
     if d != r.dir or not state.get("pr"):
         print("PR body not updated: no live run with a PR")
         return 0
-    v = h.pr_view(r)
+    v = core.pr_view(r)
     if not v:
-        raise h.Fail("could not read the PR body; the result is recorded, update the PR by hand")
+        raise core.Fail("could not read the PR body; the result is recorded, update the PR by hand")
     body_file = d / "pr-body.md"
     body = with_device_line(v.get("body", ""), item, row)
-    if "risk" not in h.sections(body):  # delivered before PR bodies carried the section
-        body += "\n## Risk\n" + "\n".join(h.risk.lines(h, r)) + "\n"
+    if "risk" not in core.sections(body):  # delivered before PR bodies carried the section
+        body += "\n## Risk\n" + "\n".join(risk.lines(r)) + "\n"
     body_file.write_text(body)
-    return h.cmd_pr(argparse.Namespace(key=a.key, title="", body_file=str(body_file), forward_port=False))
+    import pull_request  # it reads this module, so not at load time
+    return pull_request.cmd_pr(argparse.Namespace(key=a.key, title="", body_file=str(body_file), forward_port=False))
 
 
-def cmd_owner(a, h) -> int:
+def cmd_owner(a) -> int:
     """Record what the owner did after delivery. `fix` and `correction` are escapes: a layer missed them."""
     if a.kind == "device-result":
-        return cmd_device_result(a, h)
+        return cmd_device_result(a)
     if a.note:
-        raise h.Usage("--note is for device-result")
+        raise core.Usage("--note is for device-result")
     if a.base and a.kind != "go":
-        raise h.Usage("--base goes with a `go` that builds")
+        raise core.Usage("--base goes with a `go` that builds")
     blocked = ""
-    r, d = run_dir(h, a.key)
+    r, d = run_dir(a.key)
     if a.kind in ("fix", "correction") and not a.layer:
-        raise h.Usage(f"a {a.kind} is an escape: --layer names what should have caught it ({', '.join(LAYERS)})")
+        raise core.Usage(f"a {a.kind} is an escape: --layer names what should have caught it ({', '.join(LAYERS)})")
     if a.kind == "another-round":
         words = " ".join(a.text).strip()
         if not words:
-            raise h.Usage("another-round needs the owner's words")
-        if not r.exists() or not (h.read_flat(r.state_path).get("review_cap_head") or ""):
-            raise h.Usage("no review round is waiting on the owner")
+            raise core.Usage("another-round needs the owner's words")
+        if not r.exists() or not (core.read_flat(r.state_path).get("review_cap_head") or ""):
+            raise core.Usage("no review round is waiting on the owner")
         review_rounds.allow_round(r)
-    ev = {"kind": a.kind, "text": " ".join(a.text), "layer": a.layer or "", "at": h.now()}
+    ev = {"kind": a.kind, "text": " ".join(a.text), "layer": a.layer or "", "at": core.now()}
     if a.kind in diagnosis.ANSWERS:
-        r = h.Run(a.key).require()  # a gate is only answered on a live run
+        r = core.Run(a.key).require()  # a gate is only answered on a live run
         d = r.dir
-        blocked = diagnosis.answer(h, r, a.kind, ev["text"], a.base or "")  # a refused `go` records nothing
+        blocked = diagnosis.answer(r, a.kind, ev["text"], a.base or "")  # a refused `go` records nothing
     with (d / "owner-events.jsonl").open("a") as f:
         f.write(json.dumps(ev) + "\n")
     if a.kind not in diagnosis.ANSWERS:  # the gate has already journaled its answer
         with (d / "journal.md").open("a") as f:
             f.write(f"- {ev['at']} **found** owner {a.kind}: {ev['text']} (missed by {ev['layer'] or '-'})\n")
-    state = h.read_flat(d / "state.yaml")
+    state = core.read_flat(d / "state.yaml")
     if a.kind == "fix" and state.get("status") == "delivered":
         # A fix round makes the run active again, so the main-checkout guard and `done` apply to it.
         state["status"] = "work"
-        h.write_flat(d / "state.yaml", state)
+        core.write_flat(d / "state.yaml", state)
     if a.kind == "fix" and r.exists():
         path = d / "reports" / "reviews.json"
         count = len(json.loads(path.read_text())) if path.is_file() else 0
         review_rounds.reset_cap(r, count)
-    card = write_scorecard(h, r, d)
+    card = write_scorecard(r, d)
     print(f"RECORDED owner {a.kind} · grade now {card['grade']}")
     if blocked:
         print(f"BLOCKED by {blocked}")
@@ -195,21 +198,21 @@ def cmd_owner(a, h) -> int:
     return 0
 
 
-def owed_lines(h, main: Path) -> list[str]:
+def owed_lines(main: Path) -> list[str]:
     out = []
     for d in all_run_dirs(main):
-        state = h.read_flat(d / "state.yaml")
+        state = core.read_flat(d / "state.yaml")
         if state.get("status") not in ("delivered", "cleaned"):
             continue
-        owed = device_owed(h, d)
+        owed = device_owed(d)
         if owed:
             out.append(f"{state.get('ticket') or d.name} {state.get('pr') or '(no PR)'} "
                        f"owes a device result: {', '.join(owed)}")
     return out
 
 
-def cmd_task_status(a, h) -> int:
-    lines = owed_lines(h, h.main_root())
+def cmd_task_status(a) -> int:
+    lines = owed_lines(core.main_root())
     print("\n".join(lines) if lines else "no delivered run owes a device result")
     return 0
 
@@ -257,7 +260,7 @@ def next_check_number(main: Path) -> int:
     return max(used, default=0) + 1
 
 
-def append_check(h, main: Path, trigger: str, check: str) -> str:
+def append_check(main: Path, trigger: str, check: str) -> str:
     path = main / ".harness" / "review-checks.md"
     before = path.read_text() if path.exists() else ""
     gap = "" if not before else "\n" if before.endswith("\n") else "\n\n"
@@ -265,7 +268,7 @@ def append_check(h, main: Path, trigger: str, check: str) -> str:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(f"{before}{gap}### {name}\n{trigger}\n{check}\n")
     # The owner asked for this edit to the main checkout, so no run's tripwire should report it.
-    dirt = h.git(main, "status", "--porcelain", "--", ".harness/review-checks.md", check=False)
+    dirt = core.git(main, "status", "--porcelain", "--", ".harness/review-checks.md", check=False)
     if dirt:
         # `git` strips its output, so a status line reads with or without its leading space.
         for snap in (main / "task").glob("*/tripwire.txt"):
@@ -274,35 +277,35 @@ def append_check(h, main: Path, trigger: str, check: str) -> str:
     return name
 
 
-def cmd_rc(a, h) -> int:
-    r, d = run_dir(h, a.key)
+def cmd_rc(a) -> int:
+    r, d = run_dir(a.key)
     path = d / "reports" / RC_DRAFT
     pending = pending_check(d)
     if not pending or not path.exists() or not path.read_text().startswith(draft_marker(pending[0])):
-        raise h.Usage(f"no review-check draft for {a.key}: `harness done {a.key}` writes one after "
+        raise core.Usage(f"no review-check draft for {a.key}: `harness done {a.key}` writes one after "
                       "`owner … change-request --layer review`")
     n, _ = pending
     reason = " ".join((a.reason or "").split())
     if a.action == "reject":
         if not reason:
-            raise h.Usage("rc reject needs --reason")
+            raise core.Usage("rc reject needs --reason")
         row = {"event": n, "decision": "rejected", "reason": reason}
         said = f"REJECTED review-check draft: {reason}"
     else:
         if reason:
-            raise h.Usage("--reason is for rc reject")
+            raise core.Usage("--reason is for rc reject")
         lines = path.read_text().splitlines()
         parts = [next((l.strip() for l in lines if l.startswith(f"{label}:") and l.split(":", 1)[1].strip()), "")
                  for label in ("Trigger", "Check")]
         if not all(parts):
-            raise h.Usage(f"{path} needs one filled `Trigger:` line and one filled `Check:` line")
-        name = append_check(h, r.main, *parts)
+            raise core.Usage(f"{path} needs one filled `Trigger:` line and one filled `Check:` line")
+        name = append_check(r.main, *parts)
         row = {"event": n, "decision": "accepted", "check": name}
         said = f"ACCEPTED {name} into .harness/review-checks.md"
     with (d / RC_DECISIONS).open("a") as f:
-        f.write(json.dumps({**row, "at": h.now()}) + "\n")
+        f.write(json.dumps({**row, "at": core.now()}) + "\n")
     with (d / "journal.md").open("a") as f:
-        f.write(f"- {h.now()} **decided** {said}\n")
+        f.write(f"- {core.now()} **decided** {said}\n")
     path.unlink()
     print(said)
     return 0
@@ -363,12 +366,12 @@ def rejection_counts(reviews: list[dict]) -> dict:
     return out
 
 
-def write_scorecard(h, r, d: Path) -> dict:
+def write_scorecard(r, d: Path) -> dict:
     try:
-        h.risk.lines(h, r)
-    except (h.Usage, OSError):
+        risk.lines(r)
+    except (core.Usage, OSError):
         pass
-    s = h.read_flat(d / "state.yaml")
+    s = core.read_flat(d / "state.yaml")
     reviews = json.loads((d / "reports" / "reviews.json").read_text()) if (d / "reports" / "reviews.json").exists() else []
     findings = [f for rv in reviews for f in rv["findings"]]
     proofs_path = d / "verify" / "proofs.jsonl"
@@ -381,22 +384,22 @@ def write_scorecard(h, r, d: Path) -> dict:
         latest[p["item"]] = p
     checks_path = d / "verify" / "checks.json"
     checks = json.loads(checks_path.read_text()) if checks_path.exists() else {}
-    clarify = h.parse_clarify(h.clarify_path(r)) if s.get("hub_slug") or (d / "clarify.md").exists() else []
+    clarify = core.parse_clarify(core.clarify_path(r)) if s.get("hub_slug") or (d / "clarify.md").exists() else []
     ev = events(d)
     card = {
         "ticket": s.get("ticket"), "version": s.get("harness_version", "unknown"),
-        "adapter": h.load_config(r.main)["adapter"].get("name", "generic"), "lane": s.get("lane") or "unknown",
+        "adapter": core.load_config(r.main)["adapter"].get("name", "generic"), "lane": s.get("lane") or "unknown",
         "escalated": s.get("lane_reason", "").startswith("escalated"),
-        "review_depth": h.risk.depth(s, h.risk.areas(h, d / "intent.md"), h.risk.snapshot(h, r)),
-        "sensitive_paths": h.risk.snapshot(h, r),
-        "size": h.risk.size_line(s) or "unknown",
-        "one_way": h.risk.one_way(s),
+        "review_depth": risk.depth(s, risk.areas(d / "intent.md"), risk.snapshot(r)),
+        "sensitive_paths": risk.snapshot(r),
+        "size": risk.size_line(s) or "unknown",
+        "one_way": risk.one_way(s),
         "started": s.get("started"), "delivered": s.get("delivered") or "", "pr": s.get("pr", ""),
         "hours_to_pr": hours(s.get("started"), s.get("delivered")) if s.get("delivered") and not s.get("closed_verdict") else "unknown",
         # A run with no Lane has no required reviewers yet, so no round can be complete.
         "review_rounds": 0 if review_rounds.lane_problem(s) else review_rounds.round_count(
             review_rounds.since_reset(reviews, s),
-            review_rounds.required(s, security=bool(review_rounds.security_triggers(h, r)))),
+            review_rounds.required(s, security=bool(review_rounds.security_triggers(r)))),
         "rejections": rejection_counts(reviews),
         "pre_existing": review_rounds.pre_existing_counts(reviews),
         "findings": {sev: sum(f["severity"] == sev for f in findings) for sev in ("P1", "P2", "P3")},
@@ -511,14 +514,14 @@ def check_fires(main: Path) -> dict:
     return counts
 
 
-def cmd_scorecard(a, h) -> int:
-    r, d = run_dir(h, a.key)
-    print(json.dumps(write_scorecard(h, r, d), indent=2))
+def cmd_scorecard(a) -> int:
+    r, d = run_dir(a.key)
+    print(json.dumps(write_scorecard(r, d), indent=2))
     return 0
 
 
-def cmd_scoreboard(a, h) -> int:
-    main = h.main_root()
+def cmd_scoreboard(a) -> int:
+    main = core.main_root()
     cs = since_last_retro(main) if a.since_retro else [c for c in cards(main) if c.get("delivered")]
     if a.json:
         print(json.dumps(cs, indent=2))
@@ -557,7 +560,7 @@ def cmd_scoreboard(a, h) -> int:
             for e in c["escapes"]:
                 print(f"   ESCAPE {c['ticket']} {e['kind']} missed by {e['layer']}: {e['text']}")
     fires = check_fires(main)
-    known = sorted(h.known_checks(main), key=lambda x: int(x.split("-")[1]))
+    known = sorted(core.known_checks(main), key=lambda x: int(x.split("-")[1]))
     runs = len([c for c in cards(main) if c.get("delivered")])
     print("\n## review checks")
     for chk in known:
@@ -586,19 +589,19 @@ def prose_bytes(main: Path) -> int:
     return total
 
 
-def hub_snapshot(h) -> None:
+def hub_snapshot() -> None:
     """Bracket a retro with a hub snapshot. No hub: retro does not write to ~/.harness."""
     import bootstrap
-    if bootstrap.hub_root(h.main_root(), h) is None:
+    if bootstrap.hub_root(core.main_root()) is None:
         return
-    bootstrap.take_snapshot(h)
+    bootstrap.take_snapshot()
 
 
-def cmd_retro(a, h) -> int:
-    main = h.main_root()
+def cmd_retro(a) -> int:
+    main = core.main_root()
     if a.action == "size":
-        hub_snapshot(h)  # before the retro changes anything
-        n_checks = len(h.known_checks(main))
+        hub_snapshot()  # before the retro changes anything
+        n_checks = len(core.known_checks(main))
         print(f"PROSE {prose_bytes(main)} bytes · CHECKS {n_checks}/{MAX_CHECKS}")
         return 0
     if a.action == "status":
@@ -620,7 +623,7 @@ def cmd_retro(a, h) -> int:
         problems.append("bytes_before is required: run `retro size` before changing anything")
     elif after > before:
         problems.append(f"prose grew {before} → {after} bytes: no net growth (move removed text to .harness/notes/)")
-    if len(h.known_checks(main)) > MAX_CHECKS:
+    if len(core.known_checks(main)) > MAX_CHECKS:
         problems.append(f"more than {MAX_CHECKS} review checks: retire the unfired ones first")
     for c in data.get("candidates", []):
         cid, kind, dec = c.get("id", "?"), c.get("kind"), c.get("decision")
@@ -651,7 +654,7 @@ def cmd_retro(a, h) -> int:
     previous_log = log_path.read_text() if log_path.exists() else None
     log = retro_log(main)
     seen = {c["ticket"]: len(c.get("escapes", [])) for c in cards(main) if c["ticket"] in runs}
-    log.append({"at": h.now(), "runs": runs, "escapes": seen, "bytes_before": before, "bytes_after": after,
+    log.append({"at": core.now(), "runs": runs, "escapes": seen, "bytes_before": before, "bytes_after": after,
                 "candidates": data.get("candidates", []), "escalations": data.get("escalations", [])})
     proposals = [c for c in data.get("candidates", []) if c.get("decision") == "PROPOSE"]
     proposal_path = main / ".harness" / "retro" / f"proposals-{dt.date.today()}.md" if proposals else None
@@ -664,8 +667,8 @@ def cmd_retro(a, h) -> int:
                 f"## {c['id']}\n- escape: {c.get('escape', '')}\n- change: {c.get('change', '')}\n- why code-first: "
                 f"{c.get('why', '')}\n" for c in proposals))
             print(f"PROPOSALS → {proposal_path}")
-        hub_snapshot(h)  # after the retro's changes, including this record
-    except (h.Fail, h.Usage):
+        hub_snapshot()  # after the retro's changes, including this record
+    except (core.Fail, core.Usage):
         # A non-zero exit means the record did not stick, so a retry cannot append it twice.
         if previous_log is None:
             log_path.unlink(missing_ok=True)
@@ -683,10 +686,7 @@ def cmd_retro(a, h) -> int:
 
 # ---------------------------------------------------------------- CLI
 
-def register(sub, h) -> None:
-    def bind(fn):
-        return lambda a: fn(a, h)
-
+def register(sub) -> None:
     s = sub.add_parser("owner", help="record an owner event on a run (active or archived): fix, correction, …; "
                                      "go, redirect or stop answer a diagnosis gate")
     s.add_argument("key")
@@ -696,27 +696,27 @@ def register(sub, h) -> None:
     s.add_argument("--base", choices=diagnosis.hotfix.BASES,
                    help="for go: build the fix on this base instead of the one the Diagnosis proposes")
     s.add_argument("--layer", choices=LAYERS, help="the layer that should have caught it; `review` on a change request drafts a review check")
-    s.set_defaults(fn=bind(cmd_owner))
+    s.set_defaults(fn=cmd_owner)
 
     s = sub.add_parser("rc", help="accept or reject the review check `done` drafted")
     s.add_argument("action", choices=["accept", "reject"])
     s.add_argument("key")
     s.add_argument("--reason", help="why the draft is rejected")
-    s.set_defaults(fn=bind(cmd_rc))
+    s.set_defaults(fn=cmd_rc)
 
     s = sub.add_parser("task-status", help="delivered runs that still owe a device result")
-    s.set_defaults(fn=bind(cmd_task_status))
+    s.set_defaults(fn=cmd_task_status)
 
     s = sub.add_parser("scorecard", help="(re)write and print a run's scorecard")
     s.add_argument("key")
-    s.set_defaults(fn=bind(cmd_scorecard))
+    s.set_defaults(fn=cmd_scorecard)
 
     s = sub.add_parser("scoreboard", help="aggregate scorecards per harness version; review-check fires")
     s.add_argument("--since-retro", action="store_true")
     s.add_argument("--json", action="store_true")
-    s.set_defaults(fn=bind(cmd_scoreboard))
+    s.set_defaults(fn=cmd_scoreboard)
 
     s = sub.add_parser("retro", help="retro: size (prose bytes), status, or record a retro (validated)")
     s.add_argument("action", choices=["size", "status", "record"])
     s.add_argument("--file", help="retro JSON (record)")
-    s.set_defaults(fn=bind(cmd_retro))
+    s.set_defaults(fn=cmd_retro)

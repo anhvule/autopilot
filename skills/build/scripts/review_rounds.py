@@ -35,14 +35,14 @@ def required(state: dict, *, security: bool = False) -> list[str]:
     return kinds
 
 
-def security_triggers(h, r) -> list[str]:
+def security_triggers(r) -> list[str]:
     """Why a security review is required: a declared Risk area, or a Sensitive path in the diff."""
     import risk
-    named = risk.areas(h, r.dir / "intent.md")
+    named = risk.areas(r.dir / "intent.md")
     try:
-        paths = risk.sensitive_in(h.changed_files(r), r.config) if r.root.exists() else risk.snapshot(h, r)
-    except (OSError, getattr(h, "Usage", Exception)):
-        paths = risk.snapshot(h, r)
+        paths = risk.sensitive_in(core.changed_files(r), r.config) if r.root.exists() else risk.snapshot(r)
+    except (core.Usage, OSError):
+        paths = risk.snapshot(r)
     out = []
     if named:
         out.append("risk area " + ", ".join(named))

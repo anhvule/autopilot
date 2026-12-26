@@ -109,7 +109,7 @@ def _save(run, pending: dict) -> None:
 
 def _changed(root: Path, old: str, new: str) -> list[str] | None:
     """Files that differ between two trees. None when git no longer has one of them."""
-    p = core.run(["git", "-C", str(root), "diff", "--name-only", "--no-renames", "-z", old, new])
+    p = core.git_run(root, "diff", "--name-only", "--no-renames", "-z", old, new)
     return None if p.returncode else [rel for rel in p.stdout.split("\0") if rel]
 
 
@@ -125,13 +125,13 @@ def _cannot_explain(root: Path, old: str, new: str) -> bool:
     if any(PurePosixPath(rel).suffix.lower() not in PROSE for rel in changed):
         return False
     others = [f":(exclude,icase)*{suffix}" for suffix in PROSE]
-    return not any(core.run(["git", "-C", str(root), "grep", "-qIF", "-e", PurePosixPath(rel).name,
-                             new, "--", ".", *others]).returncode == 0 for rel in changed)
+    return not any(core.git_run(root, "grep", "-qIF", "-e", PurePosixPath(rel).name,
+                                new, "--", ".", *others).returncode == 0 for rel in changed)
 
 
 def _untouched(tests: list[str], root: Path, old: str, new: str) -> list[str]:
     """The tests whose own file is the same in both trees."""
-    texts = [(rel, core.run(["git", "-C", str(root), "show", f"{tree}:{rel}"]).stdout)
+    texts = [(rel, core.git_run(root, "show", f"{tree}:{rel}").stdout)
              for rel in _changed(root, old, new) or [] for tree in (old, new)]
     return [test for test in tests if not any(text and in_file(test, rel, text) for rel, text in texts)]
 

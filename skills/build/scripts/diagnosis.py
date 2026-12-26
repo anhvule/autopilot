@@ -1,7 +1,4 @@
-"""Phase 0 of an investigate run: check the Diagnosis and record the owner's answer at the gate (ADR 0006).
-
-`h` is the harness module, passed in the way `learn` takes it.
-"""
+"""Phase 0 of an investigate run: check the Diagnosis and record the owner's answer at the gate (ADR 0006)."""
 from __future__ import annotations
 
 import hashlib
@@ -9,8 +6,10 @@ import re
 import shutil
 import subprocess
 
+import core
 import escape
 import hotfix
+import reality
 
 KIND = "investigate"
 VERDICTS = ("fix", "not-code", "cannot-reproduce", "elsewhere")
@@ -47,22 +46,21 @@ def investigates(state: dict) -> bool:
     return state.get("kind") == KIND
 
 
-def resolve_ref(h, r, ref: str) -> str:
+def resolve_ref(r, ref: str) -> str:
     """The commit `ref` names, or ''. The remote's value wins, so a moved release tag is not read stale."""
     if ref.startswith("-") or ":" in ref or len(ref.split()) != 1:
         return ""
-    git = ["git", "-C", str(r.main)]
-    fetched = h.run([*git, "fetch", "--quiet", "--no-tags", r.config["repo"]["remote"], ref]).returncode == 0
-    p = h.run([*git, "rev-parse", "--verify", "--quiet", f"{'FETCH_HEAD' if fetched else ref}^{{commit}}"])
+    fetched = core.git_run(r.main, "fetch", "--quiet", "--no-tags", r.config["repo"]["remote"], ref).returncode == 0
+    p = core.git_run(r.main, "rev-parse", "--verify", "--quiet", f"{'FETCH_HEAD' if fetched else ref}^{{commit}}")
     return p.stdout.strip() if p.returncode == 0 else ""
 
 
-def deployed_ref(h, r, flag: str) -> tuple[str, str, str]:
+def deployed_ref(r, flag: str) -> tuple[str, str, str]:
     """(sha, why there is none, the ref it was named by). `--deployed` wins over `[release] deployed_ref_cmd`."""
     if flag:
-        sha = resolve_ref(h, r, flag)
+        sha = resolve_ref(r, flag)
         if not sha:
-            raise h.Usage(f"--deployed {flag}: git does not know that ref")
+            raise core.Usage(f"--deployed {flag}: git does not know that ref")
         return sha, "", flag
     cmd = r.config["release"].get("deployed_ref_cmd", "").strip()
     if not cmd:
@@ -72,32 +70,32 @@ def deployed_ref(h, r, flag: str) -> tuple[str, str, str]:
     if p.returncode != 0:
         return "", f"[release] deployed_ref_cmd exited {p.returncode}", ""
     lines = [line.strip() for line in p.stdout.splitlines() if line.strip()]
-    sha = resolve_ref(h, r, lines[-1]) if lines else ""
+    sha = resolve_ref(r, lines[-1]) if lines else ""
     if not sha:
         return "", "[release] deployed_ref_cmd printed no ref git knows", ""
     return sha, "", lines[-1]
 
 
-def set_deployed(h, r, flag: str) -> None:
+def set_deployed(r, flag: str) -> None:
     """Apply `--deployed` to a run that already exists."""
     s = r.state()
-    sha, _, ref = deployed_ref(h, r, flag)
+    sha, _, ref = deployed_ref(r, flag)
     old = s.get("deployed_sha", "")
     if old == sha:
         r.set(deployed_ref=ref)  # [release] branch_template is filled from the name
         return
     if old and s.get("gate") == "go":
-        raise h.Usage(f"the owner said go on deployed {old[:12]}: record `harness owner {r.key} redirect` first")
+        raise core.Usage(f"the owner said go on deployed {old[:12]}: record `harness owner {r.key} redirect` first")
     r.set(deployed_sha=sha, deployed_ref=ref)
     r.journal("decided", f"deployed ref {flag} = {sha}")
 
 
-def ask_deployed(h, r) -> str:
+def ask_deployed(r) -> str:
     """File the blocking question once; return what the run is waiting on."""
-    asked = [q for q in h.parse_clarify(h.clarify_path(r)) if q.get("context") == DEPLOYED_QUESTION]
-    qid = asked[-1]["id"] if asked else h.add_question(
+    asked = [q for q in core.parse_clarify(core.clarify_path(r)) if q.get("context") == DEPLOYED_QUESTION]
+    qid = asked[-1]["id"] if asked else core.add_question(
         r, DEPLOYED_QUESTION, "a tag, branch or sha", blocking=True, stage="diagnosis")
-    return (f"{qid} ({h.clarify_path(r)}): ask the owner, record the answer with `harness clarify`, "
+    return (f"{qid} ({core.clarify_path(r)}): ask the owner, record the answer with `harness clarify`, "
             f"then `harness init {r.key} --deployed <ref>`")
 
 
@@ -144,7 +142,7 @@ def claims(section: str) -> list[str]:
     return out
 
 
-def citation_problems(h, r, claim: str) -> list[str]:
+def citation_problems(r, claim: str) -> list[str]:
     """A claim cites a file in the run's evidence (or inputs.md), or a `file:line` in the tree."""
     found, bad = False, []
 
@@ -166,7 +164,7 @@ def citation_problems(h, r, claim: str) -> list[str]:
         return " "
 
     rest = EVIDENCE_REF.sub(evidence, claim)
-    cites, missing = h.find_citations(r.root, rest)
+    cites, missing = core.find_citations(r.root, rest)
     bad += [f"{m} is not in the tree" for m in missing]
     short = claim if len(claim) <= 80 else claim[:77] + "..."
     if bad:
@@ -206,22 +204,22 @@ def culprit(text: str) -> tuple[str, str, list[str]]:
     return ("", "unknown", problems) if problems else (pr, layer, [])
 
 
-def contract_problems(h, r, needed_by: str = "Verdict fix", base: str = "") -> list[str]:
+def contract_problems(r, needed_by: str = "Verdict fix", base: str = "") -> list[str]:
     path = r.dir / "contract.md"
     if not path.exists():
         return [f"{needed_by} needs the ticket contract at {path}"]
     text = path.read_text()
-    n = len(h.parse_contract(text)["acceptance"])
-    out = [] if 2 <= n <= 6 else [h.count_problem("contract.md", n)]
+    n = len(core.parse_contract(text)["acceptance"])
+    out = [] if 2 <= n <= 6 else [core.count_problem("contract.md", n)]
     s = r.state()
     if s.get("no_reality_check") != "true":
         # The contract has to be true on the tree the fix is built from.
         ref = hotfix.start_sha(s, base or proposed_base(read(r)[0]))
-        out += h.reality.reality_problems(text, r.main, ref=ref)
+        out += reality.reality_problems(text, r.main, ref=ref)
     return out
 
 
-def problems(h, r) -> list[str]:
+def problems(r) -> list[str]:
     path = r.dir / "diagnosis.md"
     if not path.exists():
         return [f"missing {path} (see references/run-files.md)"]
@@ -247,18 +245,18 @@ def problems(h, r) -> list[str]:
     if not proposed_base(text):
         out.append(f"write at most one line `Base: <{' | '.join(hotfix.BASES)}>`")
     out += culprit(text)[2]
-    sections = h.sections(text)
+    sections = core.sections(text)
     needed = ["evidence"] if verdict == "cannot-reproduce" else ["cause", "evidence"]
     for name in ("cause", "evidence"):
         found = claims(sections.get(name, ""))
         if name in needed and not found:
             out.append(f"## {name.title()} is empty")
         for claim in found:
-            out += citation_problems(h, r, claim)
+            out += citation_problems(r, claim)
     if verdict == "fix":
         if not sections.get("reproduction", "").strip():
             out.append("## Reproduction is empty: say which check fails because of the Incident")
-        out += contract_problems(h, r)
+        out += contract_problems(r)
     return out
 
 
@@ -272,8 +270,8 @@ def fingerprint(r) -> str:
     return digest.hexdigest()
 
 
-def cold_read_problems(h, r) -> list[str]:
-    reads = [rv for rv in h.load_reviews(r) if rv["kind"] == "diagnosis"]
+def cold_read_problems(r) -> list[str]:
+    reads = [rv for rv in core.load_reviews(r) if rv["kind"] == "diagnosis"]
     if not reads:
         return ["no plan-reviewer review of the Diagnosis is recorded (a review of kind `diagnosis`)"]
     out = [f"{f['id']} {f['severity']} open: {f.get('summary', '')}" for rv in reads for f in rv["findings"]
@@ -283,7 +281,7 @@ def cold_read_problems(h, r) -> list[str]:
     return out
 
 
-def build_problems(h, r) -> list[str]:
+def build_problems(r) -> list[str]:
     """Why an investigate run may not build yet. Empty for every other run."""
     s = r.state()
     if not investigates(s):
@@ -304,10 +302,10 @@ def ending(r) -> str:
     return "" if builds(verdict, s.get("gate", "")) else verdict
 
 
-def answer_problems(h, r) -> list[str]:
+def answer_problems(r) -> list[str]:
     """For a run ending without a PR: a checked Diagnosis, and the owner's answer to that very text."""
     s = r.state()
-    out = problems(h, r)
+    out = problems(r)
     if s.get("gate") not in ("go", "stop"):
         out.append(f"diagnosis gate: the owner has not answered go or stop "
                    f"(`harness owner {r.key} go|stop \"<their words>\"`)")
@@ -327,14 +325,14 @@ def unchanged_problems(r) -> list[str]:
     return out
 
 
-def ending_handoff_problems(h, r, verdict: str) -> list[str]:
+def ending_handoff_problems(r, verdict: str) -> list[str]:
     path = r.dir / "handoff.md"
     if not path.exists():
         return []  # the handoff shape check says so
     text = path.read_text()
-    sections = h.sections(text)
+    sections = core.sections(text)
     if verdict == "not-code":
-        if sections.get("needs you", "").strip() == h.NOTHING_LINE:
+        if sections.get("needs you", "").strip() == core.NOTHING_LINE:
             return ["a not-code handoff lists the owner's steps under `## Needs you`"]
     elif verdict == "cannot-reproduce":
         if not sections.get("evidence so far", "").strip():
@@ -347,59 +345,59 @@ def ending_handoff_problems(h, r, verdict: str) -> list[str]:
         out = [] if DRAFT in text else [f"the handoff does not point to {DRAFT}"]
         if not re.search(r"(?m)^Repo:[ \t]*[^\s<·]", body):
             out.append(f"{DRAFT} needs a `Repo:` line naming the repo it is for")
-        n = len(h.parse_contract(body)["acceptance"])
-        return out if 2 <= n <= 6 else out + [h.count_problem(DRAFT, n)]
+        n = len(core.parse_contract(body)["acceptance"])
+        return out if 2 <= n <= 6 else out + [core.count_problem(DRAFT, n)]
     return []
 
 
-def check_reproduction_args(h, r, a, method: str) -> None:
+def check_reproduction_args(r, a, method: str) -> None:
     """Refuse a `prove --reproduction` that cannot run as asked."""
     if not investigates(r.state()):
-        raise h.Usage(f"{r.key} is not an investigate run: only an Incident has a Reproduction")
-    refused = build_problems(h, r)
+        raise core.Usage(f"{r.key} is not an investigate run: only an Incident has a Reproduction")
+    refused = build_problems(r)
     if not r.state().get("deployed_sha"):
         refused.append(f"no deployed ref: `harness init {r.key} --deployed <ref>`")
     if refused:
-        raise h.Fail("; ".join(refused))
+        raise core.Fail("; ".join(refused))
     if a.companion:
-        raise h.Usage("--reproduction and --companion are different proofs; pass one")
+        raise core.Usage("--reproduction and --companion are different proofs; pass one")
     if not a.cmd:
         if a.result != "not-verified":
-            raise h.Usage("a Reproduction is proven by running it: --cmd, or --result not-verified with --note")
+            raise core.Usage("a Reproduction is proven by running it: --cmd, or --result not-verified with --note")
         return
-    if method not in h.CMD_METHODS:
-        raise h.Usage(f"--reproduction --cmd needs a unit, e2e or api item, not [{method}]")
+    if method not in core.CMD_METHODS:
+        raise core.Usage(f"--reproduction --cmd needs a unit, e2e or api item, not [{method}]")
     for placeholder in ("{port}", "{inspector}"):
         if placeholder in a.cmd:
-            raise h.Usage(f"{placeholder} reaches the server of the run's tree, not the deployed ref: "
+            raise core.Usage(f"{placeholder} reaches the server of the run's tree, not the deployed ref: "
                           "the command must start what it tests under {root}")
 
 
-def carry_tests(h, r, into, tree=None, since: str = "") -> list[str]:
+def carry_tests(r, into, tree=None, since: str = "") -> list[str]:
     """Copy the test files `tree` added or changed since `since`, so an older tree can run the Reproduction."""
     tree, since = tree or r.root, since or r.state()["base_sha"]
-    listed = (h.git(tree, "diff", "--name-only", "--no-renames", "--diff-filter=d", "-z", since)
-              + "\0" + h.git(tree, "ls-files", "-o", "--exclude-standard", "-z"))
+    listed = (core.git(tree, "diff", "--name-only", "--no-renames", "--diff-filter=d", "-z", since)
+              + "\0" + core.git(tree, "ls-files", "-o", "--exclude-standard", "-z"))
     carried = []
     for rel in sorted(set(listed.split("\0"))):
         source = tree / rel
         if (rel and TEST_PATH.search(rel) and source.is_file()
-                and not h.is_secret(rel, r.config["secrets"]["patterns"])):
+                and not core.is_secret(rel, r.config["secrets"]["patterns"])):
             (into / rel).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source, into / rel)
             carried.append(rel)
     return carried
 
 
-def run_on_deployed(h, r, a, log, regex: str, ad, step: str, redact) -> tuple[dict, str]:
+def run_on_deployed(r, a, log, regex: str, ad, step: str, redact) -> tuple[dict, str]:
     """Run the Reproduction on the deployed ref. Returns (what ran, why it showed no failure or '')."""
-    ran, why = run_on_ref(h, r, a, log, regex, ad, step, redact, sha=r.state()["deployed_sha"],
+    ran, why = run_on_ref(r, a, log, regex, ad, step, redact, sha=r.state()["deployed_sha"],
                           label="deployed", where="the deployed ref")
     ran.pop("passed")
     return ran, why
 
 
-def run_on_ref(h, r, a, log, regex: str, ad, step: str, redact, *, sha: str, label: str, where: str,
+def run_on_ref(r, a, log, regex: str, ad, step: str, redact, *, sha: str, label: str, where: str,
                tests_from=None) -> tuple[dict, str]:
     """Run the Reproduction on a scratch worktree of `sha`, where it should fail.
 
@@ -407,13 +405,13 @@ def run_on_ref(h, r, a, log, regex: str, ad, step: str, redact, *, sha: str, lab
     what ran means the command ran properly there and showed no failure.
     """
     notes: list[str] = []
-    with h.worktree_at(r, sha, label, notes) as root:
-        carried = carry_tests(h, r, root, tests_from, sha if tests_from else "")
-        res = h.run_command(h._expand_at(a.cmd, r, root), root, log, regex, ad.count_tests, redact=redact)
+    with core.worktree_at(r, sha, label, notes) as root:
+        carried = carry_tests(r, root, tests_from, sha if tests_from else "")
+        res = core.run_command(core._expand_at(a.cmd, r, root), root, log, regex, ad.count_tests, redact=redact)
     ran = {"sha": sha, "exit": res["raw_exit"], "log": str(log), "carried": carried}
     short = sha[:12]
     output = log.read_text()
-    klass = h.classify_failure(ad, step, output, r) if res["raw_exit"] else ""
+    klass = core.classify_failure(ad, step, output, r) if res["raw_exit"] else ""
     why, passed = "", False
     if any(n.startswith("WARN setup failed") for n in notes):
         why = f"setup failed on {where} {short}, so its failure says nothing"
@@ -430,10 +428,10 @@ def run_on_ref(h, r, a, log, regex: str, ad, step: str, redact, *, sha: str, lab
     return {**ran, "passed": passed}, why
 
 
-def reproductions(h, r) -> tuple[bool, list[dict]]:
+def reproductions(r) -> tuple[bool, list[dict]]:
     """Whether one was ever recorded against this deployed ref, and each item's latest on this build."""
     sha = r.state().get("deployed_sha", "")
-    ever = [p for p in h.proofs(r) if p.get("reproduction") and p.get("deployed", {}).get("sha", sha) == sha]
+    ever = [p for p in core.proofs(r) if p.get("reproduction") and p.get("deployed", {}).get("sha", sha) == sha]
     if not ever:
         return False, []
     build = r.build_id()
@@ -445,9 +443,9 @@ def never_seen(r, ever: bool) -> bool:
     return not ever and r.state().get("reproduction") == "not-verified"
 
 
-def reproduction_problems(h, r) -> list[str]:
+def reproduction_problems(r) -> list[str]:
     """A fix is done when the Reproduction is proven here, or recorded not-verified."""
-    ever, rows = reproductions(h, r)
+    ever, rows = reproductions(r)
     if rows:
         return [f"{p['item']}: the Reproduction fails on this build ({p['note']})" for p in rows
                 if p["result"] == "fail"]
@@ -457,11 +455,11 @@ def reproduction_problems(h, r) -> list[str]:
             f"`harness prove {r.key} A1 --method <m> --reproduction --cmd \"<the check>\"`"]
 
 
-def disclosure_problems(h, r, handoff: str) -> list[str]:
+def disclosure_problems(r, handoff: str) -> list[str]:
     """A fix built on a Reproduction nobody saw fail has to say so."""
     if not investigates(r.state()):
         return []
-    ever, rows = reproductions(h, r)
+    ever, rows = reproductions(r)
     if not (never_seen(r, ever) or any(p["result"] == "not-verified" for p in rows)):
         return []
     if re.search(r"(?im)reproduction\b[^.;\n]*\bnot[- ]verified", handoff):
@@ -469,34 +467,34 @@ def disclosure_problems(h, r, handoff: str) -> list[str]:
     return ["the handoff must disclose it, on one line: the Reproduction is not-verified"]
 
 
-def answer(h, r, kind: str, words: str, base: str = "") -> str:
+def answer(r, kind: str, words: str, base: str = "") -> str:
     """Apply the owner's answer at the gate. `go` is refused until the Diagnosis is checked and read cold.
 
     `base` overrides the Diagnosis's proposal. Returns what the run is now blocked on, or ''.
     """
     s = r.state()
     if not investigates(s):
-        raise h.Usage(f"{r.key} is not an investigate run: `{kind}` answers a diagnosis gate")
+        raise core.Usage(f"{r.key} is not an investigate run: `{kind}` answers a diagnosis gate")
     if s.get("status") == "delivered":
-        raise h.Usage(f"{r.key} is delivered; report a problem with `harness owner {r.key} fix`")
+        raise core.Usage(f"{r.key} is delivered; report a problem with `harness owner {r.key} fix`")
     if kind == "go":
-        refused = problems(h, r) + cold_read_problems(h, r)
+        refused = problems(r) + cold_read_problems(r)
         if read(r)[1] == "cannot-reproduce":
-            refused += contract_problems(h, r, "go on cannot-reproduce")
+            refused += contract_problems(r, "go on cannot-reproduce")
         if refused:
-            raise h.Fail("diagnosis gate: " + "; ".join(refused))
+            raise core.Fail("diagnosis gate: " + "; ".join(refused))
     text, verdict, _ = read(r)
     approved = kind == "go" and builds(verdict, kind)
     if base and not approved:
-        raise h.Usage("--base goes with a `go` that builds")
+        raise core.Usage("--base goes with a `go` that builds")
     moved = ""
     if approved:
         chosen = base or proposed_base(text)
         if chosen != proposed_base(text):
-            wrong = contract_problems(h, r, base=chosen)
+            wrong = contract_problems(r, base=chosen)
             if wrong:
-                raise h.Fail("diagnosis gate: " + "; ".join(wrong))
-        hotfix.move(h, r, chosen)  # refuses before anything is recorded
+                raise core.Fail("diagnosis gate: " + "; ".join(wrong))
+        hotfix.move(r, chosen)  # refuses before anything is recorded
         moved = f", base {chosen}"
     values = {"gate": kind, "verdict": verdict, "gate_read": fingerprint(r),
               "reproduction": "not-verified" if approved and verdict == "cannot-reproduce" else "",
@@ -510,23 +508,23 @@ def answer(h, r, kind: str, words: str, base: str = "") -> str:
     elif s.get("status") == "stopped":
         values["status"] = "intake"
     r.set(**values)
-    h.release_wait(r)  # a Retry cap is its own question, and this answer was not for it
+    core.release_wait(r)  # a Retry cap is its own question, and this answer was not for it
     r.journal("decided", f"diagnosis gate: owner {kind} (Verdict {verdict or '-'}{moved}): {words}")
     named, layer, _ = culprit(text)
     if kind == "go" and named:  # only a Diagnosis the owner accepted puts a fault on another run
-        escape.record(h, r, named, layer)
-    return hotfix.settle(h, r) if approved and hotfix.is_hotfix(r.state()) else ""
+        escape.record(r, named, layer)
+    return hotfix.settle(r) if approved and hotfix.is_hotfix(r.state()) else ""
 
 
-def cmd_diagnosis(a, h) -> int:
-    r = h.Run(a.key).require()
+def cmd_diagnosis(a) -> int:
+    r = core.Run(a.key).require()
     if not investigates(r.state()):
-        raise h.Usage(f"{r.key} is not an investigate run (`harness init {r.key} --investigate`)")
-    found = problems(h, r)
+        raise core.Usage(f"{r.key} is not an investigate run (`harness init {r.key} --investigate`)")
+    found = problems(r)
     verdict = read(r)[1]
     waiting = ""
     if verdict and verdict != "not-code" and not r.state().get("deployed_sha"):
-        waiting = ask_deployed(h, r)
+        waiting = ask_deployed(r)
     if found:
         print("DIAGNOSIS INVALID:\n" + "\n".join(f"  - {p}" for p in found))
         if waiting:
@@ -537,8 +535,8 @@ def cmd_diagnosis(a, h) -> int:
     return 0
 
 
-def register(sub, h) -> None:
+def register(sub) -> None:
     s = sub.add_parser("diagnosis", help="check an investigate run's diagnosis.md and its contract")
     s.add_argument("key")
     s.add_argument("action", choices=["check"])
-    s.set_defaults(fn=lambda a: cmd_diagnosis(a, h))
+    s.set_defaults(fn=cmd_diagnosis)

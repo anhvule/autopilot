@@ -2,8 +2,6 @@
 
 `harness probe <T> <name> "<query>"` runs a script from `[probes]`, which holds its own key. The output is
 scrubbed in memory before any of it is written or shown, saved under `evidence/`, journaled and counted.
-
-`h` is the harness module, passed the way `diagnosis` takes it.
 """
 from __future__ import annotations
 
@@ -13,6 +11,7 @@ import re
 import shlex
 import subprocess
 
+import core
 import diagnosis
 from adapters import api
 
@@ -39,13 +38,13 @@ _PATTERNS = (
 _ENV_NAME = re.compile(rf"(?i){_SECRET_NAME}|_KEY$|_DSN$|DATABASE_URL")
 
 
-def known_values(h, r) -> list[str]:
+def known_values(r) -> list[str]:
     """Secrets the harness can name: secret-looking env vars and the values in the repo's secret files."""
     values = [v for name, v in os.environ.items() if _ENV_NAME.search(name)]
     values += api.secret_values(r)
     copied = [c for c in r.config["worktree"]["copy"]
-              if h.is_secret(c, r.config["secrets"]["patterns"]) and (r.main / c).is_file()]
-    for name in {*api.root_secret_files(r.main, h), *copied}:
+              if core.is_secret(c, r.config["secrets"]["patterns"]) and (r.main / c).is_file()]
+    for name in {*api.root_secret_files(r.main, core), *copied}:
         for line in (r.main / name).read_text(errors="replace").splitlines():
             _, sep, value = line.partition("=")
             if sep and not line.lstrip().startswith("#"):
@@ -54,8 +53,8 @@ def known_values(h, r) -> list[str]:
     return sorted({v for v in values if len(v) >= 8 and not v.startswith("/")}, key=len, reverse=True)
 
 
-def scrub(h, r, text: str) -> str:
-    for value in known_values(h, r):
+def scrub(r, text: str) -> str:
+    for value in known_values(r):
         text = text.replace(value, "***")
     text = api.redact_auth(text)
     for pattern, repl in _PATTERNS:
@@ -70,18 +69,18 @@ def in_phase0(state: dict) -> bool:
     return not (state.get("gate") == "go" and diagnosis.builds(state.get("verdict", ""), "go"))
 
 
-def command(h, r, name: str, query: str) -> list[str]:
+def command(r, name: str, query: str) -> list[str]:
     declared = r.config.get("probes") or {}
     known = ", ".join(sorted(declared)) or "none"
     if name not in declared:
-        raise h.Usage(f"unknown probe `{name}` (declared in [probes]: {known})")
+        raise core.Usage(f"unknown probe `{name}` (declared in [probes]: {known})")
     if not re.fullmatch(r"[\w-]+", name):
-        raise h.Usage(f"probe name `{name}`: letters, digits, `_` and `-` only (it names the evidence file)")
+        raise core.Usage(f"probe name `{name}`: letters, digits, `_` and `-` only (it names the evidence file)")
     words = shlex.split(str(declared[name]))
     if not any(SLOT in word for word in words):
-        raise h.Usage(f"[probes] {name} has no {SLOT} slot")
+        raise core.Usage(f"[probes] {name} has no {SLOT} slot")
     if query.startswith("-") and SLOT in words:
-        raise h.Usage("a query may not start with `-`: the probe would read it as an option")
+        raise core.Usage("a query may not start with `-`: the probe would read it as an option")
     # No shell: the query stays inside the argument that holds the slot.
     return [word.replace(SLOT, query) for word in words]
 
@@ -155,14 +154,14 @@ def next_number(r) -> int:
     return max(taken, default=0) + 1
 
 
-def call(h, r, name: str, query: str) -> int:
-    argv = command(h, r, name, query)
+def call(r, name: str, query: str) -> int:
+    argv = command(r, name, query)
     s = r.state()
-    if not in_phase0(s) or s.get("status") not in h.ACTIVE_STATUSES:
-        raise h.Fail(f"probes belong to phase 0 of an active investigate run; {r.key} is not in it")
+    if not in_phase0(s) or s.get("status") not in core.ACTIVE_STATUSES:
+        raise core.Fail(f"probes belong to phase 0 of an active investigate run; {r.key} is not in it")
     max_probes, budget = limits(r)
     calls, tokens = spent(s, "probe_calls"), spent(s, "probe_tokens")
-    shown = scrub(h, r, query)
+    shown = scrub(r, query)
     reason = s.get("probe_cap", "")
     if not reason and calls >= max_probes:
         reason = f"{calls} of {max_probes} probe calls used"
@@ -184,7 +183,7 @@ def call(h, r, name: str, query: str) -> int:
         out, code = f"timed out after {TIMEOUT}s", 124
     except OSError as e:
         out, code = f"could not run: {e.strerror}", 127
-    out = scrub(h, r, out)
+    out = scrub(r, out)
     room = (budget - tokens) * CHARS_PER_TOKEN
     if len(out) > room:
         out = out[:room] + "\n[truncated: the probe token budget is used up]"
@@ -202,17 +201,17 @@ def call(h, r, name: str, query: str) -> int:
     return 0 if code == 0 else 1
 
 
-def cmd_probe(a, h) -> int:
-    r = h.Run(a.key).require()
+def cmd_probe(a) -> int:
+    r = core.Run(a.key).require()
     # One call at a time, so parallel calls cannot pass the cap together.
     with (r.dir / ".probe.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        return call(h, r, a.name, a.query)
+        return call(r, a.name, a.query)
 
 
-def register(sub, h) -> None:
+def register(sub) -> None:
     s = sub.add_parser("probe", help="read production through a [probes] script (investigate runs, phase 0)")
     s.add_argument("key")
     s.add_argument("name")
     s.add_argument("query")
-    s.set_defaults(fn=lambda a: cmd_probe(a, h))
+    s.set_defaults(fn=cmd_probe)

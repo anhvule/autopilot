@@ -71,14 +71,25 @@ def run(cmd: list[str], cwd: Path | str | None = None, check: bool = False) -> s
     return p
 
 
+def git_run(cwd: Path | str, *args: str, **options) -> subprocess.CompletedProcess:
+    """`git -C <cwd> …` for a caller that reads the exit code or the raw output. `git()` returns the text.
+
+    `options` go to `subprocess.run`: `env`, `input`, `timeout`, or `text=False` for bytes.
+    """
+    return subprocess.run(["git", "-C", str(cwd), *args], **{"capture_output": True, "text": True, **options})
+
+
 def git(cwd: Path, *args: str, check: bool = True) -> str:
-    return run(["git", "-C", str(cwd), *args], check=check).stdout.strip()
+    p = git_run(cwd, *args)
+    if check and p.returncode != 0:
+        raise Usage(f"git -C {cwd} {' '.join(args)} failed: {p.stderr.strip() or p.stdout.strip()}")
+    return p.stdout.strip()
 
 
 def main_root(start: Path | None = None) -> Path:
     """The main checkout. Derived from --git-common-dir: --show-toplevel returns a worktree."""
     start = start or Path.cwd()
-    p = run(["git", "-C", str(start), "rev-parse", "--path-format=absolute", "--git-common-dir"])
+    p = git_run(start, "rev-parse", "--path-format=absolute", "--git-common-dir")
     if p.returncode != 0:
         raise Usage(f"not inside a git repo: {start}")
     return Path(p.stdout.strip()).parent
@@ -219,8 +230,7 @@ class Run:
         env["GIT_INDEX_FILE"] = index
         try:
             def g(*args: str) -> str:
-                p = subprocess.run(["git", "-C", str(self.root), *args], env=env,
-                                   capture_output=True, text=True)
+                p = git_run(self.root, *args, env=env)
                 if p.returncode != 0:
                     raise Usage(f"git {' '.join(args)} failed: {p.stderr.strip() or p.stdout.strip()}")
                 return p.stdout.strip()

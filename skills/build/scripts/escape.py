@@ -1,20 +1,18 @@
-"""A culprit PR from an earlier harness run: the Incident is an Escape on that run's scorecard.
-
-`h` is the harness module, passed in the way `learn` takes it.
-"""
+"""A culprit PR from an earlier harness run: the Incident is an Escape on that run's scorecard."""
 from __future__ import annotations
 
 import json
 import re
 from pathlib import Path
 
+import core
 import probes
 
 PR_REF = re.compile(r"^(?:#?(\d+)|https?://\S+/pull/(\d+)/?)$")
 TEXT_MAX = 300
 
 
-def incident_text(h, r) -> str:
+def incident_text(r) -> str:
     """The first paragraph the owner reported, scrubbed."""
     path = r.dir / "inputs.md"
     lines: list[str] = []
@@ -23,14 +21,14 @@ def incident_text(h, r) -> str:
             lines.append(line.strip())
         elif lines:
             break
-    text = " ".join(probes.scrub(h, r, "\n".join(lines)).split()) or "see its Diagnosis"
+    text = " ".join(probes.scrub(r, "\n".join(lines)).split()) or "see its Diagnosis"
     return text if len(text) <= TEXT_MAX else text[:TEXT_MAX - 3] + "..."
 
 
-def find_run(h, r, culprit: str) -> Path | None:
+def find_run(r, culprit: str) -> Path | None:
     """The run folder, active or archived, that delivered this PR."""
     import learn
-    runs = [(d, h.read_flat(d / "state.yaml")) for d in learn.all_run_dirs(r.main) if d != r.dir]
+    runs = [(d, core.read_flat(d / "state.yaml")) for d in learn.all_run_dirs(r.main) if d != r.dir]
     number = next(g for g in PR_REF.match(culprit).groups() if g)
     by_url = culprit.startswith("http")
 
@@ -43,7 +41,7 @@ def find_run(h, r, culprit: str) -> Path | None:
     if not found:
         # A PR the run never recorded, such as one opened by hand: go by its branch.
         try:
-            p = h.gh("pr", "view", culprit if by_url else number, "--json", "headRefName", cwd=r.main)
+            p = core.gh("pr", "view", culprit if by_url else number, "--json", "headRefName", cwd=r.main)
             branch = json.loads(p.stdout).get("headRefName") if p.returncode == 0 else ""
         except (OSError, ValueError):  # the gate's answer is already recorded: an unreadable PR is unmatched
             branch = ""
@@ -52,28 +50,28 @@ def find_run(h, r, culprit: str) -> Path | None:
     return max(found, key=lambda pair: pair[1].get("started", ""))[0] if found else None
 
 
-def record(h, r, culprit: str, layer: str) -> None:
+def record(r, culprit: str, layer: str) -> None:
     """Record the owner's `fix` on the culprit's run, once per Incident. The run is not reopened."""
     import learn
     done = r.state().get("escape_run")
     if done:
         print(f"ESCAPE already recorded on {done} for this Incident")
         return
-    d = find_run(h, r, culprit)
+    d = find_run(r, culprit)
     if d is None:
         note = f"no harness run delivered culprit {culprit}: no Escape recorded"
         r.journal("found", note)
         print(note)
         return
-    key = h.read_flat(d / "state.yaml").get("ticket") or d.name
+    key = core.read_flat(d / "state.yaml").get("ticket") or d.name
     if not any(e.get("incident") == r.key for e in learn.events(d)):
-        event = {"kind": "fix", "text": f"Incident {r.key}: {incident_text(h, r)}", "layer": layer,
-                 "at": h.now(), "incident": r.key}
+        event = {"kind": "fix", "text": f"Incident {r.key}: {incident_text(r)}", "layer": layer,
+                 "at": core.now(), "incident": r.key}
         with (d / "owner-events.jsonl").open("a") as f:
             f.write(json.dumps(event) + "\n")
         with (d / "journal.md").open("a") as f:
             f.write(f"- {event['at']} **found** owner fix: {event['text']} (missed by {layer})\n")
-        learn.write_scorecard(h, h.Run(key), d)
+        learn.write_scorecard(core.Run(key), d)
     r.set(escape_run=key)
     r.journal("found", f"culprit {culprit} was delivered by {key}: Escape recorded there")
     print(f"ESCAPE recorded on {key} (missed by {layer})")

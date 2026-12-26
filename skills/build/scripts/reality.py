@@ -7,9 +7,10 @@ and maps it to a `file:line` that exists at the target repo's base, or to
 from __future__ import annotations
 
 import re
-import subprocess
 import tomllib
 from pathlib import Path
+
+import core
 
 _HEADING = re.compile(r"^##\s+(.+?)\s*$")
 _SEPARATOR = re.compile(r"^\|\s*:?-{2,}")
@@ -91,10 +92,7 @@ def repo_tracking(repo: Path) -> tuple[str, str]:
 
 
 def _rev_ok(repo: Path, ref: str) -> bool:
-    p = subprocess.run(
-        ["git", "-C", str(repo), "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"],
-        capture_output=True, text=True,
-    )
+    p = core.git_run(repo, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}")
     return p.returncode == 0
 
 
@@ -107,17 +105,11 @@ def prepare_base(repo: Path, *, fetch: bool = False) -> tuple[str | None, str | 
     if not repo.exists():
         return None, "target repo is not a checkout"
     remote, base = repo_tracking(repo)
-    url = subprocess.run(
-        ["git", "-C", str(repo), "remote", "get-url", remote],
-        capture_output=True, text=True,
-    )
+    url = core.git_run(repo, "remote", "get-url", remote)
     if url.returncode == 0:
         ref = f"{remote}/{base}"
         if fetch:
-            fetched = subprocess.run(
-                ["git", "-C", str(repo), "fetch", "--quiet", remote, base],
-                capture_output=True, text=True,
-            )
+            fetched = core.git_run(repo, "fetch", "--quiet", remote, base)
             if fetched.returncode != 0:
                 detail = (fetched.stderr or fetched.stdout).strip() or "fetch failed"
                 return None, f"cannot fetch {remote} {base}: {detail}"
@@ -139,7 +131,7 @@ def line_at_base(repo: Path, ref: str, rel: str, line: int) -> bool:
     """True when `rel` at `ref` has at least `line` lines (1-based)."""
     if line < 1 or not _safe_rel(rel):
         return False
-    p = subprocess.run(["git", "-C", str(repo), "show", f"{ref}:{rel}"], capture_output=True)
+    p = core.git_run(repo, "show", f"{ref}:{rel}", text=False)
     if p.returncode != 0:
         return False
     data = p.stdout
