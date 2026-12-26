@@ -4,11 +4,11 @@
 
 **Blocked by:** 08
 
-**Status:** needs-triage
+**Status:** ready-for-agent
 
-**To settle in triage:** where the approved copy lives. Proposed here: the Verification store, signed with the same key, written by an owner command that refuses inside a run's session. The hub's backup is the other candidate, but a run can type `harness backup` too, so a snapshot alone does not show that the owner approved it.
+**Decided by the owner, 2026-12-27:** the approved copy is a signed copy in the Verification store, written by a command that refuses to run inside a run's session. Not the hub's backup: a run can type `harness backup` too, so a snapshot does not show that the owner approved it.
 
-- [ ] An owner command approves the main checkout's current config: it prints what changed since the last approved copy, then stores the new one, keyed by repo, with a keyed hash
+- [ ] An owner command approves the main checkout's current config: it prints what changed since the last approved copy, then stores the new one in the Verification store, keyed by repo, with a keyed hash from the store's key
 - [ ] The command refuses inside a run's session, by the same rule as `harness verify`
 - [ ] With no config on the base, the Verifier uses the approved copy, and the Verification's `config` says so
 - [ ] With no approved copy, or one whose hash does not match, Verification does not pass, and the message names the command to run

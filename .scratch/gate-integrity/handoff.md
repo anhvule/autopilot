@@ -8,16 +8,15 @@ Read this, then `spec.md`, then only the tickets in your batch. Work a small bat
 |---|---|
 | 01–09, 18, 19 | done, one commit each |
 | 20 | done, three commits (siblings with generic and iOS, then API, then the contract step) |
-| 10–17, 21, 22, 24 | not started |
-| 23 | not started, waits on triage |
+| 10–17, 21–24 | not started |
 
 18 and 19 came first because neither is blocked and both help the rest: a faster suite, and a core module for new code to import.
 
-Milestone M1 is finished, and 08 starts M2. 08 is on `gate-integrity/08-verifier`, in draft PR #95 into `setup/matt-pocock-skills`. 09 is on `gate-integrity/09-verifier-replays-proofs`, in draft PR #96 into the same branch; it contains 08's commits, so merge #95 first.
+Milestone M1 is finished, and 08 and 09 start M2. Both are merged into `setup/matt-pocock-skills` (PRs #95 and #96).
 
 Tickets 23 (a Team repo's config) and 24 (the done gates nobody rechecks) were added on 2026-12-26, for two gaps 08 left.
 
-**Next batch:** 10, 11, 12, 13 and 24, all open now. Also open now, in any order: 14, 15, 16, 17, 21 (then 22).
+**Next batch:** 10, 11, 12, 13, 23 and 24, all open now. Also open now, in any order: 14, 15, 16, 17, 21 (then 22).
 
 ## What the next session can rely on
 
@@ -89,7 +88,7 @@ Choices made in 06 and 07 that the tickets left open:
 Choices made in 08 that the ticket left open:
 
 - **Who may verify**: any agent session is refused, not only the run's own (`CLAUDECODE` and the two session ids), then the recorded session, then any process above the caller that holds the run. So Autopilot must not be started from an agent session; the ticket would show as blocked with that reason.
-- **Team repo**: the base has no committed config, so the main checkout's file is used and the record's `config` says so. The run can edit that file. This is a real gap for team repos: ticket 23. It waits on triage for where the approved copy lives.
+- **Team repo**: the base has no committed config, so the main checkout's file is used and the record's `config` says so. The run can edit that file. This is a real gap for team repos: ticket 23. The owner settled where the approved copy lives: signed, in the Verification store, written by a command that refuses inside a run's session.
 - **Which PR**: it must come from this ticket's branch (`<prefix><t>` or `hotfix/<T>`), target the base (a Hotfix may target any release branch), and have the head that the remote branch has.
 - **Known-red**: the Verifier decides it again, by running the failed command where the PR head left the base. The run's own claim is not read.
 - **Not checked yet**: the I6 test count, `[done] extra` and the adapter's done gates, so deleting a test still passes here: ticket 24. A Hotfix's Forward-port PR is not verified either, and no ticket has that.
