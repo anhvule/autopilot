@@ -13,7 +13,7 @@ Read this, then `spec.md`, then only the tickets in your batch. Work a small bat
 
 18 and 19 came first because neither is blocked and both help the rest: a faster suite, and a core module for new code to import.
 
-Milestone M1 is finished, and 08 starts M2. 08 is on `gate-integrity/08-verifier`, in draft PR #95 into `setup/matt-pocock-skills`. 09 is on `gate-integrity/09-verifier-replays-proofs`, in its own draft PR into the same branch; it contains 08's commits, so merge #95 first.
+Milestone M1 is finished, and 08 starts M2. 08 is on `gate-integrity/08-verifier`, in draft PR #95 into `setup/matt-pocock-skills`. 09 is on `gate-integrity/09-verifier-replays-proofs`, in draft PR #96 into the same branch; it contains 08's commits, so merge #95 first.
 
 Tickets 23 (a Team repo's config) and 24 (the done gates nobody rechecks) were added on 2026-12-26, for two gaps 08 left.
 
@@ -124,7 +124,7 @@ Choices made in 20 that the ticket left open:
 ## Tests
 
 - `python3 selftest.py --jobs 3` takes about seven minutes on two cores. `python3 selftest.py test_guard` runs one file.
-- Last run: 1036 tests, and every one passes except **`test_gc_reaps_gone_root_and_stops_orphan`** in `test_api`. It fails the same way in the cloud workspace on the code before this work, and passes in CI.
+- Last run: 1035 tests, and every one passes except **`test_gc_reaps_gone_root_and_stops_orphan`** in `test_api`. It fails the same way in the cloud workspace on the code before this work, and passes in CI.
 - That failure leaves a `fake_api_server.py` holding port 8800 which ignores SIGTERM, and the next run then fails about 80 API tests. Before rerunning: `pgrep -af fake_api_server`, then `kill -9` those pids.
 - `test_entry_launcher` needs a Python older than 3.11. `uv python install 3.10` puts one in `~/.local/bin`; add that folder to `PATH`.
 - `test_scenario_pack_serves_logs_and_stops` in `test_ios` was flaky until 08: the iOS mock answered before it wrote its log line. It now logs first.
