@@ -240,6 +240,12 @@ def run(r: core.Run, cmd: str, cwd, log, ad, redact, expand=core.expand) -> tupl
     return {**res, "cmd": real}, calls
 
 
+def reached(calls: list[dict], port: str) -> bool:
+    """Whether one of the calls was answered by the local server on this port."""
+    urls = [urllib.parse.urlsplit(f"//{call['url']}") for call in calls]
+    return any(_is_local(url.hostname or "") and str(url.port or "") == str(port) for url in urls)
+
+
 def problem(calls: list[dict]) -> str:
     """Why these calls prove nothing about the local server, or ""."""
     if any(_is_local(urllib.parse.urlsplit(f"//{call['url']}").hostname or "") for call in calls or []):

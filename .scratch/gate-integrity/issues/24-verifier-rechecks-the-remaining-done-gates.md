@@ -16,6 +16,10 @@ Test count:
 
 - [ ] Each command from the base's config runs on the PR head, and a non-zero exit fails Verification and names the command
 
+Check commands that need a server:
+
+- [ ] A check command that uses `{port}`, `{inspector}` or `{mock_port}` runs against the Verifier's own server, on the PR head and on the base it is compared with. Today it fails Verification, though `references/api.md` tells an API repo to write its test command that way
+
 Adapter gates:
 
 - [ ] Each adapter gate says whether the Verifier can decide it again. One that needs only the PR head, the base and the PR is decided again: the API adapter's contract diff, taken from a server on the PR head and never from the run's `verify/contract/`, and the iOS rule that a UI change shows a screenshot in the PR body

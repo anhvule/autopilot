@@ -9,11 +9,13 @@ from pathlib import Path
 from unittest.mock import patch
 
 from support import CONFIG, HARNESS, Repo
-from test_harness import LifecycleBase
+from test_harness import PASSING_TEST, LifecycleBase
 
 sys.path.insert(0, str(HARNESS.parent))
+import core  # noqa: E402
 import keychain  # noqa: E402
 import verification  # noqa: E402
+from adapters import api  # noqa: E402
 
 AGENT_ENVS = ("CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CLAUDE_SESSION_ID", "HARNESS_SESSION", "HARNESS_API_SESSION",
               "CLAUDE_PID")
@@ -199,6 +201,9 @@ class KnownRed(Claimed):
     def setUp(self):
         super().setUp()
         self.start()
+        self.assertEqual(self.r.h("prove", "ABC-1", "A1", "--method", "unit", "--cmd", PASSING_TEST)[0], 0)
+        self.assertEqual(self.r.h("prove", "ABC-1", "A2", "--method", "static", "--result", "pass",
+                                  "--note", "README.md:1")[0], 0)
         self.held_elsewhere()
         self.r.sh("git", "-C", str(self.r.root), "push", "-q", "origin", "HEAD")
         self.r.gh_state.write_text(json.dumps({"url": "https://x/1", "state": "OPEN", "isDraft": True,
@@ -209,6 +214,286 @@ class KnownRed(Claimed):
         code, out = self.verify()
         self.assertEqual(code, 0, out)
         self.assertIn("KNOWN-RED test", out)
+
+
+class Proofs(Claimed):
+    """The Verifier runs each Proof's command again on the PR head."""
+
+    def forge(self, item, **values):
+        """Append the row a run could write by hand: the item's last row, with these values changed."""
+        path = self.r.run_dir / "verify" / "proofs.jsonl"
+        last = [row for row in map(json.loads, path.read_text().splitlines()) if row["item"] == item][-1]
+        with path.open("a") as f:
+            f.write(json.dumps({**last, **values}) + "\n")
+
+    def retag(self, item, old, new):
+        path = self.r.run_dir / "intent.md"
+        path.write_text(path.read_text().replace(f"- {item} [{old}]", f"- {item} [{new}]"))
+
+    def body(self, old, new):
+        text = json.loads(self.r.gh_state.read_text())["body"]
+        self.assertIn(old, text)
+        self.gh(body=text.replace(old, new))
+
+    def proof(self, item):
+        return next(row for row in self.record()["proofs"] if row["item"] == item)
+
+    def fails(self, words):
+        code, out = self.verify()
+        self.assertEqual(code, 1, out)
+        self.assertIn(words, out)
+        self.assertEqual(self.state("status"), "claimed-done")
+        return out
+
+    def test_each_proof_is_replayed_and_kept_in_the_verification(self):
+        self.claim()
+        code, out = self.verify()
+        self.assertEqual(code, 0, out)
+        self.assertEqual([(row["item"], row["result"]) for row in self.record()["proofs"]],
+                         [("A1", "PASS"), ("A2", "PASS")])
+        self.assertEqual(self.record()["run_attested"], [])
+
+    def test_a_proof_whose_command_fails_on_the_pr_head_names_the_item(self):
+        self.r.write("test_greet.py", """\
+            import unittest, greet
+            class T(unittest.TestCase):
+                def test_hi(self):
+                    self.assertEqual(greet.greet(), "hi")
+            """, root=self.r.main)
+        self.r.sh("git", "add", "test_greet.py")
+        self.r.sh("git", "commit", "-q", "-m", "test")
+        self.r.sh("git", "push", "-q", "origin", "main")
+        config = self.r.main / ".harness" / "config.toml"
+        config.write_text(config.read_text().replace("Ran (\\\\d+) tests", "Ran (\\\\d+) tests?"))
+        self.r.sh("git", "commit", "-q", "-am", "count one test")
+        self.r.sh("git", "push", "-q", "origin", "main")
+        self.claim()
+        # The run's own path, as it is often typed. The replay has to run in the Verifier's tree.
+        cmd = f"cd {self.r.root} && python3 -m unittest test_greet"
+        self.assertEqual(self.r.h("prove", "ABC-1", "A1", "--method", "unit", "--cmd", cmd)[0], 0)
+        self.held_elsewhere()
+        code, out = self.verify()
+        self.assertEqual(code, 0, out)
+        self.push("greet.py", 'def greet():\n    return "bye"\n')
+        self.r.write("greet.py", 'def greet():\n    return "hi"\n')  # the run's own tree still passes
+        out = self.fails("A1: the Proof does not hold on the PR head: exit 1")
+        self.assertIn("PASS A2", out)
+        self.forge("A1", replay=cmd)  # by hand, with the run's own tree named
+        self.fails("A1: the Proof does not hold on the PR head: exit 1")
+
+    def test_a_forged_row_for_a_test_that_does_not_exist_fails(self):
+        self.claim()
+        for cmd in ("python3 -m unittest test_nowhere", "python3 -c \"print('Ran 0 tests')\""):
+            self.forge("A1", cmd=cmd, replay=cmd)
+            self.fails("A1: the Proof does not hold on the PR head")
+            self.assertEqual(self.proof("A1")["result"], "FAIL")
+
+    def test_a_row_that_proves_nothing_fails(self):
+        self.claim()
+        for values, words in (({"cmd": "echo Ran 3 tests", "replay": ""}, "its command checks nothing"),
+                              ({"result": "fail"}, "the run itself recorded a failure"),
+                              ({"method": "device", "cmd": "", "replay": ""}, "it is planned as [unit] and recorded as [device]")):
+            self.forge("A1", **values)
+            self.fails(f"A1: the Proof does not hold on the PR head: {words}")
+            self.forge("A1", result="pass", method="unit")
+
+    def test_an_item_without_a_row_and_two_items_on_one_command_fail(self):
+        self.claim()
+        path = self.r.run_dir / "verify" / "proofs.jsonl"
+        rows = path.read_text()
+        path.write_text(rows.splitlines()[0] + "\n")
+        self.fails("A2: the run recorded no Proof")
+        path.write_text(rows)
+        self.retag("A2", "static", "unit")
+        self.forge("A2", method="unit", cmd=PASSING_TEST, replay=PASSING_TEST)
+        self.fails("A1 and A2 rest on the same command")
+        path.write_text("not json\n")
+        self.fails("the run's Proofs cannot be read")
+
+    def test_a_static_proof_has_to_cite_the_lines_on_the_pr_head(self):
+        self.claim()
+        self.push("README.md", "other\nSee greet.\n")
+        self.fails("A2: the Proof does not hold on the PR head: changed since the run read it: README.md:1")
+        self.forge("A2", note="gone.md:4", cites=[])
+        self.fails("not on the PR head: gone.md:4")
+
+    def test_what_cannot_be_replayed_is_run_attested_and_the_pr_has_to_say_so(self):
+        self.claim()
+        for method, values, why in (("device", {}, "a device result cannot be replayed"),
+                                    ("tx", {}, "a tx result cannot be replayed"),
+                                    ("sim", {}, "a sim result cannot be replayed"),
+                                    ("api", {"cmd": 'python3 "/x/harness.py" api probe ABC-1 /'}, "a live probe"),
+                                    ("api", {"cmd": "curl http://127.0.0.1:1/"}, "no server of its own"),
+                                    ("api", {"cmd": "curl -H 'X-Key: ***' http://127.0.0.1:1/"}, "held a secret"),
+                                    ("mock:low", {}, "with no command to replay")):
+            with self.subTest(method=method, why=why):
+                self.retag("A1", "unit", method)
+                self.forge("A1", method=method, evidence="shot.png", **{"cmd": "", "replay": "", **values})
+                out = self.fails("`## Proof` must say A1 is Run-attested")
+                self.assertIn(f"RUN-ATTESTED A1 [{method}]", out)
+                self.assertIn(why, self.proof("A1")["why"])
+                self.assertEqual(self.record()["run_attested"], ["A1"])
+                self.retag("A1", method, "unit")
+        self.retag("A1", "unit", "device")
+        self.forge("A1", method="device", cmd="", replay="")
+        self.body("A1 unit — test passes", "A1 device — PASS · Run-attested")
+        code, out = self.verify()
+        self.assertEqual(code, 0, out)
+
+    def test_a_run_attested_item_on_a_risk_area_raises_review_depth(self):
+        self.claim()
+        self.retag("A1", "unit", "device, risk:auth")
+        self.forge("A1", method="device", cmd="", replay="")
+        self.body("A1 unit — test passes", "A1 device — Run-attested")
+        self.assertIn("Review depth: skim", json.loads(self.r.gh_state.read_text())["body"])
+        self.fails("Review depth must be `read the risky files` or higher: A1 is Run-attested on a Risk area")
+        self.body("Review depth: skim", "Review depth: read the risky files")
+        self.assertEqual(self.verify()[0], 0)
+
+    def test_an_item_that_is_not_verified_is_listed_and_not_called_a_pass(self):
+        self.claim()
+        self.forge("A2", result="not-verified", note="the build strips it")
+        self.assertEqual(self.verify()[0], 0)
+        self.assertEqual((self.proof("A2")["result"], self.proof("A2")["why"]), ("NOT-VERIFIED", "the build strips it"))
+        self.body("A2 static — README line", "A2 static — PASS")
+        self.fails("shows A2 as PASS, and it is not verified")
+
+    def test_the_runs_own_pr_check_index_and_depth_say_run_attested(self):
+        self.deliver(self.start())
+        self.retag("A1", "unit", "device, risk:auth")
+        shot = self.r.run_dir / "verify" / "shot.png"
+        shot.write_text("x")
+        code, out = self.r.h("prove", "ABC-1", "A1", "--method", "device", "--result", "pass", "--evidence", str(shot))
+        self.assertEqual(code, 0, out)
+        self.assertIn("RUN-ATTESTED A1", out)
+        self.assertIn("PASS (Run-attested)", self.r.h("verify-index", "ABC-1")[1])
+        self.assertIn("Review depth: read the risky files", self.r.h("risk", "ABC-1")[1])
+        body = self.r.run_dir / "pr-body.md"
+        text = body.read_text().split("## Risk")[0]
+        body.write_text(text)
+        code, out = self.r.h("pr", "ABC-1", "--title", "t", "--body-file", str(body))
+        self.assertEqual(code, 1, out)
+        self.assertIn("must say A1 is Run-attested", out)
+        body.write_text(text.replace("A1 unit — test passes", "A1 device — PASS, Run-attested"))
+        code, out = self.r.h("pr", "ABC-1", "--title", "t", "--body-file", str(body))
+        self.assertEqual(code, 0, out)
+
+
+# Answers with what its own tree says, read once at the start.
+SERVER = """\
+import http.server, sys
+said = open("said.txt").read().encode()
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200); self.end_headers(); self.wfile.write(said)
+    def log_message(self, *a): pass
+http.server.HTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
+"""
+
+
+class ServerProofs(Claimed):
+    """An `api` Proof is replayed against a server the Verifier starts on the PR head."""
+    files = {"serve.py": SERVER, "said.txt": "hi\n"}
+
+    def setUp(self):
+        super().setUp()
+        config = self.r.main / ".harness" / "config.toml"
+        config.write_text(f'[adapter]\nname = "api"\n\n[api]\nserver = "{sys.executable} serve.py {{port}}"\n'
+                          'redact_env = ["GREET_TOKEN"]\n' + config.read_text())
+        self.r.sh("git", "commit", "-q", "-am", "api")
+        self.r.sh("git", "push", "-q", "origin", "main")
+        self.r.env["GREET_TOKEN"] = "a-secret-value"
+        self.start()
+        (self.r.run_dir / "intent.md").write_text("# ABC-1 intent\n\n## Acceptance\n- A1 [api] GET / says hi\n")
+        code, out = self.r.h("api", "server", "start", "ABC-1")
+        self.assertEqual(code, 0, out)
+        self.addCleanup(lambda: self.r.h("api", "server", "stop", "ABC-1"))
+        self.port = self.state("api_port")
+        # The run's port written out, and a token by its variable: what a run often types.
+        self.cmd = f'curl -fsS -H "Authorization: Bearer $GREET_TOKEN" http://127.0.0.1:{self.port}/ | grep hi'
+        code, out = self.r.h("prove", "ABC-1", "A1", "--method", "api", "--cmd", self.cmd)
+        self.assertEqual(code, 0, out)
+        self.held_elsewhere()
+        self.r.sh("git", "-C", str(self.r.root), "push", "-q", "origin", "HEAD")
+        self.r.gh_state.write_text(json.dumps({"url": "https://x/1", "state": "OPEN", "isDraft": True, "base": "main",
+                                               "head": "harness/abc-1", "body": "## Proof\n- A1 api — PASS\n"}))
+        self.r.force_state(status="claimed-done", pr="https://x/1")
+
+    def test_the_replay_asks_the_pr_heads_server_and_not_the_runs(self):
+        code, out = self.verify()
+        self.assertEqual(code, 0, out)
+        row = self.record()["proofs"][0]
+        self.assertEqual(row["result"], "PASS")
+        self.assertIn("Bearer $GREET_TOKEN", row["cmd"])
+        self.assertIn("127.0.0.1:{port}/", row["cmd"])
+        self.push("said.txt", "bye\n")  # the run's own server still says hi
+        code, out = self.verify()
+        self.assertEqual(code, 1, out)
+        self.assertIn("A1: the Proof does not hold on the PR head: exit 1", out)
+        self.assertIn("SERVER up", self.r.h("api", "server", "status", "ABC-1")[1])
+        self.assertEqual(self.state("api_port"), self.port)
+        ledger = (self.r.main / ".harness" / "ports.ledger").read_text()
+        self.assertNotIn("ABC-1-verify", ledger)
+
+    def test_a_call_to_another_local_server_is_not_a_replay(self):
+        path = self.r.run_dir / "verify" / "proofs.jsonl"
+        row = json.loads(path.read_text())
+        hidden = self.cmd.replace("curl", f"P={self.port}; curl", 1).replace(f":{self.port}/", ":$P/")
+        path.write_text(json.dumps({**row, "replay": hidden}) + "\n")
+        code, out = self.verify()
+        self.assertEqual(code, 1, out)
+        self.assertIn("no answer from the server the Verifier started", out)
+
+    def test_a_server_that_does_not_start_fails_and_keeps_its_log(self):
+        self.push("serve.py", "raise SystemExit('no such module')\n")
+        code, out = self.verify()
+        self.assertEqual(code, 1, out)
+        self.assertIn("its server did not start on the PR head", out)
+        self.assertIn("no such module", next(self.home.rglob("server.log")).read_text())
+
+
+class MockProofs(Claimed):
+    def test_a_mock_proof_with_a_command_runs_against_the_verifiers_own_mock(self):
+        pack = self.r.main / ".harness" / "mock" / "low"
+        pack.mkdir(parents=True)
+        (pack / "routes.json").write_text(json.dumps({"GET /v1/quote": {"status": 200, "body": {"said": "hi"}}}))
+        with (self.r.main / ".harness" / "config.toml").open("a") as f:
+            f.write('\n[adapter]\nname = "ios"\n')
+        self.r.sh("git", "add", ".harness")
+        self.r.sh("git", "commit", "-q", "-m", "ios")
+        self.r.sh("git", "push", "-q", "origin", "main")
+        self.start()
+        (self.r.run_dir / "intent.md").write_text("# ABC-1 intent\n\n## Acceptance\n- A1 [mock:low] shows the quote\n")
+        self.assertEqual(self.r.h("ios", "mock", "start", "ABC-1", "low")[0], 0)
+        cmd = "curl -fsS http://127.0.0.1:{mock_port}/v1/quote | grep hi"
+        code, out = self.r.h("prove", "ABC-1", "A1", "--method", "mock:low", "--cmd", cmd)
+        self.assertEqual(code, 0, out)
+        self.r.h("ios", "mock", "stop", "ABC-1")
+        self.held_elsewhere()
+        self.r.sh("git", "-C", str(self.r.root), "push", "-q", "origin", "HEAD")
+        self.r.gh_state.write_text(json.dumps({"url": "https://x/1", "state": "OPEN", "isDraft": True, "base": "main",
+                                               "head": "harness/abc-1", "body": "## Proof\n- A1 mock — PASS\n"}))
+        self.r.force_state(status="claimed-done", pr="https://x/1")
+        code, out = self.verify()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.record()["proofs"][0]["result"], "PASS")
+        # The PR head's own pack is served, so a changed answer shows.
+        self.push(".harness/mock/low/routes.json", json.dumps({"GET /v1/quote": {"status": 404}}))
+        code, out = self.verify()
+        self.assertEqual(code, 1, out)
+        self.assertIn("A1: the Proof does not hold on the PR head", out)
+
+
+class ProofMethods(unittest.TestCase):
+    def test_every_method_declares_whether_it_replays(self):
+        self.assertEqual({m for m, replays in core.REPLAYS.items() if replays}, {"static", "unit", "e2e", "api", "mock"})
+        self.assertEqual(core.METHODS, set(core.REPLAYS))
+
+    def test_a_variables_name_is_kept_and_its_value_is_not(self):
+        for kept in ('-H "Authorization: Bearer $TOKEN" x', "Authorization: ${TOKEN}", "Bearer $A_1"):
+            self.assertEqual(api.redact_auth(kept), kept)
+        for text in ("Authorization: Bearer abc", "Authorization: Bearer $abc+def/x", "Bearer pre$TOKEN", "Authorization: Basic abc"):
+            self.assertIn("***", api.redact_auth(text), text)
 
 
 class WhoMayVerify(Claimed):

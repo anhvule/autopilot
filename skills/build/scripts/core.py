@@ -21,7 +21,11 @@ import tomllib
 from pathlib import Path
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[3]
-METHODS = {"static", "unit", "e2e", "api", "sim", "mock", "tx", "device"}
+# Each Proof method, and whether the Verifier can replay it on the PR head. The rest need a screen someone drove,
+# an armed test account or a real device: such a Proof is Run-attested.
+REPLAYS = {"static": True, "unit": True, "e2e": True, "api": True, "mock": True,
+           "sim": False, "tx": False, "device": False}
+METHODS = set(REPLAYS)
 RISK_AREAS = ("transactions", "auth", "persistence", "money", "security")
 RISK_AREA_LINE = re.compile(r"(?m)^Risk areas:\s*(.*)$")
 CMD_METHODS = {"unit", "e2e", "api"}          # a pass is recorded only by running the command

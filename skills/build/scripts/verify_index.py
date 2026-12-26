@@ -132,6 +132,55 @@ def proofs_on_build(r: core.Run) -> tuple[dict, dict]:
     return latest, companions
 
 
+# A command that goes through the harness reads the run's folder and calls the run's own server.
+_HARNESS_COMMAND = re.compile(r"""(?:^|[\s'"`/;|&(])harness(?:\.py)?['"]?\s+\w""")
+
+
+def why_not_replayed(row: dict, config: dict, ad) -> str:
+    """Why the Verifier cannot replay this passed Proof, or '' when it can. What it cannot is Run-attested."""
+    method = str(row.get("method", ""))
+    base = method.split(":")[0]
+    if not core.REPLAYS.get(base):
+        return f"a {base} result cannot be replayed"
+    cmd = row.get("replay") or row.get("cmd") or ""
+    if not cmd:
+        return "" if base == "static" else "only an evidence file was recorded, with no command to replay"
+    if "***" in cmd:
+        return "its command held a secret, which was not kept"
+    if _HARNESS_COMMAND.search(cmd):
+        return "it is a live probe: the command goes through the harness, against the run's own server"
+    if base in ("api", "mock") or any(slot in cmd for slot in ("{port}", "{inspector}", "{mock_port}")):
+        serves = getattr(ad, "serves", None)
+        if not serves or not serves(config, method):
+            return "the Verifier has no server of its own for it"
+    return ""
+
+
+def run_attested(r: core.Run) -> dict[str, dict]:
+    """Each item only the run vouches for, with its risk areas and why it cannot be replayed."""
+    import learn  # it reads `risk`, which reads this module
+    ad, latest, out = core.adapter(r), proofs_on_build(r)[0], {}
+    owner = learn.device_results(r.dir)
+    for it in core.parse_intent(r.dir / "intent.md"):
+        row = latest.get(it["id"]) or {}
+        why = why_not_replayed(row, r.config, ad) if row.get("result") == "pass" else ""
+        if not why and owner.get(it["id"], {}).get("result") == "pass":
+            why = "a device result cannot be replayed"
+        if why:
+            out[it["id"]] = {"areas": it["areas"], "why": why}
+    return out
+
+
+def undisclosed(proof_section: str, attested) -> list[str]:
+    """The Run-attested items that a PR's `## Proof` does not call that."""
+    return [f"`## Proof` must say {item} is Run-attested: the Verifier cannot replay it" for item in attested
+            if not any(re.search(r"(?i)\brun-attested\b", line) for line in item_lines(proof_section, item))]
+
+
+def item_lines(proof_section: str, item: str) -> list[str]:
+    return [line for line in proof_section.splitlines() if re.search(rf"\b{item}\b", line)]
+
+
 def verify_problems(r: core.Run) -> tuple[list[str], list[str], list[dict]]:
     """(problems, lines of INDEX.md, item rows)."""
     intent_path = r.dir / "intent.md"
@@ -142,6 +191,7 @@ def verify_problems(r: core.Run) -> tuple[list[str], list[str], list[dict]]:
     unquoted = unquoted_waiver_ids(c["text"]) if c else set()
     build = r.build_id()
     latest, companions = proofs_on_build(r)
+    attested = run_attested(r)
     problems, rows = [], []
     if c and c["acceptance"] and len(c["acceptance"]) != len(items):
         problems.append(f"contract has {len(c['acceptance'])} acceptance items, intent.md has {len(items)}")
@@ -187,5 +237,6 @@ def verify_problems(r: core.Run) -> tuple[list[str], list[str], list[dict]]:
         label = ""
         if row.get("areas"):
             label = " (" + ", ".join(f"risk:{area}" for area in row["areas"]) + ")"
-        lines.append(f"| {row['id']}{label} | {row['method']} | {row['state']} | {ev} | {row['text']} |")
+        state = f"{row['state']} (Run-attested)" if row["state"] == "PASS" and row["id"] in attested else row["state"]
+        lines.append(f"| {row['id']}{label} | {row['method']} | {state} | {ev} | {row['text']} |")
     return problems, lines, rows
