@@ -111,7 +111,7 @@ A breaking change to an API's contract that the ticket contract lists in advance
 _Avoid_: allowed break, accepted breaking change
 
 **Lane**:
-The depth of a run, quick or full, chosen by a scripted consequence test rather than by the run's judgment.
+The depth of a run, quick or full, chosen by a scripted consequence test rather than by the run's judgment. It is decided before any review, and within a run it only rises: quick can become full, full never becomes quick.
 _Avoid_: mode, track
 
 **Review depth**:

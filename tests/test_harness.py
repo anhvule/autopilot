@@ -55,6 +55,8 @@ class LifecycleBase(unittest.TestCase):
         (self.r.run_dir / "intent.md").write_text(INTENT)
         self.r.write("greet.py", 'def greet():\n    return "hi"\n')
         self.r.write("README.md", "demo\nSee greet.\n")
+        code, out = self.r.h("lane", "ABC-1")
+        self.assertEqual(code, 0, out)
         return self.r.commit("greet.py", "README.md")
 
     def deliver(self, head):
@@ -145,6 +147,7 @@ class Lifecycle(LifecycleBase):
         r = self.r
         code, out = r.h("init", "abc-1")
         self.assertEqual(code, 0, out)
+        self.assertEqual(r.h("lane", "ABC-1")[0], 0)
         (r.run_dir / "intent.md").write_text(INTENT)
         r.write("greet.py", 'def greet():\n    return "hi"\n')
         r.write("README.md", "demo\nSee greet.\n")
@@ -444,6 +447,7 @@ class TestCountGate(unittest.TestCase):
         self.addCleanup(r.close)
         code, out = r.h("init", "abc-1")
         self.assertEqual(code, 0, out)
+        self.assertEqual(r.h("lane", "ABC-1")[0], 0)
         (r.run_dir / "intent.md").write_text(INTENT)
         return r
 
@@ -534,6 +538,7 @@ class TestCountGate(unittest.TestCase):
         self.addCleanup(r.close)
         code, out = r.h("init", "abc-1")
         self.assertEqual(code, 0, out)
+        self.assertEqual(r.h("lane", "ABC-1")[0], 0)
         (r.run_dir / "intent.md").write_text(INTENT)
         self.ship(r, extra={"count.py": "Ran 3 tests\n"})
         code, out = r.h("done", "ABC-1")
@@ -552,6 +557,7 @@ class TestCountGate(unittest.TestCase):
         cfg.write_text(cfg.read_text().replace("[commands]\n", "[commands]\ntypecheck = " + json.dumps(typecheck) + "\n", 1))
         code, out = r.h("init", "abc-1")
         self.assertEqual(code, 0, out)
+        self.assertEqual(r.h("lane", "ABC-1")[0], 0)
         (r.run_dir / "intent.md").write_text(INTENT)
         self.ship(r)
         code, out = r.h("done", "ABC-1")
@@ -567,6 +573,7 @@ class TestCountGate(unittest.TestCase):
         self.addCleanup(r.close)
         code, out = r.h("init", "abc-1")
         self.assertEqual(code, 0, out)
+        self.assertEqual(r.h("lane", "ABC-1")[0], 0)
         (r.run_dir / "intent.md").write_text(INTENT)
         self.ship(r, extra={"count.py": "print('Ran 3 tests')\n"})
         code, out = r.h("done", "ABC-1")
@@ -653,6 +660,7 @@ class RiskAreas(unittest.TestCase):
         self.addCleanup(r.close)
         code, out = r.h("init", "abc-1")
         self.assertEqual(code, 0, out)
+        self.assertEqual(r.h("lane", "ABC-1")[0], 0)
         return r
 
     def test_intent_without_a_risk_areas_line_fails(self):

@@ -722,22 +722,39 @@ def cmd_wait(a) -> int:
     return 3
 
 
+def lane_rank(lane: str, reason: str) -> int:
+    """How deep a decided Lane is: undecided, quick, full, then full by escalation."""
+    if lane != "full":
+        return 1 if lane == "quick" else 0
+    return 3 if reason.startswith("escalated") else 2
+
+
+def settle_lane(r: Run, lane: str, reason: str, touched: dict) -> int:
+    """Store a Lane decision. A run only raises its Lane: a call that would lower it changes nothing."""
+    state = r.state()
+    had, why = state.get("lane", ""), state.get("lane_reason", "")
+    if had == "full" and lane == "quick":
+        raise Fail(f"the Lane is full ({why}) and only rises within a run: it stays full")
+    if lane_rank(lane, reason) < lane_rank(had, why):
+        reason = why  # still full: the escalation stays on record
+    raised = f", raised from {had}" if had and had != lane else ""
+    r.set(lane=lane, lane_reason=reason, **touched)
+    r.journal("decided", f"lane {lane} ({reason}){raised}")
+    print(f"LANE {lane} · {reason}{raised}")
+    return 0
+
+
 def cmd_lane(a) -> int:
     r = Run(a.key).require()
     touches = a.touches if isinstance(a.touches, list) else [a.touches] if a.touches else []
     categories = [part.strip() for item in touches for part in item.split(",") if part.strip()]
+    touched = {}
     if categories or not a.escalate:  # an escalation that names nothing keeps the earlier declaration
-        r.set(lane_touches=",".join(categories))
+        touched = {"lane_touches": ",".join(categories)}
     if a.escalate:
-        r.set(lane="full", lane_reason=f"escalated: {a.escalate}")
-        r.journal("decided", f"lane full (escalated: {a.escalate})")
-        print(f"LANE full · escalated: {a.escalate}")
-        return 0
+        return settle_lane(r, "full", f"escalated: {a.escalate}", touched)
     if diagnosis.investigates(r.state()):
-        r.set(lane="full", lane_reason="investigate run")
-        r.journal("decided", "lane full (investigate run)")
-        print("LANE full · investigate run")
-        return 0
+        return settle_lane(r, "full", "investigate run", touched)
     full_if = set(r.config["lane"]["full_if"])
     reasons = [f"touches {t}" for t in categories if t in full_if]
     c = r.contract()
@@ -760,10 +777,7 @@ def cmd_lane(a) -> int:
             reasons.append(f"goal is {sentences} sentences")
     lane = "full" if reasons else "quick"
     reason = "; ".join(dict.fromkeys(reasons)) or "one module, short goal, no consequence category"
-    r.set(lane=lane, lane_reason=reason)
-    r.journal("decided", f"lane {lane} ({reason})")
-    print(f"LANE {lane} · {reason}")
-    return 0
+    return settle_lane(r, lane, reason, touched)
 
 
 # ---------------------------------------------------------------- clarify
@@ -1616,6 +1630,9 @@ def migration_problems(r: Run) -> list[str]:
 
 def cmd_review(a) -> int:
     r = Run(a.key).require()
+    undecided = review_rounds.lane_problem(r.state())
+    if undecided and a.action != "resolve":
+        raise Fail(undecided)
     reviews = load_reviews(r)
     if a.action == "record":
         data = json.loads(Path(a.file).read_text())
@@ -1634,7 +1651,7 @@ def cmd_review(a) -> int:
             raise Fail(start_problem)
         cap_head = state.get("review_cap_head") or ""
         kinds = review_rounds.required(
-            state.get("lane"), security=bool(review_rounds.security_triggers(sys.modules[__name__], r)))
+            state, security=bool(review_rounds.security_triggers(sys.modules[__name__], r)))
         if (cap_head and kind in kinds
                 and not review_rounds.same_commit(str(data.get("head") or ""), cap_head)
                 and state.get("review_extra") != "1"):
@@ -1732,7 +1749,7 @@ def cmd_review(a) -> int:
     base = r.state().get("base_sha", "")
     triggers = review_rounds.security_triggers(sys.modules[__name__], r)
     for line in review_rounds.status_lines(
-            reviews, review_rounds.required(r.state().get("lane"), security=bool(triggers)),
+            reviews, review_rounds.required(r.state(), security=bool(triggers)),
             base, r.head(), triggers):
         print(line)
     for rv in reviews:
@@ -1772,14 +1789,17 @@ def pre_existing_line(r: Run, path: str, line) -> str | None:
 def review_problems(r: Run, reviews: list[dict] | None = None) -> list[str]:
     reviews = load_reviews(r) if reviews is None else reviews
     state = r.state()
-    lane, head, problems = state.get("lane"), r.head(), []
+    undecided = review_rounds.lane_problem(state)
+    if undecided:
+        return [undecided]
+    lane, head, problems = state["lane"], r.head(), []
     base = state.get("base_sha", "")
     code = [rv for rv in reviews if rv["kind"] in ("code", "fresh")]
     if not any(rv["head"] == head for rv in code):
         problems.append(f"no code review covers HEAD {head[:12]}")
     triggers = review_rounds.security_triggers(sys.modules[__name__], r)
     problems += review_rounds.behind_lines(
-        reviews, review_rounds.required(lane, security=bool(triggers)), base, head, triggers)
+        reviews, review_rounds.required(state, security=bool(triggers)), base, head, triggers)
     if lane == "full":
         for kind in ("plan", "code", "fresh"):
             if not any(rv["kind"] == kind for rv in reviews):

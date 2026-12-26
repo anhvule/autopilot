@@ -4,10 +4,10 @@
 
 **Blocked by:** 02
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] `review record`, `review status` and `done` exit 1 with `no Lane decided` when `lane` never ran
-- [ ] A second `lane` call that would lower full or escalated to quick is refused and leaves the Lane unchanged
-- [ ] A second `lane` call that raises the Lane is accepted and journaled
-- [ ] Required reviewers are computed from the stored Lane only
-- [ ] Selftests cover each case above; `python3 selftest.py` passes; plugin version bumped
+- [x] `review record`, `review status` and `done` exit 1 with `no Lane decided` when `lane` never ran
+- [x] A second `lane` call that would lower full or escalated to quick is refused and leaves the Lane unchanged
+- [x] A second `lane` call that raises the Lane is accepted and journaled
+- [x] Required reviewers are computed from the stored Lane only
+- [x] Selftests cover each case above; `python3 selftest.py` passes; plugin version bumped

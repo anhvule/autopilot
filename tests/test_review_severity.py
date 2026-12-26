@@ -19,6 +19,7 @@ class DataIntegritySeverity(unittest.TestCase):
         self.addCleanup(self.r.close)
         code, out = self.r.h("init", "abc-1")
         self.assertEqual(code, 0, out)
+        self.assertEqual(self.r.h("lane", "ABC-1")[0], 0)
         self.head = self.r.sh("git", "-C", str(self.r.root), "rev-parse", "HEAD")
 
     def record(self, data, name="replay.json"):

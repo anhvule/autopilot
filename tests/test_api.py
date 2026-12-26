@@ -2832,6 +2832,7 @@ class ContractDoneGate(unittest.TestCase):
             r.h("api", "server", "stop", "ABC-1")
 
     def _deliver(self, r: Repo, head: str) -> None:
+        self.assertEqual(r.h("lane", "ABC-1")[0], 0)
         self.assertEqual(r.h("review", "ABC-1", "record", "--file", r.review("fresh", head))[0], 0)
         self.assertEqual(r.h("checks", "ABC-1")[0], 0)
         self.assertEqual(

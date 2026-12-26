@@ -53,6 +53,7 @@ class DeviceCompanion(unittest.TestCase):
         self.addCleanup(self.r.close)
         code, out = self.r.h("init", "abc-1")
         self.assertEqual(code, 0, out)
+        self.assertEqual(self.r.h("lane", "ABC-1")[0], 0)
         (self.r.run_dir / "intent.md").write_text(DEVICE_INTENT)
 
     def prove_open(self):

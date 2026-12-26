@@ -8,12 +8,28 @@ from __future__ import annotations
 
 import re
 
+import core
+
 CHAINED = ("code", "fresh", "security")
+LANE_REVIEWERS = {"quick": ("fresh",), "full": ("code", "fresh")}
 
 
-def required(lane: str, *, security: bool = False) -> list[str]:
-    """Fresh in the quick lane. Code and fresh in the full lane. Security when a trigger fired."""
-    kinds = ["code", "fresh"] if lane == "full" else ["fresh"]
+def lane_problem(state: dict) -> str:
+    """Why this run's reviewers cannot be named yet, or ''. An undecided Lane is never read as quick."""
+    if state.get("lane") in LANE_REVIEWERS:
+        return ""
+    return f"no Lane decided: run `harness lane {state.get('ticket') or '<T>'}` first"
+
+
+def required(state: dict, *, security: bool = False) -> list[str]:
+    """Fresh in the quick Lane. Code and fresh in the full Lane. Security when a trigger fired.
+
+    The stored Lane is the only source. A run with none is refused, not given the shorter list.
+    """
+    problem = lane_problem(state)
+    if problem:
+        raise core.Fail(problem)
+    kinds = list(LANE_REVIEWERS[state["lane"]])
     if security:
         kinds.append("security")
     return kinds

@@ -394,9 +394,10 @@ def write_scorecard(h, r, d: Path) -> dict:
         "one_way": h.risk.one_way(s),
         "started": s.get("started"), "delivered": s.get("delivered") or "", "pr": s.get("pr", ""),
         "hours_to_pr": hours(s.get("started"), s.get("delivered")) if s.get("delivered") and not s.get("closed_verdict") else "unknown",
-        "review_rounds": review_rounds.round_count(
+        # A run with no Lane has no required reviewers yet, so no round can be complete.
+        "review_rounds": 0 if review_rounds.lane_problem(s) else review_rounds.round_count(
             review_rounds.since_reset(reviews, s),
-            review_rounds.required(s.get("lane") or "", security=bool(review_rounds.security_triggers(h, r))),
+            review_rounds.required(s, security=bool(review_rounds.security_triggers(h, r))),
             s.get("base_sha") or ""),
         "rejections": rejection_counts(reviews),
         "pre_existing": review_rounds.pre_existing_counts(reviews),
