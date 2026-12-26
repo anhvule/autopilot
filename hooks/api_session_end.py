@@ -61,7 +61,7 @@ def main() -> int:
     # Ensure cwd-based main_root resolves the harness repo for shutdown/gc.
     os.chdir(main)
     try:
-        lines = api.shutdown_session(main, session, harness)
+        lines = api.shutdown_session(main, session)
         if lines:
             print("\n".join(lines))
     except Exception as e:

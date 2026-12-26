@@ -44,7 +44,7 @@ def known_values(r) -> list[str]:
     values += api.secret_values(r)
     copied = [c for c in r.config["worktree"]["copy"]
               if core.is_secret(c, r.config["secrets"]["patterns"]) and (r.main / c).is_file()]
-    for name in {*api.root_secret_files(r.main, core), *copied}:
+    for name in {*api.root_secret_files(r.main), *copied}:
         for line in (r.main / name).read_text(errors="replace").splitlines():
             _, sep, value = line.partition("=")
             if sep and not line.lstrip().startswith("#"):

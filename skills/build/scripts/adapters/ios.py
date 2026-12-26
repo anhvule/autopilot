@@ -943,7 +943,7 @@ def ui_changed(r) -> list[str]:
     return [f for f in files if any(fnmatch.fnmatch(f, g) or fnmatch.fnmatch(Path(f).name, g) for g in globs)]
 
 
-def done_gates(r, _h=None) -> list[str]:
+def done_gates(r) -> list[str]:
     problems = []
     conflict = claimed_sim_problem(r)
     if conflict:
@@ -969,7 +969,7 @@ def done_gates(r, _h=None) -> list[str]:
     return problems
 
 
-def cleanup(r, _h=None) -> list[str]:
+def cleanup(r) -> list[str]:
     return stop_mock(r) + release_sim(r)
 
 
@@ -987,7 +987,7 @@ def ui_driver_problem(main: Path) -> str:
         f"UI driver missing: claude mcp add --scope local {UI_DRIVER_NAME} -- npx -y {UI_DRIVER} mcp"
 
 
-def init_notes(r, _h=None) -> list[str]:
+def init_notes(r) -> list[str]:
     """Said at init, before planning, so the run can plan its proofs around a missing driver."""
     if not ui_driver_problem(r.main):
         return []
@@ -995,7 +995,7 @@ def init_notes(r, _h=None) -> list[str]:
             "companion is used (`harness doctor` has the fix)"]
 
 
-def doctor_checks(main: Path, cfg: dict, _h=None) -> list:
+def doctor_checks(main: Path, cfg: dict) -> list:
     def xcode():
         if not shutil.which("xcodebuild"):
             return "xcodebuild not on PATH (install Xcode, then `xcode-select -s`)"

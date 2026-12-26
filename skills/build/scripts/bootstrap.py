@@ -272,14 +272,14 @@ def cmd_bootstrap(a) -> int:
         if not copy and ad:
             wire = getattr(ad, "bootstrap_worktree_copy", None)
             if wire:
-                wired = list(wire(main, core) or [])
+                wired = list(wire(main) or [])
                 if wired:
                     copy = wired
                     print(f"WIRED worktree.copy from secret files: {', '.join(copy)}")
     cfg.setdefault("worktree", {})["copy"] = copy
     seal = getattr(ad, "seal_secret_excludes", None) if ad else None
     if seal:
-        seal(main, core)
+        seal(main)
     for kv in a.set or []:
         if "=" not in kv or "." not in kv.split("=", 1)[0]:
             raise core.Usage(f"--set expects section.key=value, got {kv}")
@@ -605,7 +605,7 @@ def cmd_doctor(a) -> int:
     check("worktree round trip: setup + tests on base" + ("" if a.full else " (skipped; --full)"), round_trip)
     hub_warn = hub_remote()
     ad = None if bad_adapter else core.load_adapter(core.adapter_name(cfg))
-    for name, fn in getattr(ad, "doctor_checks", lambda *_: [])(main, cfg, core):
+    for name, fn in getattr(ad, "doctor_checks", lambda *_: [])(main, cfg):
         check(name, fn)
 
     failed = False

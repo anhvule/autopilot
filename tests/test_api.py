@@ -1964,7 +1964,7 @@ class ClearHarnessDevLogOnStop(unittest.TestCase):
         self.assertEqual(r.h("api", "server", "start", "ABC-1")[0], 0)
         self.assertTrue((root / ".harness-dev.log").is_file())
         run = harness_mod.Run("ABC-1", start=r.main).require()
-        lines = api.cleanup(run, harness_mod)
+        lines = api.cleanup(run)
         self.assertTrue(any("STOPPED" in ln or "RELEASED" in ln for ln in lines), lines)
         self.assertFalse(
             (root / ".harness-dev.log").exists(),

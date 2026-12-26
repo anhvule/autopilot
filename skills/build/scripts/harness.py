@@ -555,7 +555,7 @@ def cmd_init(a) -> int:
     if a.investigate:
         print(f"DEPLOYED={deployed_sha or f'unknown ({no_deployed})'}")
     notes_fn = getattr(adapter(r), "init_notes", None)
-    for line in notes_fn(r, sys.modules[__name__]) if notes_fn else []:
+    for line in notes_fn(r) if notes_fn else []:
         print(line)
     return 0
 
@@ -2054,7 +2054,7 @@ def cmd_done(a) -> int:
     gate("adapter done gates", extra)
     gate_fn = getattr(adapter(r), "done_gates", None)
     if gate_fn:
-        gate(f"{r.config['adapter']['name']} adapter gates", lambda: gate_fn(r, sys.modules[__name__]))
+        gate(f"{r.config['adapter']['name']} adapter gates", lambda: gate_fn(r))
     gate("draft PR with ## Proof", pr)
     if forward_port.owed(r.state()):
         gate("Forward-port", lambda: forward_port.done_problems(r))
@@ -2104,7 +2104,7 @@ def cmd_cleanup(a) -> int:
     root = Path(s["worktree"])
     cleanup_fn = getattr(adapter(r), "cleanup", None)
     if cleanup_fn:
-        for line in cleanup_fn(r, sys.modules[__name__]):
+        for line in cleanup_fn(r):
             print(line)
     if root.exists():
         if r.dirty():
@@ -2248,7 +2248,7 @@ def parser() -> argparse.ArgumentParser:
     import bootstrap
     import learn
     bootstrap.register(sub)
-    api.register(sub, sys.modules[__name__])
+    api.register(sub)
     ios.register(sub)
     learn.register(sub)
     diagnosis.register(sub)
