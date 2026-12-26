@@ -36,8 +36,11 @@ elif args[:2] == ["pr", "edit"]:
 elif args[:2] == ["pr", "view"]:
     if not state:
         sys.exit(1)
-    head = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
-    print(json.dumps({**named(), "headRefOid": head}))
+    pr = named()
+    listed = subprocess.run(["git", "ls-remote", "origin", f"refs/heads/{pr.get('head', '')}"],
+                            capture_output=True, text=True).stdout.split()
+    print(json.dumps({"headRefOid": listed[0] if listed else "", "headRefName": pr.get("head"),
+                      "baseRefName": pr.get("base"), **pr}))
 else:
     sys.exit(f"fake gh: unsupported {args}")
 state_path.write_text(json.dumps(state))

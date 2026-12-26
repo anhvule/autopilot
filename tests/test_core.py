@@ -105,9 +105,9 @@ class SharedHelpers(unittest.TestCase):
             blob = core.git_run(d, "hash-object", "-w", "--stdin", input="caf\u00e9").stdout.strip()
             self.assertEqual(core.git_run(d, "cat-file", "blob", blob, text=False).stdout, "caf\u00e9".encode())
 
-    def test_the_keychain_lookup_and_the_tracker_client_are_written_once(self):
-        self.assertEqual([at.split(":")[0] for at in found(lambda n: strings(n)[:1] == ["security"])],
-                         ["skills/build/scripts/keychain.py"])
+    def test_the_keychain_access_and_the_tracker_client_are_written_once(self):
+        self.assertEqual({at.split(":")[0] for at in found(lambda n: strings(n)[:1] == ["security"])},
+                         {"skills/build/scripts/keychain.py"})
         self.assertEqual([at.split(":")[0] for at in found(
             lambda n: isinstance(n, ast.Constant) and str(n.value).startswith("https://api.linear.app"))],
             ["skills/build/scripts/tracker.py"])

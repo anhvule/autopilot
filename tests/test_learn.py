@@ -75,7 +75,7 @@ class Scoreboard(unittest.TestCase):
             fake_run(self.main, f"ABC-{10 + i}", checks_fired=["RC-1"] if i == 0 else [])
         self.assertIn("retro not due", self.r.h("retro", "status")[1])
         fake_run(self.main, "ABC-20", grade="C", escapes=[{"kind": "fix", "text": "double submit", "layer": "review"}])
-        self.assertIn("RETRO DUE: 5 delivered runs", self.r.h("retro", "status")[1])
+        self.assertIn("RETRO DUE: 5 finished runs", self.r.h("retro", "status")[1])
         out = self.r.h("scoreboard")[1]
         self.assertIn("5 runs · grades AAAAC", out)
         self.assertIn("ESCAPE ABC-20 fix missed by review: double submit", out)
@@ -137,7 +137,7 @@ class Retro(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertIn("PROPOSALS →", out)
         self.assertEqual(len(list((self.r.main / ".harness" / "retro").glob("proposals-*.md"))), 1)
-        self.assertIn("0 delivered run(s) since the last retro", self.r.h("retro", "status")[1])
+        self.assertIn("0 finished run(s) since the last retro", self.r.h("retro", "status")[1])
 
 
 if __name__ == "__main__":

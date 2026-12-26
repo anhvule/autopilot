@@ -142,7 +142,7 @@ class Lifecycle(LifecycleBase):
         self.deliver(head)
         code, out = r.h("done", "ABC-1")
         self.assertEqual(code, 0, out)
-        self.assertIn("status: delivered", r.h("state", "ABC-1")[1])
+        self.assertIn("status: claimed-done", r.h("state", "ABC-1")[1])
         # resume is idempotent
         self.assertIn("RESUME ABC-1", r.h("init", "ABC-1")[1])
         # cleanup waits for the merge
@@ -385,7 +385,8 @@ class WatcherAndLock(unittest.TestCase):
         r = self.r
         r.h("init", "ABC-1")
         before = (r.run_dir / "state.yaml").read_text()
-        for pair, command in (("status=delivered", "harness done ABC-1"), ("lane=quick", "harness lane ABC-1"),
+        for pair, command in (("status=claimed-done", "harness done ABC-1"), ("delivered=x", "harness verify ABC-1"),
+                              ("lane=quick", "harness lane ABC-1"),
                               ("review_extra=1", "harness owner ABC-1 another-round"),
                               ("review_cap_head=", "harness review ABC-1 record"),
                               ("waiting=", "harness wait ABC-1"), ("waiting_cap=", "harness wait ABC-1"),

@@ -27,6 +27,8 @@ RISK_AREA_LINE = re.compile(r"(?m)^Risk areas:\s*(.*)$")
 CMD_METHODS = {"unit", "e2e", "api"}          # a pass is recorded only by running the command
 NOTHING_LINE = "Nothing needs you. Good to ship."
 ACTIVE_STATUSES = {"intake", "work"}
+CLAIMED = "claimed-done"              # `done` exited 0: the run's own claim, which only a Verification makes delivered
+FINISHED_STATUSES = {CLAIMED, "delivered"}
 EXCLUDES = ("task/", ".worktrees/", ".harness-dev.log", ".harness-port", ".harness/simulator-pin.json",
             ".harness/doctor/")
 SECRET_GLOBS = [".env", ".env.*", ".dev.vars", ".dev.vars.*", "*.pem", "*.key", "*.p12", "*.pfx",
@@ -38,6 +40,7 @@ def is_secret(path: str, extra: list[str] = ()) -> bool:
     name = Path(path).name
     return name not in SECRET_OK and any(fnmatch.fnmatch(name, g) for g in [*SECRET_GLOBS, *extra])
 
+CONFIG_PATH = ".harness/config.toml"
 DEFAULT_CONFIG = {
     "repo": {"base": "main", "branch_prefix": "harness/", "remote": "origin"},
     "adapter": {"name": "generic"},
@@ -112,19 +115,22 @@ def load_config(main: Path, check_adapter: bool = True) -> dict:
 
     Only `doctor` and `bootstrap` pass `check_adapter=False`: they report the name, or replace it.
     """
+    path = main / CONFIG_PATH
+    return parse_config(path.read_text() if path.exists() else "", str(path), check_adapter)
+
+
+def parse_config(text: str, where: str, check_adapter: bool = True) -> dict:
+    """The same for config text from anywhere, such as a git ref. `where` names it in an error."""
     cfg = json.loads(json.dumps(DEFAULT_CONFIG))
-    path = main / ".harness" / "config.toml"
-    if path.exists():
-        try:
-            with path.open("rb") as f:
-                for section, values in tomllib.load(f).items():
-                    cfg.setdefault(section, {}).update(values)
-        except tomllib.TOMLDecodeError as e:
-            raise Usage(f"{path} is not valid TOML: {e}")
+    try:
+        for section, values in tomllib.loads(text).items():
+            cfg.setdefault(section, {}).update(values)
+    except tomllib.TOMLDecodeError as e:
+        raise Usage(f"{where} is not valid TOML: {e}")
     if check_adapter:
         problem = adapter_problem(adapter_name(cfg))
         if problem:
-            raise Usage(f"{problem}. Fix `[adapter] name` in {path}")
+            raise Usage(f"{problem}. Fix `[adapter] name` in {where}")
     return cfg
 
 
@@ -286,7 +292,8 @@ def write_flat(path: Path, values: dict) -> None:
 # State keys only a harness command may change, with the command that owns each. A trailing `*` is a prefix.
 # This stops a fallible run early. It is not a security boundary: a run can still write the file (ADR 0007).
 SCRIPT_OWNED = (
-    (("status", "delivered", "closed_verdict"), "harness done <T>"),
+    (("status", "claimed", "closed_verdict"), "harness done <T>"),
+    (("delivered",), "harness verify <T>"),
     (("ticket", "kind", "started", "harness_version", "worktree", "branch", "contract", "hub_slug", "no_reality_check",
       "base", "base_sha", "base_kind", "main_base_sha", "deployed_*", "release_branch"), "harness init <T>"),
     (("lane", "lane_*"), "harness lane <T>"),

@@ -182,7 +182,7 @@ def cmd_owner(a) -> int:
         with (d / "journal.md").open("a") as f:
             f.write(f"- {ev['at']} **found** owner {a.kind}: {ev['text']} (missed by {ev['layer'] or '-'})\n")
     state = core.read_flat(d / "state.yaml")
-    if a.kind == "fix" and state.get("status") == "delivered":
+    if a.kind == "fix" and state.get("status") in core.FINISHED_STATUSES:
         # A fix round makes the run active again, so the main-checkout guard and `done` apply to it.
         state["status"] = "work"
         core.write_flat(d / "state.yaml", state)
@@ -202,7 +202,7 @@ def owed_lines(main: Path) -> list[str]:
     out = []
     for d in all_run_dirs(main):
         state = core.read_flat(d / "state.yaml")
-        if state.get("status") not in ("delivered", "cleaned"):
+        if state.get("status") not in {*core.FINISHED_STATUSES, "cleaned"}:
             continue
         owed = device_owed(d)
         if owed:
@@ -213,7 +213,7 @@ def owed_lines(main: Path) -> list[str]:
 
 def cmd_task_status(a) -> int:
     lines = owed_lines(core.main_root())
-    print("\n".join(lines) if lines else "no delivered run owes a device result")
+    print("\n".join(lines) if lines else "no finished run owes a device result")
     return 0
 
 
@@ -394,8 +394,9 @@ def write_scorecard(r, d: Path) -> dict:
         "sensitive_paths": risk.snapshot(r),
         "size": risk.size_line(s) or "unknown",
         "one_way": risk.one_way(s),
-        "started": s.get("started"), "delivered": s.get("delivered") or "", "pr": s.get("pr", ""),
-        "hours_to_pr": hours(s.get("started"), s.get("delivered")) if s.get("delivered") and not s.get("closed_verdict") else "unknown",
+        "started": s.get("started"), "claimed": s.get("claimed") or "", "delivered": s.get("delivered") or "",
+        "pr": s.get("pr", ""),
+        "hours_to_pr": hours(s.get("started"), finished_at(s)) if finished_at(s) and not s.get("closed_verdict") else "unknown",
         # A run with no Lane has no required reviewers yet, so no round can be complete.
         "review_rounds": 0 if review_rounds.lane_problem(s) else review_rounds.round_count(
             review_rounds.since_reset(reviews, s),
@@ -478,9 +479,14 @@ def cards(main: Path) -> list[dict]:
     return out
 
 
+def finished_at(record: dict) -> str:
+    """When a run (its state or its scorecard) claimed done. One from before claims has only `delivered`."""
+    return record.get("claimed") or record.get("delivered") or ""
+
+
 def since_last_retro(main: Path) -> list[dict]:
     log = retro_log(main)
-    return [c for c in cards(main) if c.get("delivered") and not covered(log, c)]
+    return [c for c in cards(main) if finished_at(c) and not covered(log, c)]
 
 
 def covered(log: list[dict], card: dict) -> bool:
@@ -503,7 +509,7 @@ def _after(a: str | None, b: str | None) -> bool:
 
 def retro_due_line(main: Path) -> str:
     pending = since_last_retro(main)
-    return f"RETRO DUE: {len(pending)} delivered runs since the last retro — run /harness:retro" if len(pending) >= RETRO_EVERY else ""
+    return f"RETRO DUE: {len(pending)} finished runs since the last retro — run /harness:retro" if len(pending) >= RETRO_EVERY else ""
 
 
 def check_fires(main: Path) -> dict:
@@ -522,7 +528,7 @@ def cmd_scorecard(a) -> int:
 
 def cmd_scoreboard(a) -> int:
     main = core.main_root()
-    cs = since_last_retro(main) if a.since_retro else [c for c in cards(main) if c.get("delivered")]
+    cs = since_last_retro(main) if a.since_retro else [c for c in cards(main) if finished_at(c)]
     if a.json:
         print(json.dumps(cs, indent=2))
         return 0
@@ -561,7 +567,7 @@ def cmd_scoreboard(a) -> int:
                 print(f"   ESCAPE {c['ticket']} {e['kind']} missed by {e['layer']}: {e['text']}")
     fires = check_fires(main)
     known = sorted(core.known_checks(main), key=lambda x: int(x.split("-")[1]))
-    runs = len([c for c in cards(main) if c.get("delivered")])
+    runs = len([c for c in cards(main) if finished_at(c)])
     print("\n## review checks")
     for chk in known:
         stale = " · RETIRE candidate" if runs >= RETIRE_AFTER_RUNS and not fires.get(chk) else ""
@@ -606,7 +612,7 @@ def cmd_retro(a) -> int:
         return 0
     if a.action == "status":
         pending = since_last_retro(main)
-        print(f"{len(pending)} delivered run(s) since the last retro: {', '.join(c['ticket'] for c in pending) or '-'}")
+        print(f"{len(pending)} finished run(s) since the last retro: {', '.join(c['ticket'] for c in pending) or '-'}")
         for entry in retro_log(main)[-1:]:
             watching = [c for c in entry.get("candidates", []) if c.get("decision") == "WATCH"]
             for c in watching:
@@ -704,7 +710,7 @@ def register(sub) -> None:
     s.add_argument("--reason", help="why the draft is rejected")
     s.set_defaults(fn=cmd_rc)
 
-    s = sub.add_parser("task-status", help="delivered runs that still owe a device result")
+    s = sub.add_parser("task-status", help="finished runs that still owe a device result")
     s.set_defaults(fn=cmd_task_status)
 
     s = sub.add_parser("scorecard", help="(re)write and print a run's scorecard")

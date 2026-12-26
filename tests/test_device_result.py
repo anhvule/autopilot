@@ -43,7 +43,7 @@ class DeviceResult(unittest.TestCase):
                              for p in map(json.loads, (r.run_dir / "verify" / "proofs.jsonl").read_text().splitlines())))
         card = json.loads((r.run_dir / "scorecard.json").read_text())
         self.assertEqual(card["grade"], "A")
-        self.assertEqual(r.h("task-status")[1].strip(), "no delivered run owes a device result")
+        self.assertEqual(r.h("task-status")[1].strip(), "no finished run owes a device result")
 
     def test_fail_records_a_change_request_and_regrades(self):
         r = self.r

@@ -36,11 +36,23 @@ class Fake:
         self.terminal, self.linear = FakeTerminal(), FakeLinear()
         self.tickets, self.states, self.existing_map, self.prs = [], {}, {}, {}
         self.archived, self.notes, self.t = set(), [], 1000.0
+        self.heads, self.found, self.verified = {}, {}, []  # PR heads, stored Verifications, Verifier runs
+        self.verdict = {"result": "pass", "problems": []}   # what the next Verifier run stores; None stores nothing
 
     def candidates(self): return self.tickets
     def harness_state(self, path, t): return self.states.get(t)
     def existing(self, path, t): return self.existing_map.get(t)
     def pr_state(self, path, pr): return self.prs.get(pr, "OPEN")
+    def pr_head(self, path, pr): return self.heads.get(pr, "a" * 40)
+    def verification(self, path, t, head): return self.found.get((t, head))
+
+    def verify(self, path, t):
+        head = self.pr_head(path, self.states[t]["pr"])
+        self.verified.append((t, head))
+        if self.verdict:
+            self.found[t, head] = self.verdict
+        return "ERROR gh is down"
+
     def cleaned(self, path, t): return t in self.archived
     def notify(self, m): self.notes.append(m)
     def now(self): return self.t
@@ -257,7 +269,7 @@ class Loop(unittest.TestCase):
     def test_delivered_merged_idle_cleans_up_and_closes_the_window(self):
         self.d.tickets = [ticket(1)]
         self.go()
-        done = self.state(status="delivered", pr="https://x/7", done=True)
+        done = self.state(status="claimed-done", pr="https://x/7", done=True)
         self.d.states["IOS-1"] = done
         self.go()
         self.assertEqual(self.status("IOS-1"), "delivered")
@@ -276,10 +288,89 @@ class Loop(unittest.TestCase):
         self.assertEqual(self.status("IOS-1"), "cleaned")
         self.assertNotIn("IOS-1", self.d.terminal.windows)
 
+    # the claim and its Verification
+    FAILED = {"result": "fail", "problems": ["test failed on the PR head: exit 1"]}
+
+    def claim(self, **kw):
+        self.d.tickets = [ticket(1)]
+        self.go()
+        self.d.states["IOS-1"] = self.state(**{"status": "claimed-done", "pr": "https://x/7", "done": True, **kw})
+
+    def test_a_claim_is_verified_once_and_a_pass_delivers_it(self):
+        self.claim()
+        self.go()
+        self.go()
+        self.assertEqual(self.status("IOS-1"), "delivered")
+        self.assertEqual(self.d.verified, [("IOS-1", "a" * 40)])
+        self.assertEqual([n for n in self.d.notes if "delivered" in n], ["IOS-1 delivered https://x/7"])
+
+    def test_a_run_that_set_its_own_status_is_not_delivered(self):
+        self.d.verdict = self.FAILED
+        self.claim(status="delivered")
+        self.go()
+        self.go()
+        led = ap.Ledger(self.path)
+        self.assertEqual(led.tickets["IOS-1"]["status"], "blocked")
+        self.assertIn("test failed on the PR head", led.tickets["IOS-1"]["detail"])
+        self.assertEqual(len(self.d.verified), 1)
+        self.assertEqual(sum("not verified" in n for n in self.d.notes), 1)
+
+    def test_a_pass_the_owner_got_by_hand_delivers_without_another_verifier_run(self):
+        self.d.verdict = self.FAILED
+        self.claim()
+        self.go()
+        self.d.found["IOS-1", "a" * 40] = {"result": "pass", "problems": []}
+        self.go()
+        self.assertEqual(self.status("IOS-1"), "delivered")
+        self.assertEqual(len(self.d.verified), 1)
+
+    def test_a_push_after_delivery_is_verified_again(self):
+        self.claim()
+        self.go()
+        self.d.heads["https://x/7"], self.d.verdict = "b" * 40, self.FAILED
+        self.go()
+        self.assertEqual(self.status("IOS-1"), "blocked")
+        self.assertEqual(self.d.verified[-1], ("IOS-1", "b" * 40))
+
+    def test_a_run_that_worked_again_gets_a_new_verification_on_the_same_head(self):
+        self.d.verdict = self.FAILED
+        self.claim()
+        self.go()
+        self.d.states["IOS-1"].update(status="work", done=False)
+        self.go()
+        self.assertEqual(self.status("IOS-1"), "running")
+        self.d.states["IOS-1"].update(status="claimed-done", done=True)
+        self.d.verdict = {"result": "pass", "problems": []}
+        self.go()
+        self.assertEqual(self.status("IOS-1"), "delivered")
+
+    def test_a_verifier_that_stores_nothing_blocks_with_its_last_line(self):
+        self.d.verdict = None
+        self.claim()
+        self.go()
+        self.assertEqual(self.status("IOS-1"), "blocked")
+        self.assertIn("gh is down", ap.Ledger(self.path).tickets["IOS-1"]["detail"])
+
+    def test_an_unreadable_head_waits_for_the_next_pass(self):
+        self.claim()
+        self.d.heads["https://x/7"] = ""
+        self.go()
+        self.assertEqual((self.status("IOS-1"), self.d.verified), ("dispatched", []))
+
+    def test_a_dry_run_starts_no_verifier(self):
+        self.claim()
+        self.go(dry=True)
+        self.assertEqual((self.status("IOS-1"), self.d.verified), ("dispatched", []))
+
+    def test_done_without_a_pr_is_never_delivered(self):
+        self.claim(pr="", verdict="not-code")
+        self.go()
+        self.assertEqual((self.status("IOS-1"), self.d.verified), ("blocked", []))
+
     def test_cleanup_that_returns_without_archiving_is_blocked_and_nothing_is_closed(self):
         self.d.tickets = [ticket(1)]
         self.go()
-        self.d.states["IOS-1"] = self.state(status="delivered", pr="p", done=True)
+        self.d.states["IOS-1"] = self.state(status="claimed-done", pr="p", done=True)
         self.d.prs["p"] = "MERGED"
         self.go()
         self.assertEqual(self.status("IOS-1"), "cleaning")
@@ -314,7 +405,7 @@ class Loop(unittest.TestCase):
     def test_cleanup_whose_agent_is_gone_is_blocked_not_stuck(self):
         self.d.tickets = [ticket(1)]
         self.go()
-        self.d.states["IOS-1"] = self.state(status="delivered", pr="p", done=True)
+        self.d.states["IOS-1"] = self.state(status="claimed-done", pr="p", done=True)
         self.d.prs["p"] = "MERGED"
         self.go()
         self.d.terminal.windows.clear()
@@ -330,7 +421,7 @@ class Loop(unittest.TestCase):
         self.go()
         self.assertNotIn("IOS-2", ap.Ledger(self.path).tickets)
         self.assertIn("repo-cap-ios", ap.Ledger(self.path).data["refusals"]["IOS-2"])
-        self.d.states["IOS-1"] = self.state(status="delivered", pr="p", done=True)
+        self.d.states["IOS-1"] = self.state(status="claimed-done", pr="p", done=True)
         self.go()
         self.go()
         self.assertEqual(self.status("IOS-2"), "dispatched")
