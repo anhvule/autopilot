@@ -37,6 +37,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from adapters.generic import count_tests, failure_class  # noqa: F401  (core calls these hooks)
+from adapters.selectors import selected_tests as _selected_tests
 
 BASE_PORT = 8800
 BASE_INSPECTOR = 9300
@@ -228,6 +229,20 @@ def detect(root: Path) -> dict:
 
 
 # ---------------------------------------------------------------- port ledger
+
+def selected_tests(words: list[str]) -> tuple | None:
+    """Core hook. `harness api probe` is its call: `--save` only names the file the call is kept in."""
+    for i in range(len(words) - 1):
+        if words[i:i + 2] == ["api", "probe"] and i and Path(words[i - 1]).name in ("harness", "harness.py"):
+            kept, rest = [], iter(words[i + 2:])
+            for word in rest:
+                if word == "--save":
+                    next(rest, None)
+                elif not word.startswith("--save="):
+                    kept.append(word)
+            return ("api probe", *kept)
+    return _selected_tests(words)
+
 
 def ledger_path(main: Path) -> Path:
     return main / ".harness" / "ports.ledger"

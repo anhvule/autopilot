@@ -597,16 +597,17 @@ def adapter_redact(ad, r):
     return lambda text: fn(text, r)
 
 
-def run_command(cmd: str, cwd: Path, log: Path, regex: str = "", count_tests=None, redact=None) -> dict:
+def run_command(cmd: str, cwd: Path, log: Path, regex: str = "", count_tests=None, redact=None,
+                env: dict | None = None) -> dict:
     """Run one shell command; a test command whose regex counts 0 tests is a failure.
 
     When `redact` is set (API adapter), scrub auth in the log file only. `res["cmd"]`
     stays the real command so `--baseline` can re-run it; callers scrub cmd when
-    writing durable JSON artifacts.
+    writing durable JSON artifacts. `env` adds names to the environment; None removes one.
     """
-    env = os.environ.copy()
-    env["PYTHONDONTWRITEBYTECODE"] = "1"
-    p = subprocess.run(cmd, shell=True, cwd=cwd, capture_output=True, text=True, env=env)
+    full = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1", **(env or {})}
+    full = {name: value for name, value in full.items() if value is not None}
+    p = subprocess.run(cmd, shell=True, cwd=cwd, capture_output=True, text=True, env=full)
     out = p.stdout + p.stderr
     log.write_text(redact(out) if redact else out)
     res = {"cmd": cmd, "exit": p.returncode, "raw_exit": p.returncode, "log": str(log)}

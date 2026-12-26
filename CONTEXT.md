@@ -157,7 +157,7 @@ _Avoid_: installer, init
 A numbered, independently checkable claim in a ticket contract, proven by exactly one proof.
 
 **Proof**:
-Evidence that one acceptance item holds on the final build, tagged with a single method; an item without one is "not verified", never relabeled. No two items rest on the same command, and a static proof cites the lines it read.
+Evidence that one acceptance item holds on the final build, tagged with a single method; an item without one is "not verified", never relabeled. No two items rest on the same command, which means the same tests, whatever other flags it carries. An `api` proof records the calls it made to the local server. A static proof cites the lines it read. An evidence file is one the run saved in its verify folder on this build.
 _Avoid_: test result, evidence trail
 
 **Risk area**:

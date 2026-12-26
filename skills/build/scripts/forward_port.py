@@ -175,7 +175,14 @@ def prove(a, h) -> int:
             h, r, a, before_log, regex, ad, h.METHOD_STEP[method], redact,
             sha=s["forward_port_base_sha"], label="main-before", where="main", tests_from=port)
         log = r.dir / "verify" / f"{a.item}-forward-port-{tree[:12]}.log"
-        res = h.run_command(h._expand_at(a.cmd, r, port), port, log, regex, ad.count_tests, redact=redact)
+        if method == "api":
+            res, row["calls"] = h.api_calls.run(r, a.cmd, port, log, ad, redact,
+                                                expand=lambda cmd, run: h._expand_at(cmd, run, port))
+            why = h.api_calls.problem(row["calls"])
+            if why and not res["exit"]:
+                raise h.Fail(f"{a.item}: {why} (output: {log})")
+        else:
+            res = h.run_command(h._expand_at(a.cmd, r, port), port, log, regex, ad.count_tests, redact=redact)
         row.update(cmd=scrub(res["cmd"]), evidence=str(log), before=before,
                    result="fail" if res["exit"] else "not-verified" if unseen else "pass",
                    note=res.get("why", "the command fails on the Forward-port") if res["exit"] else unseen)

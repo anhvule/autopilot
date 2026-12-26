@@ -37,6 +37,8 @@ try:
     import forward_port
     import hotfix
     import probes
+    import api_calls
+    import same_command
     import reality
     import review_eval
     import review_rounds
@@ -58,6 +60,8 @@ from core import (  # noqa: E402,F401
 
 TICKET_RE = re.compile(r"^[A-Za-z][A-Za-z0-9]*-[0-9]+$")
 SLUG_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+){0,3}$")
+# Files the harness itself writes in `verify/`: never evidence for an item.
+HARNESS_RECORDS = {"proofs.jsonl", "INDEX.md", "checks.json", "flaky.jsonl", "forward-port.jsonl"}
 EVIDENCE_METHODS = {"sim", "mock", "tx", "device"}  # a pass needs an evidence file
 SEVERITIES = ("P1", "P2", "P3")
 NEEDS_TAGS = ("[device]", "[product]", "[approval]", "[risk]")
@@ -1359,32 +1363,53 @@ def proofs_on_build(r: Run) -> tuple[dict, dict]:
     return latest, companions
 
 
-def selection(cmd: str) -> tuple:
-    """What a proof command selects: its test selectors when it has them, else its words."""
-    try:
-        words = shlex.split(cmd)
-    except ValueError:
-        words = cmd.split()
-    picked = set()
-    for i, word in enumerate(words):
-        m = re.match(r"-(only|skip)-testing(?::(.*))?$", word)
-        if m:
-            target = m.group(2) or (words[i + 1] if i + 1 < len(words) else "")
-            picked.add(f"{m.group(1)}:{target}")
-    # In a chain of commands the selectors speak for one link only, so compare every word.
-    if picked and not {"&&", "||", ";"} & set(words):
-        return ("selectors", words[0], *sorted(picked))
-    return ("words", *words)
+def evidence_file(r: Run, given: str) -> str:
+    """`--evidence` as a full path: a file under the run's verify folder, written on the current build."""
+    path, folder = Path(given).resolve(), (r.dir / "verify").resolve()
+    if not path.exists():
+        raise Usage(f"evidence {given} does not exist")
+    if not path.is_file() or not path.is_relative_to(folder):
+        raise Fail(f"evidence {given} is not a file under {folder}: save what this run produced there")
+    if path.parent == folder and path.name in HARNESS_RECORDS:
+        raise Fail(f"evidence {given} is the harness's own record, not something the item showed")
+    written = path.stat()
+    if not written.st_size:
+        raise Fail(f"evidence {given} is empty")
+    changed_at, what = build_changed_at(r)
+    if written.st_mtime_ns < changed_at:
+        raise Fail(f"evidence {given} was written before {what}, so it does not show the current build: capture it again")
+    return str(path)
 
 
-def item_with_same_selection(r: Run, item: str, cmd: str) -> str:
-    """The other item whose current proof on this build selects what `cmd` selects, or ""."""
-    wanted = selection(cmd)
-    for rows in proofs_on_build(r):
-        for other, row in rows.items():
-            if other != item and row.get("cmd") and selection(row["cmd"]) == wanted:
-                return other
-    return ""
+def build_changed_at(r: Run) -> tuple[int, str]:
+    """When the files last became the current build, in ns, and what says so.
+
+    The newest file in the tree, or the folder of a file this run deleted. A row the run recorded on
+    another build also dates it, which covers a build that differs by simulator or toolchain.
+    """
+    latest, what = 0, "this build"
+    listed = git(r.root, "ls-files", "-co", "--exclude-standard", "-z").split("\0")
+    gone = git(r.root, "diff", "--name-only", "--no-renames", "--diff-filter=D", "-z", r.state()["base_sha"]).split("\0")
+    for rel in filter(None, listed):
+        path = r.root / rel
+        if path.is_symlink() or path.is_file():
+            at = path.lstat().st_mtime_ns
+            if at > latest:
+                latest, what = at, f"{rel} last changed"
+    for rel in filter(None, gone):
+        folder = (r.root / rel).parent
+        while not folder.exists():
+            folder = folder.parent
+        at = folder.stat().st_mtime_ns
+        if not (r.root / rel).exists() and at > latest:
+            latest, what = at, f"{rel} was deleted"
+    build = r.build_id()
+    for row in proofs(r):
+        if row.get("build") != build and row.get("at"):
+            at = int(dt.datetime.fromisoformat(row["at"]).timestamp()) * 10 ** 9
+            if at > latest:
+                latest, what = at, f"a proof on build {str(row.get('build'))[:12]}"
+    return latest, what
 
 
 def cited_lines(root: Path, note: str) -> list[dict]:
@@ -1427,18 +1452,17 @@ def cmd_prove(a) -> int:
                    f"Prove it as {planned}, or record --result not-verified with the reason.")
     if a.result == "not-verified" and not a.note:
         raise Usage("not-verified needs --note with the reason")
-    if a.evidence and not Path(a.evidence).exists():
-        raise Usage(f"evidence {a.evidence} does not exist")
+    given = evidence_file(r, a.evidence) if a.evidence else ""
     if a.reproduction:
         diagnosis.check_reproduction_args(sys.modules[__name__], r, a, base_method)
     build = r.build_id()
-    result, evidence = a.result, a.evidence or ""
+    result, evidence = a.result, given
     ad = adapter(r)
     redact = adapter_redact(ad, r)
     scrub = redact or (lambda text: text)
     stored_cmd = a.cmd or ""
     class_note, capped = "", None
-    cites = []
+    cites, calls = [], None
     deployed, unseen = None, ""
     # With --cmd the run may turn into a pass, so its citations are checked before it starts.
     if base_method == "static" and (a.cmd or result == "pass"):
@@ -1456,7 +1480,7 @@ def cmd_prove(a) -> int:
         name = f"{a.item}-companion-{build[:12]}.log" if companion else f"{a.item}-{build[:12]}.log"
         log = r.dir / "verify" / name
         expanded = expand(a.cmd, r)
-        twin = item_with_same_selection(r, a.item, scrub(expanded))
+        twin = same_command.item_with_same_selection(r, a.item, scrub(expanded), proofs_on_build(r), ad)
         if twin:
             raise Fail(f"{twin} is already proven by this command on build {build[:12]}; "
                        f"give {a.item} a command that selects its own test")
@@ -1464,7 +1488,13 @@ def cmd_prove(a) -> int:
             before = r.dir / "verify" / f"{a.item}-deployed-on-{build[:12]}.log"
             deployed, unseen = diagnosis.run_on_deployed(
                 sys.modules[__name__], r, a, before, regex, ad, METHOD_STEP[base_method], redact)
-        res = run_command(expanded, r.root, log, regex, ad.count_tests, redact=redact)
+        if base_method == "api":
+            res, calls = api_calls.run(r, a.cmd, r.root, log, ad, redact)
+            why = api_calls.problem(calls)
+            if why and res["exit"] == 0:
+                raise Fail(f"{a.item}: {why} (output: {log})")
+        else:
+            res = run_command(expanded, r.root, log, regex, ad.count_tests, redact=redact)
         evidence = str(log)
         stored_cmd = scrub(res["cmd"])
         if base_method in ("unit", "e2e"):
@@ -1510,6 +1540,8 @@ def cmd_prove(a) -> int:
         row["reproduction"] = True
     if deployed:
         row["deployed"] = deployed
+    if calls is not None:
+        row["calls"] = calls
     if cites:
         row["cites"] = [{**c, "text": scrub(c["text"])} for c in cites]
     with (r.dir / "verify" / "proofs.jsonl").open("a") as f:
@@ -1517,6 +1549,10 @@ def cmd_prove(a) -> int:
     shown = f"{a.item} companion {result}" if companion else f"{a.item} {result}"
     print(f"PROOF {shown} [{a.method}] on {build[:12]}{' · ' + note if note else ''}"
           f"{' · ' + class_note if class_note else ''}{' → ' + evidence if evidence else ''}")
+    if calls:
+        listed = [f"{call['method']} {call['url']} {call['status']}" for call in calls]
+        more = f" and {len(listed) - 5} more" if len(listed) > 5 else ""
+        print(f"CALLS {', '.join(listed[:5])}{more}")
     if deployed:
         carried = f" with {', '.join(deployed['carried'])}" if deployed["carried"] else ""
         seen = failure_evidence(Path(deployed["log"]).read_text())
@@ -1560,6 +1596,10 @@ def verify_problems(r: Run) -> tuple[list[str], list[str], list[dict]]:
                     problems.append(f"{it['id']}: a risk item not verified needs an owner waiver under ## Waivers")
         else:
             state = "PASS"
+            why = api_calls.problem(p.get("calls")) if p["method"].split(":")[0] == "api" else ""
+            if why:
+                state = "FAIL"
+                problems.append(f"{it['id']}: {why}")
             if it["risk"] and p["method"].split(":")[0] == "static":
                 problems.append(f"{it['id']}: a risk item needs a non-static proof")
         rows.append({**it, "state": state, "proof": p})
@@ -1958,24 +1998,51 @@ def cmd_handoff_check(a) -> int:
 
 # ---------------------------------------------------------------- PR
 
+def index_states(r: Run) -> dict[str, str]:
+    """Each item the verify index holds as something other than a pass, with that state.
+
+    An item with no proof yet is left to `done`. An owner's device result is a pass the index does not hold.
+    """
+    import learn
+    seen = learn.device_results(r.dir)
+    return {row["id"]: row["state"] for row in verify_problems(r)[2]
+            if row["state"] not in ("PASS", "MISSING") and seen.get(row["id"], {}).get("result") != "pass"}
+
+
+def forward_states(r: Run) -> dict[str, str]:
+    """The same for the Forward-port, whose proofs are kept apart. A Waiver holds on both PRs."""
+    waived, out = waived_ids(r), {}
+    for item, row in forward_port.latest(sys.modules[__name__], r).items():
+        if item in waived:
+            out[item] = "WAIVED"
+        elif row["result"] == "not-verified":
+            out[item] = f"not verified: {row['note']}"
+        elif row["result"] == "fail":
+            out[item] = "FAIL"
+    return out
+
+
 def pr_body_problems(r: Run, body: str, forward: bool = False) -> list[str]:
     """What a draft PR body of this run lacks. `forward`: the Forward-port's body."""
     items = forward_port.body_items(sys.modules[__name__], r) if forward else parse_intent(r.dir / "intent.md")
     sec = sections(body)
     problems = [f"PR body missing `## {s}`" for s in ("What", "Proof", "Notes") if s.lower() not in sec]
     proof = sec.get("proof", "")
-    waived = waived_ids(r)
+    held = forward_states(r) if forward else index_states(r)
     for i in items:
         lines = [line for line in proof.splitlines() if re.search(rf"\b{i['id']}\b", line)]
         if not lines:
             problems.append(f"`## Proof` has no line for {i['id']}")
             continue
-        if i["id"] not in waived:
-            continue
-        if not any(re.search(r"\bWAIVED\b", line) for line in lines):
-            problems.append(f"`## Proof` must show {i['id']} as WAIVED")
-        if any(line_says_pass(line) for line in lines):
-            problems.append(f"`## Proof` shows {i['id']} as PASS; a waiver is WAIVED")
+        state = held.get(i["id"], "")
+        said = any(line_says_pass(line) for line in lines)
+        if state == "WAIVED":
+            if not any(re.search(r"\bWAIVED\b", line) for line in lines):
+                problems.append(f"`## Proof` must show {i['id']} as WAIVED")
+            if said:
+                problems.append(f"`## Proof` shows {i['id']} as PASS; a waiver is WAIVED")
+        elif said and state:
+            problems.append(f"`## Proof` shows {i['id']} as PASS; the index holds it as {state}")
     problems += risk.problems(sys.modules[__name__], r, body)
     notes = sec.get("notes", "")
     for finding in review_rounds.pre_existing_of(load_reviews(r), ("P3",)):

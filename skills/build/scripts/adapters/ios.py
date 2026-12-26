@@ -18,7 +18,7 @@ import sys
 import time
 from pathlib import Path
 
-from adapters.generic import count_tests as _count_tests, failure_class  # noqa: F401  (core calls these hooks)
+from adapters.generic import count_tests as _count_tests, failure_class, selected_tests  # noqa: F401  (core calls these hooks)
 
 # XCTest prints "Executed N tests". A Swift Testing summary is "Test run with N tests".
 # Both are summed, so the "Executed 0 tests" line xcodebuild still prints for a

@@ -85,6 +85,29 @@ class PrBodyFile(LifecycleBase):
         self.assertEqual(r.h("prove", "ABC-1", "A2", "--method", "static", "--result", "pass",
                              "--note", "README.md:1")[0], 0)
 
+    def test_a_pass_the_index_does_not_hold_is_refused(self):
+        r = self.r
+        self.ready()
+        body = r.run_dir / "pr-body.md"
+
+        def pr(line):
+            body.write_text(PR_BODY.replace("- A2 static — README line", line))
+            return r.h("pr", "ABC-1", "--title", "t", "--body-file", str(body))
+
+        self.assertEqual(r.h("prove", "ABC-1", "A2", "--method", "static", "--result", "not-verified",
+                             "--note", "the build strips it")[0], 0)
+        code, out = pr("- A2 static — PASS")
+        self.assertEqual(code, 1, out)
+        self.assertIn("shows A2 as PASS; the index holds it as not verified: the build strips it", out)
+        self.assertNotIn("shows A1", out)
+        self.assertEqual(pr("- A2 static — not verified: the build strips it")[0], 0)
+
+        # `done` reads the body on the PR again, so a later edit is caught too.
+        state = json.loads(r.gh_state.read_text())
+        state["body"] = state["body"].replace("not verified: the build strips it", "PASS")
+        r.gh_state.write_text(json.dumps(state))
+        self.assertIn("shows A2 as PASS", r.h("done", "ABC-1")[1])
+
     def test_relative_body_file_reaches_gh_as_an_absolute_path(self):
         r = self.r
         self.ready()
