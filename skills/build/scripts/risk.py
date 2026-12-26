@@ -5,10 +5,15 @@ The depth is computed here from state the run already has, so the run copies it 
 """
 from __future__ import annotations
 
+import contextlib
 import json
+import os
 import re
+import subprocess
+import tempfile
 from pathlib import Path
 
+import core
 import diagnosis
 
 SKIM, RISKY_FILES, DIFF = "skim", "read the risky files", "read the diff"
@@ -30,7 +35,8 @@ BUILTIN_SENSITIVE = (
     ".gitlab-ci.yml",
     ".circleci/**",
     "Jenkinsfile",
-    "Dockerfile*",
+    "**/Dockerfile*",
+    "**/*.Dockerfile",
     "**/migrations/**",
     "**/auth/**",
     "**/auth.*",
@@ -61,12 +67,12 @@ def depth(state: dict, named: list[str], sensitive: list[str] | None = None) -> 
     """The first row that applies wins. Undo and Size can only raise it.
 
     Full, escalated or investigate reads the diff. A one-way change, or more than 1,000 counted
-    lines, reads the diff. A Risk area or a Sensitive path reads the risky files. Otherwise skim.
+    lines, or a rule the run added that would lower the count, reads the diff. A Risk area or a Sensitive path reads the risky files. Otherwise skim.
     """
     if state.get("lane") != "quick" or diagnosis.investigates(state):
         return DIFF
     counted = int(state.get("size_counted") or 0)
-    if (state.get("undo") or "").startswith(ONE_WAY) or counted > LIMIT:
+    if (state.get("undo") or "").startswith(ONE_WAY) or counted > LIMIT or size_rules(state):
         return DIFF
     return RISKY_FILES if named or sensitive else SKIM
 
@@ -171,27 +177,77 @@ def risky_files(named: list[str], changed: list[str]) -> list[str]:
     return sorted(found)
 
 
-def numstat(h, r) -> list[tuple[int, int, str]]:
-    """Added lines, removed lines and path, from the same merge base as the changed-file list."""
+def merge_base(h, r) -> str:
+    """Where the changed-file list starts: the merge base with the remote base, else the recorded base."""
     s = r.state()
     since = h.git(r.root, "merge-base", "HEAD", f"{r.config['repo']['remote']}/{s['base']}", check=False)
-    text = h.git(r.root, "diff", "--numstat", "--no-renames", since or s["base_sha"], "HEAD")
-    rows = []
+    return since or s["base_sha"]
+
+
+@contextlib.contextmanager
+def _without_attributes(root: Path):
+    """Run git on the repo's objects where no attributes apply: not the worktree's `.gitattributes`,
+    not the repo's `info/attributes`, not the user's own file. It is an empty git folder that borrows
+    the objects. Yields `g(*args, text=None)`.
+    """
+    def call(args, **kw) -> str:
+        p = subprocess.run(["git", *args], capture_output=True, text=True, errors="surrogateescape", **kw)
+        if p.returncode:
+            raise core.Usage(f"git {args[0]} failed: {p.stderr.strip()}")
+        return p.stdout
+
+    objects = Path(root, call(["rev-parse", "--git-path", "objects"], cwd=root).strip()).resolve()
+    kind = call(["rev-parse", "--show-object-format"], cwd=root).strip()
+    with tempfile.TemporaryDirectory(prefix="harness-attrs-") as empty:
+        call(["init", "--quiet", "--bare", f"--object-format={kind}", empty])
+        env = {**os.environ, "GIT_DIR": empty, "GIT_OBJECT_DIRECTORY": str(objects), "GIT_ATTR_NOSYSTEM": "1"}
+        for name in ("GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_ATTR_SOURCE"):
+            env.pop(name, None)
+        yield lambda *args, text=None: call(["-c", "core.attributesFile=/dev/null", *args],
+                                            cwd=empty, env=env, input=text)
+
+
+def _numstat(text: str) -> list[tuple[int, int, str]]:
+    """Rows of `--numstat -z`. A binary file, which git prints as `-`, has -1 for both counts."""
+    rows = [row.split("\t", 2) for row in text.split("\0") if row.strip()]
+    return [(-1, -1, path) if added == "-" else (int(added), int(removed), path) for added, removed, path in rows]
+
+
+def numstat(h, r, since: str) -> tuple[list[tuple[int, int, str]], set[str], list[str]]:
+    """(added, removed, path) for each file, the generated paths, and the text files the run hid.
+
+    Attributes come from the base commit alone. There, `linguist-generated` leaves a file out of the
+    limit, and `-diff` (or `binary`) gives it no lines. The same marks from the run change nothing.
+    """
+    asked = ("diff", "--numstat", "--no-renames", "--no-ext-diff", "--no-textconv", "-z")
+    with _without_attributes(r.root) as g:
+        rows = _numstat(g("diff-tree", "-r", *asked[1:], since, r.head()))
+        g("read-tree", since)
+        paths = "".join(f"{path}\0" for _, _, path in rows)
+        fields = g("check-attr", "--cached", "-z", "--stdin", "linguist-generated", "diff", text=paths).split("\0")
+    generated, hidden = set(), set()
+    for path, name, value in zip(fields[::3], fields[1::3], fields[2::3]):
+        if name == "linguist-generated" and value in ("set", "true"):
+            generated.add(path)
+        elif name == "diff" and value == "unset":
+            hidden.add(path)
+    unseen = {path for added, _, path in _numstat(h.git(r.root, *asked, since, "HEAD")) if added < 0}
+    marked = [path for added, _, path in rows if added >= 0 and path in unseen - hidden]
+    return ([(0, 0, path) if added < 0 or path in hidden else (added, removed, path)
+             for added, removed, path in rows], generated, marked)
+
+
+def added_rules(h, r, since: str) -> list[str]:
+    """Each `linguist-generated` rule this run added to a `.gitattributes`, as `<file>: <rule>`."""
+    text = h.git(r.root, "diff", "-U0", "--text", "--no-color", "--no-renames", "--no-ext-diff", "--no-textconv",
+                 "--src-prefix=a/", "--dst-prefix=b/", since, "HEAD", "--", ":(glob)**/.gitattributes")
+    found, where = [], ""
     for line in text.splitlines():
-        if not line.strip():
-            continue
-        added, removed, path = line.split("\t", 2)
-        rows.append((0 if added == "-" else int(added), 0 if removed == "-" else int(removed), path))
-    return rows
-
-
-def generated_paths(h, r, paths: list[str]) -> set[str]:
-    """Paths marked `linguist-generated` in the worktree. They stay in the Size line."""
-    if not paths:
-        return set()
-    text = h.git(r.root, "check-attr", "linguist-generated", "--", *paths, check=False)
-    marker = ": linguist-generated: "
-    return {line.split(marker, 1)[0] for line in text.splitlines() if marker in line and line.endswith("true")}
+        if line.startswith("+++ "):
+            where = line[4:].strip().strip('"').removeprefix("b/")
+        elif line.startswith("+") and re.search(r"(?<![\w!-])linguist-generated(?!=false)", line):
+            found.append(f"{where}: {' '.join(line[1:].split())}")
+    return found
 
 
 def counted_lines(rows: list[tuple[int, int, str]], generated: set[str]) -> int:
@@ -211,13 +267,22 @@ def format_size(added: int, removed: int, files: int) -> str:
 
 def measure(h, r) -> tuple[int, int, int, int]:
     """Added, removed, file count and counted lines. Saved on state for the scorecard."""
-    rows = numstat(h, r)
+    since = merge_base(h, r)
+    rows, generated, marked = numstat(h, r, since)
     added = sum(row[0] for row in rows)
     removed = sum(row[1] for row in rows)
-    generated = generated_paths(h, r, [row[2] for row in rows])
     counted = counted_lines(rows, generated)
-    r.set(size_added=added, size_removed=removed, size_files=len(rows), size_counted=counted)
+    r.set(size_added=added, size_removed=removed, size_files=len(rows), size_counted=counted,
+          size_rules=json.dumps(added_rules(h, r, since) + [f"{path} is text, marked as binary" for path in marked]))
     return added, removed, len(rows), counted
+
+
+def size_rules(state: dict) -> list[str]:
+    """What this run added that would have lowered its own count."""
+    try:
+        return json.loads(state.get("size_rules") or "[]")
+    except json.JSONDecodeError:
+        return []
 
 
 def size_line(state: dict) -> str:
@@ -239,6 +304,7 @@ def lines(h, r) -> list[str]:
     asked = depth(state, named, paths)
     out = [f"Lane: {state.get('lane') or 'unset'}", *(f"Risk area: {name}" for name in named),
            f"Review depth: {asked}", f"Undo: {undo}", format_size(added, removed, files),
+           *(f"Size rule not used: {rule}" for rule in size_rules(state)),
            *(f"Sensitive path: {path}" for path in paths)]
     if asked == RISKY_FILES:
         listed = sorted(set(risky_files(named, h.changed_files(r))) | set(paths))

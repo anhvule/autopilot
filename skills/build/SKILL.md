@@ -14,7 +14,7 @@ argument-hint: <TICKET> [--hub <slug>] [--unattended] [--fix] [--investigate]
 ## Hard limits
 
 1. **Edit only under ROOT**, the worktree path `init` prints. Run git as `git -C "<ROOT>"`. A hook refuses main-checkout edits while a run is active. Run `harness tripwire <T> check` before every commit.
-2. **Delivery stops at a draft PR**, opened through `harness pr`. Marking it ready, merging and picking reviewers belong to the owner, and the hooks refuse them.
+2. **Delivery stops at a draft PR**, opened through `harness pr`. Marking it ready, merging, changing its base and picking reviewers belong to the owner, and the hooks refuse them, through `gh api`, GraphQL or a GitHub tool as well.
 3. **Stage explicit paths.** Commits and PRs carry no tool attribution.
 4. **Secret files** (`.env*`, keys, certs) are copied or sourced by scripts. Never open them.
 5. **Disk is memory.** Every decision lands in the run folder. Scripts own `state.yaml`: `state --set` refuses a script-owned key and names its command ([run-files.md](references/run-files.md)). A resume reads the run folder, never the old conversation.
@@ -122,7 +122,7 @@ Pick your own depth inside this route. The done checker is the bar.
    - Run `harness verify-index <T>`.
    - Proofs belong to the build fingerprint: the tree's contents, plus on iOS the scheme, the claimed simulator, the pinned runtime and the Xcode version. Committing that same tree keeps them. Changing a tracked file, or those inputs, means proving again.
 9. **Deliver.**
-   - Write `task/<T>/pr-body.md`, with the `## Risk` section exactly as `harness risk <T> --undo "<text>"` prints it, then run `harness pr <T> --title "<T>: <title>" --body-file task/<T>/pr-body.md`. The undo text is `revert the PR`, the steps when a revert is not enough, or `one-way — <why>`. A migration, a changed config, or data already written usually needs more than `revert the PR`. The section names each Sensitive path and a `Size:` line. A Sensitive path means Review depth is at least `read the risky files` on a quick run. A one-way change, or more than 1,000 counted lines, makes it `read the diff`. Over that limit, `## Decided for you` says the PR is over 1,000 lines and why the ticket was not split. None of this changes the Lane. A Forward-port body carries the same lines.
+   - Write `task/<T>/pr-body.md`, with the `## Risk` section exactly as `harness risk <T> --undo "<text>"` prints it, then run `harness pr <T> --title "<T>: <title>" --body-file task/<T>/pr-body.md`. The undo text is `revert the PR`, the steps when a revert is not enough, or `one-way — <why>`. A migration, a changed config, or data already written usually needs more than `revert the PR`. The section names each Sensitive path and a `Size:` line. A Sensitive path means Review depth is at least `read the risky files` on a quick run. A one-way change, more than 1,000 counted lines, or a rule this run added to leave files out of the count, makes it `read the diff`. Over that limit, `## Decided for you` says the PR is over 1,000 lines and why the ticket was not split. None of this changes the Lane. A Forward-port body carries the same lines.
    - Write `task/<T>/handoff.md`. Quote each `## Removed tests` line and each declared break in it.
    - Run `harness done <T>` until it exits 0, then report the PR link and the Needs-you items. When `done` prints `RETRO DUE`, add a line suggesting `/harness:retro`.
 

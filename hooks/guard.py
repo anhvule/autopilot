@@ -17,6 +17,8 @@
   `harness ios type --text-env … --env-file …` may name a secret file, and `harness ios type --otp`
   may run as that whole command. Assigning `HARNESS_AXE` on either swaps the program that receives the
   secret and is refused. Any other shell use of axe or `idb ui` stays refused.
+- draft only: marking a PR ready, merging it or changing its base is the owner's, through `gh pr`, `gh api`,
+  GraphQL, curl to GitHub, or a GitHub MCP tool. A write whose request the guard cannot read is refused.
 - phase 0: while an investigate run has not had the owner's go, raw network and production clients, production
   MCP tools, WebFetch and the probe scripts themselves are refused. `harness probe` is the way out.
 - Tower free-text: when HARNESS_TOWER=1 or cwd has `.tower-session`, refuse every write and outbound action.
@@ -1296,6 +1298,171 @@ def _run() -> None:
         return scripts
 
 
+    # GraphQL mutations that mark a PR ready, merge it, or move its base branch.
+    PR_MUTATIONS = re.compile(r"\b(markPullRequestReadyForReview|mergePullRequest|enablePullRequestAutoMerge"
+                              r"|enqueuePullRequest|mergeBranch|updateRefs?)\b")
+    OWNER_PR = ("{what}: delivery stops at a draft PR. The owner marks it ready, merges it and picks its base.")
+    UNREAD_PR = ("this GitHub write takes its {what} from somewhere the guard cannot read, so it could merge a PR or mark "
+                 "it ready. Write it inline, or name a file by its full path.")
+    GH_API_FLAGS = {"-X": "method", "--method": "method", "-f": "field", "--raw-field": "field", "-F": "field",
+                    "--field": "field", "--input": "input", "-H": "", "--header": "", "-q": "", "--jq": "",
+                    "-t": "", "--template": "", "--hostname": "", "--cache": "", "-p": "", "--preview": ""}
+    CURL_FLAGS = {"-X": "method", "--request": "method", "-d": "data", "--data": "data", "--data-raw": "raw",
+                  "--data-binary": "data", "--data-ascii": "data", "--data-urlencode": "data", "--json": "data",
+                  "-T": "input", "--upload-file": "input", "-H": "", "--header": "", "-o": "", "--output": "",
+                  "-u": "", "--user": "", "-w": "", "--write-out": "", "-A": "", "-e": "", "-m": "", "--max-time": ""}
+
+    def simple_commands(cmd: str, depth: int = 0) -> list[list[str]]:
+        """The words of every command `cmd` would run, inside substitutions and `sh -c` included."""
+        out: list[list[str]] = []
+        if depth > 4:
+            return out
+        for part, _piped in _split_marked(_join_continuations(cmd)):
+            for body in _command_subs(part):
+                out += simple_commands(body, depth + 1)
+            scripts, words = _peel_to_command(_strip_comment(_shell_tokens(part)))
+            for script in scripts:
+                out += simple_commands(script, depth + 1)
+            for idx in _command_indexes(words):
+                while idx is not None:
+                    inner = {"timeout": _timeout_command_index, "stdbuf": _stdbuf_command_index,
+                             "xargs": _xargs_command_index}.get(_basename(words[idx][0]))
+                    if not inner:
+                        break
+                    idx = inner(words, idx)
+                if idx is None:
+                    continue
+                tokens = [word for word, _exp in words[idx:]]
+                script = nested_script(tokens)
+                if script:
+                    out += simple_commands(script, depth + 1)
+                out.append(tokens)
+        return out
+
+    def parse_flags(args: list[str], known: dict[str, str]) -> tuple[list[str], list[tuple[str, str]]]:
+        """(positional words, (kind, value) for each flag that takes a value)."""
+        words, found, i = [], [], 0
+        while i < len(args):
+            arg = args[i]
+            i += 1
+            if not arg.startswith("-") or arg == "-":
+                words.append(arg)
+                continue
+            flag, eq, value = arg.partition("=")
+            if not arg.startswith("--") and arg[:2] in known and len(arg) > 2:
+                flag, eq, value = arg[:2], "=", arg[2:].removeprefix("=")
+            if flag in known:
+                if not eq:
+                    value = args[i] if i < len(args) else ""
+                    i += 1
+                found.append((known[flag], value))
+        return words, found
+
+    def github_request(tokens: list[str], cmd: str, cwd: str) -> tuple[str, str, str, str] | None:
+        """(method, path, request text, what could not be read) of a raw GitHub call, or None."""
+        name = _basename(tokens[0])
+        if name == "gh":
+            words, found = parse_flags(tokens[1:], {**GH_API_FLAGS, "-R": "", "--repo": ""})
+            if words[:1] != ["api"]:
+                return None
+            target = words[1] if len(words) > 1 else ""
+        elif name in URL_CLIENTS:
+            words, found = parse_flags(tokens[1:], CURL_FLAGS)
+            target = next((w for w in words if re.search(r"(?i)\bapi\.github\.com|/api/(v3|graphql)\b", w)), "")
+            if not target:
+                return None
+        else:
+            return None
+        method = next((value.upper() for kind, value in reversed(found) if kind == "method"), "")
+        method = method or next((w for w in words if w in ("PUT", "PATCH", "POST", "DELETE")), "")  # httpie
+        text, unread = [], ""
+
+        def take(source: str) -> None:
+            nonlocal unread
+            if source in ("-", "/dev/stdin"):
+                if "<<" in cmd:
+                    text.append(cmd)
+                else:
+                    unread = "body"
+                return
+            path = Path(source).expanduser()
+            path = path if path.is_absolute() else Path(cwd) / path
+            try:
+                text.append(path.read_text(errors="replace"))
+            except (OSError, ValueError):
+                unread = "body"
+
+        for kind, value in found:
+            if kind == "input":
+                take(value)
+            elif kind == "field":
+                key, _, given = value.partition("=")
+                if given.startswith("@"):
+                    text.append(f"{key}=")
+                    take(given[1:])
+                else:
+                    text.append(value)
+                    if key == "query" and "{" not in given:
+                        unread = "query"
+            elif kind == "data" and value.startswith("@"):
+                take(value[1:])
+            elif kind in ("data", "raw"):
+                text.append(value)
+                if re.fullmatch(r"\$.*|", value):
+                    unread = "body"
+        if not method:
+            method = "POST" if any(kind in ("field", "input", "data", "raw") for kind, _ in found) else "GET"
+        path = re.sub(r"(?i)^(https?://)?[^/]*github[^/]*/(api/v3/|api/(?=graphql))?", "", target)
+        path = path.split("?", 1)[0].split("#", 1)[0].strip("/")
+        if re.fullmatch(r"\$\{?\w+\}?|\$\(.*|", path):
+            unread = "address"
+        return method, path, "\n".join(text), unread
+
+    def check_pr_actions(cmd: str, cwd: str) -> None:
+        """The owner's PR actions by a route the `gh pr` patterns do not name."""
+        for tokens in simple_commands(cmd):
+            if _basename(tokens[0]) == "gh":
+                words, _ = parse_flags(tokens[1:], {"-R": "", "--repo": ""})
+                if words[:2] in (["pr", "ready"], ["pr", "merge"]):
+                    block(OWNER_PR.format(what=f"`gh pr {words[1]}`"))
+                if words[:2] == ["pr", "edit"] and any(re.match(r"-B|--base(=|$)", t) for t in tokens):
+                    block(OWNER_PR.format(what="`gh pr edit --base`"))
+                if words[:1] == ["alias"] and re.search(r"\bpr\s+(ready|merge)\b|\bapi\b", " ".join(tokens)):
+                    block(OWNER_PR.format(what="a `gh` alias that hides a PR action"))
+            asked = github_request(tokens, cmd, cwd)
+            if not asked:
+                continue
+            method, path, text, unread = asked
+            if path == "graphql":
+                hit = PR_MUTATIONS.search(text)
+                if hit or ("updatePullRequest" in text and "baseRefName" in text):
+                    block(OWNER_PR.format(what=f"GraphQL `{hit.group(1) if hit else 'updatePullRequest'}`"))
+                if unread:
+                    block(UNREAD_PR.format(what=unread))
+                continue
+            if method in ("GET", "HEAD"):
+                continue
+            if re.search(r"(^|/)pulls/[^/]+/merge$|(^|/)merges$|(^|/)git/refs/heads/", path):
+                block(OWNER_PR.format(what=f"`{method} {path}`"))
+            if unread == "address":
+                block(UNREAD_PR.format(what=unread))
+            if re.search(r"(^|/)pulls/[^/]+$", path):
+                if unread:
+                    block(UNREAD_PR.format(what=unread))
+                if re.search(r"""(?m)^(base|draft)=|["'\\](base|draft)["'\\]+\s*:""", text):
+                    block(OWNER_PR.format(what=f"`{method} {path}` with a new base or draft state"))
+        if re.search(r"api\.github\.com|/graphql\b", cmd) and (hit := PR_MUTATIONS.search(cmd)):
+            block(OWNER_PR.format(what=f"GraphQL `{hit.group(1)}`"))
+
+    def pr_tool_guard(tool: str, inp: dict) -> None:
+        """The same actions through a GitHub MCP server."""
+        name = tool.rsplit("__", 1)[-1].lower() if tool.startswith("mcp__") else ""
+        if re.search(r"merge_pull_request|merge_pr$|(enable|set).*auto_?merge|enqueue_pull|mark.*ready", name):
+            block(OWNER_PR.format(what=f"`{tool}`"))
+        if re.search(r"(update|edit)_(pull_request|pr)$", name) and (inp.get("draft") is False or inp.get("base")):
+            block(OWNER_PR.format(what=f"`{tool}` with a new base or draft state"))
+
+
     PHASE0_MSG = ("{what} is refused in phase 0 of an investigate run: production is read only through "
                   "`harness.py probe <T> <name> \"<query>\"`, which scrubs and records it.")
     # Clients whose whole job is to reach another machine or a hosted service.
@@ -1878,7 +2045,9 @@ def _run() -> None:
             for pattern, msg in SHELL_RULES + DRAFT_RULES:
                 if re.search(pattern, cmd):
                     block(msg)
+            check_pr_actions(cmd, cwd)
             check_force_push(cmd)
+        pr_tool_guard(tool, inp)
 
         if tool in ("Edit", "Write", "MultiEdit", "NotebookEdit") and paths:
             if any(Path(p).name == "ui-refs.json" for p in paths):

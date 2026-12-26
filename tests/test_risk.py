@@ -254,19 +254,95 @@ class Risk(LifecycleBase):
             "because the ticket is one function.\n")
         self.assert_done()
 
+    def on_base(self, rel, text):
+        (self.r.main / rel).write_text(text)
+        self.r.sh("git", "add", rel)
+        self.r.sh("git", "commit", "-q", "-m", "attributes")
+        self.r.sh("git", "push", "-q", "origin", "main")
+
+    def measured(self, *paths):
+        r = self.r
+        r.commit(*paths)
+        (r.run_dir / "intent.md").write_text(f"Risk areas: none\n{INTENT}")
+        self.assertEqual(r.h("lane", "ABC-1")[0], 0)
+        section = self.section()
+        return section, int(r.h("state", "ABC-1", "--get", "size_counted")[1])
+
+    def test_a_generated_rule_the_run_added_lowers_nothing_and_is_named(self):
+        r = self.r
+        self.start()
+        r.write("logic.py", "x = 1\n" * 1500)
+        r.write("small.py", "x = 1\n")
+        r.write(".gitattributes", "logic.py linguist-generated\n")
+        r.write("pkg/.gitattributes", "*.py linguist-generated=true\n")
+        section, counted = self.measured("logic.py", "small.py", ".gitattributes", "pkg/.gitattributes")
+        self.assertEqual(counted, 1506)
+        self.assertIn("Size rule not used: .gitattributes: logic.py linguist-generated\n", section)
+        self.assertIn("Size rule not used: pkg/.gitattributes: *.py linguist-generated=true\n", section)
+        self.assertIn("Review depth: read the diff\n", section)
+        code, out = self.pr(section.replace("Size rule not used: .gitattributes", "Note: .gitattributes"))
+        self.assertEqual(code, 1, out)
+        self.assertIn("missing the line `Size rule not used: .gitattributes", out)
+
+    def test_an_added_rule_reads_the_diff_even_on_a_small_change(self):
+        self.start()
+        self.r.write(".gitattributes", "greet.py linguist-generated=true\n")
+        section, counted = self.measured(".gitattributes")
+        self.assertEqual(counted, 4)
+        self.assertIn("Review depth: read the diff\n", section)
+
+    def test_rules_outside_the_commit_lower_nothing(self):
+        r = self.r
+        self.start()
+        r.write("logic.py", "x = 1\n" * 1500)
+        (r.main / ".git" / "info").mkdir(exist_ok=True)
+        (r.main / ".git" / "info" / "attributes").write_text("*.py linguist-generated=true -diff\n")
+        section, counted = self.measured("logic.py")
+        self.assertEqual(counted, 1503)
+        self.assertIn("Size: +1503 ", section)
+
+    def test_text_marked_binary_by_the_run_is_counted_and_named(self):
+        r = self.r
+        self.start()
+        r.write("logic.py", "x = 1\n" * 1500)
+        (r.root / "shot.png").write_bytes(b"\x89PNG\0\n\n\n")
+        r.write(".gitattributes", "*.py binary\n*.png binary\n")
+        section, counted = self.measured("logic.py", "shot.png", ".gitattributes")
+        self.assertEqual(counted, 1505)
+        self.assertIn("Size rule not used: logic.py is text, marked as binary\n", section)
+        self.assertNotIn("shot.png is text", section)
+
+    def test_a_rule_the_base_holds_still_counts_and_removing_it_changes_nothing(self):
+        self.on_base(".gitattributes", "*.gen linguist-generated\n*.svg -diff\n")
+        r = self.r
+        self.start()
+        r.write("a.gen", "x\n" * 1500)
+        r.write("a.svg", "<g/>\n" * 1500)
+        section, counted = self.measured("a.gen", "a.svg")
+        self.assertEqual(counted, 3)
+        self.assertIn("Review depth: skim\n", section)
+        self.assertNotIn("Size rule", section)
+
+    def test_a_nested_dockerfile_is_sensitive(self):
+        self.ready(extra=("services/api/Dockerfile", "deploy/web.Dockerfile", "a/b/Dockerfile.prod"))
+        section = self.section()
+        for path in ("services/api/Dockerfile", "deploy/web.Dockerfile", "a/b/Dockerfile.prod"):
+            self.assertIn(f"Sensitive path: {path}\n", section)
+        self.assertIn("Review depth: read the risky files\n", section)
+
     def test_a_large_lock_file_and_generated_file_stay_under_the_limit(self):
+        self.on_base(".gitattributes", "generated.swift linguist-generated=true\n")
         r = self.r
         self.start()
         r.write("package-lock.json", "{\n" + ("  \"x\": 1,\n" * 2000) + "}\n")
         r.write("generated.swift", "var x = 1\n" * 1500)
-        r.write(".gitattributes", "generated.swift linguist-generated=true\n")
-        head = r.commit("package-lock.json", "generated.swift", ".gitattributes")
+        head = r.commit("package-lock.json", "generated.swift")
         (r.run_dir / "intent.md").write_text(f"Risk areas: none\n{INTENT}")
         self.assertEqual(r.h("lane", "ABC-1")[0], 0)
         self.assertEqual(r.h("review", "ABC-1", "record", "--file", r.review("fresh", head))[0], 0)
         section = self.section()
         self.assertIn("Review depth: skim\n", section)
-        self.assertIn("Size: +3506 −0, 5 files\n", section)
+        self.assertIn("Size: +3505 −0, 4 files\n", section)
 
 
 if __name__ == "__main__":
