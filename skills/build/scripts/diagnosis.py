@@ -475,8 +475,8 @@ def answer(r, kind: str, words: str, base: str = "") -> str:
     s = r.state()
     if not investigates(s):
         raise core.Usage(f"{r.key} is not an investigate run: `{kind}` answers a diagnosis gate")
-    if s.get("status") == "delivered":
-        raise core.Usage(f"{r.key} is delivered; report a problem with `harness owner {r.key} fix`")
+    if s.get("status") in core.FINISHED_STATUSES:
+        raise core.Usage(f"{r.key} is {s['status']}; report a problem with `harness owner {r.key} fix`")
     if kind == "go":
         refused = problems(r) + cold_read_problems(r)
         if read(r)[1] == "cannot-reproduce":

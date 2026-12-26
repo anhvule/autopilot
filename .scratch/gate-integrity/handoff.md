@@ -6,28 +6,38 @@ Read this, then `spec.md`, then only the tickets in your batch. Work a small bat
 
 | Ticket | State |
 |---|---|
-| 01–07, 18, 19 | done, one commit each |
+| 01–08, 18, 19 | done, one commit each |
 | 20 | done, three commits (siblings with generic and iOS, then API, then the contract step) |
-| 08–17, 21, 22 | not started |
+| 09–17, 21, 22 | not started |
 
 18 and 19 came first because neither is blocked and both help the rest: a faster suite, and a core module for new code to import.
 
-Milestone M1 is finished.
+Milestone M1 is finished, and 08 starts M2. 08 is on `gate-integrity/08-verifier`, in a draft PR into `setup/matt-pocock-skills`.
 
-**Next batch:** 08, which opens 09, 10, 11, 13 → 12. Also open now, in any order: 14, 15, 16, 17, 21 (then 22).
+**Next batch:** 09 (then 12), 10 and 11, which 08 opened, and 13. Also open now, in any order: 14, 15, 16, 17, 21 (then 22).
 
 ## What the next session can rely on
 
 - **`skills/build/scripts/core.py`** holds git, config, `Run`, flat state, contract and intent parsing, clarify reads, worktrees, adapter lookup, `run_command` and proof reads. It imports no sibling. Every module imports it, `harness.py` included, and `harness.py` re-exports nothing: write `core.Run`, not `harness.Run`.
-- **Nothing imports an entry script, and no function takes one.** `tests/test_core.py` holds both rules, and loads each module on its own to catch an import cycle. The Verifier (08) goes in its own module; `harness.py` only registers it.
+- **Nothing imports an entry script, and no function takes one.** `tests/test_core.py` holds both rules, and loads each module on its own to catch an import cycle. The Verifier is `verifier.py`; `harness.py` only registers it.
 - **Adapter hooks take no handle**: `done_gates(r)`, `cleanup(r)`, `init_notes(r)`, `doctor_checks(main, cfg)`, `bootstrap_worktree_copy(main)`, `register(sub)`. Ticket 21's protocol starts from these.
 - **`core.git_run(cwd, *args)`** returns the finished process, for a caller that reads the exit code. `core.git(cwd, *args)` returns the text and raises. A `["git", "-C", …]` list anywhere else fails a test.
 - **`verify_index.py`** holds `verify_problems`, `proofs_on_build`, the coverage rules and the waivers. **`pull_request.py`** holds `pr_body_problems`, `index_states` and `harness pr`. Both came out of `harness.py`, because `learn` and `forward_port` reached them through the handle. 08 and 09 can import them.
-- **`tracker.Linear`** and **`keychain.secret(service)`** are shared by Autopilot and Tower, which subclass the client for their own queries. Ticket 08's keyed hash can read its key with `keychain.secret`; nothing writes to the Keychain yet.
+- **`tracker.Linear`** and **`keychain.secret(service)`** are shared by Autopilot and Tower, which subclass the client for their own queries. `keychain.store(service, value)` adds a password over stdin and never replaces one; the Verifier's key is the only thing written.
 - **`core.SCRIPT_OWNED`** is the one list of script-owned keys, with the command that owns each. Add a key there when a command starts writing one. `state --set` refuses the whole call when any key is owned. When 11 lands, check the command each owner key names.
 - **`--retry-blocked`** on `checks` and `prove` is new. Before 02, the documented way to retry an `ENV_BLOCKED` step was to clear its key by hand, which `--set` now refuses.
 - **`core.load_adapter(name)`** and `core.adapter_problem(name)` read `adapters.NAMES`. Ticket 21's registry replaces that tuple.
 - **`Repo.force_state(key=…)`** in `tests/support.py` writes `state.yaml` directly, for a test that needs a state no command reaches.
+
+Added by 08:
+
+- **`verification.py`** is the store: `save(main, record)`, `load(main, ticket, head)` and `passing(…)`. A record is `~/.harness/verifications/<folder name>-<path hash>/<T>/<head>.json`, and `$HARNESS_HOME` moves it. It imports only `keychain`, so Autopilot and Tower can read it. 11's tokens can live beside it and use the same key.
+- **`verifier.py`** is `harness verify`. `check_head()` returns the results and the problems; 09 and 10 add their problems to the same list before `verification.save`. `Candidate` is a `core.Run` on the PR head with no run files behind it, for an adapter hook that wants a run.
+- **`base_config(main, local)`** gives the config committed on the base, starting at the remote's default branch.
+- **`session.inside_run(r)`** says why a command counts as started by the run, or `''`. 11's `owner-token` needs the same refusal. The process-identity helpers moved there from `harness.py`.
+- **`known_red.failure_signature`** and `test_namer` moved out of `harness.py` too.
+- **`core.CLAIMED`** and **`core.FINISHED_STATUSES`**: test for these, not for `"delivered"`, when the question is whether a run is over. `learn.finished_at(record)` reads the time from a state or a scorecard, old ones included.
+- **In tests**, a run is held by the test process, so `harness verify` refuses there. `Claimed` in `tests/test_verifier.py` hands the run to another process, drops the agent variables and puts a fake `security` on `PATH`. `fake_gh.py` now reports the pushed branch's head, not the caller's `HEAD`.
 
 ## Choices made that the tickets left open
 
@@ -69,6 +79,21 @@ Choices made in 06 and 07 that the tickets left open:
 - 07, Size: a text file the run marks `binary` or `-diff` is counted as well, since git printed no lines for it. Any added `linguist-generated` rule makes the depth `read the diff`, even when it matches nothing.
 - 07, guard: it also covers curl to GitHub, GitHub MCP tools, `gh pr edit --base`, `gh alias`, moving a branch through the refs API, and the `ccr/ready_for_review` and `ccr/auto_merge` routes a cloud session has. A GitHub write whose body or address it cannot read is refused. `git push` straight to the base branch is not covered yet; ticket 13 has it.
 
+Choices made in 08 that the ticket left open:
+
+- **Who may verify**: any agent session is refused, not only the run's own (`CLAUDECODE` and the two session ids), then the recorded session, then any process above the caller that holds the run. So Autopilot must not be started from an agent session; the ticket would show as blocked with that reason.
+- **Team repo**: the base has no committed config, so the main checkout's file is used and the record's `config` says so. The run can edit that file. This is a real gap for team repos, and no ticket covers it. The hub's backup could serve as the trusted copy.
+- **Which PR**: it must come from this ticket's branch (`<prefix><t>` or `hotfix/<T>`), target the base (a Hotfix may target any release branch), and have the head that the remote branch has.
+- **Known-red**: the Verifier decides it again, by running the failed command where the PR head left the base. The run's own claim is not read.
+- **Not checked yet**: the I6 test count, `[done] extra` and the adapter's done gates, so deleting a test still passes here. No ticket has this. A Hotfix's Forward-port PR is not verified either.
+- **`{port}`, `{inspector}` and `{mock_port}`** in a check command fail Verification, because only the run has those servers. 09 needs a server of its own for `api` replay and can lift this. `{sim}` uses the simulator the run claimed.
+- **No PR**: an investigate run that ends without one is still set to delivered by `done`; the owner's answer at the gate closes it. Autopilot never calls such a ticket delivered.
+- **After a failure** the run stays `claimed-done` and the ticket is blocked. 10 sends it back to running as a Review round. The Verifier runs once per claim and head; the owner can run it again by hand.
+- **After delivery** a new PR head is verified again. A merged PR goes straight to cleanup, verified or not.
+- **Autopilot waits** for the Verifier, up to two hours, so one slow suite holds up the whole pass. 15 could change that.
+- **Retro** counts finished runs, claimed or delivered. Otherwise a hand-started run that nobody verified would vanish from it.
+- **No Keychain** (Linux, CI): the key is `verifications/key`, mode 0600.
+
 Choices made in 20 that the ticket left open:
 
 - `hub.py` is an entry script too, and `spec.py` took it as an argument. The parts they share are now `hub_tasks.py`.
@@ -79,10 +104,10 @@ Choices made in 20 that the ticket left open:
 ## Tests
 
 - `python3 selftest.py --jobs 3` takes about seven minutes on two cores. `python3 selftest.py test_guard` runs one file.
-- Last run: 989 tests, and every one passes except **`test_gc_reaps_gone_root_and_stops_orphan`** in `test_api`. It fails the same way in the cloud workspace on the code before this work, and passes in CI.
+- Last run: 1019 tests, and every one passes except **`test_gc_reaps_gone_root_and_stops_orphan`** in `test_api`. It fails the same way in the cloud workspace on the code before this work, and passes in CI.
 - That failure leaves a `fake_api_server.py` holding port 8800 which ignores SIGTERM, and the next run then fails about 80 API tests. Before rerunning: `pgrep -af fake_api_server`, then `kill -9` those pids.
 - `test_entry_launcher` needs a Python older than 3.11. `uv python install 3.10` puts one in `~/.local/bin`; add that folder to `PATH`.
-- `test_scenario_pack_serves_logs_and_stops` in `test_ios` is flaky: it failed once on the old code and once during 06 (the last request was not in the log yet), and passed in the full runs.
+- `test_scenario_pack_serves_logs_and_stops` in `test_ios` was flaky until 08: the iOS mock answered before it wrote its log line. It now logs first.
 - `test_plugin_freshness` fails until the version is bumped, so bump before the full run.
 
 ## Per ticket

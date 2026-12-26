@@ -5,7 +5,8 @@
 
 Machine config and state live in ~/.harness/autopilot/ (override with $HARNESS_HOME):
 config.toml · ledger.json · events.log · autopilot.lock · PAUSE. It never decides product questions, never
-writes into a run folder, and writes to Linear once per ticket: the move to "started".
+writes into a run folder, and writes to Linear once per ticket: the move to "started". A run's `done` is only a
+claim: the Autopilot runs the Verifier on it, and calls the ticket delivered when the Verification passes.
 """
 from __future__ import annotations
 
@@ -31,10 +32,12 @@ sys.path.insert(0, str(PLUGIN / "skills" / "build" / "scripts"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import tracker  # noqa: E402
 import trigger  # noqa: E402
+import verification  # noqa: E402
 
 HARNESS = PLUGIN / "skills" / "build" / "scripts" / "harness.py"
 LIVE = {"claimed", "dispatched", "running", "blocked", "cleaning"}
 GRACE_SECONDS = 600
+VERIFY_SECONDS = 2 * 60 * 60  # a pass waits for the Verifier, so one that hangs must end
 
 
 def home() -> Path:
@@ -193,6 +196,23 @@ class Real:
                            capture_output=True, text=True)
         return p.stdout.strip() or "UNKNOWN"
 
+    def pr_head(self, repo_path: str, pr: str) -> str:
+        p = subprocess.run(["gh", "pr", "view", pr, "--json", "headRefOid", "-q", ".headRefOid"], cwd=repo_path,
+                           capture_output=True, text=True)
+        return p.stdout.strip() if p.returncode == 0 else ""
+
+    def verification(self, repo_path: str, ticket: str, head: str) -> dict | None:
+        return verification.load(Path(repo_path), ticket, head)
+
+    def verify(self, repo_path: str, ticket: str) -> str:
+        """Run the Verifier. The result is the Verification it stores; this returns its last line, for an error."""
+        try:
+            p = subprocess.run([sys.executable, str(HARNESS), "verify", ticket], cwd=repo_path,
+                               capture_output=True, text=True, timeout=VERIFY_SECONDS)
+        except subprocess.TimeoutExpired:
+            return f"the Verifier ran for {VERIFY_SECONDS // 3600} hours and was stopped"
+        return ((p.stdout + p.stderr).strip().splitlines() or ["the Verifier said nothing"])[-1]
+
     def cleaned(self, repo_path: str, ticket: str) -> bool:
         # cleanup moves the whole run folder into the archive, so the folder going away is the signal.
         # (An archive entry can predate this run: a reset and re-run would look cleaned at once.)
@@ -207,6 +227,10 @@ class Real:
 
 
 # ---------------------------------------------------------------- the pass
+
+def passed(found: dict | None) -> bool:
+    return bool(found) and found["result"] == verification.PASS
+
 
 class Pass:
     def __init__(self, cfg: dict, ledger: Ledger, deps, dry_run: bool = False):
@@ -363,9 +387,10 @@ class Pass:
                 self.event(f"{tid}: no run state {GRACE_SECONDS // 60} min after dispatch", notify=True)
             return
         if s["done"]:
-            if rec["status"] != "delivered":
-                self.set_status(tid, rec, "delivered", f"{tid} delivered {s['pr']}", notify=True)
-            return self.try_cleanup(tid, rec, path, s, term)
+            if term == "idle" and s["pr"] and self.d.pr_state(path, s["pr"]) == "MERGED":
+                return self.clean_up(tid, rec)  # the owner has merged it: nothing is left to decide
+            return self.settle_claim(tid, rec, path, s["pr"])
+        rec.pop("verified_head", None)  # working again: its next claim is a new one
         if term in ("missing", "dead") and not s["pr"]:
             return self.set_status(tid, rec, "lost", f"{tid} lost: agent gone before a PR")
         if s["waiting"]:
@@ -374,9 +399,37 @@ class Pass:
         elif rec["status"] != "running":
             self.set_status(tid, rec, "running", f"{tid} running")
 
-    def try_cleanup(self, tid: str, rec: dict, path: str, s: dict, term: str) -> None:
-        if not s["pr"] or self.d.pr_state(path, s["pr"]) != "MERGED" or term != "idle":
+    def settle_claim(self, tid: str, rec: dict, path: str, pr: str) -> None:
+        """The run claims done. Delivered needs a passing Verification of the PR's head as it is now.
+
+        The Verifier runs once per claim and head. After a failure the owner can run it again by hand, and
+        the next pass reads the new result.
+        """
+        if not pr:
+            if rec["status"] != "blocked":
+                self.set_status(tid, rec, "blocked", f"{tid} ended without a PR: look at its window", notify=True)
             return
+        head = self.d.pr_head(path, pr)
+        if not head:
+            return print(f"{tid}: cannot read the head of {pr}; trying again on the next pass")
+        found, said = self.d.verification(path, tid, head), ""
+        if not passed(found) and rec.get("verified_head") != head:
+            if self.dry:
+                return print(f"would verify {tid} at {head[:12]}")
+            said = self.d.verify(path, tid)
+            found = self.d.verification(path, tid, head)
+            if not found and self.d.pr_head(path, pr) != head:
+                return  # the head moved while the Verifier worked: the next pass takes the new one
+            rec["verified_head"] = head
+            self.save()
+        if passed(found):
+            if rec["status"] != "delivered":
+                self.set_status(tid, rec, "delivered", f"{tid} delivered {pr}", notify=True)
+        elif said or rec["status"] != "blocked":  # told once
+            why = "; ".join(found["problems"]) if found else said or "no Verification"
+            self.set_status(tid, rec, "blocked", f"{tid} not verified {pr}: {why}", notify=True)
+
+    def clean_up(self, tid: str, rec: dict) -> None:
         if self.dry:
             return print(f"would clean up {tid}")
         self.d.terminal.send(tid, f"/harness:build-cleanup {tid}")

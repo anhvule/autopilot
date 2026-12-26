@@ -9,7 +9,7 @@ from support import HARNESS, Repo
 sys.path.insert(0, str(HARNESS.parent))
 from adapters import generic  # noqa: E402
 import core  # noqa: E402
-import harness  # noqa: E402
+import known_red  # noqa: E402
 
 INTENT = """\
 # ABC-1 intent
@@ -168,7 +168,7 @@ class Signature(unittest.TestCase):
     """What one failure may differ in between base and branch, and what makes it another failure."""
 
     def sig(self, text, root="/w/a"):
-        return harness.failure_signature(text, Path(root))
+        return known_red.failure_signature(text, Path(root))
 
     def test_durations_addresses_and_line_numbers_are_normalised(self):
         for a, b in (

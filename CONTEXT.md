@@ -135,8 +135,16 @@ How many planted bugs a reviewer caught, and how many false alarms it raised, on
 _Avoid_: review grade, confidence
 
 **Done checker**:
-The checker that decides when a run is finished; a goal-first run ends only when it exits 0.
+The checker that decides when a run is finished; a goal-first run ends only when it exits 0. That exit is the run's claim, not a delivery.
 _Avoid_: definition of done (as prose)
+
+**Verifier**:
+The harness process, not started by the run, that decides whether a run is delivered. Autopilot starts it when a run claims done; the owner starts it with `harness verify`. It takes the tree from the PR head and the check commands from the base, and reads the run folder only for the claim it is checking.
+_Avoid_: auditor, second run
+
+**Verification**:
+The Verifier's record for one PR head: what the checks did there, and pass or fail. It is kept under the owner's home, never in the repo. One that is missing, altered or about another head is never a pass.
+_Avoid_: verdict (that is a Diagnosis's conclusion), attestation
 
 **Unattended**:
 A run that never opens a dialog: it parks questions in the clarify file and records its waiting state on disk.
@@ -262,7 +270,7 @@ The API adapter's on-disk table (`.harness/ports.ledger`) that assigns a localho
 _Avoid_: ports file, port map
 
 **Run status**:
-A ticket's place in the ledger: claimed → dispatched → running ⇄ blocked → delivered → cleaning → cleaned. Blocked means the run is waiting on the owner or a step failed.
+A ticket's place in the ledger: claimed → dispatched → running ⇄ blocked → delivered → cleaning → cleaned. Blocked means the run is waiting on the owner or a step failed, a failed Verification included. Delivered means a passing Verification exists for the PR's head as it is now; a run whose `done` exited 0 has only claimed it (`claimed-done` in its own state). A run that ends without a PR has no head to verify, so the owner's answer at the Diagnosis gate closes it.
 _Avoid_: phase, stage
 
 **Live run**:

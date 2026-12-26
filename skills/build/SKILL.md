@@ -7,7 +7,7 @@ argument-hint: <TICKET> [--hub <slug>] [--unattended] [--fix] [--investigate]
 
 # Build
 
-**Goal:** turn one ticket into a draft PR where every acceptance item is proven on the final tree, the change has been reviewed by an agent that did not write it, and the handoff asks the owner only what no source settles. **The run is finished when `harness done <T>` exits 0.** Nothing else counts as finished: not a green build, and not your own judgement.
+**Goal:** turn one ticket into a draft PR where every acceptance item is proven on the final tree, the change has been reviewed by an agent that did not write it, and the handoff asks the owner only what no source settles. **The run is finished when `harness done <T>` exits 0.** Nothing else counts as finished: not a green build, and not your own judgement. That exit is your **claim**, not a delivery. A Verifier you did not start then checks the PR head with the base's check commands, and only its pass makes the run delivered. It reads nothing you recorded, so a claim that is not true fails there.
 
 `harness` below means `python3 "<this skill's base directory>/scripts/harness.py"`. Write that full quoted path in every call, because shell variables don't persist between calls. `harness <cmd> --help` lists the arguments. Exit codes: 0 ok · 1 rule failed (read the output and fix it) · 2 usage error · 3 waiting on a question or a retry cap.
 
@@ -124,7 +124,7 @@ Pick your own depth inside this route. The done checker is the bar.
 9. **Deliver.**
    - Write `task/<T>/pr-body.md`, with the `## Risk` section exactly as `harness risk <T> --undo "<text>"` prints it, then run `harness pr <T> --title "<T>: <title>" --body-file task/<T>/pr-body.md`. The undo text is `revert the PR`, the steps when a revert is not enough, or `one-way — <why>`. A migration, a changed config, or data already written usually needs more than `revert the PR`. The section names each Sensitive path and a `Size:` line. A Sensitive path means Review depth is at least `read the risky files` on a quick run. A one-way change, more than 1,000 counted lines, or a rule this run added to leave files out of the count, makes it `read the diff`. Over that limit, `## Decided for you` says the PR is over 1,000 lines and why the ticket was not split. None of this changes the Lane. A Forward-port body carries the same lines.
    - Write `task/<T>/handoff.md`. Quote each `## Removed tests` line and each declared break in it.
-   - Run `harness done <T>` until it exits 0, then report the PR link and the Needs-you items. When `done` prints `RETRO DUE`, add a line suggesting `/harness:retro`.
+   - Run `harness done <T>` until it exits 0, then report the PR link and the Needs-you items. Say the run is claimed done, not delivered. Never run `harness verify`: it refuses inside an agent session. An attended run tells the owner to run `harness verify <T>` from their own terminal; for an unattended one, Autopilot does. When `done` prints `RETRO DUE`, add a line suggesting `/harness:retro`.
 
 **Running reviewers without the plugin.** Outside a plugin session the agents `harness:plan-reviewer`, `harness:code-reviewer`, `harness:fresh-eyes-reviewer` and `harness:security-reviewer` don't exist. Run each from its file, `<this skill's base directory>/../../agents/<name>.md`:
 - **Prompt:** the file's text below the frontmatter, then the values its `**Inputs**` line names, with absolute paths. `fresh-eyes-reviewer` gets no run folder. For the others, also give the path of [run-files.md](references/run-files.md), which holds their findings schema.
@@ -139,7 +139,7 @@ Record each output file as usual.
 
 **Review-check drafts.** After a `change-request --layer review` (or a failed `device-result` with `--layer review`), `done` prints a draft check and writes `reports/rc-draft.md`. Show it to the owner, who may edit its `Trigger:` and `Check:` lines. Run `harness rc accept <T>` or `harness rc reject <T> --reason "…"` only on the owner's word.
 
-**Device results.** After the PR, the owner's pass or fail on a `device` item is recorded with `harness owner <T> device-result <item> pass|fail --note "…"`. It updates the PR's `## Proof` line, and a `fail` is also a change-request. `done` ends with an OWED line for each device item still waiting, and `harness task-status` lists every delivered run that owes one.
+**Device results.** After the PR, the owner's pass or fail on a `device` item is recorded with `harness owner <T> device-result <item> pass|fail --note "…"`. It updates the PR's `## Proof` line, and a `fail` is also a change-request. `done` ends with an OWED line for each device item still waiting, and `harness task-status` lists every finished run that owes one.
 
 **`--fix`** (the owner reported a problem after the PR):
 1. Record it with `harness owner <T> fix "<the report>" --layer <plan|review|verify|spec|tooling|unknown>`, and append it to `inputs.md`.

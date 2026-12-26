@@ -1,6 +1,6 @@
 ---
 name: retro
-description: Turn repeat misses into code — read the scorecards since the last retro, trace each escape to the layer that missed it, and fix it code-first with no net prose growth. Usage — /harness:retro (from the repo's main checkout; due every 5 delivered runs)
+description: Turn repeat misses into code — read the scorecards since the last retro, trace each escape to the layer that missed it, and fix it code-first with no net prose growth. Usage — /harness:retro (from the repo's main checkout; due every 5 finished runs)
 disable-model-invocation: true
 ---
 

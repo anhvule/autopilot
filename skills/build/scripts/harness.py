@@ -36,15 +36,19 @@ try:
     import flaky
     import forward_port
     import hotfix
+    import known_red
     import probes
     import pull_request
     import api_calls
     import core
     import same_command
+    import session
     import reality
     import review_eval
     import review_rounds
     import risk
+    import verification
+    import verifier
     import verify_index
     from adapters import api, ios
 except Exception as e:  # an adapter that cannot load is an environment error, not a failed rule
@@ -158,100 +162,6 @@ def find_contract(r: core.Run, ticket: str, hub_slug: str, explicit: str) -> str
 # ---------------------------------------------------------------- commands: run lifecycle
 
 HOLDER_STALE = dt.timedelta(minutes=30)
-SESSION_ENVS = ("HARNESS_SESSION", "HARNESS_API_SESSION", "CLAUDE_SESSION_ID")
-SHELLS = {"bash", "zsh", "sh", "dash", "ksh", "fish", "ash"}
-
-
-def session_id() -> str:
-    """A session id when the environment has one. The holder is still pid plus start time."""
-    for name in SESSION_ENVS:
-        value = os.environ.get(name, "").strip()
-        if value:
-            return value
-    return ""
-
-
-def pid_alive(pid: int) -> bool:
-    if pid <= 0:
-        return False
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    return True
-
-
-def process_started(pid: int) -> str:
-    """Process start time, so a reused pid is not the same holder. Empty when the pid is gone.
-
-    ``LC_ALL=C`` keeps the text stable across the holder's later commands.
-    """
-    if not pid_alive(pid):
-        return ""
-    env = os.environ.copy()
-    env["LC_ALL"] = "C"
-    proc = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True, env=env)
-    if proc.returncode != 0:
-        return ""
-    return proc.stdout.strip()
-
-
-def ps_field(pid: int, field: str) -> str:
-    if pid <= 0:
-        return ""
-    env = os.environ.copy()
-    env["LC_ALL"] = "C"
-    proc = subprocess.run(["ps", "-o", f"{field}=", "-p", str(pid)], capture_output=True, text=True, env=env)
-    if proc.returncode != 0:
-        return ""
-    return proc.stdout.strip()
-
-
-def is_shell(pid: int) -> bool:
-    return Path(ps_field(pid, "comm")).name.lstrip("-") in SHELLS
-
-
-def parent_pid(pid: int) -> int:
-    text = ps_field(pid, "ppid")
-    return int(text) if text.isdigit() else 0
-
-
-def session_process(shell_pid: int) -> tuple[int, str]:
-    """The process that outlives a one-shot shell: its parent, and not pid 1.
-
-    A direct invoke (the parent is not a shell) is its own session. One step up is the
-    session; walking further would land on a supervisor shared by every session.
-    """
-    started = process_started(shell_pid)
-    if not is_shell(shell_pid):
-        return shell_pid, started
-    parent = parent_pid(shell_pid)
-    if parent <= 1:
-        return shell_pid, started
-    parent_started = process_started(parent)
-    if not parent_started:
-        return shell_pid, started
-    return parent, parent_started
-
-
-def holder_identity() -> dict:
-    shell = os.getppid()
-    session_pid, session_started = session_process(shell)
-    override = os.environ.get("CLAUDE_PID", "").strip()
-    if override.isdigit():
-        opid = int(override)
-        ostarted = process_started(opid)
-        if ostarted and opid > 1:
-            session_pid, session_started = opid, ostarted
-    return {
-        "pid": str(shell), "started": process_started(shell),
-        "session_pid": str(session_pid), "session_started": session_started,
-        "session": session_id(),
-    }
-
-
 def holder_name(record: dict) -> str:
     pid = record.get("session_pid") or record.get("pid", "?")
     shell = record.get("pid", "")
@@ -263,15 +173,11 @@ def holder_name(record: dict) -> str:
     return " ".join(bits)
 
 
-def same_process(record_pid: str, record_started: str, pid: str, started: str) -> bool:
-    return bool(started) and bool(record_started) and record_pid == pid and record_started == started
-
-
 def same_holder(record: dict, holder: dict) -> bool:
     """The same shell, or the same session after that one-shot shell has exited."""
-    if same_process(record.get("pid", ""), record.get("started", ""), holder["pid"], holder["started"]):
+    if session.same_process(record.get("pid", ""), record.get("started", ""), holder["pid"], holder["started"]):
         return True
-    return same_process(record.get("session_pid", ""), record.get("session_started", ""),
+    return session.same_process(record.get("session_pid", ""), record.get("session_started", ""),
                         holder["session_pid"], holder["session_started"])
 
 
@@ -282,7 +188,7 @@ def recorded_process_reason(pid_s: str, started: str) -> str:
         pid = int(pid_s)
     except ValueError:
         return "holder pid is not a number"
-    current = process_started(pid)
+    current = session.process_started(pid)
     if not current:
         return "holder pid is gone"
     if current != started:
@@ -347,7 +253,7 @@ def settle_holder(r: core.Run, lock, take_over: bool) -> None:
     """On resume: refuse a live holder, journal a handover or a stale replacement, then record us."""
     lock.seek(0)
     record = core.parse_flat(lock.read())
-    holder = holder_identity()
+    holder = session.holder_identity()
     if not record.get("pid"):
         write_holder_fd(lock, holder)
         return
@@ -376,7 +282,7 @@ def touch_holder(key: str) -> bool:
     path = r.dir / ".lock"
     if not r.exists() or not path.exists():
         return False
-    holder = holder_identity()
+    holder = session.holder_identity()
     try:
         lock = path.open("r+")
     except OSError:
@@ -531,14 +437,14 @@ def cmd_init(a) -> int:
         "contract": contract, "hub_slug": hub_slug, "unattended": str(bool(a.unattended)).lower(),
         "branch": branch, "worktree": str(root), "base": base, "base_sha": base_sha,
         "waiting": "", "waiting_reason": "", "waiting_since": "", "pr": "",
-        "harness_version": harness_version(), "started": core.now(), "delivered": "",
+        "harness_version": harness_version(), "started": core.now(), "claimed": "", "delivered": "",
         **investigation,
     })
     snapshot_main(r)
     r.journal("started", f"worktree {root} on {branch} from {start}@{base_sha[:10]}")
     if a.no_reality_check:
         r.journal("decided", "repo reality check skipped (--no-reality-check)")
-    write_holder_fd(lock, holder_identity())
+    write_holder_fd(lock, session.holder_identity())
     todo = ("(investigate: write diagnosis.md and contract.md in RUN)" if a.investigate
             else "(adhoc: write intent.md from inputs.md)")
     print(f"NEW {key}\nROOT={root}\nRUN={r.dir}\nCONTRACT={contract or todo}")
@@ -551,7 +457,10 @@ def cmd_init(a) -> int:
 
 
 def watcher_state(s: dict) -> dict:
-    """The stable shape watchers (Autopilot, Tower) read. They never parse state.yaml themselves."""
+    """The stable shape watchers (Autopilot, Tower) read. They never parse state.yaml themselves.
+
+    `done` says the run is over, not that it is delivered: only a passing Verification says that.
+    """
     # An owner fix reopens a closed run: its Verdict is not shown again until `done` closes it.
     closed = s.get("closed_verdict") and s.get("status") in ("delivered", "cleaned")
     ended = {"verdict": s["closed_verdict"]} if closed else {}
@@ -561,7 +470,7 @@ def watcher_state(s: dict) -> dict:
         "waiting": s.get("waiting", ""),
         "waiting_reason": s.get("waiting_reason", ""),
         "pr": s.get("pr", ""),
-        "done": s.get("status") in ("delivered", "cleaned", "stopped"),
+        "done": s.get("status") in {*core.FINISHED_STATUSES, "cleaned", "stopped"},
     }
 
 
@@ -811,40 +720,6 @@ CHECKS_TEST = "checks test"  # where the flaky record says a `checks` test run f
 CHECK_STEP = {"typecheck": "build", "lint": "lint", "test": "test"}
 
 
-# What differs between two runs of the same failure. Every other digit belongs to a name or a value.
-_ADDRESS = re.compile(r"\b0x[0-9a-fA-F]+\b|(?<=\blocalhost:)\d+|\b(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?\b")
-_VARIES = (
-    _ADDRESS,
-    re.compile(r"\b\d{4}-\d\d-\d\d[T ](?=\d\d:)|\b\d\d:\d\d:\d\d(?:[.,]\d+)?(?:Z|[+-]\d\d:?\d\d)?\b"),  # a clock time
-    re.compile(r"(?<![\w.])\d+(?:\.\d+)?(?:\s*\(\d+(?:\.\d+)?\))?\s*"  # a duration
-               r"(?:ms|s|m|secs?|seconds?|mins?|minutes?)\b"),
-    re.compile(r"(?<=\.)(\w+)(?::\d+(?::\d+)?|\(\d+(?:,\d+)?\))(?!\w)"),  # a line: `a.py:12`, `a.ts:3:7`, `a.ts(3,7)`
-    re.compile(r"(?i)\blines?\s+\d+(?:-\d+)?"),
-    re.compile(r"^(\s*[^\s:]+):\d+(?::\d+)?(?=:)"),  # `Makefile:12: …`
-    re.compile(r"(?<=failed on )'[^']*'|(?<=\w)\[\d+:\d+\]"),  # Xcode: a simulator clone with its pid, `App[12:345]`
-    re.compile(r"^\s*\d+:\d+(?=\s)"),  # eslint: `  12:5  error …`
-    # How many tests did not fail. It grows with every test the run adds, and hides no failure.
-    re.compile(r"\b\d+(?=\s+(?:passed|passing|skipped|total|ignored|filtered out|measured|warnings?|tests?(?!\s+fail))\b)"),
-    re.compile(r"((?:# (?:passed|skipped)|\d failed) )\(\d+\)"),  # vitest: `1 failed | 5 passed (6)`
-)
-
-
-def failure_signature(text: str, root: Path, find=flaky.failed_tests) -> str:
-    """The failing tests by name, and the failing lines without what varies between two runs.
-
-    The same failure on base and branch compares equal. Another test, or one more failure, does not.
-    """
-    text = text.replace(str(root), "ROOT")
-    lines = [l for l in text.splitlines() if re.search(r"(?i)\b(fail|failed|error|assert)", l)]
-    norm = []
-    for line in lines or text.splitlines()[-30:]:
-        for pattern in _VARIES:
-            line = pattern.sub(lambda m: f"{m[1]}#" if m.re.groups else "#", line)
-        norm.append(line.strip())
-    names = [_ADDRESS.sub("#", name) for name in find(text)]
-    return hashlib.sha256("\n".join([*sorted(names), "", *sorted(norm)]).encode()).hexdigest()[:16]
-
-
 def failure_evidence(output: str, why: str = "") -> str:
     """Last evidence line of a failed command, skipping a `failure-class:` directive."""
     lines = []
@@ -1054,17 +929,12 @@ def failure_history_problems(r: core.Run, text: str) -> list[str]:
     return ["handoff must list failure history: " + ", ".join(missing)]
 
 
-def test_namer(ad):
-    """The adapter's `failed_tests(output)` hook, or the shared runner patterns."""
-    return getattr(ad, "failed_tests", flaky.failed_tests)
-
-
 def observe_flaky(r: core.Run, ad, where: str, cmd: str, res: dict, built: core.Run, covers=None) -> None:
     """Feed one test run to the flaky record. `built` holds the build and tree the command ran on."""
     output, passed = Path(res["log"]).read_text(), res["exit"] == 0
     env = not passed and core.classify_failure(ad, "test", output, r) in ("ENV_FLAKY", "ENV_BLOCKED", "UNVERIFIABLE")
     flaky.observe(r, where, cmd, passed, output, built.build_id(), built.tree_id(), core.now(),
-                  test_namer(ad), covers, env)
+                  known_red.test_namer(ad), covers, env)
 
 
 def test_notes(ad, log: Path) -> list[str]:
@@ -1149,13 +1019,13 @@ def cmd_checks(a) -> int:
         output = log.read_text() if log and log.is_file() else ""
         if res.get("known_red"):
             if output:
-                r.set(**{f"known_red_{res['name']}": failure_signature(output, r.root, test_namer(ad))})
+                r.set(**{f"known_red_{res['name']}": known_red.failure_signature(output, r.root, known_red.test_namer(ad))})
             if res["name"] == "test":
                 flaky.excuse(r, CHECKS_TEST)
             reset_failure(r, step)
             continue
-        if output and r.state().get(f"known_red_{res['name']}") == failure_signature(
-                output, r.root, test_namer(ad)):
+        if output and r.state().get(f"known_red_{res['name']}") == known_red.failure_signature(
+                output, r.root, known_red.test_namer(ad)):
             continue
         evidence = failure_evidence(output, res.get("why", ""))
         klass = core.classify_failure(ad, step, output, r)
@@ -1203,13 +1073,13 @@ def baseline_known_red(r: core.Run, results: list[dict]) -> None:
     failing = [res for res in results if res["exit"] != 0 and "why" not in res]
     if not failing:
         return
-    find = test_namer(core.adapter(r))
+    find = known_red.test_namer(core.adapter(r))
     with core.worktree_at(r, r.state()["base_sha"], "base") as base_root:
         for res in failing:
             log = Path(res["log"]).with_name(Path(res["log"]).stem + "-base.log")
             base = core.run_command(res["cmd"], base_root, log)
-            mine = failure_signature(Path(res["log"]).read_text(), r.root, find)
-            theirs = failure_signature(log.read_text(), base_root, find)
+            mine = known_red.failure_signature(Path(res["log"]).read_text(), r.root, find)
+            theirs = known_red.failure_signature(log.read_text(), base_root, find)
             res["baseline"] = {"exit": base["exit"], "log": str(log), "same_signature": mine == theirs}
             res["known_red"] = base["exit"] != 0 and mine == theirs
 
@@ -1948,10 +1818,11 @@ def report_gates(gates: list[tuple[str, list[str]]]) -> bool:
     return any(problems for _, problems in gates)
 
 
-def deliver(r: core.Run, note: str) -> dict:
-    """Mark the run delivered and return its scorecard."""
-    if r.state().get("status") != "delivered":
-        r.set(status="delivered", delivered=core.now())
+def close_run(r: core.Run, note: str, status: str) -> dict:
+    """Record that the run is over, as `status`, and return its scorecard."""
+    if r.state().get("status") != status:
+        at = core.now()
+        r.set(status=status, claimed=at, delivered=at if status == "delivered" else "")
         if r.state().get("waiting") != "owner":  # its questions are answered; an owner wait is never wiped here
             core.release_wait(r)
         r.journal("shipped", note)
@@ -1971,7 +1842,8 @@ def finish_without_pr(r: core.Run, verdict: str, gate, gates: list, tree, questi
         print("NOT DONE")
         return 1
     r.set(closed_verdict=verdict)
-    card = deliver(r, f"done checker passed: Verdict {verdict}, no PR")
+    # No PR, so there is no head to verify: the owner's answer at the gate is what closes this run.
+    card = close_run(r, f"done checker passed: Verdict {verdict}, no PR", "delivered")
     print(f"DONE {r.key} no PR · Verdict {verdict} · scorecard grade {card['grade']}")
     return 0
 
@@ -2061,8 +1933,11 @@ def cmd_done(a) -> int:
     if failed:
         print("NOT DONE")
         return 1
-    card = deliver(r, "done checker passed")
+    verified = verification.passing(r.main, r.key, r.head())
+    card = close_run(r, "done checker passed: claimed done", "delivered" if verified else core.CLAIMED)
     print(f"DONE {r.key} {r.state().get('pr')} · scorecard grade {card['grade']}")
+    if not verified:
+        print(f"CLAIM only: `harness verify {r.key}`, started outside this session, decides whether it is delivered")
     owed = learn.device_owed(r.dir)
     if owed:
         print(f"OWED device result from the owner: {', '.join(owed)} "
@@ -2244,6 +2119,7 @@ def parser() -> argparse.ArgumentParser:
     diagnosis.register(sub)
     forward_port.register(sub)
     probes.register(sub)
+    verifier.register(sub)
     review_eval.register(sub)
     risk.register(sub)
 

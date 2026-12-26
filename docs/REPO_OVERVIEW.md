@@ -67,7 +67,7 @@ Skill: [`/harness:build`](../skills/build/SKILL.md). `harness` means `python3 �
 6. **Build** — edit only under `ROOT`; small commits; `harness tripwire` before commit.
 7. **Review** — cold reviewers (author never reviews itself); record via `harness review`.
 8. **Verify** — `harness checks`, per-item `harness prove`, `harness verify-index`. Known-red on base must be disclosed.
-9. **Deliver** — draft PR via `harness pr`, `handoff.md`, then `harness done` until exit 0.
+9. **Deliver** — draft PR via `harness pr`, `handoff.md`, then `harness done` until exit 0. That is a claim: `harness verify`, started outside the run, decides delivery.
 
 After merge: `/harness:build-cleanup <T>`. Owner feedback and post-PR fixes: `harness owner <T> …` (see learning commands below) and the `/harness:build --fix` path in the build skill.
 
