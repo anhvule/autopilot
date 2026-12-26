@@ -6,14 +6,14 @@ Read this, then `spec.md`, then only the tickets in your batch. Work a small bat
 
 | Ticket | State |
 |---|---|
-| 01–05, 18, 19 | done, one commit each |
-| 06–17, 20–22 | not started |
+| 01–07, 18, 19 | done, one commit each |
+| 08–17, 20–22 | not started |
 
 18 and 19 came first because neither is blocked and both help the rest: a faster suite, and a core module for new code to import.
 
-**Next batch:** 06, 07, which finish milestone M1.
+Milestone M1 is finished.
 
-After that: 08 → 09, 10, 11, 13 → 12. Also open now, in any order: 14, 15, 16, 17, 20 (then 21, 22). Doing 20 before 08 would save migrating the Verifier's new modules later.
+**Next batch:** 08, which opens 09, 10, 11, 13 → 12. Also open now, in any order: 14, 15, 16, 17, 20 (then 21, 22). Doing 20 before 08 would save migrating the Verifier's new modules later.
 
 ## What the next session can rely on
 
@@ -43,20 +43,33 @@ Choices made in 03–05 that the tickets left open:
 - 04: a round also ends when every required reviewer has covered the same number of commits, so the cap fires when reviewers never meet on one commit. In the extra round each reviewer gets one more commit. A refused `checks` or `prove` exits 3, like the cap itself. An answered Retry cap allows one try, and the count goes on.
 - 05, signature: passed, skipped and total counts are normalised as well as the three the ticket names. Otherwise adding one test would break every Known-red. Failed counts stay.
 - 05, tree change: a pending failure survives any change except one to the failing test's own file, and then needs the same command to pass. That pass is recorded as flaky only on the same build, or when the changes are prose that no other file names. After any other code change it counts as a fix, because nothing can tell a real fix from an unrelated edit. So an unrelated code edit can still turn a flake into a fix.
-- 05, no way out: a nameless retry-pass blocks `done` for good, as a flaky test the run changed already did. Only the owner can accept it, by deleting its row in `verify/flaky.jsonl`. An owner verb would be better; ticket 11 is the place.
+- 05, no way out: a nameless retry-pass blocks `done` for good, as a flaky test the run changed already did. Only the owner can accept it, by deleting its row in `verify/flaky.jsonl`. Ticket 11 now adds an owner verb for it.
 
-## Pointers for 06 and 07, from reading the code (not yet tried)
+Added by 06 and 07:
 
-- **06**: `selection()` in `harness.py` compares every word unless the command has `-only-testing:` selectors. `flaky.observe()` keys a pending failure by the command's words; it could use the same reduction once 06 has it.
-- **07**: `pr_body_problems()` checks only WAIVED items for a PASS line. That is 06's; the Size count is in `risk.py`.
+- **`same_command.selection(cmd, ad)`** says what a Proof command selects. The adapter hook is `selected_tests(words)`, and `adapters/selectors.py` holds the runner table. `flaky.observe()` still keys a pending failure by the command's words; it could use this.
+- **`api_calls.run(...)`** runs an `api` Proof behind a relay and returns the calls. The row keeps them as `calls`, beside the real command, so 09 can replay it. A row without a local call reads as FAIL in the index, rows from before 0.7.46 included.
+- **`evidence_file()`** and `build_changed_at()` in `harness.py` decide whether an evidence file belongs to the build.
+- **`index_states(r)`** gives each item the index does not hold as a pass, for the PR body.
+- **`risk.numstat()`** reads no attributes but the base's, through an empty git folder that borrows the repo's objects. 08 can use the same trick on the PR head.
+- **`simple_commands(cmd)`** in the guard gives the words of every command a shell line would run. 13 can use it to spot owner verbs.
+
+Choices made in 06 and 07 that the tickets left open:
+
+- 06, distinctness: a config, test plan or root counts only when nothing else narrows the tests. A step that checks nothing (`true`, `echo`, `| tee`) is dropped from a chain, which reverses an older test. A script name such as `npm test` hides its runner, so it is compared by its words.
+- 06, calls: any answered call to a local address counts, a 401 or 500 included, because the command's exit decides the result. A client that ignores `http_proxy` and is given the address some other way than `{port}` or the run's port written out is not seen, so its proof is refused.
+- 06, evidence: "written on this build" is judged by file times: newer than every file in the tree, than the folder of a deleted file, and than any proof row from another build. A copied or touched file gets a new time, so this catches a stale file and not a forged one. That is the Verifier's.
+- 06, PR body: only the word `PASS` is refused, as the handoff check already did. A FAIL item is covered too. A device item the owner has passed may say PASS.
+- 07, Size: a text file the run marks `binary` or `-diff` is counted as well, since git printed no lines for it. Any added `linguist-generated` rule makes the depth `read the diff`, even when it matches nothing.
+- 07, guard: it also covers curl to GitHub, GitHub MCP tools, `gh pr edit --base`, `gh alias`, and moving a branch through the refs API. A GitHub write whose body or address it cannot read is refused. `git push` straight to the base branch is not covered; no ticket has that yet.
 
 ## Tests
 
-- `python3 selftest.py --jobs 3` takes about six minutes on two cores. `python3 selftest.py test_guard` runs one file.
-- Last run: 956 tests, and every one passes except **`test_gc_reaps_gone_root_and_stops_orphan`** in `test_api`. It fails the same way in the cloud workspace on the code before this work, and passes in CI.
+- `python3 selftest.py --jobs 3` takes about seven minutes on two cores. `python3 selftest.py test_guard` runs one file.
+- Last run: 979 tests, and every one passes except **`test_gc_reaps_gone_root_and_stops_orphan`** in `test_api`. It fails the same way in the cloud workspace on the code before this work, and passes in CI.
 - That failure leaves a `fake_api_server.py` holding port 8800 which ignores SIGTERM, and the next run then fails about 80 API tests. Before rerunning: `pgrep -af fake_api_server`, then `kill -9` those pids.
 - `test_entry_launcher` needs a Python older than 3.11. `uv python install 3.10` puts one in `~/.local/bin`; add that folder to `PATH`.
-- `test_scenario_pack_serves_logs_and_stops` in `test_ios` failed once on the old code and passed in the later runs, so it may be flaky.
+- `test_scenario_pack_serves_logs_and_stops` in `test_ios` is flaky: it failed once on the old code and once during 06 (the last request was not in the log yet), and passed in the full runs.
 - `test_plugin_freshness` fails until the version is bumped, so bump before the full run.
 
 ## Per ticket
