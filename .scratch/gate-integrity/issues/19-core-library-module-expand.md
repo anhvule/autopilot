@@ -4,10 +4,10 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] A core library module holds git, config, run, journal, time and failure types
-- [ ] The entry script re-exports every moved name; no sibling changes in this ticket
-- [ ] The interpreter re-exec preamble is one shared file used by all four entry scripts
-- [ ] No behaviour change; the suite passes unchanged
-- [ ] Selftests cover each case above; `python3 selftest.py` passes; plugin version bumped
+- [x] A core library module holds git, config, run, journal, time and failure types
+- [x] The entry script re-exports every moved name; no sibling changes in this ticket
+- [x] The interpreter re-exec preamble is one shared file used by all four entry scripts
+- [x] No behaviour change; the suite passes unchanged
+- [x] Selftests cover each case above; `python3 selftest.py` passes; plugin version bumped
