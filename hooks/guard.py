@@ -1442,7 +1442,7 @@ def _run() -> None:
                 continue
             if method in ("GET", "HEAD"):
                 continue
-            if re.search(r"(^|/)pulls/[^/]+/merge$|(^|/)merges$|(^|/)git/refs/heads/", path):
+            if re.search(r"(^|/)pulls/[^/]+/(ccr/)?(merge|auto_merge|ready_for_review)$|(^|/)merges$|(^|/)git/refs/heads/", path):
                 block(OWNER_PR.format(what=f"`{method} {path}`"))
             if unread == "address":
                 block(UNREAD_PR.format(what=unread))

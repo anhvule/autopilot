@@ -85,6 +85,7 @@ class Guard(unittest.TestCase):
             f"curl -X PUT https://api.github.com/{pull}/merge",
             f"curl -X PATCH https://api.github.com/{pull} -d '{{\"base\": \"release\"}}'",
             f"curl https://api.github.com/graphql -d @{query}",
+            f"gh api -X POST {pull}/ccr/ready_for_review", f"gh api -X PUT {pull}/ccr/auto_merge",
             "gh alias set land 'pr merge'",
         ):
             with self.subTest(cmd=cmd):

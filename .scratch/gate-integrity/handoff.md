@@ -61,7 +61,7 @@ Choices made in 06 and 07 that the tickets left open:
 - 06, evidence: "written on this build" is judged by file times: newer than every file in the tree, than the folder of a deleted file, and than any proof row from another build. A copied or touched file gets a new time, so this catches a stale file and not a forged one. That is the Verifier's.
 - 06, PR body: only the word `PASS` is refused, as the handoff check already did. A FAIL item is covered too. A device item the owner has passed may say PASS.
 - 07, Size: a text file the run marks `binary` or `-diff` is counted as well, since git printed no lines for it. Any added `linguist-generated` rule makes the depth `read the diff`, even when it matches nothing.
-- 07, guard: it also covers curl to GitHub, GitHub MCP tools, `gh pr edit --base`, `gh alias`, and moving a branch through the refs API. A GitHub write whose body or address it cannot read is refused. `git push` straight to the base branch is not covered; no ticket has that yet.
+- 07, guard: it also covers curl to GitHub, GitHub MCP tools, `gh pr edit --base`, `gh alias`, moving a branch through the refs API, and the `ccr/ready_for_review` and `ccr/auto_merge` routes a cloud session has. A GitHub write whose body or address it cannot read is refused. `git push` straight to the base branch is not covered; no ticket has that yet.
 
 ## Tests
 
