@@ -96,14 +96,46 @@ def gh(*args: str, cwd: Path) -> subprocess.CompletedProcess:
     return run([*gh_cmd(), *args], cwd=cwd)
 
 
-def load_config(main: Path) -> dict:
+def load_config(main: Path, check_adapter: bool = True) -> dict:
+    """The repo's config over the defaults. A name no adapter has is refused, never read as generic.
+
+    Only `doctor` and `bootstrap` pass `check_adapter=False`: they report the name, or replace it.
+    """
     cfg = json.loads(json.dumps(DEFAULT_CONFIG))
     path = main / ".harness" / "config.toml"
     if path.exists():
-        with path.open("rb") as f:
-            for section, values in tomllib.load(f).items():
-                cfg.setdefault(section, {}).update(values)
+        try:
+            with path.open("rb") as f:
+                for section, values in tomllib.load(f).items():
+                    cfg.setdefault(section, {}).update(values)
+        except tomllib.TOMLDecodeError as e:
+            raise Usage(f"{path} is not valid TOML: {e}")
+    if check_adapter:
+        problem = adapter_problem(adapter_name(cfg))
+        if problem:
+            raise Usage(f"{problem}. Fix `[adapter] name` in {path}")
     return cfg
+
+
+def adapter_name(cfg: dict) -> str:
+    return str((cfg.get("adapter") or {}).get("name") or "generic")
+
+
+def adapter_problem(name: str) -> str:
+    """Why this `[adapter] name` cannot be used, or ''."""
+    from adapters import NAMES
+    return "" if name in NAMES else f"unknown adapter '{name}' (one of {', '.join(NAMES)})"
+
+
+def load_adapter(name: str):
+    """The adapter module. One that is unknown or cannot load is an error: its gates must not vanish."""
+    problem = adapter_problem(name)
+    if problem:
+        raise Usage(problem)
+    try:
+        return importlib.import_module(f"adapters.{name}")
+    except Exception as e:
+        raise Usage(f"adapter {name} failed to load: {type(e).__name__}: {e}")
 
 
 # ---------------------------------------------------------------- run folder and state
@@ -493,11 +525,7 @@ def add_question(r: Run, context: str, options: str, blocking: bool, assumed: st
 # ---------------------------------------------------------------- checks (adapter commands)
 
 def adapter(r: Run):
-    name = r.config["adapter"].get("name", "generic")
-    try:
-        return importlib.import_module(f"adapters.{name}")
-    except ModuleNotFoundError:
-        return importlib.import_module("adapters.generic")
+    return load_adapter(adapter_name(r.config))
 
 
 def expand(cmd: str, r: Run) -> str:

@@ -2,7 +2,8 @@
 """SessionEnd hook: stop API servers owned by the ending Claude session only.
 
 Ledger bindings survive so a resume can reclaim the same port. No-op outside API
-harness repos. Always exits 0 — a broken hook must never wedge SessionEnd.
+harness repos. Exits 0, or 2 when the harness itself cannot load, so the owner sees why
+servers were left running. Never exits 1 (ADR 0004).
 """
 from __future__ import annotations
 
@@ -12,19 +13,17 @@ import sys
 from pathlib import Path
 
 _PLUGIN = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(_PLUGIN / "skills" / "build" / "scripts"))
-import harness  # noqa: E402
-from adapters import api  # noqa: E402
 
 
 def _event() -> dict:
     try:
-        return json.load(sys.stdin)
+        event = json.load(sys.stdin)
     except Exception:
         return {}
+    return event if isinstance(event, dict) else {}
 
 
-def _main_dir(cwd: str) -> Path | None:
+def _main_dir(cwd: str, harness) -> Path | None:
     try:
         main = harness.main_root(Path(cwd) if cwd else Path.cwd())
     except harness.Usage:
@@ -35,9 +34,16 @@ def _main_dir(cwd: str) -> Path | None:
 
 
 def main() -> int:
+    sys.path.insert(0, str(_PLUGIN / "skills" / "build" / "scripts"))
+    try:
+        import harness
+        from adapters import api
+    except (Exception, SystemExit) as e:  # harness.py itself ends with SystemExit when a sibling fails
+        print(f"api session-end: the harness cannot load, so no server was stopped: {e}", file=sys.stderr)
+        return 2
     event = _event()
     cwd = event.get("cwd") or os.environ.get("CLAUDE_PROJECT_DIR") or "."
-    main = _main_dir(str(cwd))
+    main = _main_dir(str(cwd), harness)
     if not main:
         return 0
     try:

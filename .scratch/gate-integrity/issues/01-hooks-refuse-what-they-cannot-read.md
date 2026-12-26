@@ -4,10 +4,10 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] The guard exits 2 with one line when stdin is not a valid event
-- [ ] The session-end hook exits 0 or 2 on an import failure, never 1, and ADR 0004 records why a session-end hook may exit 0 with no interpreter
-- [ ] An unknown `[adapter] name` exits 2 from every harness command and from the guard; a known adapter whose import fails also exits 2
-- [ ] `doctor` reports an unknown adapter name
-- [ ] Selftests cover each case above; `python3 selftest.py` passes; plugin version bumped
+- [x] The guard exits 2 with one line when stdin is not a valid event
+- [x] The session-end hook exits 0 or 2 on an import failure, never 1, and ADR 0004 records why a session-end hook may exit 0 with no interpreter
+- [x] An unknown `[adapter] name` exits 2 from every harness command and from the guard; a known adapter whose import fails also exits 2
+- [x] `doctor` reports an unknown adapter name
+- [x] Selftests cover each case above; `python3 selftest.py` passes; plugin version bumped

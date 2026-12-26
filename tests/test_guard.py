@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from support import GUARD, LAUNCH, PLUGIN, Repo, fake_python_bin
+from support import GUARD, LAUNCH, PLUGIN, SESSION_END, Repo, fake_python_bin
 
 
 class Guard(unittest.TestCase):
@@ -153,6 +153,86 @@ class HookLauncher(unittest.TestCase):
         self.assertEqual(code, 2, err)
         self.assertTrue(err.strip(), "stderr should name the error")
         self.assertNotIn("allowed", err)
+
+    def raw(self, stdin, script=GUARD, *flags):
+        p = subprocess.run([sys.executable, "-I", str(LAUNCH), *flags, str(script)], input=stdin,
+                           env=self.r.env, capture_output=True, cwd=self.r.main)
+        return p.returncode, p.stderr.decode()
+
+    def test_an_event_the_guard_cannot_parse_is_refused(self):
+        for stdin in (b"", b"not json", b"\xff\xfe{", b"[]", b"null", b"{}", b'{"tool_name": ""}',
+                      b'{"tool_name": "Read", "tool_input": "x"}'):
+            code, err = self.raw(stdin)
+            self.assertEqual(code, 2, (stdin, err))
+            self.assertEqual(len(err.strip().splitlines()), 1, (stdin, err))
+
+    def set_adapter(self, name):
+        cfg = self.r.main / ".harness" / "config.toml"
+        cfg.write_text(cfg.read_text() + f'\n[adapter]\nname = "{name}"\n')
+
+    def test_an_unknown_adapter_is_refused_by_the_guard_and_every_command(self):
+        self.assertEqual(self.r.h("init", "ABC-1")[0], 0)
+        self.set_adapter("ioss")
+        code, err = self.r.guard("Read", {"file_path": str(self.r.main / "README.md")})
+        self.assertEqual(code, 2, err)
+        self.assertIn("unknown adapter 'ioss'", err)
+        for args in (("state", "ABC-1"), ("checks", "ABC-1"), ("done", "ABC-1"), ("init", "ABC-1"), ("detect",)):
+            code, out = self.r.h(*args)
+            self.assertEqual(code, 2, (args, out))
+            self.assertIn("unknown adapter 'ioss'", out, args)
+
+    def test_doctor_reports_an_unknown_adapter(self):
+        self.set_adapter("ioss")
+        code, out = self.r.h("doctor")
+        self.assertEqual(code, 2, out)
+        self.assertRegex(out, r"FAIL config and adapter — unknown adapter 'ioss'")
+
+    def test_bootstrap_can_replace_an_unknown_adapter(self):
+        self.set_adapter("ioss")
+        code, out = self.r.h("bootstrap", "--policy", "solo", "--adapter", "generic")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.r.h("detect")[0], 0)
+
+    def broken_plugin(self, rel):
+        """A copy of the plugin in which one module raises as it loads."""
+        import shutil
+        plugin = self.bin / "plugin"
+        for part in ("hooks", "skills", "tower"):
+            shutil.copytree(PLUGIN / part, plugin / part, ignore=shutil.ignore_patterns("__pycache__"))
+        path = plugin / rel
+        path.write_text("raise RuntimeError('broken on purpose')\n")
+        return plugin
+
+    def test_an_adapter_that_cannot_load_exits_2_everywhere(self):
+        self.set_adapter("ios")
+        plugin = self.broken_plugin("skills/build/scripts/adapters/ios.py")
+        p = subprocess.run([sys.executable, str(plugin / "skills/build/scripts/harness.py"), "detect"],
+                           cwd=self.r.main, env=self.r.env, capture_output=True, text=True)
+        self.assertEqual(p.returncode, 2, p.stderr)
+        self.assertIn("broken on purpose", p.stderr)
+        event = json.dumps({"tool_name": "Read", "tool_input": {"file_path": "README.md"}, "cwd": str(self.r.main)})
+        code, err = self.raw(event.encode(), plugin / "hooks/guard.py")
+        self.assertEqual(code, 2, err)
+        code, err = self.raw(b"{}", plugin / "hooks/api_session_end.py", "--session-end")
+        self.assertEqual(code, 2, err)
+        self.assertIn("broken on purpose", err)
+
+    def test_session_end_never_exits_1(self):
+        for stdin in (b"", b"not json", b"[]"):
+            code, err = self.raw(stdin, SESSION_END, "--session-end")
+            self.assertEqual(code, 0, (stdin, err))
+        self.set_adapter("ioss")
+        self.assertEqual(self.raw(b"{}", SESSION_END, "--session-end")[0], 0)
+
+    def test_a_broken_finder_refuses(self):
+        import shutil
+        for name in ("launch.py", "guard.py"):
+            shutil.copy(PLUGIN / "hooks" / name, self.bin / name)
+        (self.bin / "py311.py").write_text("raise RuntimeError('broken')\n")
+        p = subprocess.run([sys.executable, "-I", str(self.bin / "launch.py"), str(self.bin / "guard.py")],
+                           input="{}", env=self.r.env, capture_output=True, text=True)
+        self.assertEqual(p.returncode, 2, p.stderr)
+        self.assertNotIn("Traceback", p.stderr)
 
     def test_import_failure_inside_guard_exits_2(self):
         """Import errors in _run must refuse (exit 2), the D1 fail-closed case."""

@@ -31,22 +31,27 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # adapters/ package
-import diagnosis  # noqa: E402
-import flaky  # noqa: E402
-import forward_port  # noqa: E402
-import hotfix  # noqa: E402
-import probes  # noqa: E402
-import reality
-import review_eval  # noqa: E402
-import review_rounds  # noqa: E402
-import risk  # noqa: E402
+try:
+    import diagnosis
+    import flaky
+    import forward_port
+    import hotfix
+    import probes
+    import reality
+    import review_eval
+    import review_rounds
+    import risk
+    from adapters import api, ios
+except Exception as e:  # an adapter that cannot load is an environment error, not a failed rule
+    print(f"ERROR the harness failed to load: {type(e).__name__}: {e}", file=sys.stderr)
+    raise SystemExit(2)
 from core import (  # noqa: E402,F401
     PLUGIN_ROOT, METHODS, RISK_AREAS, RISK_AREA_LINE, CMD_METHODS, NOTHING_LINE, ACTIVE_STATUSES, EXCLUDES,
     SECRET_GLOBS, SECRET_OK, is_secret, DEFAULT_CONFIG, Fail, Usage, run, git, main_root, now, gh_cmd, gh,
     load_config, Run, parse_flat, read_flat, write_flat, active_runs, sections, parse_contract, _SECTION_BULLET,
     contract_section_lines, handoff_omits, INTENT_ITEM_RE, parse_intent_items, parse_intent, listed_areas,
     count_problem, _waiver_line, contract_waivers, proof_is_waived, ensure_excludes, prepare_worktree,
-    worktree_at, clarify_path, parse_clarify, add_question, adapter, expand, adapter_redact, run_command,
+    worktree_at, clarify_path, parse_clarify, add_question, adapter, adapter_name, load_adapter, expand, adapter_redact, run_command,
     FAILURE_CLASSES, STEP_CLASS, METHOD_STEP, classify_failure, proofs, _NUMBERS, CITATION, find_citations,
     reviews_path, load_reviews, known_checks, pr_view, _expand_at, changed_files,
 )
@@ -2322,7 +2327,6 @@ def parser() -> argparse.ArgumentParser:
     keyed("done", cmd_done, "the done checker: exit 0 only when the run is finished")
 
     import bootstrap
-    from adapters import api, ios
     import learn
     bootstrap.register(sub, sys.modules[__name__])
     api.register(sub, sys.modules[__name__])

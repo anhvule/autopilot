@@ -1804,8 +1804,11 @@ def _run() -> None:
     def main() -> None:
         try:
             event = json.load(sys.stdin)
-        except json.JSONDecodeError:
-            return
+        except ValueError:  # bad JSON, or bytes that are not UTF-8
+            block("the hook event is not JSON, so this call cannot be checked and is refused.")
+        if (not isinstance(event, dict) or not isinstance(event.get("tool_name"), str) or not event["tool_name"]
+                or not isinstance(event.get("tool_input") or {}, dict)):
+            block("the hook event names no tool and input this guard can read, so the call is refused.")
         tool, inp = event.get("tool_name", ""), event.get("tool_input", {}) or {}
         cwd = event.get("cwd") or "."
         try:
@@ -1815,6 +1818,9 @@ def _run() -> None:
             pending_plugin_warning[0] = ""  # the freshness warning never blocks a tool call
         hook_event = str(event.get("hook_event_name") or "PreToolUse")
         main_dir = harness_main(cwd)
+        if main_dir:
+            # An adapter that is unknown or cannot load would take its rules with it: raises, so exit 2.
+            harness.load_adapter(harness.adapter_name(harness.load_config(main_dir)))
         if event.get("hook_event_name") == "PostToolUse":
             post_tool(event, main_dir)
             emit_plugin_warning(hook_event)

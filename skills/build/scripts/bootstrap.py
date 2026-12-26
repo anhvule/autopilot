@@ -18,6 +18,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import core
 import plugin_freshness
 
 _HOOK_LAUNCH = Path(__file__).resolve().parents[3] / "hooks" / "launch.py"
@@ -256,16 +257,13 @@ def cmd_inspect(a, h) -> int:
 
 def cmd_bootstrap(a, h) -> int:
     main = h.main_root()
-    cfg = h.load_config(main)
+    cfg = h.load_config(main, check_adapter=False)  # `--adapter` replaces the name below
     cfg["repo"]["policy"] = a.policy
     if a.base:
         cfg["repo"]["base"] = a.base
     cfg["adapter"]["name"] = a.adapter
     cfg.setdefault("app", {})["moves_value"] = a.money == "yes"  # turns on the iOS tap guard
-    try:
-        ad = importlib.import_module(f"adapters.{a.adapter}")
-    except ModuleNotFoundError:
-        ad = None
+    ad = core.load_adapter(a.adapter)
     if a.copy is not None:
         copy = list(a.copy)
     else:
@@ -369,11 +367,7 @@ def add_exclude(h, main: Path, entry: str) -> None:
 
 def _adapter_count(cfg: dict):
     """The adapter's own counter. iOS summary-or-case counting is not the generic one."""
-    name = str((cfg.get("adapter") or {}).get("name") or "generic")
-    try:
-        ad = importlib.import_module(f"adapters.{name}")
-    except ModuleNotFoundError:
-        ad = importlib.import_module("adapters.generic")
+    ad = core.load_adapter(core.adapter_name(cfg))
     counter = getattr(ad, "count_tests", None)
     if callable(counter):
         return counter
@@ -431,7 +425,8 @@ def cmd_doctor(a, h) -> int:
         results.append((name, problem or ""))
 
     main = h.main_root()
-    cfg = h.load_config(main)
+    cfg = h.load_config(main, check_adapter=False)
+    bad_adapter = core.adapter_problem(core.adapter_name(cfg))
 
     def single_root():
         top = h.git(Path.cwd(), "rev-parse", "--show-toplevel")
@@ -454,11 +449,8 @@ def cmd_doctor(a, h) -> int:
     def config():
         if not (main / ".harness" / "config.toml").exists():
             return "no .harness/config.toml (run /harness:harness-init)"
-        if cfg["adapter"]["name"] != "generic":
-            try:
-                importlib.import_module(f"adapters.{cfg['adapter']['name']}")
-            except ModuleNotFoundError:
-                return f"adapter {cfg['adapter']['name']} is not installed (falls back to generic)"
+        if bad_adapter:
+            return bad_adapter
         return "" if (cfg["commands"].get("test") or "").strip() else "no [commands] test configured"
 
     def base():
@@ -614,10 +606,7 @@ def cmd_doctor(a, h) -> int:
         check("probe scripts", probes)
     check("worktree round trip: setup + tests on base" + ("" if a.full else " (skipped; --full)"), round_trip)
     hub_warn = hub_remote()
-    try:
-        ad = importlib.import_module(f"adapters.{cfg['adapter']['name']}")
-    except ModuleNotFoundError:
-        ad = None
+    ad = None if bad_adapter else core.load_adapter(core.adapter_name(cfg))
     for name, fn in getattr(ad, "doctor_checks", lambda *_: [])(main, cfg, h):
         check(name, fn)
 
@@ -642,6 +631,8 @@ def cmd_doctor(a, h) -> int:
     if plugin_detail:
         print(f"WARN plugin — {plugin_detail}")
     print("DOCTOR FAIL" if failed else "DOCTOR OK")
+    if bad_adapter:
+        return 2  # as every other command does: nothing works until the name is fixed
     return 1 if failed else 0
 
 
