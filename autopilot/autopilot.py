@@ -9,48 +9,27 @@ writes into a run folder, and writes to Linear once per ticket: the move to "sta
 """
 from __future__ import annotations
 
+import os
+import sys
 
-def _reexec_py311():
-    """Re-exec under Python 3.11+ before any 3.11-only import. ADR 0004."""
-    import sys
-    if sys.version_info >= (3, 11):
-        return
-    import os
-    folder = os.path.dirname(os.path.abspath(__file__))
-    for _ in range(6):
-        finder = os.path.join(folder, "hooks", "py311.py")
-        if os.path.isfile(finder):
-            import importlib.util
-            spec = importlib.util.spec_from_file_location("_harness_py311", finder)
-            mod = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(mod)
-            mod.reexec()
-            return
-        parent = os.path.dirname(folder)
-        if parent == folder:
-            break
-        folder = parent
-    sys.stderr.write("Python 3.11+ launcher missing from this plugin\n")
-    raise SystemExit(2)
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "hooks"))
+import py311  # noqa: E402
 
-
-_reexec_py311()
+py311.reexec()  # before any 3.11-only import (ADR 0004)
 
 import argparse
 import fcntl
 import json
-import os
 import re
 import subprocess
-import sys
 import time
 import tomllib
-import urllib.request
 from pathlib import Path
 
 PLUGIN = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PLUGIN / "skills" / "build" / "scripts"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import tracker  # noqa: E402
 import trigger  # noqa: E402
 
 HARNESS = PLUGIN / "skills" / "build" / "scripts" / "harness.py"
@@ -155,23 +134,8 @@ def contract_text(ticket: dict) -> str:
     return head + "## Goal\n" + (body or title) + "\n"
 
 
-class Linear:
-    """Minimal GraphQL client. NOT yet exercised against live Linear: check it on a scratch ticket first."""
-    URL = "https://api.linear.app/graphql"
-
-    def __init__(self):
-        self.key = os.environ.get("LINEAR_API_KEY") or subprocess.run(
-            ["security", "find-generic-password", "-s", "harness-linear", "-w"],
-            capture_output=True, text=True).stdout.strip()
-
-    def q(self, query: str, variables: dict | None = None) -> dict:
-        req = urllib.request.Request(self.URL, json.dumps({"query": query, "variables": variables or {}}).encode(),
-                                     {"Authorization": self.key, "Content-Type": "application/json"})
-        with urllib.request.urlopen(req, timeout=30) as r:
-            body = json.load(r)
-        if body.get("errors"):
-            raise RuntimeError(body["errors"][0]["message"])
-        return body["data"]
+class Linear(tracker.Linear):
+    """The shared client plus the Autopilot's own queries, and its one write."""
 
     def candidates(self, owner: str) -> list[dict]:
         data = self.q("""query($o:ID!){ issues(filter:{assignee:{id:{eq:$o}},state:{type:{in:["unstarted","started","backlog"]}}}){

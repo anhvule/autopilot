@@ -10,6 +10,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+import core
 import plugin_freshness
 
 RANK = {"P1": 1, "P2": 2, "P3": 3}
@@ -25,12 +26,8 @@ def _root() -> Path:
 
 
 def _git(repo: Path, *args: str) -> str:
-    p = subprocess.run(
-        ["git", "-c", "user.email=eval@harness.local", "-c", "user.name=eval",
-         "-C", str(repo), *args],
-        check=True, capture_output=True, text=True,
-    )
-    return p.stdout.strip()
+    return core.git_run(repo, "-c", "user.email=eval@harness.local", "-c", "user.name=eval", *args,
+                        check=True).stdout.strip()
 
 
 def build_repo(case: Path) -> tuple[Path, str]:
@@ -226,46 +223,46 @@ def is_worse(old: dict, rows: list[tuple[str, str]]) -> bool:
             or bool(alarms - set(old.get("false_alarms") or [])))
 
 
-def cmd_check(h) -> int:
+def cmd_check() -> int:
     stale = []
     for reviewer, row in load_scores().items():
         if row.get("fingerprint") != fingerprint(reviewer):
             stale.append(f"{reviewer} is out of date: harness eval --reviewer {reviewer}")
     if stale:
-        raise h.Fail("\n".join(stale))
+        raise core.Fail("\n".join(stale))
     return 0
 
 
-def cmd_eval(a, h) -> int:
+def cmd_eval(a) -> int:
     if a.action == "check":
-        return cmd_check(h)
+        return cmd_check()
     if not a.reviewer:
-        raise h.Usage("eval needs --reviewer")
+        raise core.Usage("eval needs --reviewer")
     if a.repeat < 1:
-        raise h.Usage("--repeat must be at least 1")
+        raise core.Usage("--repeat must be at least 1")
     names = [a.case] if a.case else case_names()
     if a.case and a.case not in case_names():
-        raise h.Usage(f"no eval case {a.case}")
+        raise core.Usage(f"no eval case {a.case}")
     rows = []
     try:
         for name in names:
             verdicts = [score_case(a.reviewer, name) for _ in range(a.repeat)]
             rows.append((name, combine(verdicts)))
     except ReviewerError as e:
-        raise h.Fail(str(e))
+        raise core.Fail(str(e))
     for name, verdict_ in rows:
         print(f"{a.reviewer} {name}: {verdict_}")
     if not a.case:
         reason = (a.reason or "").strip()
         old = load_scores().get(a.reviewer)
         if old and is_worse(old, rows) and not reason:
-            raise h.Fail(f"{a.reviewer} score is worse than the saved one: pass --reason")
+            raise core.Fail(f"{a.reviewer} score is worse than the saved one: pass --reason")
         model, _, _ = agent_parts(agent_file(a.reviewer))
         save_score(a.reviewer, model, rows, reason)
     return 0
 
 
-def register(sub, h) -> None:
+def register(sub) -> None:
     s = sub.add_parser("eval", help="score a reviewer on a planted diff")
     s.add_argument("action", nargs="?", choices=["check"],
                    help="check compares saved fingerprints and does not run a reviewer")
@@ -273,4 +270,4 @@ def register(sub, h) -> None:
     s.add_argument("--case", help="one case directory name under evals/cases")
     s.add_argument("--repeat", type=int, default=1, help="run each case this many times")
     s.add_argument("--reason", help="why a worse score replaces the saved one")
-    s.set_defaults(fn=lambda a: cmd_eval(a, h))
+    s.set_defaults(fn=cmd_eval)

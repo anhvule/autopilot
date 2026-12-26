@@ -36,7 +36,10 @@ import urllib.request
 from contextlib import contextmanager
 from pathlib import Path
 
+import core
+import flaky
 from adapters.generic import count_tests, failure_class  # noqa: F401  (core calls these hooks)
+from adapters.selectors import selected_tests as _selected_tests
 
 BASE_PORT = 8800
 BASE_INSPECTOR = 9300
@@ -81,77 +84,68 @@ def _pattern_list(value) -> list[str]:
     return [str(v) for v in value]
 
 
-def _secret_patterns(main: Path, h) -> list[str]:
+def _secret_patterns(main: Path) -> list[str]:
     """Same extra globs the guard passes to is_secret."""
-    return _pattern_list(h.load_config(main).get("secrets", {}).get("patterns"))
+    return _pattern_list(core.load_config(main).get("secrets", {}).get("patterns"))
 
 
 def _tracked_root(main: Path) -> set[str]:
-    p = subprocess.run(["git", "-C", str(main), "ls-files"], capture_output=True, text=True)
+    p = core.git_run(main, "ls-files")
     if p.returncode != 0:
         return set()
     return {line.strip() for line in p.stdout.splitlines() if line.strip() and "/" not in line}
 
 
-def root_secret_files(main: Path, h) -> list[str]:
+def root_secret_files(main: Path) -> list[str]:
     """Untracked root secret filenames, including [secrets] patterns (for worktree.copy / doctor)."""
-    extra = _secret_patterns(main, h)
+    extra = _secret_patterns(main)
     tracked = _tracked_root(main)
     return sorted(
         f for f in os.listdir(main)
-        if (main / f).is_file() and f not in tracked and h.is_secret(f, extra)
+        if (main / f).is_file() and f not in tracked and core.is_secret(f, extra)
     )
 
 
-def bootstrap_worktree_copy(main: Path, h) -> list[str]:
+def bootstrap_worktree_copy(main: Path) -> list[str]:
     """Wire root secrets into worktree.copy so init copies them by script (never Read)."""
-    return root_secret_files(main, h)
+    return root_secret_files(main)
 
 
-def _base_rev(main: Path, h) -> str:
-    repo = h.load_config(main).get("repo", {})
+def _base_rev(main: Path) -> str:
+    repo = core.load_config(main).get("repo", {})
     remote, base = repo.get("remote", "origin"), repo.get("base", "main")
     for rev in (f"{remote}/{base}", base, "HEAD"):
-        if subprocess.run(
-            ["git", "-C", str(main), "rev-parse", "--verify", "--quiet", rev],
-            capture_output=True,
-        ).returncode == 0:
+        if core.git_run(main, "rev-parse", "--verify", "--quiet", rev).returncode == 0:
             return rev
     return "HEAD"
 
 
-def missing_committed_ignore(main: Path, h, names: list[str]) -> list[str]:
+def missing_committed_ignore(main: Path, names: list[str]) -> list[str]:
     """Root secrets the base commit's .gitignore would not ignore.
 
     info/exclude is local and is not enough: a worktree is created from the base commit.
     """
     if not names:
         return []
-    rev = _base_rev(main, h)
-    show = subprocess.run(
-        ["git", "-C", str(main), "show", f"{rev}:.gitignore"],
-        capture_output=True, text=True,
-    )
+    rev = _base_rev(main)
+    show = core.git_run(main, "show", f"{rev}:.gitignore")
     gitignore = show.stdout if show.returncode == 0 else ""
     missing = []
     with tempfile.TemporaryDirectory() as d:
-        subprocess.run(["git", "-C", d, "init", "-q"], check=True, capture_output=True)
+        core.git_run(d, "init", "-q", check=True)
         (Path(d) / ".gitignore").write_text(gitignore)
         for name in names:
-            if subprocess.run(
-                ["git", "-C", d, "check-ignore", "-q", "--", name],
-                capture_output=True,
-            ).returncode != 0:
+            if core.git_run(d, "check-ignore", "-q", "--", name).returncode != 0:
                 missing.append(name)
     return missing
 
 
-def seal_secret_excludes(main: Path, h) -> None:
+def seal_secret_excludes(main: Path) -> None:
     """Keep root secrets un-addable in every worktree. Not a substitute for a committed .gitignore."""
-    names = root_secret_files(main, h)
+    names = root_secret_files(main)
     if not names:
         return
-    exclude = Path(h.git(main, "rev-parse", "--path-format=absolute", "--git-path", "info/exclude"))
+    exclude = Path(core.git(main, "rev-parse", "--path-format=absolute", "--git-path", "info/exclude"))
     exclude.parent.mkdir(parents=True, exist_ok=True)
     lines = exclude.read_text().splitlines() if exclude.exists() else []
     added = []
@@ -228,6 +222,20 @@ def detect(root: Path) -> dict:
 
 
 # ---------------------------------------------------------------- port ledger
+
+def selected_tests(words: list[str]) -> tuple | None:
+    """Core hook. `harness api probe` is its call: `--save` only names the file the call is kept in."""
+    for i in range(len(words) - 1):
+        if words[i:i + 2] == ["api", "probe"] and i and Path(words[i - 1]).name in ("harness", "harness.py"):
+            kept, rest = [], iter(words[i + 2:])
+            for word in rest:
+                if word == "--save":
+                    next(rest, None)
+                elif not word.startswith("--save="):
+                    kept.append(word)
+            return ("api probe", *kept)
+    return _selected_tests(words)
+
 
 def ledger_path(main: Path) -> Path:
     return main / ".harness" / "ports.ledger"
@@ -382,7 +390,7 @@ def probe_openapi(port: int | str, path: str, headers: dict[str, str] | None = N
         return False
 
 
-def wait_openapi_health(r, port: int | str, h, *, proc=None, timeout_s: float = HEALTH_TIMEOUT_S) -> None:
+def wait_openapi_health(r, port: int | str, *, proc=None, timeout_s: float = HEALTH_TIMEOUT_S) -> None:
     """Poll GET [api] openapi until 2xx or timeout. Raises h.Fail on failure."""
     path = openapi_path(r.config)
     headers = bearer_headers(r)
@@ -393,7 +401,7 @@ def wait_openapi_health(r, port: int | str, h, *, proc=None, timeout_s: float = 
         if proc is not None and proc.poll() is not None:
             break
         time.sleep(0.1)
-    raise h.Fail(f"api OpenAPI health check failed on {openapi_url(port, path)}")
+    raise core.Fail(f"api OpenAPI health check failed on {openapi_url(port, path)}")
 
 
 def _port_listening(port: int) -> bool:
@@ -478,7 +486,7 @@ def release_port(main: Path, key: str) -> None:
 
 # ---------------------------------------------------------------- secrets-cmp (warn only)
 
-def secrets_drift_warnings(r, h) -> list[str]:
+def secrets_drift_warnings(r) -> list[str]:
     """Compare script-copied secrets in the worktree against main.
 
     Mirrors staged ensure-dev `cmp -s`: WARN on drift or a missing side, never
@@ -488,11 +496,11 @@ def secrets_drift_warnings(r, h) -> list[str]:
     names = list(r.config.get("worktree", {}).get("copy", []) or [])
     if not names:
         return []
-    extra = _secret_patterns(r.main, h)
+    extra = _secret_patterns(r.main)
     lines: list[str] = []
     for name in names:
         rel = str(name).strip()
-        if not rel or not h.is_secret(rel, extra):
+        if not rel or not core.is_secret(rel, extra):
             continue
         main_path = r.main / rel
         wt_path = r.root / rel
@@ -511,7 +519,7 @@ def secrets_drift_warnings(r, h) -> list[str]:
 
 # ---------------------------------------------------------------- local DB migrate
 
-def run_migrate(r, h) -> list[str]:
+def run_migrate(r) -> list[str]:
     """Run `[api] migrate` in the worktree. Empty/missing is a no-op.
 
     Callers claim the port pair first so `{port}` / `{inspector}` can expand.
@@ -520,7 +528,7 @@ def run_migrate(r, h) -> list[str]:
     migrate = (api_cfg(r.config).get("migrate") or "").strip()
     if not migrate:
         return []
-    cmd = h.expand(migrate, r)
+    cmd = core.expand(migrate, r)
     log_path = r.dir / "logs" / "api-migrate.log"
     log_path.parent.mkdir(parents=True, exist_ok=True)
     # Prefer argv form so a broken shell line fails loudly; fall back to shell for redirects.
@@ -535,7 +543,7 @@ def run_migrate(r, h) -> list[str]:
     blob = f"$ {cmd}\n{proc.stdout}{proc.stderr}"
     log_path.write_text(redact(blob, r))
     if proc.returncode != 0:
-        raise h.Fail(
+        raise core.Fail(
             f"api migrate exited {proc.returncode} → {log_path}"
         )
     return [f"MIGRATED → {log_path}"]
@@ -548,21 +556,21 @@ def ensure_ports_for_expand(r, session: str = "") -> tuple[int, int]:
     return port, inspector
 
 
-def cmd_migrate(a, h) -> int:
-    r = h.Run(a.key).require()
+def cmd_migrate(a) -> int:
+    r = core.Run(a.key).require()
     if not (api_cfg(r.config).get("migrate") or "").strip():
         print("MIGRATE skipped (no [api] migrate)")
         return 0
     session = owner_session(getattr(a, "session", "") or "")
     ensure_ports_for_expand(r, session=session)
-    lines = run_migrate(r, h)
+    lines = run_migrate(r)
     print("\n".join(lines) or "MIGRATE ok")
     return 0
 
 
 # ---------------------------------------------------------------- e2e DB seed (not on server start)
 
-def run_seed(r, h) -> list[str]:
+def run_seed(r) -> list[str]:
     """Run `[api] seed` in the worktree. Empty/missing is a no-op.
 
     Callers claim the port pair first so `{port}` / `{inspector}` can expand.
@@ -572,7 +580,7 @@ def run_seed(r, h) -> list[str]:
     seed = (api_cfg(r.config).get("seed") or "").strip()
     if not seed:
         return []
-    cmd = h.expand(seed, r)
+    cmd = core.expand(seed, r)
     log_path = r.dir / "logs" / "api-seed.log"
     log_path.parent.mkdir(parents=True, exist_ok=True)
     # Prefer argv form so a broken shell line fails loudly; fall back to shell for redirects.
@@ -587,20 +595,20 @@ def run_seed(r, h) -> list[str]:
     blob = f"$ {cmd}\n{proc.stdout}{proc.stderr}"
     log_path.write_text(redact(blob, r))
     if proc.returncode != 0:
-        raise h.Fail(
+        raise core.Fail(
             f"api seed exited {proc.returncode} → {log_path}"
         )
     return [f"SEEDED → {log_path}"]
 
 
-def cmd_seed(a, h) -> int:
-    r = h.Run(a.key).require()
+def cmd_seed(a) -> int:
+    r = core.Run(a.key).require()
     if not (api_cfg(r.config).get("seed") or "").strip():
         print("SEED skipped (no [api] seed)")
         return 0
     session = owner_session(getattr(a, "session", "") or "")
     ensure_ports_for_expand(r, session=session)
-    lines = run_seed(r, h)
+    lines = run_seed(r)
     print("\n".join(lines) or "SEED ok")
     return 0
 
@@ -802,22 +810,18 @@ def generate_coverage_unmapped(areas: list[dict], unmapped: list[str]) -> list[s
     return lines
 
 
-def git_changed_paths(root: Path, since: str, h) -> list[str]:
+def git_changed_paths(root: Path, since: str) -> list[str]:
     """Repo-relative paths changed since `since` (ACMR only)."""
-    proc = subprocess.run(
-        ["git", "-C", str(root), "diff", "--name-only", "--diff-filter=ACMR", since],
-        capture_output=True,
-        text=True,
-    )
+    proc = core.git_run(root, "diff", "--name-only", "--diff-filter=ACMR", since)
     if proc.returncode != 0:
-        raise h.Fail(
+        raise core.Fail(
             f"git diff --name-only {since} failed: {(proc.stderr or proc.stdout).strip()}"
         )
     return [line.strip().replace("\\", "/") for line in proc.stdout.splitlines() if line.strip()]
 
 
-def cmd_coverage_map(a, h) -> int:
-    r = h.Run(a.key).require()
+def cmd_coverage_map(a) -> int:
+    r = core.Run(a.key).require()
     rel = (api_cfg(r.config).get("coverage_map") or "e2e/coverage-map.yaml").strip()
     map_path = r.root / rel
     paths: list[str] = list(getattr(a, "path", None) or [])
@@ -825,7 +829,7 @@ def cmd_coverage_map(a, h) -> int:
     if changed_since is None and not paths:
         changed_since = _default_base_ref(r)
     if changed_since:
-        paths = sorted(set(paths) | set(git_changed_paths(r.root, changed_since, h)))
+        paths = sorted(set(paths) | set(git_changed_paths(r.root, changed_since)))
     include_upstream = bool(getattr(a, "include_upstream", False))
     do_generate = bool(getattr(a, "generate", False))
 
@@ -881,22 +885,22 @@ def detect_flake_pass(output: str) -> bool:
     return bool(_FLAKE_PASS_RE.search(output or ""))
 
 
-def resolve_e2e_paths(r, a, h) -> list[str]:
+def resolve_e2e_paths(r, a) -> list[str]:
     """Union of --path and --changed-since paths (same defaults as coverage-map)."""
     paths: list[str] = list(getattr(a, "path", None) or [])
     changed_since = getattr(a, "changed_since", None)
     if changed_since is None and not paths:
         changed_since = _default_base_ref(r)
     if changed_since:
-        paths = sorted(set(paths) | set(git_changed_paths(r.root, changed_since, h)))
+        paths = sorted(set(paths) | set(git_changed_paths(r.root, changed_since)))
     return paths
 
 
-def select_e2e_tags_for_run(r, a, h) -> list[str]:
+def select_e2e_tags_for_run(r, a) -> list[str]:
     """Tags for this e2e run: coverage-map selection + optional --include-tags."""
     rel = (api_cfg(r.config).get("coverage_map") or "e2e/coverage-map.yaml").strip()
     map_path = r.root / rel
-    paths = resolve_e2e_paths(r, a, h)
+    paths = resolve_e2e_paths(r, a)
     include_upstream = bool(getattr(a, "include_upstream", False))
     extra = [t for t in (getattr(a, "include_tags", None) or []) if t]
     if map_path.is_file():
@@ -911,7 +915,6 @@ def select_e2e_tags_for_run(r, a, h) -> list[str]:
 
 def build_vitest_argv(
     r,
-    h,
     *,
     tags: list[str],
     output_dir: Path,
@@ -922,9 +925,9 @@ def build_vitest_argv(
     try:
         prefix = shlex.split(runner)
     except ValueError as e:
-        raise h.Usage(f"bad [api] e2e command: {e}") from e
+        raise core.Usage(f"bad [api] e2e command: {e}") from e
     if not prefix:
-        raise h.Usage("[api] e2e must name a vitest binary")
+        raise core.Usage("[api] e2e must name a vitest binary")
     config = e2e_config_rel(r.config)
     junit = output_dir / "junit.xml"
     argv = [
@@ -942,15 +945,15 @@ def build_vitest_argv(
     return argv
 
 
-def run_e2e_vitest(r, h, *, tags: list[str], spec: str | None = None,
+def run_e2e_vitest(r, *, tags: list[str], spec: str | None = None,
                    output_dir: Path | None = None) -> list[str]:
     """Run vitest for selected tags. Writes junit + redacted api-e2e.log."""
     out_dir = output_dir or (r.dir / "verify" / "e2e")
     out_dir.mkdir(parents=True, exist_ok=True)
-    argv = build_vitest_argv(r, h, tags=tags, output_dir=out_dir, spec=spec)
+    argv = build_vitest_argv(r, tags=tags, output_dir=out_dir, spec=spec)
     port = (r.state().get("api_port") or "").strip()
     if not port:
-        raise h.Fail("api e2e needs api_port after server start")
+        raise core.Fail("api e2e needs api_port after server start")
     env = os.environ.copy()
     env["BASE_URL"] = f"http://127.0.0.1:{port}"
     log_path = r.dir / "logs" / "api-e2e.log"
@@ -961,20 +964,25 @@ def run_e2e_vitest(r, h, *, tags: list[str], spec: str | None = None,
     try:
         proc = subprocess.run(argv, cwd=str(r.root), capture_output=True, text=True, env=env)
     except FileNotFoundError as e:
-        raise h.Fail(f"api e2e runner not found: {argv[0]}") from e
+        raise core.Fail(f"api e2e runner not found: {argv[0]}") from e
     blob = f"$ {cmd_display}\n{proc.stdout}{proc.stderr}"
     log_path.write_text(redact(blob, r))
     lines = [f"E2E tags={' '.join(tags)} → {log_path}"]
     if detect_flake_pass(proc.stdout + proc.stderr):
         lines.append("FLAKE-PASS")
         if proc.returncode == 0:
-            retried = h.flaky.retry_passes(redact(proc.stdout + proc.stderr, r))
+            retried = flaky.retry_passes(redact(proc.stdout + proc.stderr, r))
             if retried:
-                h.flaky.record(r, "api e2e", retried, build, h.now())
-    h.flaky.observe(r, "api e2e", selected, proc.returncode == 0,
-                    redact(proc.stdout + proc.stderr, r), build, h.now())
+                flaky.record(r, "api e2e", retried, build, core.now())
+            else:
+                flaky.record_nameless(r, "api e2e", selected, build, core.now())
+    # Selected tags grow with the diff. A run of more tags, with no spec, covers a run of fewer.
+    flaky.observe(r, "api e2e", selected, proc.returncode == 0,
+                  redact(proc.stdout + proc.stderr, r), build, r.tree_id(), core.now(),
+                  covers=None if spec else lambda entry: (
+                      entry["where"] == "api e2e" and set(entry["cmd"].split()) <= {*tags}))
     if proc.returncode != 0:
-        raise h.Fail(f"api e2e exited {proc.returncode} → {log_path}")
+        raise core.Fail(f"api e2e exited {proc.returncode} → {log_path}")
     lines.append(f"E2E ok junit={out_dir / 'junit.xml'}")
     return lines
 
@@ -987,28 +995,28 @@ def _emit(lines: list[str], *more: str) -> None:
             lines.append(line)
 
 
-def cmd_e2e(a, h) -> int:
+def cmd_e2e(a) -> int:
     """§8.3 path: select tags → ensure-dev → seed → vitest (refuse --remote)."""
     if getattr(a, "remote", False):
-        raise h.Usage("api e2e refuses --remote (local worktree server only)")
-    r = h.Run(a.key).require()
+        raise core.Usage("api e2e refuses --remote (local worktree server only)")
+    r = core.Run(a.key).require()
     cfg_rel = e2e_config_rel(r.config)
     if not (r.root / cfg_rel).is_file():
         print(f"E2E skipped (no config at {cfg_rel})")
         return 0
 
-    tags = select_e2e_tags_for_run(r, a, h)
+    tags = select_e2e_tags_for_run(r, a)
     session = owner_session(getattr(a, "session", "") or "")
     lines: list[str] = []
     _emit(lines, f"TAGS {' '.join(tags)}")
     # start_server prints its own lines immediately (visible on later Fail).
-    lines.extend(start_server(r, h, session=session))
-    for line in run_seed(r, h):
+    lines.extend(start_server(r, session=session))
+    for line in run_seed(r):
         _emit(lines, line)
     spec = (getattr(a, "spec", None) or "").strip() or None
     out = getattr(a, "output_dir", None) or ""
     output_dir = Path(out) if out else (r.dir / "verify" / "e2e")
-    for line in run_e2e_vitest(r, h, tags=tags, spec=spec, output_dir=output_dir):
+    for line in run_e2e_vitest(r, tags=tags, spec=spec, output_dir=output_dir):
         _emit(lines, line)
     return 0
 
@@ -1071,24 +1079,24 @@ def stop_server(r, release: bool = False) -> list[str]:
     return lines
 
 
-def _clear_run_pid(h, key: str) -> None:
+def _clear_run_pid(key: str) -> None:
     """Clear api_pid on the run state when present; ignore missing runs."""
     try:
-        r = h.Run(key).require()
-    except h.Usage:
+        r = core.Run(key).require()
+    except core.Usage:
         return
     if r.state().get("api_pid"):
         r.set(api_pid="")
 
 
-def shutdown_session(main: Path, session: str, h) -> list[str]:
+def shutdown_session(main: Path, session: str) -> list[str]:
     """Stop every server owned by this session; keep port bindings for resume.
 
     Rows with an empty session (legacy ledger or start without env) are not
     attributed to this SessionEnd — stop them with `server stop <T>` or cleanup.
     """
     if not session:
-        raise h.Usage(
+        raise core.Usage(
             "shutdown needs a session id: set HARNESS_API_SESSION / CLAUDE_SESSION_ID "
             "or pass --session"
         )
@@ -1112,7 +1120,7 @@ def shutdown_session(main: Path, session: str, h) -> list[str]:
             lines.append(f"SHUTDOWN {row['key']} idle port={row['port']}")
         clear_harness_port(Path(row["root"]))
         clear_harness_dev_log(Path(row["root"]))
-        _clear_run_pid(h, row["key"])
+        _clear_run_pid(row["key"])
     with _ledger_lock(main):
         path = ledger_path(main)
         rows = _read_ledger(path)
@@ -1129,7 +1137,7 @@ def shutdown_session(main: Path, session: str, h) -> list[str]:
     return lines
 
 
-def gc_ledger(main: Path, h) -> list[str]:
+def gc_ledger(main: Path) -> list[str]:
     """Reap ledger rows whose worktree root is gone; stop orphaned pids."""
     with _ledger_lock(main):
         path = ledger_path(main)
@@ -1143,7 +1151,7 @@ def gc_ledger(main: Path, h) -> list[str]:
         else:
             lines.append(f"GC {row['key']} reaped gone root port={row['port']}")
         clear_harness_port(Path(row["root"]))
-        _clear_run_pid(h, row["key"])
+        _clear_run_pid(row["key"])
     gone_keys = {r["key"] for r in gone}
     with _ledger_lock(main):
         path = ledger_path(main)
@@ -1159,21 +1167,21 @@ def gc_ledger(main: Path, h) -> list[str]:
     return lines
 
 
-def cmd_server(a, h) -> int:
+def cmd_server(a) -> int:
     action = a.action
     if action == "shutdown":
         session = owner_session(getattr(a, "session", "") or "")
-        lines = shutdown_session(h.main_root(Path.cwd()), session, h)
+        lines = shutdown_session(core.main_root(Path.cwd()), session)
         print("\n".join(lines) or f"SHUTDOWN none for session={session}")
         return 0
     if action == "gc":
-        lines = gc_ledger(h.main_root(Path.cwd()), h)
+        lines = gc_ledger(core.main_root(Path.cwd()))
         print("\n".join(lines) or "GC none")
         return 0
 
     if not getattr(a, "key", None):
-        raise h.Usage(f"api server {action} requires <T>")
-    r = h.Run(a.key).require()
+        raise core.Usage(f"api server {action} requires <T>")
+    r = core.Run(a.key).require()
     s = r.state()
     if action == "status":
         alive = bool(s.get("api_pid") and _pid_alive(s["api_pid"]))
@@ -1187,11 +1195,11 @@ def cmd_server(a, h) -> int:
         return 0
 
     session = owner_session(getattr(a, "session", "") or "")
-    start_server(r, h, session=session)
+    start_server(r, session=session)
     return 0
 
 
-def start_server(r, h, session: str = "") -> list[str]:
+def start_server(r, session: str = "") -> list[str]:
     """Ensure the run's localhost server is up. Prints status / warn lines as they happen.
 
     Printing immediately keeps migrate / secrets-cmp visible if a later Fail aborts boot.
@@ -1221,23 +1229,23 @@ def start_server(r, h, session: str = "") -> list[str]:
 
     server = api_cfg(r.config)["server"]
     if not server:
-        raise h.Usage(
+        raise core.Usage(
             'set [api] server in .harness/config.toml, '
             'e.g. "pnpm dev --port {port}" (optional {inspector})'
         )
     if "{port}" not in server:
-        raise h.Usage("[api] server must include {port}")
+        raise core.Usage("[api] server must include {port}")
 
     stop_server(r)  # clear a stale / unhealthy pid without releasing the ledger binding
     port, inspector = claim_port(r.main, r.key, r.root, session=session)
     r.set(api_port=str(port), api_inspector=str(inspector))
     # Secrets drift vs main: warn only (cmp -s); never rewrite the worktree copy.
-    for line in secrets_drift_warnings(r, h):
+    for line in secrets_drift_warnings(r):
         note(line)
     # Local DB migrations (optional) after the pair is reserved, before boot.
-    for line in run_migrate(r, h):
+    for line in run_migrate(r):
         note(line)
-    cmd = h.expand(server, r)
+    cmd = core.expand(server, r)
     # Operators look next to `.harness-port`; keep the log at the worktree root.
     log_path = Path(r.root) / ".harness-dev.log"
     log = open(log_path, "a")
@@ -1263,14 +1271,14 @@ def start_server(r, h, session: str = "") -> list[str]:
         if proc.poll() is None:
             _kill_pid(str(proc.pid))
         clear_harness_port(r.root)
-        raise h.Fail(f"api server did not come up on port {port} → {log_path}")
+        raise core.Fail(f"api server did not come up on port {port} → {log_path}")
     try:
-        wait_openapi_health(r, port, h, proc=proc)
-    except h.Fail:
+        wait_openapi_health(r, port, proc=proc)
+    except core.Fail:
         if proc.poll() is None:
             _kill_pid(str(proc.pid))
         clear_harness_port(r.root)
-        raise h.Fail(
+        raise core.Fail(
             f"api OpenAPI health check failed on {openapi_url(port, openapi_path(r.config))} "
             f"→ {log_path}"
         )
@@ -1287,7 +1295,7 @@ def start_server(r, h, session: str = "") -> list[str]:
     return lines
 
 
-def cleanup(r, h) -> list[str]:
+def cleanup(r) -> list[str]:
     return stop_server(r, release=True)
 
 
@@ -1775,18 +1783,18 @@ def attribute_diffs(prod: dict, generated: dict) -> dict:
     return {"breaking": breaking, "changelog": changelog, "notes": notes}
 
 
-def _parse_spec_text(text: str, label: str, h) -> dict:
+def _parse_spec_text(text: str, label: str) -> dict:
     text = text.lstrip("\ufeff")
     try:
         data = json.loads(text)
     except json.JSONDecodeError as e:
-        raise h.Fail(f"OpenAPI at {label} is not JSON: {e}") from e
+        raise core.Fail(f"OpenAPI at {label} is not JSON: {e}") from e
     if not isinstance(data, dict):
-        raise h.Fail(f"OpenAPI at {label} must be an object")
+        raise core.Fail(f"OpenAPI at {label} must be an object")
     return data
 
 
-def load_openapi_source(source: str, h, *, main: Path | None = None) -> dict:
+def load_openapi_source(source: str, *, main: Path | None = None) -> dict:
     """Load an OpenAPI doc from a local path or http(s) URL."""
     if source.startswith(("http://", "https://")):
         req = urllib.request.Request(source, headers={"Accept": "application/json"})
@@ -1794,28 +1802,28 @@ def load_openapi_source(source: str, h, *, main: Path | None = None) -> dict:
             with urllib.request.urlopen(req, timeout=15) as resp:
                 body = resp.read().decode()
         except urllib.error.URLError as e:
-            raise h.Fail(f"failed to fetch OpenAPI from {source}: {e}") from e
-        return _parse_spec_text(body, source, h)
+            raise core.Fail(f"failed to fetch OpenAPI from {source}: {e}") from e
+        return _parse_spec_text(body, source)
     path = Path(source)
     if not path.is_absolute() and main is not None:
         path = main / path
     if not path.exists():
-        raise h.Fail(f"OpenAPI source not found: {source}")
+        raise core.Fail(f"OpenAPI source not found: {source}")
     try:
         text = path.read_text()
     except OSError as e:
-        raise h.Fail(f"cannot read OpenAPI source {source}: {e}") from e
-    return _parse_spec_text(text, str(path), h)
+        raise core.Fail(f"cannot read OpenAPI source {source}: {e}") from e
+    return _parse_spec_text(text, str(path))
 
 
-def fetch_run_openapi(r, h) -> dict:
+def fetch_run_openapi(r) -> dict:
     """GET the run's OpenAPI document from its ledger-assigned localhost server."""
     s = r.state()
     port = s.get("api_port") or ""
     if not port:
-        raise h.Usage("no api_port on run — start the server with `harness api server start` first")
+        raise core.Usage("no api_port on run — start the server with `harness api server start` first")
     if not (s.get("api_pid") and _pid_alive(s["api_pid"])):
-        raise h.Fail(f"api server is not up on port {port}")
+        raise core.Fail(f"api server is not up on port {port}")
     path = openapi_path(r.config)
     url = openapi_url(port, path)
     req = urllib.request.Request(url, headers=bearer_headers(r))
@@ -1823,28 +1831,22 @@ def fetch_run_openapi(r, h) -> dict:
         with urllib.request.urlopen(req, timeout=15) as resp:
             body = resp.read().decode()
     except urllib.error.HTTPError as e:
-        raise h.Fail(f"failed to fetch OpenAPI from {url}: HTTP {e.code}") from e
+        raise core.Fail(f"failed to fetch OpenAPI from {url}: HTTP {e.code}") from e
     except urllib.error.URLError as e:
-        raise h.Fail(f"failed to fetch OpenAPI from {url}: {e}") from e
-    return _parse_spec_text(body, url, h)
+        raise core.Fail(f"failed to fetch OpenAPI from {url}: {e}") from e
+    return _parse_spec_text(body, url)
 
 
-def load_generated_base(main: Path, base_ref: str, h) -> dict:
+def load_generated_base(main: Path, base_ref: str) -> dict:
     """Read an OpenAPI JSON file from the base git revision (not a live prod dump)."""
     rev = base_ref
-    if subprocess.run(
-        ["git", "-C", str(main), "rev-parse", "--verify", "--quiet", rev],
-        capture_output=True,
-    ).returncode != 0:
-        raise h.Fail(f"base ref not found: {base_ref}")
+    if core.git_run(main, "rev-parse", "--verify", "--quiet", rev).returncode != 0:
+        raise core.Fail(f"base ref not found: {base_ref}")
     for name in OPENAPI_REPO_FILES:
-        show = subprocess.run(
-            ["git", "-C", str(main), "show", f"{rev}:{name}"],
-            capture_output=True, text=True,
-        )
+        show = core.git_run(main, "show", f"{rev}:{name}")
         if show.returncode == 0 and show.stdout.strip():
-            return _parse_spec_text(show.stdout, f"{rev}:{name}", h)
-    raise h.Fail(
+            return _parse_spec_text(show.stdout, f"{rev}:{name}")
+    raise core.Fail(
         f"no OpenAPI JSON file ({', '.join(OPENAPI_REPO_FILES)}) at {base_ref}; "
         "pass --base <url-or-path> or commit openapi.json on the base branch"
     )
@@ -1935,14 +1937,14 @@ def classify_negative_paths(paths: list[str] | tuple[str, ...]) -> tuple[bool, b
     return auth, validation
 
 
-def resolve_negative_paths(r, a, h) -> list[str]:
+def resolve_negative_paths(r, a) -> list[str]:
     """Union of --path and --changed-since (default origin/<repo.base>), like coverage-map."""
     paths: list[str] = list(getattr(a, "path", None) or [])
     changed_since = getattr(a, "changed_since", None)
     if changed_since is None and not paths:
         changed_since = _default_base_ref(r)
     if changed_since:
-        paths = sorted(set(paths) | set(git_changed_paths(r.root, changed_since, h)))
+        paths = sorted(set(paths) | set(git_changed_paths(r.root, changed_since)))
     return paths
 
 
@@ -2072,26 +2074,26 @@ def _resolve_schema_ref(root: dict, ref: str) -> dict | None:
     return cur if isinstance(cur, dict) else None
 
 
-def load_probe_schema(r, schema_path: str, h) -> dict:
+def load_probe_schema(r, schema_path: str) -> dict:
     """Load a JSON Schema file from an absolute path or the worktree root."""
     raw = (schema_path or "").strip()
     if not raw:
-        raise h.Usage("api probe --schema needs a JSON Schema file path")
+        raise core.Usage("api probe --schema needs a JSON Schema file path")
     path = Path(raw)
     if not path.is_absolute():
         path = r.root / path
     if not path.is_file():
-        raise h.Fail(f"api probe schema not found: {schema_path}")
+        raise core.Fail(f"api probe schema not found: {schema_path}")
     try:
         text = path.read_text()
     except OSError as e:
-        raise h.Fail(f"cannot read api probe schema {schema_path}: {e}") from e
+        raise core.Fail(f"cannot read api probe schema {schema_path}: {e}") from e
     try:
         data = json.loads(text.lstrip("\ufeff"))
     except json.JSONDecodeError as e:
-        raise h.Fail(f"api probe schema is not JSON: {e}") from e
+        raise core.Fail(f"api probe schema is not JSON: {e}") from e
     if not isinstance(data, dict):
-        raise h.Fail("api probe schema must be a JSON object")
+        raise core.Fail("api probe schema must be a JSON object")
     return data
 
 
@@ -2114,18 +2116,18 @@ def probe_host_allowed(url: str, *, has_secret: bool) -> bool:
     return parsed.scheme.lower() == "https"
 
 
-def resolve_probe_url(r, target: str, h) -> str:
+def resolve_probe_url(r, target: str) -> str:
     """Expand ``{port}`` and turn a path into ``http://127.0.0.1:{port}<path>``."""
     raw = (target or "").strip()
     if not raw:
-        raise h.Usage("api probe needs a path or URL target")
-    expanded = h.expand(raw, r) if ("{" in raw and "}" in raw) else raw
+        raise core.Usage("api probe needs a path or URL target")
+    expanded = core.expand(raw, r) if ("{" in raw and "}" in raw) else raw
     if re.match(r"^https?://", expanded, re.I):
         return expanded
     path = expanded if expanded.startswith("/") else f"/{expanded}"
     port = r.state().get("api_port") or ""
     if not port:
-        raise h.Usage("no api_port on run — start the server with `harness api server start` first")
+        raise core.Usage("no api_port on run — start the server with `harness api server start` first")
     return openapi_url(port, path)
 
 
@@ -2161,7 +2163,7 @@ def _probe_opener() -> urllib.request.OpenerDirector:
 
 
 def run_probe(
-    r, h, target: str, *, method: str = "GET", save: str = "A1", bearer_var: str = "",
+    r, target: str, *, method: str = "GET", save: str = "A1", bearer_var: str = "",
     schema_path: str = "",
     include_auth: bool = True,
     body: bytes | None = None,
@@ -2176,15 +2178,15 @@ def run_probe(
     outside the set (after the call artifact is written).
     """
     # Load schema before the HTTP call so a bad path never leaves partial call artifacts.
-    schema = load_probe_schema(r, schema_path, h) if schema_path else None
-    url = resolve_probe_url(r, target, h)
+    schema = load_probe_schema(r, schema_path) if schema_path else None
+    url = resolve_probe_url(r, target)
     # Host refusal keys off whether a secret *exists*, even when Authorization is omitted.
     auth_header_full, secret_for_policy = _probe_bearer(r, bearer_var)
     auth_header = auth_header_full if include_auth else ""
     secret = secret_for_policy if include_auth else ""
     has_secret = bool(secret_for_policy)
     if not probe_host_allowed(url, has_secret=has_secret):
-        raise h.Fail(
+        raise core.Fail(
             "api probe refuses secret-bearing calls to non-localhost / non-https hosts "
             f"(got {urllib.parse.urlparse(url).scheme}://{urllib.parse.urlparse(url).netloc})"
         )
@@ -2215,7 +2217,7 @@ def run_probe(
                 e.close()
             except Exception:
                 pass
-            raise h.Fail(
+            raise core.Fail(
                 f"api probe refuses redirects (would follow to {loc or 'unknown'})"
             ) from e
         status = int(e.code)
@@ -2229,7 +2231,7 @@ def run_probe(
         except Exception:
             pass
     except (urllib.error.URLError, TimeoutError, OSError) as e:
-        raise h.Fail(f"api probe failed: {e}") from e
+        raise core.Fail(f"api probe failed: {e}") from e
 
     secrets = secret_values(r)
     if secret_for_policy and secret_for_policy not in secrets:
@@ -2277,7 +2279,7 @@ def run_probe(
                 f.write(entry + "\n")
             # Print PROBE first so stdout still shows the saved call on shape failure.
             print(probe_line)
-            raise h.Fail(schema_note)
+            raise core.Fail(schema_note)
         if err_path.exists():
             err_path.unlink()
         entry += "SCHEMA ok\n"
@@ -2292,7 +2294,7 @@ def run_probe(
         wanted = ",".join(str(s) for s in sorted(expect_statuses))
         # Print PROBE first (same shape as SCHEMA fail) so stdout still shows the saved call.
         print(probe_line)
-        raise h.Fail(
+        raise core.Fail(
             f"PROBE {item} expected status {{{wanted}}}, got {status} → "
             f"{calls_dir / (item + '.json')}"
         )
@@ -2300,7 +2302,7 @@ def run_probe(
 
 
 def run_probe_negatives(
-    r, h, target: str, *, method: str, save: str, bearer_var: str, paths: list[str],
+    r, target: str, *, method: str, save: str, bearer_var: str, paths: list[str],
 ) -> list[str]:
     """Companion auth / bad-input calls when the diff touches those areas (§8.4).
 
@@ -2325,7 +2327,7 @@ def run_probe_negatives(
 
     if auth_touched:
         _capture(lambda: run_probe(
-            r, h, target,
+            r, target,
             method=method_u,
             save=f"{stem}-noauth",
             bearer_var=bearer_var,
@@ -2339,7 +2341,7 @@ def run_probe_negatives(
             )
         else:
             _capture(lambda: run_probe(
-                r, h, target,
+                r, target,
                 method=method_u,
                 save=f"{stem}-bad",
                 bearer_var=bearer_var,
@@ -2352,8 +2354,8 @@ def run_probe_negatives(
     return lines
 
 
-def cmd_probe(a, h) -> int:
-    r = h.Run(a.key).require()
+def cmd_probe(a) -> int:
+    r = core.Run(a.key).require()
     target = getattr(a, "target", "") or ""
     method = getattr(a, "method", "") or "GET"
     save = getattr(a, "save", "") or "A1"
@@ -2363,55 +2365,55 @@ def cmd_probe(a, h) -> int:
     paths_arg = list(getattr(a, "path", None) or [])
     changed_since = getattr(a, "changed_since", None)
     if (paths_arg or changed_since is not None) and not do_negatives:
-        raise h.Usage("--path / --changed-since require --negatives")
+        raise core.Usage("--path / --changed-since require --negatives")
     for line in run_probe(
-        r, h, target, method=method, save=save, bearer_var=bearer_var,
+        r, target, method=method, save=save, bearer_var=bearer_var,
         schema_path=schema_path,
     ):
         print(line)
     if do_negatives:
-        paths = resolve_negative_paths(r, a, h)
+        paths = resolve_negative_paths(r, a)
         for line in run_probe_negatives(
-            r, h, target, method=method, save=save, bearer_var=bearer_var, paths=paths,
+            r, target, method=method, save=save, bearer_var=bearer_var, paths=paths,
         ):
             print(line)
     return 0
 
 
-def cmd_contract_diff(a, h) -> int:
-    r = h.Run(a.key).require()
+def cmd_contract_diff(a) -> int:
+    r = core.Run(a.key).require()
     base_source = getattr(a, "base", None) or api_cfg(r.config).get("contract_base") or ""
     generated = bool(getattr(a, "generated", False))
     attribute = bool(getattr(a, "attribute", False))
     base_ref_arg = getattr(a, "base_ref", "") or ""
     if attribute and generated:
-        raise h.Usage(
+        raise core.Usage(
             "--attribute loads the generated base automatically; "
             "pass --base / [api] contract_base without --generated"
         )
     if attribute and not base_source:
-        raise h.Usage("--attribute requires --base / [api] contract_base")
+        raise core.Usage("--attribute requires --base / [api] contract_base")
     if base_ref_arg and not generated and not attribute:
-        raise h.Usage("--base-ref requires --generated or --attribute")
+        raise core.Usage("--base-ref requires --generated or --attribute")
     if base_source and generated:
-        raise h.Usage("pass either --base / [api] contract_base or --generated, not both")
+        raise core.Usage("pass either --base / [api] contract_base or --generated, not both")
     if not base_source and not generated:
-        raise h.Usage(
+        raise core.Usage(
             "pass --base <url-or-path>, set [api] contract_base, or use --generated "
             "to load OpenAPI from the base git ref"
         )
 
-    head = fetch_run_openapi(r, h)
+    head = fetch_run_openapi(r)
     if generated:
         base_ref = base_ref_arg or _default_base_ref(r)
-        base = load_generated_base(r.main, base_ref, h)
+        base = load_generated_base(r.main, base_ref)
         result = diff_openapi(base, head)
     else:
-        base = load_openapi_source(str(base_source), h, main=r.main)
+        base = load_openapi_source(str(base_source), main=r.main)
         prod_result = diff_openapi(base, head)
         if attribute:
             base_ref = base_ref_arg or _default_base_ref(r)
-            generated_base = load_generated_base(r.main, base_ref, h)
+            generated_base = load_generated_base(r.main, base_ref)
             generated_result = diff_openapi(generated_base, head)
             result = attribute_diffs(prod_result, generated_result)
             # Keep prod as base.json so artifacts show what --base compared against.
@@ -2476,7 +2478,7 @@ def _breaking_lines(path: Path) -> list[str]:
     return [line.strip() for line in path.read_text().splitlines() if line.strip()]
 
 
-def done_gates(r, h) -> list[str]:
+def done_gates(r) -> list[str]:
     """Require a contract diff for the final build when OpenAPI is configured.
 
     Breaking lines must match ``## Breaking changes`` exactly and appear in the
@@ -2500,7 +2502,7 @@ def done_gates(r, h) -> list[str]:
         ]
 
     breaking = _breaking_lines(out_dir / "breaking.txt")
-    declared = h.contract_section_lines(_contract_text(r), "breaking changes")
+    declared = core.contract_section_lines(_contract_text(r), "breaking changes")
     declared_set = set(declared)
     breaking_set = set(breaking)
     problems = [
@@ -2512,7 +2514,7 @@ def done_gates(r, h) -> list[str]:
     handoff = handoff_path.read_text() if handoff_path.is_file() else ""
     problems += [
         f"declared break missing from handoff: {line}"
-        for line in h.handoff_omits(handoff, declared)
+        for line in core.handoff_omits(handoff, declared)
     ]
     for line in declared:
         if line not in breaking_set:
@@ -2520,7 +2522,7 @@ def done_gates(r, h) -> list[str]:
     return problems
 
 
-def doctor_checks(main: Path, cfg: dict, h) -> list:
+def doctor_checks(main: Path, cfg: dict) -> list:
     def server_cmd():
         server = api_cfg(cfg)["server"]
         if not server:
@@ -2531,10 +2533,10 @@ def doctor_checks(main: Path, cfg: dict, h) -> list:
 
     def secrets_copy():
         # Secrets stay out of model context: copy by script, and keep them off the base commit.
-        names = root_secret_files(main, h)
+        names = root_secret_files(main)
         listed = list(cfg.get("worktree", {}).get("copy", []))
         missing = [f for f in names if f not in listed]
-        unignored = missing_committed_ignore(main, h, names)
+        unignored = missing_committed_ignore(main, names)
         parts = []
         if missing:
             parts.append(
@@ -2551,10 +2553,7 @@ def doctor_checks(main: Path, cfg: dict, h) -> list:
     return [("api server command", server_cmd), ("api secrets copy", secrets_copy)]
 
 
-def register(sub, h) -> None:
-    def bind(fn):
-        return lambda a: fn(a, h)
-
+def register(sub) -> None:
     api_p = sub.add_parser("api", help="API adapter: per-run port-ledgered dev server")
     asub = api_p.add_subparsers(dest="api_cmd", required=True)
 
@@ -2574,7 +2573,7 @@ def register(sub, h) -> None:
         "--session", default="",
         help="owner session id (default: HARNESS_API_SESSION or CLAUDE_SESSION_ID)",
     )
-    s.set_defaults(fn=bind(cmd_server))
+    s.set_defaults(fn=cmd_server)
 
     m = asub.add_parser(
         "migrate",
@@ -2585,7 +2584,7 @@ def register(sub, h) -> None:
         "--session", default="",
         help="owner session id when claiming ports for {port}/{inspector} (default: env)",
     )
-    m.set_defaults(fn=bind(cmd_migrate))
+    m.set_defaults(fn=cmd_migrate)
 
     sd = asub.add_parser(
         "seed",
@@ -2596,7 +2595,7 @@ def register(sub, h) -> None:
         "--session", default="",
         help="owner session id when claiming ports for {port}/{inspector} (default: env)",
     )
-    sd.set_defaults(fn=bind(cmd_seed))
+    sd.set_defaults(fn=cmd_seed)
 
     cm = asub.add_parser(
         "coverage-map",
@@ -2619,7 +2618,7 @@ def register(sub, h) -> None:
         "--include-upstream", action="store_true",
         help="include areas marked upstream: true when selecting tags",
     )
-    cm.set_defaults(fn=bind(cmd_coverage_map))
+    cm.set_defaults(fn=cmd_coverage_map)
 
     e2e = asub.add_parser(
         "e2e",
@@ -2658,7 +2657,7 @@ def register(sub, h) -> None:
         "--remote", action="store_true",
         help="refused — e2e only targets the local worktree server",
     )
-    e2e.set_defaults(fn=bind(cmd_e2e))
+    e2e.set_defaults(fn=cmd_e2e)
 
     p = asub.add_parser(
         "probe",
@@ -2702,7 +2701,7 @@ def register(sub, h) -> None:
         help="with --negatives: git ref for changed paths (default: origin/<repo.base> when "
         "no --path)",
     )
-    p.set_defaults(fn=bind(cmd_probe))
+    p.set_defaults(fn=cmd_probe)
 
     c = asub.add_parser(
         "contract-diff",
@@ -2723,4 +2722,4 @@ def register(sub, h) -> None:
         help="with --base: also diff --generated and keep only findings present in both "
         "(prod-only drift → notes.txt)",
     )
-    c.set_defaults(fn=bind(cmd_contract_diff))
+    c.set_defaults(fn=cmd_contract_diff)

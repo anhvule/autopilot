@@ -2,10 +2,11 @@ import json
 import os
 import subprocess
 import re
+import sys
 import unittest
 from pathlib import Path
 
-from support import CONTRACT, PLUGIN, REPO_REALITY, Repo
+from support import CONTRACT, HARNESS, PLUGIN, REPO_REALITY, Repo
 
 INTENT = """\
 # ABC-1 intent
@@ -54,11 +55,15 @@ class LifecycleBase(unittest.TestCase):
         (self.r.run_dir / "intent.md").write_text(INTENT)
         self.r.write("greet.py", 'def greet():\n    return "hi"\n')
         self.r.write("README.md", "demo\nSee greet.\n")
+        code, out = self.r.h("lane", "ABC-1")
+        self.assertEqual(code, 0, out)
         return self.r.commit("greet.py", "README.md")
 
     def deliver(self, head):
+        """Everything `done` needs. `head` None: the test has recorded its own reviews."""
         r = self.r
-        self.assertEqual(r.h("review", "ABC-1", "record", "--file", r.review("fresh", head))[0], 0)
+        if head:
+            self.assertEqual(r.h("review", "ABC-1", "record", "--file", r.review("fresh", head))[0], 0)
         self.assertEqual(r.h("checks", "ABC-1")[0], 0)
         self.assertEqual(r.h("prove", "ABC-1", "A1", "--method", "unit", "--cmd", PASSING_TEST)[0], 0)
         self.assertEqual(r.h("prove", "ABC-1", "A2", "--method", "static", "--result", "pass",
@@ -79,6 +84,29 @@ class PrBodyFile(LifecycleBase):
         self.assertEqual(r.h("prove", "ABC-1", "A1", "--method", "unit", "--cmd", PASSING_TEST)[0], 0)
         self.assertEqual(r.h("prove", "ABC-1", "A2", "--method", "static", "--result", "pass",
                              "--note", "README.md:1")[0], 0)
+
+    def test_a_pass_the_index_does_not_hold_is_refused(self):
+        r = self.r
+        self.ready()
+        body = r.run_dir / "pr-body.md"
+
+        def pr(line):
+            body.write_text(PR_BODY.replace("- A2 static — README line", line))
+            return r.h("pr", "ABC-1", "--title", "t", "--body-file", str(body))
+
+        self.assertEqual(r.h("prove", "ABC-1", "A2", "--method", "static", "--result", "not-verified",
+                             "--note", "the build strips it")[0], 0)
+        code, out = pr("- A2 static — PASS")
+        self.assertEqual(code, 1, out)
+        self.assertIn("shows A2 as PASS; the index holds it as not verified: the build strips it", out)
+        self.assertNotIn("shows A1", out)
+        self.assertEqual(pr("- A2 static — not verified: the build strips it")[0], 0)
+
+        # `done` reads the body on the PR again, so a later edit is caught too.
+        state = json.loads(r.gh_state.read_text())
+        state["body"] = state["body"].replace("not verified: the build strips it", "PASS")
+        r.gh_state.write_text(json.dumps(state))
+        self.assertIn("shows A2 as PASS", r.h("done", "ABC-1")[1])
 
     def test_relative_body_file_reaches_gh_as_an_absolute_path(self):
         r = self.r
@@ -144,6 +172,7 @@ class Lifecycle(LifecycleBase):
         r = self.r
         code, out = r.h("init", "abc-1")
         self.assertEqual(code, 0, out)
+        self.assertEqual(r.h("lane", "ABC-1")[0], 0)
         (r.run_dir / "intent.md").write_text(INTENT)
         r.write("greet.py", 'def greet():\n    return "hi"\n')
         r.write("README.md", "demo\nSee greet.\n")
@@ -348,9 +377,51 @@ class WatcherAndLock(unittest.TestCase):
         r.h("wait", "ABC-1", "owner", "pick a colour")
         s = json.loads(r.h("state", "ABC-1", "--json")[1])
         self.assertEqual((s["waiting"], s["waiting_reason"]), ("owner", "pick a colour"))
-        r.h("state", "ABC-1", "--set", "status=delivered", "pr=https://x/1")
+        r.force_state(status="delivered", pr="https://x/1")
         s = json.loads(r.h("state", "ABC-1", "--json")[1])
         self.assertEqual((s["done"], s["pr"]), (True, "https://x/1"))
+
+    def test_state_set_refuses_a_script_owned_key_and_names_its_command(self):
+        r = self.r
+        r.h("init", "ABC-1")
+        before = (r.run_dir / "state.yaml").read_text()
+        for pair, command in (("status=delivered", "harness done ABC-1"), ("lane=quick", "harness lane ABC-1"),
+                              ("review_extra=1", "harness owner ABC-1 another-round"),
+                              ("review_cap_head=", "harness review ABC-1 record"),
+                              ("waiting=", "harness wait ABC-1"), ("waiting_cap=", "harness wait ABC-1"),
+                              ("gate=go", "harness owner ABC-1 go"), ("base_sha=abc", "harness init ABC-1"),
+                              ("forward_port_picked=abc", "harness forward-port ABC-1"),
+                              ("blocked_item_A1=", "harness prove ABC-1"),
+                              ("blocked_test=", "harness checks ABC-1 --retry-blocked"),
+                              ("known_red_test=abc", "harness checks ABC-1 --baseline"),
+                              ("fail_TEST_FAIL=0", "harness checks ABC-1")):
+            code, out = r.h("state", "ABC-1", "--set", pair)
+            self.assertEqual(code, 1, (pair, out))
+            self.assertIn("script-owned", out)
+            self.assertIn(command, out)
+        # One owned key refuses the whole call, and a line break or a space cannot hide one.
+        self.assertEqual(r.h("state", "ABC-1", "--set", "mine=1", "status=delivered")[0], 1)
+        for pair in ("mine=1\nstatus: delivered", "mine=1\rstatus: delivered", " status=delivered", "a: b\nstatus=x"):
+            self.assertEqual(r.h("state", "ABC-1", "--set", pair)[0], 2, pair)
+        self.assertEqual((r.run_dir / "state.yaml").read_text(), before)
+
+    def test_state_set_still_sets_other_keys(self):
+        r = self.r
+        r.h("init", "ABC-1")
+        self.assertEqual(r.h("state", "ABC-1", "--set", "unattended=true", "mine=a=b")[0], 0)
+        self.assertEqual(r.h("state", "ABC-1", "--get", "mine")[1].strip(), "a=b")
+        self.assertEqual(r.h("state", "ABC-1", "--get", "unattended")[1].strip(), "true")
+
+    def test_every_key_init_and_the_gates_write_is_owned_or_listed(self):
+        """A key a command starts writing must be owned, or be named as one a run may set."""
+        r = self.r
+        r.h("init", "ABC-1")
+        r.h("lane", "ABC-1")
+        r.h("wait", "ABC-1", "owner", "why")
+        sys.path.insert(0, str(HARNESS.parent))
+        import core
+        free = {key for key in core.read_flat(r.run_dir / "state.yaml") if not core.owning_command(key)}
+        self.assertEqual(free, {"unattended"})
 
     def test_init_refuses_while_another_init_holds_the_lock(self):
         import fcntl
@@ -401,6 +472,7 @@ class TestCountGate(unittest.TestCase):
         self.addCleanup(r.close)
         code, out = r.h("init", "abc-1")
         self.assertEqual(code, 0, out)
+        self.assertEqual(r.h("lane", "ABC-1")[0], 0)
         (r.run_dir / "intent.md").write_text(INTENT)
         return r
 
@@ -491,6 +563,7 @@ class TestCountGate(unittest.TestCase):
         self.addCleanup(r.close)
         code, out = r.h("init", "abc-1")
         self.assertEqual(code, 0, out)
+        self.assertEqual(r.h("lane", "ABC-1")[0], 0)
         (r.run_dir / "intent.md").write_text(INTENT)
         self.ship(r, extra={"count.py": "Ran 3 tests\n"})
         code, out = r.h("done", "ABC-1")
@@ -509,6 +582,7 @@ class TestCountGate(unittest.TestCase):
         cfg.write_text(cfg.read_text().replace("[commands]\n", "[commands]\ntypecheck = " + json.dumps(typecheck) + "\n", 1))
         code, out = r.h("init", "abc-1")
         self.assertEqual(code, 0, out)
+        self.assertEqual(r.h("lane", "ABC-1")[0], 0)
         (r.run_dir / "intent.md").write_text(INTENT)
         self.ship(r)
         code, out = r.h("done", "ABC-1")
@@ -524,6 +598,7 @@ class TestCountGate(unittest.TestCase):
         self.addCleanup(r.close)
         code, out = r.h("init", "abc-1")
         self.assertEqual(code, 0, out)
+        self.assertEqual(r.h("lane", "ABC-1")[0], 0)
         (r.run_dir / "intent.md").write_text(INTENT)
         self.ship(r, extra={"count.py": "print('Ran 3 tests')\n"})
         code, out = r.h("done", "ABC-1")
@@ -610,6 +685,7 @@ class RiskAreas(unittest.TestCase):
         self.addCleanup(r.close)
         code, out = r.h("init", "abc-1")
         self.assertEqual(code, 0, out)
+        self.assertEqual(r.h("lane", "ABC-1")[0], 0)
         return r
 
     def test_intent_without_a_risk_areas_line_fails(self):
@@ -944,6 +1020,13 @@ class FailureClasses(unittest.TestCase):
         self.assertIn("disk is full", out)
         self.assertEqual((r.root / "lint_runs.txt").read_text(), "1")
         self.assertNotIn("waiting: owner", r.h("state", "ABC-1")[1])
+        # `--retry-blocked` runs it again: still blocked is recorded again, and a fixed cause passes.
+        self.assertIn("BLOCKED lint", r.h("checks", "ABC-1", "--retry-blocked")[1])
+        self.assertEqual((r.root / "lint_runs.txt").read_text(), "2")
+        r.write("block_lint.py", "print('ok')\n")
+        self.assertIn("BLOCKED lint", r.h("checks", "ABC-1")[1])
+        self.assertIn("PASS lint", r.h("checks", "ABC-1", "--retry-blocked")[1])
+        self.assertIn("PASS lint", r.h("checks", "ABC-1")[1])
 
     def test_unverifiable_command_is_not_verified_and_a_risk_item_needs_a_waiver(self):
         r = self.open()
@@ -1049,6 +1132,9 @@ class FailureClasses(unittest.TestCase):
         self.assertEqual((r.root / "prove_runs.txt").read_text(), "1")
         rows = [json.loads(line) for line in (r.run_dir / "verify" / "proofs.jsonl").read_text().splitlines() if line.strip()]
         self.assertEqual(len([row for row in rows if row["item"] == "A1"]), 1)
+        self.assertEqual(r.h("prove", "ABC-1", "A1", "--method", "unit", "--cmd", "python3 block_prove.py",
+                             "--retry-blocked")[0], 1)
+        self.assertEqual((r.root / "prove_runs.txt").read_text(), "2")
         code, out = r.h("prove", "ABC-1", "A2", "--method", "unit", "--cmd", PASSING_TEST)
         self.assertEqual(code, 0, out)
         self.assertIn("PROOF A2 pass", out)
@@ -1076,6 +1162,7 @@ class FailureClasses(unittest.TestCase):
         self.assertEqual(r.h("checks", "ABC-1")[0], 1)
         self.assertEqual(r.h("checks", "ABC-1")[0], 1)
         self.assertEqual(r.h("checks", "ABC-1")[0], 3)
+        self.assertEqual(r.h("wait", "ABC-1", "clear")[0], 0)
         code, out = r.h("wait", "ABC-1", "owner", "pick a colour for the empty state")
         self.assertEqual(code, 3, out)
         write_commands(r, PASSING_TEST)
@@ -1084,7 +1171,40 @@ class FailureClasses(unittest.TestCase):
         self.assertIn("waiting: owner", state)
         self.assertIn("pick a colour", state)
 
-    def test_a_pass_removes_the_cap_needs_you_entry(self):
+    def test_a_retry_cap_refuses_its_class_until_the_owner_answers(self):
+        r = self.open()
+        r.write("fail_test.py", 'import sys\nopen("ran.txt", "a").write("x")\nprint("evidence-line")\nsys.exit(1)\n')
+        write_commands(r, "python3 fail_test.py")
+        for expected in (1, 1, 3):
+            self.assertEqual(r.h("checks", "ABC-1")[0], expected)
+        prove = ("prove", "ABC-1", "A1", "--method", "unit", "--cmd", "python3 fail_test.py")
+        # A second wait must not wipe the cap it sits on.
+        self.assertEqual(r.h("wait", "ABC-1", "owner", "something else")[0], 3)
+        write_commands(r, PASSING_TEST)
+        for args in (("checks", "ABC-1"), ("checks", "ABC-1", "--files", "greet.py"),
+                     ("checks", "ABC-1", "--baseline"), prove):
+            code, out = r.h(*args)
+            self.assertEqual(code, 3, out)
+            self.assertIn("Retry cap for TEST_FAIL: nothing ran", out)
+        self.assertEqual((r.root / "ran.txt").read_text(), "xxx")
+        self.assertIn("Retry cap for TEST_FAIL is open", r.h("done", "ABC-1")[1])
+        self.assertEqual(r.h("wait", "ABC-1", "clear")[0], 0)
+        # The answer buys one more try, not a new count.
+        code, out = r.h(*prove)
+        self.assertEqual(code, 3, out)
+        self.assertIn("TEST_FAIL 4", out)
+        self.assertEqual(r.h("wait", "ABC-1", "clear")[0], 0)
+        self.assertEqual(r.h("checks", "ABC-1")[0], 0)
+        self.assertIn("PASS no owner wait open", r.h("done", "ABC-1")[1])
+
+    def test_a_retry_cap_leaves_another_class_free_to_run(self):
+        r = self.open()
+        write_commands(r, PASSING_TEST)
+        r.force_state(waiting="owner", waiting_reason="RUNTIME_BROKEN 3 in a row", waiting_cap="RUNTIME_BROKEN")
+        self.assertEqual(r.h("checks", "ABC-1")[0], 0)
+        self.assertIn("waiting: owner", r.h("state", "ABC-1")[1])
+
+    def test_the_answer_removes_the_cap_needs_you_entry(self):
         r = self.open()
         r.write("fail_test.py", 'import sys\nprint("evidence-line")\nsys.exit(1)\n')
         write_commands(r, "python3 fail_test.py")
@@ -1092,6 +1212,7 @@ class FailureClasses(unittest.TestCase):
         self.assertEqual(r.h("checks", "ABC-1")[0], 1)
         self.assertEqual(r.h("checks", "ABC-1")[0], 3)
         self.assertIn("evidence-line", (r.run_dir / "handoff.md").read_text())
+        self.assertEqual(r.h("wait", "ABC-1", "clear")[0], 0)
         write_commands(r, PASSING_TEST)
         self.assertEqual(r.h("checks", "ABC-1")[0], 0)
         handoff = (r.run_dir / "handoff.md").read_text()
@@ -1113,7 +1234,6 @@ class FailureClasses(unittest.TestCase):
         write_commands(r, "python3 fail_test.py")
         self.assertEqual(r.h("checks", "ABC-1")[0], 1)
         self.assertEqual(r.h("checks", "ABC-1")[0], 1)
-        self.assertEqual(r.h("checks", "ABC-1")[0], 3)
         write_commands(r, PASSING_TEST)
         self.assertEqual(r.h("checks", "ABC-1")[0], 0)
         state = r.h("state", "ABC-1")[1]

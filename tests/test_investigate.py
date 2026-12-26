@@ -367,7 +367,7 @@ class Gate(Investigation):
     def test_a_delivered_run_has_no_gate_to_answer(self):
         self.to_gate()
         self.assertEqual(self.owner("go")[0], 0)
-        self.assertEqual(self.r.h("state", "ABC-1", "--set", "status=delivered")[0], 0)
+        self.r.force_state(status="delivered")
         code, out = self.owner("redirect", "actually")
         self.assertEqual(code, 2, out)
         self.assertEqual(self.state("gate"), "go")

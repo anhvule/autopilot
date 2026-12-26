@@ -244,7 +244,7 @@ class Gates(unittest.TestCase):
         r = self.r
         write_pin(r, "t.iPhone-17-Pro", NEWER_RUNTIME)
         r.h("ios", "sim", "claim", "ABC-1")
-        r.h("state", "ABC-1", "--set", "pr=https://github.com/acme/repo/pull/1")
+        r.force_state(pr="https://github.com/acme/repo/pull/1")
         r.gh_state.write_text(json.dumps({"state": "MERGED", "url": "u", "isDraft": True, "body": ""}))
         code, out = r.h("cleanup", "ABC-1")
         self.assertEqual(code, 0, out)
@@ -498,8 +498,7 @@ class TapGuard(unittest.TestCase):
         self.post(SNAPSHOT)
         self.arm()
         expired = time.time() - 15 * 60 - 1
-        code, out = self.r.h("state", "ABC-1", "--set", f"tx_armed_at={expired}")
-        self.assertEqual(code, 0, out)
+        self.r.force_state(tx_armed_at=str(expired))
         code, err = self.r.guard(self.tap, {"elementRef": "e2"})
         self.assertEqual(code, 2, err)
         self.assertIn("value-moving", err)

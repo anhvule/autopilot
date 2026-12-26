@@ -9,6 +9,12 @@ The harness scripts import `tomllib`, which arrived in Python 3.11. The hooks ra
 - `guard.py` treats any failure of its own, including imports, as a refusal: exit 2 with the error, never 1.
 - Selftests run the launcher with only an old interpreter available and assert exit 2.
 
+- The guard also refuses an event it cannot parse, and any call in a repo whose `[adapter] name` is unknown or whose adapter cannot load. The adapter's rules would otherwise vanish in silence. Harness commands exit 2 there too.
+
+## Session-end hook
+
+`api_session_end.py` runs after the session is over. There is no tool call to block, so its exit code guards nothing. The launcher exits 0 when no 3.11+ interpreter is found: the install line is printed, and a server left running is reaped later by `harness api server gc`. When the harness itself cannot load, the hook exits 2 so the owner sees the error. It never exits 1, which Claude Code would treat as a hook that ran and failed quietly.
+
 ## Note
 
 The same finder (`hooks/py311.py`) covers the entry scripts too: `harness.py`, `hub.py`, `autopilot.py` and `tower.py`. Each calls it before importing `tomllib`. When the running interpreter is older than 3.11, the script re-execs under the first 3.11+ the finder returns, keeping the arguments, stdin and exit code. A guard variable stops a second re-exec. With none found, the script exits 2 with one line naming what it looked for and how to install one. The skills still invoke plain `python3`.

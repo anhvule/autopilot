@@ -24,7 +24,7 @@ def _load_finder():
 
 try:
     _finder = _load_finder()
-except OSError:
+except Exception:  # a missing or broken finder: refuse below, never exit 1
     _finder = None
 
 # A missing finder must not crash the import: Claude Code only blocks a tool
@@ -59,8 +59,11 @@ def main(argv=None):
     if not py:
         print(INSTALL_MSG, file=sys.stderr)
         return 0 if session_end else 2
-    os.execv(py, [py, "-I"] + args)
-    return 2  # pragma: no cover — execv does not return
+    try:
+        os.execv(py, [py, "-I"] + args)
+    except OSError as e:
+        print("cannot run %s: %s" % (py, e), file=sys.stderr)
+    return 0 if session_end else 2
 
 
 if __name__ == "__main__":

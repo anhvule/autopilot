@@ -57,6 +57,76 @@ class Flaky(unittest.TestCase):
         self.assertEqual(r.h(*prove, "python3 runner.py")[0], 0)
         self.assertEqual([row["test"] for row in self.rows(r)], [NAME])
 
+    def fail_named(self, r, cmd="python3 runner.py"):
+        self.assertEqual(r.h("prove", "ABC-1", "A1", "--method", "unit", "--cmd", cmd)[0], 1)
+
+    def done(self, r):
+        return r.h("done", "ABC-1")[1]
+
+    def test_a_reworded_command_does_not_shake_off_the_failure(self):
+        r = self.open()
+        prove = ("prove", "ABC-1", "A1", "--method", "unit", "--cmd")
+        self.fail_named(r)
+        r.write("notes.md", "unrelated\n")
+        r.write("other.py", "x = 1\n")
+        self.assertEqual(r.h(*prove, "python3 runner.py --other-words")[0], 0)
+        out = self.done(r)
+        self.assertIn("FAIL no flaky test from this run", out)
+        self.assertIn(f"{NAME} failed in A1 under `python3 runner.py`", out)
+        # Spacing is not a different command, and its pass settles it.
+        self.assertEqual(r.h(*prove, "python3  runner.py")[0], 0)
+        self.assertIn("PASS no flaky test from this run", self.done(r))
+
+    def test_a_change_to_the_failing_test_settles_it(self):
+        r = self.open({"test_greet.py": TEST_FILE})
+        self.fail_named(r)
+        self.assertIn("run it again", self.done(r))
+        r.write("test_greet.py", TEST_FILE + "# touched\n")
+        self.assertNotIn("run it again", self.done(r))
+        (r.root / "test_greet.py").unlink()
+        self.assertNotIn("run it again", self.done(r))
+
+    def test_a_pass_after_a_change_that_reaches_no_test_is_still_flaky(self):
+        r = self.open()
+        self.assertEqual(r.h("checks", "ABC-1")[0], 1)
+        r.write("notes.md", "unrelated\n")
+        r.commit("notes.md")
+        self.assertIn(f"FLAKY {NAME}", r.h("checks", "ABC-1")[1])
+        self.assertEqual([row["test"] for row in self.rows(r)], [NAME])
+
+    def test_a_document_that_code_names_can_be_the_fix(self):
+        r = self.open({"reads.py": 'open("notes.md")\n'})
+        self.assertEqual(r.h("checks", "ABC-1")[0], 1)
+        r.write("notes.md", "the text the test wants\n")
+        self.assertEqual(r.h("checks", "ABC-1")[0], 0)
+        self.assertEqual(self.rows(r), [])
+
+    def test_a_full_checks_run_covers_a_focused_one(self):
+        r = Repo(test_cmd="python3 runner.py {files}", files={"runner.py": RUNNER})
+        self.addCleanup(r.close)
+        r.h("init", "abc-1")
+        self.assertEqual(r.h("checks", "ABC-1", "--files", "a.py")[0], 1)
+        self.assertIn("run it again", self.done(r))
+        self.assertIn(f"FLAKY {NAME}", r.h("checks", "ABC-1")[1])
+        self.assertNotIn("run it again", self.done(r))
+
+    def test_a_retry_pass_that_names_no_test_blocks_done(self):
+        r = self.open({"runner.py": RUNNER.replace("FAIL: test_hi (test_greet.Greet.test_hi)", "it broke")})
+        self.assertIn("named no test", self.fail_then_pass(r))
+        for _ in range(2):  # a later pass does not make it go away
+            out = self.done(r)
+            self.assertIn("FAIL no flaky test from this run", out)
+            self.assertIn("checks test: `python3 runner.py` failed, then passed", out)
+            self.assertNotIn("FLAKY", out)
+            r.write("fix.py", "x = 1\n")
+            self.assertEqual(r.h("checks", "ABC-1")[0], 0)
+
+    def test_an_environment_failure_that_names_no_test_is_not_a_flaky_test(self):
+        r = self.open({"runner.py": RUNNER.replace("FAIL: test_hi (test_greet.Greet.test_hi)",
+                                                   "failure-class: ENV_FLAKY")})
+        self.assertNotIn("named no test", self.fail_then_pass(r))
+        self.assertIn("PASS no flaky test from this run", self.done(r))
+
     def test_a_pass_after_a_code_change_is_a_fix(self):
         r = self.open()
         self.assertEqual(r.h("checks", "ABC-1")[0], 1)

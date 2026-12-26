@@ -18,7 +18,8 @@ import sys
 import time
 from pathlib import Path
 
-from adapters.generic import count_tests as _count_tests, failure_class  # noqa: F401  (core calls these hooks)
+import core
+from adapters.generic import count_tests as _count_tests, failure_class, selected_tests  # noqa: F401  (core calls these hooks)
 
 # XCTest prints "Executed N tests". A Swift Testing summary is "Test run with N tests".
 # Both are summed, so the "Executed 0 tests" line xcodebuild still prints for a
@@ -363,8 +364,8 @@ def simulator_runtime(udid: str) -> str:
     return ""
 
 
-def cmd_sim(a, h) -> int:
-    r = h.Run(a.key).require()
+def cmd_sim(a) -> int:
+    r = core.Run(a.key).require()
     s = r.state()
     if a.action == "status":
         print(f"SIM {s.get('sim_udid') or 'none'} {s.get('sim_name', '')}")
@@ -376,18 +377,18 @@ def cmd_sim(a, h) -> int:
     if s.get("sim_udid") and sim_exists(s["sim_udid"]):
         problem = pin_problem(r.config, r.main) or claimed_sim_problem(r)
         if problem:
-            raise h.Fail(problem)
+            raise core.Fail(problem)
         subprocess.run([*simctl(), "boot", s["sim_udid"]], capture_output=True)
         print(f"SIM {s['sim_udid']} {s.get('sim_name', '')} (already claimed)")
         return 0
     try:
         runtime, devtype, devname = claimed_device(r.config, r.main)
     except RuntimeError as e:
-        raise h.Fail(str(e)) from e
+        raise core.Fail(str(e)) from e
     name = f"harness-{r.key}"
     p = subprocess.run([*simctl(), "create", name, devtype, runtime], capture_output=True, text=True)
     if p.returncode:
-        raise h.Usage(f"simctl create failed: {p.stderr.strip()}")
+        raise core.Usage(f"simctl create failed: {p.stderr.strip()}")
     udid = p.stdout.strip().splitlines()[-1]
     subprocess.run([*simctl(), "boot", udid], capture_output=True)
     r.set(sim_udid=udid, sim_name=f"{devname} ({runtime.rsplit('.', 1)[-1]})")
@@ -430,8 +431,8 @@ def stop_mock(r) -> list[str]:
     return []
 
 
-def cmd_mock(a, h) -> int:
-    r = h.Run(a.key).require()
+def cmd_mock(a) -> int:
+    r = core.Run(a.key).require()
     s = r.state()
     if a.action == "status":
         alive = s.get("mock_pid") and mock_alive(s["mock_pid"])
@@ -443,15 +444,15 @@ def cmd_mock(a, h) -> int:
     if a.action == "args":
         args = ios_cfg(r.config)["mock_launch_args"]
         if not args:
-            raise h.Usage("set [ios] mock_launch_args in .harness/config.toml, e.g. "
+            raise core.Usage("set [ios] mock_launch_args in .harness/config.toml, e.g. "
                           "\"-HarnessBaseURL http://127.0.0.1:{mock_port}\"")
-        print(h.expand(args, r))
+        print(core.expand(args, r))
         return 0
     if not a.scenario:
-        raise h.Usage("mock start needs a scenario name (a folder in .harness/mock/)")
+        raise core.Usage("mock start needs a scenario name (a folder in .harness/mock/)")
     pack = r.main / ".harness" / "mock" / a.scenario
     if not (pack / "routes.json").exists():
-        raise h.Usage(f"no scenario pack at {pack}/routes.json")
+        raise core.Usage(f"no scenario pack at {pack}/routes.json")
     stop_mock(r)
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
@@ -468,7 +469,7 @@ def cmd_mock(a, h) -> int:
             time.sleep(0.1)
     else:
         proc.kill()
-        raise h.Fail(f"mock server did not come up → {r.dir / 'logs' / 'mock.log'}")
+        raise core.Fail(f"mock server did not come up → {r.dir / 'logs' / 'mock.log'}")
     r.set(mock_pid=proc.pid, mock_port=port, mock_scenario=a.scenario)
     r.journal("decided", f"mock {a.scenario} on port {port}")
     print(f"MOCK up scenario={a.scenario} port={port} requests→ {r.dir / 'verify' / 'mock-requests.jsonl'}")
@@ -485,17 +486,17 @@ def tx_armed(state: dict) -> bool:
         return False
 
 
-def cmd_tx(a, h) -> int:
-    r = h.Run(a.key).require()
+def cmd_tx(a) -> int:
+    r = core.Run(a.key).require()
     if a.action == "disarm":
         r.set(tx_armed="", tx_armed_at="", tx_account="")
         print("TX disarmed")
         return 0
-    items = {i["id"]: i for i in h.parse_intent(r.dir / "intent.md")}
+    items = {i["id"]: i for i in core.parse_intent(r.dir / "intent.md")}
     if items.get(a.item, {}).get("method") != "tx":
-        raise h.Fail(f"{a.item} is not a [tx] item in intent.md: value-moving taps are armed only for a tx proof")
+        raise core.Fail(f"{a.item} is not a [tx] item in intent.md: value-moving taps are armed only for a tx proof")
     if not a.account:
-        raise h.Usage("--account names the test account the value moves on")
+        raise core.Usage("--account names the test account the value moves on")
     r.set(tx_armed=a.item, tx_armed_at=time.time(), tx_account=a.account)
     r.journal("decided", f"tx armed for {a.item} on test account {a.account} (one tap, {TX_ARM_MINUTES} min ceiling)")
     print(f"TX armed for {a.item} on {a.account}: one tap, {TX_ARM_MINUTES} min ceiling")
@@ -504,13 +505,13 @@ def cmd_tx(a, h) -> int:
 
 # ---------------------------------------------------------------- design review record
 
-def cmd_design(a, h) -> int:
-    r = h.Run(a.key).require()
+def cmd_design(a) -> int:
+    r = core.Run(a.key).require()
     data = json.loads(Path(a.file).read_text())
     if data.get("verdict") not in ("MATCH", "MISMATCH"):
-        raise h.Usage("design review verdict must be MATCH or MISMATCH")
+        raise core.Usage("design review verdict must be MATCH or MISMATCH")
     if data.get("head") != r.head():
-        raise h.Fail(f"design review covers {str(data.get('head'))[:12]}, HEAD is {r.head()[:12]}: re-review HEAD")
+        raise core.Fail(f"design review covers {str(data.get('head'))[:12]}, HEAD is {r.head()[:12]}: re-review HEAD")
     (r.dir / "reports" / "design.json").write_text(json.dumps(data, indent=2))
     r.journal("found", f"design review {data['verdict']} ({len(data.get('diffs', []))} diffs)")
     print(f"DESIGN {data['verdict']}")
@@ -654,16 +655,16 @@ def typing_driver_problem() -> str:
     return TYPING_DRIVER_MISSING
 
 
-def read_env_value(path: Path, name: str, h) -> str:
+def read_env_value(path: Path, name: str) -> str:
     """The value of ``name`` in an env file. Matching quotes are stripped. Nothing is expanded."""
     if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
-        raise h.Usage(f"--text-env must be a variable name, got {name}")
+        raise core.Usage(f"--text-env must be a variable name, got {name}")
     if not path.is_file():
-        raise h.Usage("no env file")
+        raise core.Usage("no env file")
     try:
         text = path.read_text()
     except OSError:
-        raise h.Usage("cannot read the env file") from None
+        raise core.Usage("cannot read the env file") from None
     found = None
     for raw in text.splitlines():
         line = raw.strip()
@@ -681,9 +682,9 @@ def read_env_value(path: Path, name: str, h) -> str:
             value = value[1:-1]
         found = value
     if found is None:
-        raise h.Fail(f"{name} is not set in the env file")
+        raise core.Fail(f"{name} is not set in the env file")
     if found == "":
-        raise h.Fail(f"{name} is empty in the env file")
+        raise core.Fail(f"{name} is empty in the env file")
     return found
 
 
@@ -767,11 +768,11 @@ def field_problem(elements: list[dict], secret: str) -> str | None:
     return None
 
 
-def _run_axe(args: list[str], stdin: str | None, h):
+def _run_axe(args: list[str], stdin: str | None):
     try:
         return subprocess.run([*axe_argv(), *args], input=stdin, capture_output=True, text=True)
     except FileNotFoundError:
-        raise h.Fail(TYPING_DRIVER_MISSING) from None
+        raise core.Fail(TYPING_DRIVER_MISSING) from None
 
 
 def _otp_code(stdout: str) -> str:
@@ -808,23 +809,23 @@ def _fetch_otp(cmd: str, cwd: Path) -> tuple[str | None, int]:
     return None, last
 
 
-def _accessibility_tree(udid: str, h):
-    described = _run_axe(["describe-ui", "--udid", udid], None, h)
+def _accessibility_tree(udid: str):
+    described = _run_axe(["describe-ui", "--udid", udid], None)
     if described.returncode != 0:
-        raise h.Fail(f"cannot read the accessibility tree (axe describe-ui exit {described.returncode})")
+        raise core.Fail(f"cannot read the accessibility tree (axe describe-ui exit {described.returncode})")
     try:
         return json.loads(described.stdout)
     except json.JSONDecodeError:
-        raise h.Fail("the accessibility dump is not JSON") from None
+        raise core.Fail("the accessibility dump is not JSON") from None
 
 
-def _type_into_field(udid: str, secret: str, tree, r, h) -> int:
+def _type_into_field(udid: str, secret: str, tree, r) -> int:
     why = field_problem(flatten_elements(tree), secret)
     if why:
-        raise h.Fail(why)
-    typed = _run_axe(["type", "--stdin", "--udid", udid], secret, h)
+        raise core.Fail(why)
+    typed = _run_axe(["type", "--stdin", "--udid", udid], secret)
     if typed.returncode != 0:
-        raise h.Fail(f"typing failed (axe type exit {typed.returncode})")
+        raise core.Fail(f"typing failed (axe type exit {typed.returncode})")
     line = f"typed {len(secret)} characters"
     log = r.dir / "logs" / "type.log"
     log.parent.mkdir(parents=True, exist_ok=True)
@@ -835,26 +836,26 @@ def _type_into_field(udid: str, secret: str, tree, r, h) -> int:
     return 0
 
 
-def cmd_type(a, h) -> int:
+def cmd_type(a) -> int:
     """Type a seed or one-time code into the focused masked field. Print only its length."""
-    r = h.Run(a.key).require()
+    r = core.Run(a.key).require()
     problem = typing_driver_problem()
     if problem:
-        raise h.Fail(problem)
+        raise core.Fail(problem)
     udid = str(r.state().get("sim_udid") or "").strip()
     if not udid:
-        raise h.Fail("no simulator claimed: `harness ios sim claim <T>` first")
+        raise core.Fail("no simulator claimed: `harness ios sim claim <T>` first")
     if a.otp and (a.text_env or a.env_file):
-        raise h.Usage("--otp does not take --text-env or --env-file")
-    tree = _accessibility_tree(udid, h)
+        raise core.Usage("--otp does not take --text-env or --env-file")
+    tree = _accessibility_tree(udid)
     if a.otp:
         cmd = str(ios_cfg(r.config).get("otp_cmd") or "").strip()
         if not cmd:
-            raise h.Usage("set [ios] otp_cmd in .harness/config.toml to the command that prints a one-time code")
+            raise core.Usage("set [ios] otp_cmd in .harness/config.toml to the command that prints a one-time code")
         # Refuse an obvious wrong field before fetching, so a one-time code is not spent.
         why = field_problem(flatten_elements(tree), "")
         if why:
-            raise h.Fail(why)
+            raise core.Fail(why)
         secret, status = _fetch_otp(cmd, r.root)
         if not secret:
             if status == 0:
@@ -865,9 +866,9 @@ def cmd_type(a, h) -> int:
             return shown
     else:
         if not a.text_env or not a.env_file:
-            raise h.Usage("type needs --text-env and --env-file, or --otp")
-        secret = read_env_value(Path(a.env_file), a.text_env, h)
-    return _type_into_field(udid, secret, tree, r, h)
+            raise core.Usage("type needs --text-env and --env-file, or --otp")
+        secret = read_env_value(Path(a.env_file), a.text_env)
+    return _type_into_field(udid, secret, tree, r)
 
 
 def github_slug(url: str) -> str:
@@ -875,25 +876,25 @@ def github_slug(url: str) -> str:
     return m.group(1) if m else ""
 
 
-def cmd_media(a, h) -> int:
+def cmd_media(a) -> int:
     """Commit screenshots to `harness-media/<t>` (never the PR branch) and print image markdown for the PR body.
 
     A file must already be in the run's capture log, recorded with the UI snapshot that was on screen.
     A snapshot label that matches a secret word refuses the push. A dev-menu word is printed and still pushed.
     """
-    r = h.Run(a.key).require()
+    r = core.Run(a.key).require()
     flags = []
     for f in a.files:
         p = Path(f)
         if not p.is_file() or p.suffix.lower() not in (".png", ".jpg", ".jpeg", ".gif", ".mp4", ".mov"):
-            raise h.Usage(f"{f}: only existing image or video files")
+            raise core.Usage(f"{f}: only existing image or video files")
         entry = capture_for(r.main, r.key, p)
         if entry is None:
-            raise h.Fail(f"{p.name} is not in the capture log: take snapshot_ui, then a simulator screenshot, and pass that file")
+            raise core.Fail(f"{p.name} is not in the capture log: take snapshot_ui, then a simulator screenshot, and pass that file")
         labels = entry["labels"]
         word = matching_word(secret_screen_words(r.config), labels)
         if word:
-            raise h.Fail(f"{p.name} is a secret screen: its snapshot matches '{word}'")
+            raise core.Fail(f"{p.name} is a secret screen: its snapshot matches '{word}'")
         dev = matching_word(DEV_MENU_WORDS, labels)
         if dev:
             flags.append(f"FLAG dev-menu: {p.name} matches '{dev}'")
@@ -902,14 +903,13 @@ def cmd_media(a, h) -> int:
     env = {**os.environ, "GIT_INDEX_FILE": str(r.dir / "media.index")}
 
     def g(*args, stdin=None):
-        p = subprocess.run(["git", "-C", str(r.main), *args], capture_output=True, text=True, env=env, input=stdin)
+        p = core.git_run(r.main, *args, env=env, input=stdin)
         if p.returncode:
-            raise h.Usage(f"git {' '.join(args)} failed: {p.stderr.strip()}")
+            raise core.Usage(f"git {' '.join(args)} failed: {p.stderr.strip()}")
         return p.stdout.strip()
 
-    subprocess.run(["git", "-C", str(r.main), "fetch", "--quiet", remote, f"{ref}:{ref}"], capture_output=True)
-    parent = subprocess.run(["git", "-C", str(r.main), "rev-parse", "--verify", "--quiet", ref],
-                            capture_output=True, text=True).stdout.strip()
+    core.git_run(r.main, "fetch", "--quiet", remote, f"{ref}:{ref}")
+    parent = core.git_run(r.main, "rev-parse", "--verify", "--quiet", ref).stdout.strip()
     (r.dir / "media.index").unlink(missing_ok=True)
     if parent:
         g("read-tree", parent)
@@ -923,12 +923,10 @@ def cmd_media(a, h) -> int:
     tree = g("write-tree")
     commit = g("commit-tree", tree, *(["-p", parent] if parent else []), "-m", f"{r.key} PR media")
     g("update-ref", ref, commit)
-    push = subprocess.run(["git", "-C", str(r.main), "push", "--quiet", remote, f"{commit}:{ref}"],
-                          capture_output=True, text=True)
+    push = core.git_run(r.main, "push", "--quiet", remote, f"{commit}:{ref}")
     if push.returncode:
-        raise h.Usage(f"pushing media failed: {push.stderr.strip()}")
-    slug = github_slug(subprocess.run(["git", "-C", str(r.main), "remote", "get-url", remote],
-                                      capture_output=True, text=True).stdout)
+        raise core.Usage(f"pushing media failed: {push.stderr.strip()}")
+    slug = github_slug(core.git_run(r.main, "remote", "get-url", remote).stdout)
     for flag in flags:
         print(flag)
     for name in names:
@@ -939,13 +937,13 @@ def cmd_media(a, h) -> int:
 
 # ---------------------------------------------------------------- core hooks
 
-def ui_changed(r, h) -> list[str]:
-    files = h.git(r.root, "diff", "--name-only", f"{r.state()['base_sha']}..HEAD").splitlines()
+def ui_changed(r) -> list[str]:
+    files = core.git(r.root, "diff", "--name-only", f"{r.state()['base_sha']}..HEAD").splitlines()
     globs = ios_cfg(r.config)["ui_globs"]
     return [f for f in files if any(fnmatch.fnmatch(f, g) or fnmatch.fnmatch(Path(f).name, g) for g in globs)]
 
 
-def done_gates(r, h) -> list[str]:
+def done_gates(r) -> list[str]:
     problems = []
     conflict = claimed_sim_problem(r)
     if conflict:
@@ -962,8 +960,8 @@ def done_gates(r, h) -> list[str]:
                 problems.append("design review does not cover HEAD")
             elif d.get("verdict") != "MATCH":
                 problems.append(f"design review says {d.get('verdict')}")
-    if ios_cfg(r.config)["pr_media"] != "off" and ui_changed(r, h):
-        body = (h.pr_view(r) or {}).get("body", "")
+    if ios_cfg(r.config)["pr_media"] != "off" and ui_changed(r):
+        body = (core.pr_view(r) or {}).get("body", "")
         if not re.search(r"!\[[^\]]*\]\(|<img\s", body):
             problems.append("UI files changed but the PR body has no screenshot (`harness.py ios media`)")
     if r.state().get("tx_armed"):
@@ -971,7 +969,7 @@ def done_gates(r, h) -> list[str]:
     return problems
 
 
-def cleanup(r, h) -> list[str]:
+def cleanup(r) -> list[str]:
     return stop_mock(r) + release_sim(r)
 
 
@@ -989,7 +987,7 @@ def ui_driver_problem(main: Path) -> str:
         f"UI driver missing: claude mcp add --scope local {UI_DRIVER_NAME} -- npx -y {UI_DRIVER} mcp"
 
 
-def init_notes(r, h) -> list[str]:
+def init_notes(r) -> list[str]:
     """Said at init, before planning, so the run can plan its proofs around a missing driver."""
     if not ui_driver_problem(r.main):
         return []
@@ -997,7 +995,7 @@ def init_notes(r, h) -> list[str]:
             "companion is used (`harness doctor` has the fix)"]
 
 
-def doctor_checks(main: Path, cfg: dict, h) -> list:
+def doctor_checks(main: Path, cfg: dict) -> list:
     def xcode():
         if not shutil.which("xcodebuild"):
             return "xcodebuild not on PATH (install Xcode, then `xcode-select -s`)"
@@ -1033,35 +1031,32 @@ def doctor_checks(main: Path, cfg: dict, h) -> list:
             ("tests_ran_regex on the Xcode 27 fixture", count_regex)]
 
 
-def register(sub, h) -> None:
-    def bind(fn):
-        return lambda a: fn(a, h)
-
+def register(sub) -> None:
     ios = sub.add_parser("ios", help="iOS adapter: simulator, mock backend, tx arming, design review, PR media, seed and OTP typing")
     isub = ios.add_subparsers(dest="ios_cmd", required=True)
 
     s = isub.add_parser("sim", help="claim (create + boot), release or show this run's own simulator")
     s.add_argument("action", choices=["claim", "release", "status"])
     s.add_argument("key")
-    s.set_defaults(fn=bind(cmd_sim))
+    s.set_defaults(fn=cmd_sim)
 
     s = isub.add_parser("mock", help="start/stop the mock backend on a scenario pack, or print launch args")
     s.add_argument("action", choices=["start", "stop", "status", "args"])
     s.add_argument("key")
     s.add_argument("scenario", nargs="?")
-    s.set_defaults(fn=bind(cmd_mock))
+    s.set_defaults(fn=cmd_mock)
 
     s = isub.add_parser("tx", help="arm one value-moving tap for a [tx] item on a test account, or disarm")
     s.add_argument("action", choices=["arm", "disarm"])
     s.add_argument("key")
     s.add_argument("item", nargs="?")
     s.add_argument("--account")
-    s.set_defaults(fn=bind(cmd_tx))
+    s.set_defaults(fn=cmd_tx)
 
     s = isub.add_parser("design", help="record the design reviewer's verdict for HEAD")
     s.add_argument("key")
     s.add_argument("--file", required=True)
-    s.set_defaults(fn=bind(cmd_design))
+    s.set_defaults(fn=cmd_design)
 
     s = isub.add_parser("type", help="type a seed or one-time code into the focused masked field; prints only the length")
     s.add_argument("key")
@@ -1069,9 +1064,9 @@ def register(sub, h) -> None:
                    help="type the code printed by [ios] otp_cmd; the code is never printed")
     s.add_argument("--text-env", help="variable name in the env file; the value is never printed")
     s.add_argument("--env-file", help="env file to read the variable from")
-    s.set_defaults(fn=bind(cmd_type))
+    s.set_defaults(fn=cmd_type)
 
     s = isub.add_parser("media", help="push screenshots to a media branch and print PR image markdown")
     s.add_argument("key")
     s.add_argument("files", nargs="+")
-    s.set_defaults(fn=bind(cmd_media))
+    s.set_defaults(fn=cmd_media)

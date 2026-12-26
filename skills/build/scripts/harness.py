@@ -8,100 +8,56 @@ Exit codes: 0 ok · 1 rule failed · 2 usage or environment error · 3 waiting o
 """
 from __future__ import annotations
 
+import os
+import sys
 
-def _reexec_py311():
-    """Re-exec under Python 3.11+ before any 3.11-only import. ADR 0004."""
-    import sys
-    if sys.version_info >= (3, 11):
-        return
-    import os
-    folder = os.path.dirname(os.path.abspath(__file__))
-    for _ in range(6):
-        finder = os.path.join(folder, "hooks", "py311.py")
-        if os.path.isfile(finder):
-            import importlib.util
-            spec = importlib.util.spec_from_file_location("_harness_py311", finder)
-            mod = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(mod)
-            mod.reexec()
-            return
-        parent = os.path.dirname(folder)
-        if parent == folder:
-            break
-        folder = parent
-    sys.stderr.write("Python 3.11+ launcher missing from this plugin\n")
-    raise SystemExit(2)
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "hooks"))
+import py311  # noqa: E402
 
-
-_reexec_py311()
+py311.reexec()  # before any 3.11-only import (ADR 0004)
 
 import argparse
-import contextlib
 import datetime as dt
 import fcntl
-import fnmatch
 import hashlib
 import importlib
 import json
-import os
 import re
 import shlex
 import shutil
 import subprocess
-import sys
-import tempfile
 import threading
 import time
-import tomllib
 from pathlib import Path
 
-PLUGIN_ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # adapters/ package
-import diagnosis  # noqa: E402
-import flaky  # noqa: E402
-import forward_port  # noqa: E402
-import hotfix  # noqa: E402
-import probes  # noqa: E402
-import reality
-import review_eval  # noqa: E402
-import review_rounds  # noqa: E402
-import risk  # noqa: E402
+try:
+    import diagnosis
+    import flaky
+    import forward_port
+    import hotfix
+    import probes
+    import pull_request
+    import api_calls
+    import core
+    import same_command
+    import reality
+    import review_eval
+    import review_rounds
+    import risk
+    import verify_index
+    from adapters import api, ios
+except Exception as e:  # an adapter that cannot load is an environment error, not a failed rule
+    print(f"ERROR the harness failed to load: {type(e).__name__}: {e}", file=sys.stderr)
+    raise SystemExit(2)
+
 TICKET_RE = re.compile(r"^[A-Za-z][A-Za-z0-9]*-[0-9]+$")
 SLUG_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+){0,3}$")
-METHODS = {"static", "unit", "e2e", "api", "sim", "mock", "tx", "device"}
-RISK_AREAS = ("transactions", "auth", "persistence", "money", "security")
-RISK_AREA_LINE = re.compile(r"(?m)^Risk areas:\s*(.*)$")
-CMD_METHODS = {"unit", "e2e", "api"}          # a pass is recorded only by running the command
+# Files the harness itself writes in `verify/`: never evidence for an item.
+HARNESS_RECORDS = {"proofs.jsonl", "INDEX.md", "checks.json", "flaky.jsonl", "forward-port.jsonl"}
 EVIDENCE_METHODS = {"sim", "mock", "tx", "device"}  # a pass needs an evidence file
 SEVERITIES = ("P1", "P2", "P3")
 NEEDS_TAGS = ("[device]", "[product]", "[approval]", "[risk]")
-NOTHING_LINE = "Nothing needs you. Good to ship."
-ACTIVE_STATUSES = {"intake", "work"}
-EXCLUDES = ("task/", ".worktrees/", ".harness-dev.log", ".harness-port", ".harness/simulator-pin.json",
-            ".harness/doctor/")
-SECRET_GLOBS = [".env", ".env.*", ".dev.vars", ".dev.vars.*", "*.pem", "*.key", "*.p12", "*.pfx",
-                "*.keystore", "*.jks", "id_rsa*", "id_ed25519*", "*.secrets", "secrets.*"]
-SECRET_OK = {".env.example", ".env.sample", ".env.template", ".dev.vars.example"}
-
-
-def is_secret(path: str, extra: list[str] = ()) -> bool:
-    name = Path(path).name
-    return name not in SECRET_OK and any(fnmatch.fnmatch(name, g) for g in [*SECRET_GLOBS, *extra])
-
-DEFAULT_CONFIG = {
-    "repo": {"base": "main", "branch_prefix": "harness/", "remote": "origin"},
-    "adapter": {"name": "generic"},
-    "commands": {"setup": "", "typecheck": "", "lint": "", "test": "", "tests_ran_regex": ""},
-    "worktree": {"copy": []},
-    "lane": {"full_if": ["public-schema", "migration", "auth", "keys", "value-transfer", "user-data"]},
-    "done": {"extra": []},
-    "hub": {"tasks_dir": ""},
-    "secrets": {"patterns": []},
-    "review": {"sensitive": []},
-    "release": {"deployed_ref_cmd": "", "branch_template": ""},
-    "probes": {},
-    "investigate": {"max_probes": 15, "token_budget": 150000},
-}
 
 # Words in a contract's goal or acceptance that force the full lane on their own.
 CONSEQUENCE_WORDS = {
@@ -117,252 +73,16 @@ CONSEQUENCE_WORDS = {
 REJECTION_REASONS = ("wrong", "intentional", "not-worth-it")
 
 
-class Fail(Exception):
-    """A rule failed (exit 1)."""
-
-
-class Usage(Exception):
-    """Bad arguments or environment (exit 2)."""
-
-
-# ---------------------------------------------------------------- git and paths
-
-def run(cmd: list[str], cwd: Path | str | None = None, check: bool = False) -> subprocess.CompletedProcess:
-    p = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True)
-    if check and p.returncode != 0:
-        raise Usage(f"{' '.join(cmd)} failed: {p.stderr.strip() or p.stdout.strip()}")
-    return p
-
-
-def git(cwd: Path, *args: str, check: bool = True) -> str:
-    return run(["git", "-C", str(cwd), *args], check=check).stdout.strip()
-
-
-def main_root(start: Path | None = None) -> Path:
-    """The main checkout. Derived from --git-common-dir: --show-toplevel returns a worktree."""
-    start = start or Path.cwd()
-    p = run(["git", "-C", str(start), "rev-parse", "--path-format=absolute", "--git-common-dir"])
-    if p.returncode != 0:
-        raise Usage(f"not inside a git repo: {start}")
-    return Path(p.stdout.strip()).parent
-
-
-def now() -> str:
-    return dt.datetime.now().astimezone().isoformat(timespec="seconds")
-
-
-def gh_cmd() -> list[str]:
-    return shlex.split(os.environ.get("HARNESS_GH", "gh"))
-
-
-def gh(*args: str, cwd: Path) -> subprocess.CompletedProcess:
-    return run([*gh_cmd(), *args], cwd=cwd)
-
-
-def load_config(main: Path) -> dict:
-    cfg = json.loads(json.dumps(DEFAULT_CONFIG))
-    path = main / ".harness" / "config.toml"
-    if path.exists():
-        with path.open("rb") as f:
-            for section, values in tomllib.load(f).items():
-                cfg.setdefault(section, {}).update(values)
-    return cfg
-
-
 def harness_version() -> str:
     """Protocol version + a hash over executable behavior (scripts, skills, agents, hooks)."""
     h = hashlib.sha256()
     for sub in ("skills", "agents", "hooks"):
-        for f in sorted((PLUGIN_ROOT / sub).rglob("*")):
+        for f in sorted((core.PLUGIN_ROOT / sub).rglob("*")):
             if f.is_file() and f.suffix in {".py", ".md", ".json"} and "test" not in f.name:
                 h.update(f.read_bytes())
-    manifest = PLUGIN_ROOT / ".claude-plugin" / "plugin.json"
+    manifest = core.PLUGIN_ROOT / ".claude-plugin" / "plugin.json"
     version = json.loads(manifest.read_text()).get("version", "0") if manifest.exists() else "0"
     return f"{version}+{h.hexdigest()[:10]}"
-
-
-# ---------------------------------------------------------------- run folder and state
-
-class Run:
-    def __init__(self, key: str, start: Path | None = None):
-        self.key = key
-        self.main = main_root(start)
-        self.dir = self.main / "task" / key
-        self.config = load_config(self.main)
-
-    @property
-    def state_path(self) -> Path:
-        return self.dir / "state.yaml"
-
-    def exists(self) -> bool:
-        return self.state_path.exists()
-
-    def require(self) -> "Run":
-        if not self.exists():
-            raise Usage(f"no run folder for {self.key}: run `harness.py init {self.key}` first")
-        return self
-
-    def state(self) -> dict:
-        return read_flat(self.state_path) if self.exists() else {}
-
-    def set(self, **values) -> None:
-        s = self.state()
-        s.update({k: ("" if v is None else str(v)) for k, v in values.items()})
-        write_flat(self.state_path, s)
-
-    @property
-    def root(self) -> Path:
-        wt = self.state().get("worktree")
-        if not wt:
-            raise Usage(f"{self.key} has no worktree in state.yaml")
-        return Path(wt)
-
-    def head(self) -> str:
-        return git(self.root, "rev-parse", "HEAD")
-
-    def dirty(self) -> list[str]:
-        out = git(self.root, "status", "--porcelain")
-        return [l for l in out.splitlines() if l.strip()]
-
-    def build_id(self) -> str:
-        """Fingerprint of the built tree, plus adapter inputs when the adapter provides them.
-
-        A clean tree is ``HEAD^{tree}``. A dirty tree is hashed through a temporary index,
-        so the same files match whether or not they have been committed. There is no path
-        ignore list. Adapters without ``fingerprint_extra(run)`` get that tree hash unchanged.
-        """
-        cached = getattr(self, "_cached_build_id", None)
-        if cached is not None:
-            return cached
-        tree = self._tree_hash()
-        extra = self._fingerprint_extra()
-        if not extra:
-            result = tree
-        else:
-            result = hashlib.sha256(f"{tree}\0{extra}".encode()).hexdigest()
-        self._cached_build_id = result
-        return result
-
-    def _tree_hash(self) -> str:
-        if not self.dirty():
-            return git(self.root, "rev-parse", "HEAD^{tree}")
-        # Outside the worktree, so a TMPDIR inside it cannot be hashed into itself.
-        index_dir = self.dir / "logs"
-        index_dir.mkdir(parents=True, exist_ok=True)
-        fd, index = tempfile.mkstemp(prefix="index-", dir=index_dir)
-        os.close(fd)
-        os.unlink(index)
-        env = os.environ.copy()
-        env["GIT_INDEX_FILE"] = index
-        try:
-            def g(*args: str) -> str:
-                p = subprocess.run(["git", "-C", str(self.root), *args], env=env,
-                                   capture_output=True, text=True)
-                if p.returncode != 0:
-                    raise Usage(f"git {' '.join(args)} failed: {p.stderr.strip() or p.stdout.strip()}")
-                return p.stdout.strip()
-
-            g("read-tree", "HEAD")
-            # Repo excludes only (info/exclude, gitignore). A private ignore list
-            # would let a stale proof survive; these are the rules a commit uses.
-            g("add", "-A")
-            return g("write-tree")
-        finally:
-            for path in (index, index + ".lock"):
-                try:
-                    os.unlink(path)
-                except OSError:
-                    pass
-
-    def _fingerprint_extra(self) -> str:
-        fn = getattr(adapter(self), "fingerprint_extra", None)
-        if not callable(fn):
-            return ""
-        extra = fn(self)
-        return "" if extra is None else str(extra)
-
-    def contract(self) -> dict | None:
-        path = self.state().get("contract")
-        return parse_contract(Path(path).read_text()) if path and Path(path).exists() else None
-
-    def journal(self, kind: str, text: str) -> None:
-        with (self.dir / "journal.md").open("a") as f:
-            f.write(f"- {now()} **{kind}** {text}\n")
-
-
-def parse_flat(text: str) -> dict:
-    out = {}
-    for line in text.splitlines():
-        if line.strip() and not line.lstrip().startswith("#") and ":" in line:
-            k, v = line.split(":", 1)
-            out[k.strip()] = v.strip()
-    return out
-
-
-def read_flat(path: Path) -> dict:
-    return parse_flat(path.read_text())
-
-
-def write_flat(path: Path, values: dict) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text("".join(f"{k}: {v}\n" for k, v in values.items()))
-    os.replace(tmp, path)
-
-
-def active_runs(main: Path) -> list[dict]:
-    runs = []
-    for sp in sorted((main / "task").glob("*/state.yaml")):
-        s = read_flat(sp)
-        if s.get("status") in ACTIVE_STATUSES:
-            runs.append(s)
-    return runs
-
-
-# ---------------------------------------------------------------- contract and intent parsing
-
-def sections(text: str) -> dict[str, str]:
-    out, name, buf = {}, None, []
-    for line in text.splitlines():
-        m = re.match(r"^##\s+(.+?)\s*$", line)
-        if m:
-            if name is not None:
-                out[name] = "\n".join(buf).strip()
-            name, buf = m.group(1).split("  ")[0].strip().lower(), []
-        elif name is not None:
-            buf.append(line)
-    if name is not None:
-        out[name] = "\n".join(buf).strip()
-    return out
-
-
-def parse_contract(text: str) -> dict:
-    sec = sections(text)
-    acceptance = [m.group(2).strip() for m in
-                  (re.match(r"^\s*(\d+)[.)]\s+(.*)", l) for l in sec.get("acceptance", "").splitlines()) if m]
-    touches = re.findall(r"`([^`]+)`", sec.get("touches", "")) or [
-        l.lstrip("-* ").strip() for l in sec.get("touches", "").splitlines() if l.strip().startswith(("-", "*"))]
-    return {"sections": sec, "goal": sec.get("goal", ""), "acceptance": acceptance,
-            "open": sec.get("open", ""), "touches": touches, "text": text}
-
-
-_SECTION_BULLET = re.compile(r"^[-*]\s+")
-
-
-def contract_section_lines(text: str, section: str) -> list[str]:
-    """Non-empty lines under `## <section>`, with one leading bullet marker removed.
-
-    Done gates that require a declaration to be quoted in the handoff share this
-    (breaking changes and removed tests). The remainder is kept verbatim so a
-    contract can quote a checker line exactly.
-    """
-    body = sections(text).get(section.strip().lower(), "")
-    lines = []
-    for raw in body.splitlines():
-        line = _SECTION_BULLET.sub("", raw.strip(), count=1).strip()
-        if line:
-            lines.append(line)
-    return lines
 
 
 def removal_has_reason(line: str) -> bool:
@@ -383,149 +103,37 @@ def removal_covers(line: str) -> int:
     return len([name for name in subject.split(",") if name.strip()])
 
 
-def handoff_omits(handoff: str, lines: list[str]) -> list[str]:
-    """Declarations that do not appear as their own token in the handoff.
-
-    A longer path must not satisfy a shorter one: ``removed POST /items`` is
-    not listed by ``removed POST /items/{id}``. A bullet line or a sentence
-    that contains the exact declaration still counts.
-    """
-    missing = []
-    for line in lines:
-        if re.search(rf"(?m)(?<!\S){re.escape(line)}(?!\S)", handoff) is None:
-            missing.append(line)
-    return missing
-
-
-INTENT_ITEM_RE = re.compile(r"^-\s+(A\d+)\s+\[([^\]]+)\]\s+(.+)$")
-
-
-def parse_intent_items(text: str) -> list[dict]:
-    """`- A1 [unit] text` or `- A2 [tx, risk:transactions] text`, under `## Acceptance`."""
-    items = []
-    for line in sections(text).get("acceptance", "").splitlines():
-        m = INTENT_ITEM_RE.match(line.strip())
-        if not m:
-            continue
-        tags = [t.strip().lower() for t in m.group(2).split(",")]
-        method = tags[0]
-        if method.split(":")[0] not in METHODS:
-            raise Fail(f"{m.group(1)}: unknown proof method '{method}' (use one of {sorted(METHODS)})")
-        areas = []
-        for tag in tags[1:]:
-            if tag == "risk":
-                raise Fail(f"{m.group(1)}: bare 'risk' is not a tag; write risk:<area> "
-                           f"({', '.join(RISK_AREAS)})")
-            if not tag.startswith("risk:"):
-                continue
-            area = tag.split(":", 1)[1].strip()
-            if area not in RISK_AREAS:
-                raise Fail(f"{m.group(1)}: unknown risk area '{area}' "
-                           f"(write risk:<area>, one of {', '.join(RISK_AREAS)})")
-            if area not in areas:
-                areas.append(area)
-        items.append({"id": m.group(1), "method": method, "risk": bool(areas),
-                      "areas": areas, "migration": "migration" in tags[1:], "text": m.group(3)})
-    if not items:
-        raise Fail("intent.md has no acceptance items in `- A1 [method] text` form")
-    return items
-
-
-def parse_intent(path: Path) -> list[dict]:
-    if not path.exists():
-        raise Usage(f"missing {path}: write the acceptance items there first (see references/run-files.md)")
-    return parse_intent_items(path.read_text())
-
-
-def listed_areas(text: str) -> tuple[list[str] | None, list[str]]:
-    """The `Risk areas:` names, or None when the line is absent, plus line problems."""
-    matches = RISK_AREA_LINE.findall(text)
-    if not matches:
-        return None, ["intent.md has no `Risk areas:` line"]
-    problems = []
-    if len(matches) > 1:
-        problems.append("intent.md has more than one `Risk areas:` line")
-    names = [part.strip().lower() for part in matches[0].split(",") if part.strip()]
-    if not names:
-        problems.append("`Risk areas:` names nothing")
-        return [], problems
-    for name in names:
-        if name not in RISK_AREAS and name != "none":
-            problems.append(f"unknown risk area '{name}' (use {', '.join(RISK_AREAS)}, or none)")
-    if "none" in names and names != ["none"]:
-        problems.append("`Risk areas: none` cannot be combined with other areas")
-    return names, problems
-
-
-def _areas_usable(areas: list[str] | None, problems: list[str]) -> bool:
-    if not areas:
-        return False
-    bad = ("unknown risk area", "cannot be combined", "names nothing", "more than one")
-    return not any(any(token in problem for token in bad) for problem in problems)
-
-
-def tagged_by_area(items: list[dict]) -> dict[str, list[dict]]:
-    grouped: dict[str, list[dict]] = {}
-    for it in items:
-        for area in it.get("areas", []):
-            grouped.setdefault(area, []).append(it)
-    return grouped
-
-
-def tag_alignment_problems(areas: list[str], items: list[dict]) -> list[str]:
-    grouped = tagged_by_area(items)
-    if areas == ["none"]:
-        return [f"`Risk areas: none` but {it['id']} is tagged risk:{area}"
-                for area, group in grouped.items() for it in group]
-    problems = []
-    declared = [area for area in areas if area in RISK_AREAS]
-    for area in declared:
-        if area not in grouped:
-            problems.append(f"{area}: no item tagged risk:{area}")
-    declared_set = set(declared)
-    for area, group in grouped.items():
-        if area not in declared_set:
-            ids = ", ".join(it["id"] for it in group)
-            problems.append(f"{ids} tagged risk:{area}, which is not declared")
-    return problems
-
-
-def count_problem(where: str, n: int) -> str:
-    noun = "item" if n == 1 else "items"
-    return f"{where} has {n} acceptance {noun}; a run carries 2-6"
-
-
-def count_problems(r: Run, n: int) -> list[str]:
+def count_problems(r: core.Run, n: int) -> list[str]:
     problems = []
     if not 2 <= n <= 6:
-        problems.append(count_problem("intent.md", n))
+        problems.append(core.count_problem("intent.md", n))
     c = r.contract()
     if c is not None:
         cn = len(c["acceptance"])
         if not 2 <= cn <= 6:
-            problems.append(count_problem("contract", cn))
+            problems.append(core.count_problem("contract", cn))
     return problems
 
 
-def intent_problems(r: Run) -> list[str]:
+def intent_problems(r: core.Run) -> list[str]:
     path = r.dir / "intent.md"
     if not path.exists():
         return [f"missing {path}: write the acceptance items there first (see references/run-files.md)"]
     text = path.read_text()
-    areas, problems = listed_areas(text)
+    areas, problems = core.listed_areas(text)
     try:
-        items = parse_intent_items(text)
-    except (Fail, Usage) as e:
+        items = core.parse_intent_items(text)
+    except (core.Fail, core.Usage) as e:
         return problems + [str(e)]
     problems += count_problems(r, len(items))
-    if _areas_usable(areas, problems):
-        problems += tag_alignment_problems(areas, items)
+    if verify_index.areas_usable(areas, problems):
+        problems += verify_index.tag_alignment_problems(areas, items)
     return problems
 
 
 def cmd_intent(a) -> int:
-    r = Run(a.key).require()
-    problems = diagnosis.build_problems(sys.modules[__name__], r) + intent_problems(r)
+    r = core.Run(a.key).require()
+    problems = diagnosis.build_problems(r) + intent_problems(r)
     if problems:
         print("INTENT INVALID:\n" + "\n".join(f"  - {p}" for p in problems))
         return 1
@@ -533,123 +141,11 @@ def cmd_intent(a) -> int:
     return 0
 
 
-def _waiver_line(line: str) -> tuple[str, str]:
-    """(item id, quote) for a `## Waivers` line. Quote is empty when the words are missing."""
-    head = re.match(r"^(A\d+)\b", line)
-    if not head:
-        return "", ""
-    quote = re.search(r'"([^"]+)"', line)
-    words = quote.group(1).strip() if quote else ""
-    return head.group(1), words
-
-
-def contract_waivers(text: str) -> dict[str, str]:
-    """Item id → owner's quoted words, from `## Waivers`.
-
-    The line starts with the item id. A quote may name another id without
-    waiving that other item.
-    """
-    found = {}
-    for line in contract_section_lines(text, "waivers"):
-        item, words = _waiver_line(line)
-        if item and words:
-            found[item] = words
-    return found
-
-
-def unquoted_waiver_ids(text: str) -> set[str]:
-    """Waiver lines that name an item but do not quote the owner's words."""
-    return {item for line in contract_section_lines(text, "waivers")
-            for item, words in [_waiver_line(line)] if item and not words}
-
-
-def _outside_quotes(line: str) -> str:
-    return re.sub(r'"[^"]*"', "", line)
-
-
-def line_says_pass(line: str) -> bool:
-    """`PASS` as a status word. The same word inside a quoted waiver does not count."""
-    return re.search(r"\bPASS\b", _outside_quotes(line)) is not None
-
-
-def run_waivers(r: Run) -> dict[str, str]:
-    c = r.contract()
-    return contract_waivers(c["text"]) if c else {}
-
-
-def proof_is_waived(it: dict, proof: dict | None, waivers: dict[str, str]) -> bool:
-    return bool(it.get("risk") and proof and proof.get("result") == "not-verified" and waivers.get(it["id"]))
-
-
-def waived_ids(r: Run) -> set[str]:
-    items = parse_intent(r.dir / "intent.md")
-    waivers = run_waivers(r)
-    latest, _ = proofs_on_build(r)
-    return {it["id"] for it in items if proof_is_waived(it, latest.get(it["id"]), waivers)}
-
-
-def area_covered(it: dict, proof: dict | None, area: str, waived: bool) -> bool:
-    method = it["method"].split(":")[0]
-    if method == "static" or (area == "transactions" and method != "tx"):
-        return False
-    if not proof:
-        return False
-    if proof["result"] == "pass":
-        return True
-    return proof["result"] == "not-verified" and waived
-
-
-def coverage_problems(areas: list[str], items: list[dict], latest: dict, waivers: dict[str, str]) -> list[str]:
-    if areas == ["none"]:
-        return []
-    grouped = tagged_by_area(items)
-    problems = []
-    for area in [a for a in areas if a in RISK_AREAS]:
-        group = grouped.get(area) or []
-        if not group:
-            continue
-        if any(area_covered(it, latest.get(it["id"]), area,
-                            proof_is_waived(it, latest.get(it["id"]), waivers)) for it in group):
-            continue
-        if area == "transactions":
-            detail = ", ".join(
-                f"{it['id']} is {it['method'].split(':')[0]} "
-                f"{(latest.get(it['id']) or {}).get('result', 'missing')}"
-                for it in group)
-            problems.append(f"transactions: needs a tx pass ({detail})")
-        else:
-            problems.append(f"{area}: needs a non-static pass on an item tagged risk:{area}")
-    return problems
-
-
-def declaration_problems(text: str, items: list[dict], latest: dict, waivers: dict[str, str]) -> list[str]:
-    """Coverage for a present `Risk areas:` line. A missing line is `intent`'s failure, not done's."""
-    areas, problems = listed_areas(text)
-    if areas is None:
-        return []
-    if not _areas_usable(areas, problems):
-        return problems
-    return (tag_alignment_problems(areas, items)
-            + coverage_problems(areas, items, latest, waivers))
-
-
-# ---------------------------------------------------------------- commands: run lifecycle
-
-def ensure_excludes(main: Path) -> None:
-    exclude = Path(git(main, "rev-parse", "--path-format=absolute", "--git-path", "info/exclude"))
-    exclude.parent.mkdir(parents=True, exist_ok=True)
-    lines = exclude.read_text().splitlines() if exclude.exists() else []
-    missing = [e for e in EXCLUDES if e not in lines]
-    if missing:
-        with exclude.open("a") as f:
-            f.write("".join(f"{e}\n" for e in missing))
-
-
-def find_contract(r: Run, ticket: str, hub_slug: str, explicit: str) -> str:
+def find_contract(r: core.Run, ticket: str, hub_slug: str, explicit: str) -> str:
     if explicit:
         p = Path(explicit).expanduser().resolve()
         if not p.exists():
-            raise Usage(f"--contract {p} does not exist")
+            raise core.Usage(f"--contract {p} does not exist")
         return str(p)
     tasks = r.config["hub"].get("tasks_dir", "")
     candidates = []
@@ -658,6 +154,8 @@ def find_contract(r: Run, ticket: str, hub_slug: str, explicit: str) -> str:
     candidates.append(r.main / "tickets" / f"{ticket}.md")
     return next((str(c) for c in candidates if c.exists()), "")
 
+
+# ---------------------------------------------------------------- commands: run lifecycle
 
 HOLDER_STALE = dt.timedelta(minutes=30)
 SESSION_ENVS = ("HARNESS_SESSION", "HARNESS_API_SESSION", "CLAUDE_SESSION_ID")
@@ -818,7 +316,7 @@ def holder_text(holder: dict) -> str:
     lines = [
         f"pid: {holder['pid']}", f"started: {holder['started']}",
         f"session_pid: {holder['session_pid']}", f"session_started: {holder['session_started']}",
-        f"heartbeat: {now()}",
+        f"heartbeat: {core.now()}",
     ]
     if holder.get("session"):
         lines.append(f"session: {holder['session']}")
@@ -832,7 +330,7 @@ def write_holder_fd(lock, holder: dict) -> None:
     lock.flush()
 
 
-def acquire_run_lock(r: Run):
+def acquire_run_lock(r: core.Run):
     """Exclusive flock for this init only. The file's contents are the holder, and they outlive the flock."""
     path = r.dir / ".lock"
     path.touch(exist_ok=True)
@@ -841,14 +339,14 @@ def acquire_run_lock(r: Run):
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
         lock.close()
-        raise Fail(f"another `init {r.key}` is running right now: one live run per ticket")
+        raise core.Fail(f"another `init {r.key}` is running right now: one live run per ticket")
     return lock
 
 
-def settle_holder(r: Run, lock, take_over: bool) -> None:
+def settle_holder(r: core.Run, lock, take_over: bool) -> None:
     """On resume: refuse a live holder, journal a handover or a stale replacement, then record us."""
     lock.seek(0)
-    record = parse_flat(lock.read())
+    record = core.parse_flat(lock.read())
     holder = holder_identity()
     if not record.get("pid"):
         write_holder_fd(lock, holder)
@@ -856,7 +354,7 @@ def settle_holder(r: Run, lock, take_over: bool) -> None:
     reason = holder_stale_reason(record)
     ours = same_holder(record, holder)
     if not reason and not ours and not take_over:
-        raise Fail(
+        raise core.Fail(
             f"{r.key} is held by {holder_name(record)}; heartbeat {record.get('heartbeat', '')}. "
             f"Take over with `harness init {r.key} --take-over`"
         )
@@ -872,8 +370,8 @@ def settle_holder(r: Run, lock, take_over: bool) -> None:
 def touch_holder(key: str) -> bool:
     """Refresh the heartbeat when this command's shell or session is the recorded holder."""
     try:
-        r = Run(key)
-    except Usage:
+        r = core.Run(key)
+    except core.Usage:
         return False
     path = r.dir / ".lock"
     if not r.exists() or not path.exists():
@@ -889,7 +387,7 @@ def touch_holder(key: str) -> bool:
         except OSError:
             return False
         lock.seek(0)
-        record = parse_flat(lock.read())
+        record = core.parse_flat(lock.read())
         if not same_holder(record, holder):
             return False
         write_holder_fd(lock, holder)
@@ -925,73 +423,31 @@ def start_heartbeat(key: str) -> None:
     threading.Thread(target=beat, name="harness-heartbeat", daemon=True).start()
 
 
-def prepare_worktree(main: Path, cfg: dict, root: Path, log: Path) -> list[str]:
-    """Copy listed untracked files (secrets included, never printed) and run the setup command."""
-    notes = []
-    for rel in cfg["worktree"].get("copy", []):
-        src, dst = main / rel, root / rel
-        if not src.exists():
-            notes.append(f"WARN copy: {rel} is missing in the main checkout")
-        elif not dst.exists():
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(src, dst)
-            notes.append(f"COPIED {rel}")
-        elif hashlib.sha256(src.read_bytes()).digest() != hashlib.sha256(dst.read_bytes()).digest():
-            notes.append(f"WARN drift: {rel} differs between main and the worktree (left as is)")
-    setup = (cfg["commands"].get("setup") or "").strip()
-    if setup:
-        res = run_command(setup, root, log)
-        notes.append(f"{'SETUP ok' if res['exit'] == 0 else 'WARN setup failed → tail -50 ' + str(log)}")
-    return notes
-
-
-@contextlib.contextmanager
-def worktree_at(r: Run, ref: str, label: str, notes: list | None = None):
-    """A prepared, throwaway, detached worktree of `ref` (sha, tag or branch).
-
-    Lives at `.worktrees/_<label>-<key>` and is removed on the way out, however
-    the block ends. A leftover from a killed run is removed first. Preparing is
-    best effort: a failed setup shows in `logs/setup-<label>.log`, and in `notes` when given.
-    """
-    root = r.main / ".worktrees" / f"_{label}-{r.key}"
-    if root.exists():
-        git(r.main, "worktree", "remove", "--force", str(root))
-    try:
-        git(r.main, "worktree", "add", "--quiet", "--detach", str(root), ref)
-        prepared = prepare_worktree(r.main, r.config, root, r.dir / "logs" / f"setup-{label}.log")
-        if notes is not None:
-            notes.extend(prepared)
-        yield root
-    finally:
-        git(r.main, "worktree", "remove", "--force", str(root), check=False)
-        git(r.main, "worktree", "prune", check=False)
-
-
 def cmd_init(a) -> int:
     if a.adhoc:
         if not SLUG_RE.match(a.adhoc):
-            raise Usage("--adhoc needs a kebab-case slug of at most 4 words")
+            raise core.Usage("--adhoc needs a kebab-case slug of at most 4 words")
         key = f"adhoc-{a.adhoc}"
     elif a.ticket and TICKET_RE.match(a.ticket):
         key = a.ticket.upper()
     else:
-        raise Usage("give a ticket id like ABC-123, or --adhoc <slug>. Never invent a ticket id.")
+        raise core.Usage("give a ticket id like ABC-123, or --adhoc <slug>. Never invent a ticket id.")
     if a.no_reality_check and a.unattended:
-        raise Usage("--no-reality-check is the owner's override; an unattended run cannot skip the repo reality check")
+        raise core.Usage("--no-reality-check is the owner's override; an unattended run cannot skip the repo reality check")
     if a.take_over and a.unattended:
-        raise Usage("--take-over needs the owner; an unattended run cannot take a live holder")
+        raise core.Usage("--take-over needs the owner; an unattended run cannot take a live holder")
     if a.investigate and a.unattended:
-        raise Usage("--investigate waits on the owner at the diagnosis gate; it cannot run --unattended")
+        raise core.Usage("--investigate waits on the owner at the diagnosis gate; it cannot run --unattended")
     if a.investigate and a.contract:
-        raise Usage("--investigate takes no --contract: the Diagnosis writes the run's contract")
-    r = Run(key)
+        raise core.Usage("--investigate takes no --contract: the Diagnosis writes the run's contract")
+    r = core.Run(key)
     if a.release_branch is not None:
         if not a.investigate and not diagnosis.investigates(r.state()):
-            raise Usage("--release-branch names where a Hotfix lands: it belongs to an --investigate run")
-        hotfix.check_name(sys.modules[__name__], r, a.release_branch)
+            raise core.Usage("--release-branch names where a Hotfix lands: it belongs to an --investigate run")
+        hotfix.check_name(r, a.release_branch)
     if a.deployed and not a.investigate and not diagnosis.investigates(r.state()):
-        raise Usage("--deployed names the broken release: it belongs to an --investigate run")
-    ensure_excludes(r.main)
+        raise core.Usage("--deployed names the broken release: it belongs to an --investigate run")
+    core.ensure_excludes(r.main)
     cfg = r.config["repo"]
 
     r.dir.mkdir(parents=True, exist_ok=True)
@@ -1000,15 +456,15 @@ def cmd_init(a) -> int:
     if r.exists():
         s = r.state()
         if a.investigate and not diagnosis.investigates(s):
-            raise Usage(f"{key} is already an ordinary build run; --investigate only starts a new run")
+            raise core.Usage(f"{key} is already an ordinary build run; --investigate only starts a new run")
         if a.unattended and diagnosis.investigates(s):
-            raise Usage(f"{key} is an investigate run; it cannot run --unattended")
+            raise core.Usage(f"{key} is an investigate run; it cannot run --unattended")
         settle_holder(r, lock, bool(a.take_over))
         if a.deployed:
-            diagnosis.set_deployed(sys.modules[__name__], r, a.deployed)
+            diagnosis.set_deployed(r, a.deployed)
         blocked = ""
         if a.release_branch:
-            blocked = hotfix.set_release_branch(sys.modules[__name__], r, a.release_branch)
+            blocked = hotfix.set_release_branch(r, a.release_branch)
         s = r.state()
         print(f"RESUME {key} status={s.get('status')} lane={s.get('lane') or '-'}")
         if diagnosis.investigates(s):
@@ -1020,10 +476,10 @@ def cmd_init(a) -> int:
 
     hub_slug = a.hub or ""
     if hub_slug and not r.config["hub"].get("tasks_dir"):
-        raise Usage("--hub given but [hub] tasks_dir is empty in .harness/config.toml")
+        raise core.Usage("--hub given but [hub] tasks_dir is empty in .harness/config.toml")
     contract = "" if a.investigate else find_contract(r, key, hub_slug, a.contract or "")
     if not contract and not a.adhoc and not a.investigate:
-        raise Usage(f"no contract for {key}: pass --contract <file>, put it at tickets/{key}.md, "
+        raise core.Usage(f"no contract for {key}: pass --contract <file>, put it at tickets/{key}.md, "
                     f"or write one with `autopilot ticket {key} --contract <file>`")
 
     base, remote = cfg["base"], cfg["remote"]
@@ -1033,26 +489,26 @@ def cmd_init(a) -> int:
     if contract and not a.no_reality_check:
         early = reality.reality_problems(contract_text, files=False)
         if early:
-            raise Fail("; ".join(early))
-    has_remote = run(["git", "-C", str(r.main), "remote", "get-url", remote]).returncode == 0
+            raise core.Fail("; ".join(early))
+    has_remote = core.git_run(r.main, "remote", "get-url", remote).returncode == 0
     if has_remote:
-        git(r.main, "fetch", "--quiet", remote, base)
+        core.git(r.main, "fetch", "--quiet", remote, base)
         start = f"{remote}/{base}"
     else:
         start = base
     if contract and not a.no_reality_check:
         problems = reality.reality_problems(contract_text, r.main, ref=start)
         if problems:
-            raise Fail("; ".join(problems))
-    base_sha = git(r.main, "rev-parse", start)
+            raise core.Fail("; ".join(problems))
+    base_sha = core.git(r.main, "rev-parse", start)
     deployed_sha, no_deployed, deployed_name = (
-        diagnosis.deployed_ref(sys.modules[__name__], r, a.deployed or "") if a.investigate else ("", "", ""))
+        diagnosis.deployed_ref(r, a.deployed or "") if a.investigate else ("", "", ""))
     r.dir.mkdir(parents=True, exist_ok=True)
     for sub in ("verify", "reports", "logs", *(["evidence"] if a.investigate else [])):
         (r.dir / sub).mkdir(exist_ok=True)
     if not root.exists():
-        git(r.main, "worktree", "add", "--quiet", "-b", branch, str(root), start)
-        for line in prepare_worktree(r.main, r.config, root, r.dir / "logs" / "setup.log"):
+        core.git(r.main, "worktree", "add", "--quiet", "-b", branch, str(root), start)
+        for line in core.prepare_worktree(r.main, r.config, root, r.dir / "logs" / "setup.log"):
             print(line)
     inputs = r.dir / "inputs.md"
     if not inputs.exists():
@@ -1070,12 +526,12 @@ def cmd_init(a) -> int:
                          "deployed_sha": deployed_sha, "deployed_ref": deployed_name,
                          "release_branch": a.release_branch or "",
                          "no_reality_check": str(bool(a.no_reality_check)).lower()}
-    write_flat(r.state_path, {
+    core.write_flat(r.state_path, {
         "ticket": key, "status": "intake", "lane": "", "lane_reason": "",
         "contract": contract, "hub_slug": hub_slug, "unattended": str(bool(a.unattended)).lower(),
         "branch": branch, "worktree": str(root), "base": base, "base_sha": base_sha,
         "waiting": "", "waiting_reason": "", "waiting_since": "", "pr": "",
-        "harness_version": harness_version(), "started": now(), "delivered": "",
+        "harness_version": harness_version(), "started": core.now(), "delivered": "",
         **investigation,
     })
     snapshot_main(r)
@@ -1088,8 +544,8 @@ def cmd_init(a) -> int:
     print(f"NEW {key}\nROOT={root}\nRUN={r.dir}\nCONTRACT={contract or todo}")
     if a.investigate:
         print(f"DEPLOYED={deployed_sha or f'unknown ({no_deployed})'}")
-    notes_fn = getattr(adapter(r), "init_notes", None)
-    for line in notes_fn(r, sys.modules[__name__]) if notes_fn else []:
+    notes_fn = getattr(core.adapter(r), "init_notes", None)
+    for line in notes_fn(r) if notes_fn else []:
         print(line)
     return 0
 
@@ -1110,14 +566,21 @@ def watcher_state(s: dict) -> dict:
 
 
 def cmd_state(a) -> int:
-    r = Run(a.key).require()
+    r = core.Run(a.key).require()
     if a.set:
         pairs = {}
         for kv in a.set:
             if "=" not in kv:
-                raise Usage(f"expected KEY=VALUE, got {kv}")
+                raise core.Usage(f"expected KEY=VALUE, got {kv}")
             k, v = kv.split("=", 1)
+            # As the file reads it back: a line break would smuggle in a second key.
+            if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.-]*", k) or len((v + ".").splitlines()) > 1:
+                raise core.Usage(f"expected KEY=VALUE on one line, got {kv!r}")
             pairs[k] = v
+        owned = [f"{k} is script-owned: `{core.owning_command(k).replace('<T>', r.key)}` sets it"
+                 for k in pairs if core.owning_command(k)]
+        if owned:
+            raise core.Fail("; ".join(owned))
         r.set(**pairs)
     s = r.state()
     if a.json:
@@ -1130,43 +593,65 @@ def cmd_state(a) -> int:
 
 
 def cmd_note(a) -> int:
-    r = Run(a.key).require()
+    r = core.Run(a.key).require()
     r.journal(a.kind, " ".join(a.text))
     print(f"NOTED {a.kind}")
     return 0
 
 
 def cmd_wait(a) -> int:
-    r = Run(a.key).require()
-    if a.who == "clear":
+    r = core.Run(a.key).require()
+    s = r.state()
+    if a.who == "clear":  # the owner's answer to a Retry cap too: its class may run again
+        caps = capped_classes(s)
         r.set(waiting="", waiting_reason="", waiting_since="", waiting_cap="")
-        r.journal("resumed", "waiting cleared")
+        r.journal("resumed", "waiting cleared" + (f"; {', '.join(caps)} may run again" if caps else ""))
+        _drop_cap_needs(r, caps)
         print(f"RESUMED {a.key}")
         return 0
     if not a.reason:
-        raise Usage("a waiting state needs a reason")
-    r.set(waiting=a.who, waiting_reason=a.reason, waiting_since=now(), waiting_cap="")
+        raise core.Usage("a waiting state needs a reason")
+    if a.who != "owner" and s.get("waiting") == "owner":
+        raise core.Fail(f"already waiting on the owner: {s.get('waiting_reason')}")
+    r.set(waiting=a.who, waiting_reason=a.reason, waiting_since=core.now())  # an open Retry cap stays recorded
     r.journal("blocked", f"waiting on {a.who}: {a.reason}")
     print(f"WAITING-{a.who.upper()} {a.key} {a.reason}")
     return 3
 
 
+def lane_rank(lane: str, reason: str) -> int:
+    """How deep a decided Lane is: undecided, quick, full, then full by escalation."""
+    if lane != "full":
+        return 1 if lane == "quick" else 0
+    return 3 if reason.startswith("escalated") else 2
+
+
+def settle_lane(r: core.Run, lane: str, reason: str, touched: dict) -> int:
+    """Store a Lane decision. A run only raises its Lane: a call that would lower it changes nothing."""
+    state = r.state()
+    had, why = state.get("lane", ""), state.get("lane_reason", "")
+    if had == "full" and lane == "quick":
+        raise core.Fail(f"the Lane is full ({why}) and only rises within a run: it stays full")
+    if lane_rank(lane, reason) < lane_rank(had, why):
+        reason = why  # still full: the escalation stays on record
+    raised = f", raised from {had}" if had and had != lane else ""
+    r.set(lane=lane, lane_reason=reason, **touched)
+    r.journal("decided", f"lane {lane} ({reason}){raised}")
+    print(f"LANE {lane} · {reason}{raised}")
+    return 0
+
+
 def cmd_lane(a) -> int:
-    r = Run(a.key).require()
+    r = core.Run(a.key).require()
     touches = a.touches if isinstance(a.touches, list) else [a.touches] if a.touches else []
     categories = [part.strip() for item in touches for part in item.split(",") if part.strip()]
+    touched = {}
     if categories or not a.escalate:  # an escalation that names nothing keeps the earlier declaration
-        r.set(lane_touches=",".join(categories))
+        touched = {"lane_touches": ",".join(categories)}
     if a.escalate:
-        r.set(lane="full", lane_reason=f"escalated: {a.escalate}")
-        r.journal("decided", f"lane full (escalated: {a.escalate})")
-        print(f"LANE full · escalated: {a.escalate}")
-        return 0
+        return settle_lane(r, "full", f"escalated: {a.escalate}", touched)
     if diagnosis.investigates(r.state()):
-        r.set(lane="full", lane_reason="investigate run")
-        r.journal("decided", "lane full (investigate run)")
-        print("LANE full · investigate run")
-        return 0
+        return settle_lane(r, "full", "investigate run", touched)
     full_if = set(r.config["lane"]["full_if"])
     reasons = [f"touches {t}" for t in categories if t in full_if]
     c = r.contract()
@@ -1189,42 +674,17 @@ def cmd_lane(a) -> int:
             reasons.append(f"goal is {sentences} sentences")
     lane = "full" if reasons else "quick"
     reason = "; ".join(dict.fromkeys(reasons)) or "one module, short goal, no consequence category"
-    r.set(lane=lane, lane_reason=reason)
-    r.journal("decided", f"lane {lane} ({reason})")
-    print(f"LANE {lane} · {reason}")
-    return 0
+    return settle_lane(r, lane, reason, touched)
 
 
 # ---------------------------------------------------------------- clarify
-
-def clarify_path(r: Run) -> Path:
-    s, tasks = r.state(), r.config["hub"].get("tasks_dir", "")
-    if s.get("hub_slug") and tasks:
-        return Path(tasks).expanduser() / s["hub_slug"] / "clarify" / f"{r.key}.md"
-    return r.dir / "clarify.md"
-
-
-def parse_clarify(path: Path) -> list[dict]:
-    if not path.exists():
-        return []
-    blocks = []
-    for chunk in re.split(r"(?m)^## (Q\d+)\s*$", path.read_text())[1:]:
-        if re.match(r"^Q\d+$", chunk):
-            blocks.append({"id": chunk})
-        else:
-            for line in chunk.splitlines():
-                m = re.match(r"^(\w+):\s*(.*)$", line)
-                if m and m.group(1) not in blocks[-1]:
-                    blocks[-1][m.group(1)] = m.group(2).strip()
-    return blocks
-
 
 def set_clarify_block(path: Path, qid: str, fields: dict) -> None:
     """Replace named fields inside one `## Qn` block. A missing field is appended."""
     text = path.read_text()
     m = re.search(rf"(?ms)^## {re.escape(qid)}\s*$(.*?)(?=^## Q\d+\s*$|\Z)", text)
     if not m:
-        raise Fail(f"no {qid} in {path}")
+        raise core.Fail(f"no {qid} in {path}")
     block = m.group(1)
     for key, value in fields.items():
         line = f"{key}: {value}"
@@ -1235,7 +695,7 @@ def set_clarify_block(path: Path, qid: str, fields: dict) -> None:
     path.write_text(text[:m.start(1)] + block + text[m.end(1):])
 
 
-def answer_clarify(r: Run, path: Path, qs: list[dict], a) -> int:
+def answer_clarify(r: core.Run, path: Path, qs: list[dict], a) -> int:
     """Record one answer. A second answer needs --replace, and the journal keeps the old text."""
     qid = (a.qid or "").strip()
     if re.fullmatch(r"(?i)q\d+", qid):
@@ -1243,20 +703,20 @@ def answer_clarify(r: Run, path: Path, qs: list[dict], a) -> int:
     text = (a.text or "").strip()
     who = (a.by or "").strip()
     if not (qid and text and who and a.source):
-        raise Usage('clarify answer needs <Qn> "<text>" --by <who> --source session|linear|telegram')
+        raise core.Usage('clarify answer needs <Qn> "<text>" --by <who> --source session|linear|telegram')
     if any(c in text + who for c in "\n\r"):
-        raise Usage("the answer and --by are one line; join line breaks with spaces")
+        raise core.Usage("the answer and --by are one line; join line breaks with spaces")
     found = next((q for q in qs if q["id"] == qid), None)
     if found is None:
-        raise Fail(f"no {qid} in {path}")
+        raise core.Fail(f"no {qid} in {path}")
     old = found.get("answer") or ""
     if found.get("status") == "ANSWERED" and not a.replace:
-        raise Fail(f"{qid} already has an answer; pass --replace to change it")
+        raise core.Fail(f"{qid} already has an answer; pass --replace to change it")
     set_clarify_block(path, qid, {
         "status": "ANSWERED",
         "answer": text,
         "source": a.source,
-        "answered": now(),
+        "answered": core.now(),
         "answered_by": who,
     })
     if found.get("status") == "ANSWERED":
@@ -1264,7 +724,7 @@ def answer_clarify(r: Run, path: Path, qs: list[dict], a) -> int:
     else:
         r.journal("decided", f"{qid} answered by {who} ({a.source}): {text}")
     still_blocking = [
-        q for q in parse_clarify(path)
+        q for q in core.parse_clarify(path)
         if q.get("blocking") == "true" and q.get("status") != "ANSWERED"
     ]
     if r.state().get("waiting") == "clarify":
@@ -1278,35 +738,21 @@ def answer_clarify(r: Run, path: Path, qs: list[dict], a) -> int:
     return 0
 
 
-def add_question(r: Run, context: str, options: str, blocking: bool, assumed: str = "", stage: str = "work") -> str:
-    """Append one `## Qn` block to the run's clarify file and return its id."""
-    path = clarify_path(r)
-    qid = f"Q{len(parse_clarify(path)) + 1}"
-    block = (f"\n## {qid}\nstatus: OPEN\nblocking: {str(blocking).lower()}\n"
-             f"asked: {now()} ({stage})\ncontext: {context}\noptions: {options}\n"
-             f"assumed: {assumed}\nanswer:\nsource:\nanswered:\nanswered_by:\ncause:\n")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a") as f:
-        f.write(block)
-    r.journal("blocked" if blocking else "decided",
-              f"{qid} {'blocking' if blocking else 'assumed: ' + assumed} → {path}")
-    return qid
-
-
 def cmd_clarify(a) -> int:
-    r = Run(a.key).require()
-    path = clarify_path(r)
-    qs = parse_clarify(path)
+    r = core.Run(a.key).require()
+    path = core.clarify_path(r)
+    qs = core.parse_clarify(path)
     if a.action == "answer":
         return answer_clarify(r, path, qs, a)
     if a.action == "ask":
         if not (a.context and a.options):
-            raise Usage("clarify ask needs --context and --options")
+            raise core.Usage("clarify ask needs --context and --options")
         if not a.blocking and not a.assumed:
-            raise Usage("a non-blocking question needs --assumed (what the run does meanwhile)")
-        qid = add_question(r, a.context, a.options, a.blocking, a.assumed or "", a.stage)
+            raise core.Usage("a non-blocking question needs --assumed (what the run does meanwhile)")
+        qid = core.add_question(r, a.context, a.options, a.blocking, a.assumed or "", a.stage)
         if a.blocking and r.state().get("unattended") == "true":
-            r.set(waiting="clarify", waiting_reason=f"{qid} {path}", waiting_since=now())
+            if r.state().get("waiting") != "owner":  # answering the question must not end an owner wait
+                r.set(waiting="clarify", waiting_reason=f"{qid} {path}", waiting_since=core.now())
             print(f"WAITING-HUB {r.key} {qid} {path}")
             return 3
         print(f"ASKED {qid} {path}")
@@ -1324,22 +770,22 @@ def cmd_clarify(a) -> int:
 
 # ---------------------------------------------------------------- tripwire
 
-def main_dirt(r: Run) -> list[str]:
-    return sorted(l for l in git(r.main, "status", "--porcelain").splitlines() if l.strip())
+def main_dirt(r: core.Run) -> list[str]:
+    return sorted(l for l in core.git(r.main, "status", "--porcelain").splitlines() if l.strip())
 
 
-def snapshot_main(r: Run) -> None:
+def snapshot_main(r: core.Run) -> None:
     (r.dir / "tripwire.txt").write_text("\n".join(main_dirt(r)) + "\n")
 
 
-def tripwire_new(r: Run) -> list[str]:
+def tripwire_new(r: core.Run) -> list[str]:
     snap = r.dir / "tripwire.txt"
     before = set(snap.read_text().splitlines()) if snap.exists() else set()
     return [l for l in main_dirt(r) if l not in before]
 
 
 def cmd_tripwire(a) -> int:
-    r = Run(a.key).require()
+    r = core.Run(a.key).require()
     if a.action == "snapshot":
         snapshot_main(r)
         print("SNAPSHOT main tree")
@@ -1355,83 +801,48 @@ def cmd_tripwire(a) -> int:
 
 # ---------------------------------------------------------------- checks (adapter commands)
 
-def adapter(r: Run):
-    name = r.config["adapter"].get("name", "generic")
-    try:
-        return importlib.import_module(f"adapters.{name}")
-    except ModuleNotFoundError:
-        return importlib.import_module("adapters.generic")
-
-
-def expand(cmd: str, r: Run) -> str:
-    """Fill run placeholders: {root}, {sim}, {mock_port}, {port}/{inspector} (API ledger)."""
-    s = r.state()
-    for key, field, how in (("{sim}", "sim_udid", "harness.py ios sim <T> claim"),
-                            ("{mock_port}", "mock_port", "harness.py ios mock <T> start <scenario>"),
-                            ("{port}", "api_port", "harness.py api server <T> start"),
-                            ("{inspector}", "api_inspector", "harness.py api server <T> start")):
-        if key in cmd:
-            if not s.get(field):
-                raise Usage(f"{key} needs a value first: run `{how}`")
-            cmd = cmd.replace(key, s[field])
-    return cmd.replace("{root}", shlex.quote(s.get("worktree", "")))
-
-
-def adapter_redact(ad, r):
-    """Optional adapter.redact(text, r) → scrubbed text for durable verify artifacts."""
-    fn = getattr(ad, "redact", None)
-    if not callable(fn):
-        return None
-    return lambda text: fn(text, r)
-
-
-def run_command(cmd: str, cwd: Path, log: Path, regex: str = "", count_tests=None, redact=None) -> dict:
-    """Run one shell command; a test command whose regex counts 0 tests is a failure.
-
-    When `redact` is set (API adapter), scrub auth in the log file only. `res["cmd"]`
-    stays the real command so `--baseline` can re-run it; callers scrub cmd when
-    writing durable JSON artifacts.
-    """
-    env = os.environ.copy()
-    env["PYTHONDONTWRITEBYTECODE"] = "1"
-    p = subprocess.run(cmd, shell=True, cwd=cwd, capture_output=True, text=True, env=env)
-    out = p.stdout + p.stderr
-    log.write_text(redact(out) if redact else out)
-    res = {"cmd": cmd, "exit": p.returncode, "raw_exit": p.returncode, "log": str(log)}
-    if regex and count_tests:
-        res["tests_ran"] = count_tests(regex, out)
-        if res["tests_ran"] == 0:
-            res["exit"] = res["exit"] or 1
-            res["why"] = "0 tests ran"
-    return res
-
-
 def scrub_result_cmd(res: dict, scrub) -> dict:
     """Copy of a run_command result with cmd scrubbed for verify JSON (not for re-exec)."""
     if not scrub:
         return res
     return {**res, "cmd": scrub(res["cmd"])}
-
-
-# Third failure in a row stops. LINT has no cap. ENV_FLAKY's free retry does not count;
-# once that retry is spent, ENV_FLAKY uses this same cap. ENV_BLOCKED and UNVERIFIABLE never do.
-FAILURE_CLASSES = (
-    "BUILD_FAIL", "TEST_FAIL", "RUNTIME_BROKEN", "LINT",
-    "ENV_FLAKY", "ENV_BLOCKED", "UNVERIFIABLE",
-)
 RETRY_CAP = {"BUILD_FAIL": 2, "TEST_FAIL": 2, "RUNTIME_BROKEN": 2, "ENV_FLAKY": 2}
+CHECKS_TEST = "checks test"  # where the flaky record says a `checks` test run failed
 CHECK_STEP = {"typecheck": "build", "lint": "lint", "test": "test"}
-STEP_CLASS = {"build": "BUILD_FAIL", "lint": "LINT", "test": "TEST_FAIL", "server": "RUNTIME_BROKEN"}
-METHOD_STEP = {"unit": "test", "e2e": "test", "api": "server"}
 
 
-def failure_signature(text: str, root: Path) -> str:
-    """Normalized failing lines, so the same failure on base and branch compares equal."""
+# What differs between two runs of the same failure. Every other digit belongs to a name or a value.
+_ADDRESS = re.compile(r"\b0x[0-9a-fA-F]+\b|(?<=\blocalhost:)\d+|\b(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?\b")
+_VARIES = (
+    _ADDRESS,
+    re.compile(r"\b\d{4}-\d\d-\d\d[T ](?=\d\d:)|\b\d\d:\d\d:\d\d(?:[.,]\d+)?(?:Z|[+-]\d\d:?\d\d)?\b"),  # a clock time
+    re.compile(r"(?<![\w.])\d+(?:\.\d+)?(?:\s*\(\d+(?:\.\d+)?\))?\s*"  # a duration
+               r"(?:ms|s|m|secs?|seconds?|mins?|minutes?)\b"),
+    re.compile(r"(?<=\.)(\w+)(?::\d+(?::\d+)?|\(\d+(?:,\d+)?\))(?!\w)"),  # a line: `a.py:12`, `a.ts:3:7`, `a.ts(3,7)`
+    re.compile(r"(?i)\blines?\s+\d+(?:-\d+)?"),
+    re.compile(r"^(\s*[^\s:]+):\d+(?::\d+)?(?=:)"),  # `Makefile:12: …`
+    re.compile(r"(?<=failed on )'[^']*'|(?<=\w)\[\d+:\d+\]"),  # Xcode: a simulator clone with its pid, `App[12:345]`
+    re.compile(r"^\s*\d+:\d+(?=\s)"),  # eslint: `  12:5  error …`
+    # How many tests did not fail. It grows with every test the run adds, and hides no failure.
+    re.compile(r"\b\d+(?=\s+(?:passed|passing|skipped|total|ignored|filtered out|measured|warnings?|tests?(?!\s+fail))\b)"),
+    re.compile(r"((?:# (?:passed|skipped)|\d failed) )\(\d+\)"),  # vitest: `1 failed | 5 passed (6)`
+)
+
+
+def failure_signature(text: str, root: Path, find=flaky.failed_tests) -> str:
+    """The failing tests by name, and the failing lines without what varies between two runs.
+
+    The same failure on base and branch compares equal. Another test, or one more failure, does not.
+    """
     text = text.replace(str(root), "ROOT")
     lines = [l for l in text.splitlines() if re.search(r"(?i)\b(fail|failed|error|assert)", l)]
-    lines = lines or text.splitlines()[-30:]
-    norm = sorted({re.sub(r"\b[0-9a-f]{7,40}\b|\d+(\.\d+)?\s*m?s\b|\d+", "#", l).strip() for l in lines})
-    return hashlib.sha256("\n".join(norm).encode()).hexdigest()[:16]
+    norm = []
+    for line in lines or text.splitlines()[-30:]:
+        for pattern in _VARIES:
+            line = pattern.sub(lambda m: f"{m[1]}#" if m.re.groups else "#", line)
+        norm.append(line.strip())
+    names = [_ADDRESS.sub("#", name) for name in find(text)]
+    return hashlib.sha256("\n".join([*sorted(names), "", *sorted(norm)]).encode()).hexdigest()[:16]
 
 
 def failure_evidence(output: str, why: str = "") -> str:
@@ -1447,26 +858,12 @@ def failure_evidence(output: str, why: str = "") -> str:
     return lines[-1][:240]
 
 
-def classify_failure(ad, step: str, output: str, r: Run) -> str:
-    """Step default, refined by an optional adapter `failure_class(step, output, run)` hook."""
-    fn = getattr(ad, "failure_class", None)
-    if callable(fn):
-        try:
-            got = fn(step, output, r)
-        except Exception as e:
-            print(f"WARN failure_class hook failed: {e}")
-            got = None
-        if isinstance(got, str) and got in FAILURE_CLASSES:
-            return got
-    return STEP_CLASS[step]
-
-
 def _failure_count(state: dict, klass: str) -> int:
     raw = state.get(f"fail_{klass}", "")
     return int(raw) if raw.isdigit() else 0
 
 
-def apply_failure(r: Run, klass: str, step: str, evidence: str, blocked_name: str = "") -> tuple[int, str]:
+def apply_failure(r: core.Run, klass: str, step: str, evidence: str, blocked_name: str = "") -> tuple[int, str]:
     """Record one failure. Returns `(count, kind)` with kind free, blocked, unverifiable, capped, or record.
 
     ENV_FLAKY: the first failure and its one retry leave the count unchanged. Later failures
@@ -1507,11 +904,11 @@ def apply_failure(r: Run, klass: str, step: str, evidence: str, blocked_name: st
     return count, "record"
 
 
-def reset_failure(r: Run, step: str) -> None:
+def reset_failure(r: core.Run, step: str) -> None:
     """A pass resets the count of the step's class and of the class it last failed as."""
     state = r.state()
     klasses = []
-    for klass in (STEP_CLASS[step], state.get(f"fail_step_{step}", "")):
+    for klass in (core.STEP_CLASS[step], state.get(f"fail_step_{step}", "")):
         if klass and klass not in klasses and state.get(f"fail_{klass}", "").isdigit():
             klasses.append(klass)
     if not klasses:
@@ -1519,18 +916,23 @@ def reset_failure(r: Run, step: str) -> None:
     updates: dict = {f"fail_{klass}": 0 for klass in klasses}
     if "ENV_FLAKY" in klasses:
         updates[f"fail_free_{step}"] = ""
-    caps = [c for c in state.get("waiting_cap", "").split(",") if c]
-    cleared = [k for k in klasses if k in caps]
-    if cleared:
-        left = [c for c in caps if c not in klasses]
-        if left:
-            updates["waiting_cap"] = ",".join(left)
-        else:
-            updates.update(waiting="", waiting_reason="", waiting_since="", waiting_cap="")
-            r.journal("resumed", f"{step} passed; {', '.join(cleared)} count reset")
     r.set(**updates)
-    if cleared:
-        _drop_cap_needs(r, cleared)
+
+
+def capped_classes(state: dict) -> list[str]:
+    """The Failure classes at their Retry cap that the owner has not answered."""
+    return [c for c in state.get("waiting_cap", "").split(",") if c]
+
+
+def retry_cap_refusal(r: core.Run, steps: list[str]) -> str:
+    """Why these steps may not run, or ''. A step is capped with its own class, or the one it last failed as."""
+    state = r.state()
+    caps = capped_classes(state)
+    hit = sorted({k for step in steps for k in (core.STEP_CLASS[step], state.get(f"fail_step_{step}", "")) if k in caps})
+    if not hit:
+        return ""
+    return (f"WAITING-OWNER {r.key} Retry cap for {', '.join(hit)}: nothing ran. "
+            f"When the owner has answered, run `harness wait {r.key} clear`")
 
 
 def _insert_needs(text: str, entry: str, klass: str) -> str:
@@ -1545,7 +947,7 @@ def _insert_needs(text: str, entry: str, klass: str) -> str:
     kept = []
     for line in lines[start + 1:end]:
         stripped = line.strip()
-        if stripped == NOTHING_LINE:
+        if stripped == core.NOTHING_LINE:
             continue
         if stripped.startswith("- [risk]") and f"{klass} " in stripped and "in a row" in stripped:
             continue
@@ -1558,7 +960,7 @@ def _insert_needs(text: str, entry: str, klass: str) -> str:
     return "\n".join(merged).rstrip() + "\n"
 
 
-def _drop_cap_needs(r: Run, klasses: list[str]) -> None:
+def _drop_cap_needs(r: core.Run, klasses: list[str]) -> None:
     """Remove the cap's Needs-you lines. An empty section becomes the nothing-needs-you line."""
     path = r.dir / "handoff.md"
     if not path.exists():
@@ -1582,12 +984,12 @@ def _remove_cap_line(text: str, klass: str) -> str:
             continue
         if stripped:
             kept.append(line)
-    body = kept if any(line.strip().startswith("-") for line in kept) else [NOTHING_LINE]
+    body = kept if any(line.strip().startswith("-") for line in kept) else [core.NOTHING_LINE]
     merged = lines[:start + 1] + body + ([""] if end < len(lines) else []) + lines[end:]
     return "\n".join(merged).rstrip() + "\n"
 
 
-def apply_round_cap(r: Run, reviews: list[dict], number: int) -> int:
+def apply_round_cap(r: core.Run, reviews: list[dict], number: int) -> int:
     """Round 3 or later ended with a P1/P2 open: one Needs-you entry, then wait."""
     listed = ", ".join(
         f"{f['id']} ({f['severity']}) {f.get('file', '')}".rstrip()
@@ -1595,8 +997,8 @@ def apply_round_cap(r: Run, reviews: list[dict], number: int) -> int:
     files = ", ".join(review_rounds.repeat_files(reviews)) or "none"
     entry = (f"- [risk] Review round {number} ended with open findings: {listed}. "
              f"Files flagged in more than one round: {files}. The run is waiting on you.")
-    reason = f"Review round {number} ended with open findings: {listed}"
-    r.set(waiting="owner", waiting_reason=reason, waiting_since=now(),
+    reason = f"{review_rounds.CAP_REASON}{number} ended with open findings: {listed}"
+    r.set(waiting="owner", waiting_reason=reason, waiting_since=core.now(),
           review_cap_head=r.head(), review_cap_round=str(number), review_extra="")
     r.journal("blocked", f"waiting on owner: {reason}")
     path = r.dir / "handoff.md"
@@ -1615,15 +1017,15 @@ def apply_round_cap(r: Run, reviews: list[dict], number: int) -> int:
     return 3
 
 
-def write_needs_you(r: Run, klass: str, count: int, evidence: str) -> None:
+def write_needs_you(r: core.Run, klass: str, count: int, evidence: str) -> None:
     """At a retry cap: waiting on the owner, and one Needs-you entry quoting the last evidence line."""
     entry = (f"- [risk] {klass} {count} in a row. Last evidence: {evidence}. "
              f"The run is waiting on you.")
     reason = f"{klass} {count} in a row. Last evidence: {evidence}"
-    caps = [c for c in r.state().get("waiting_cap", "").split(",") if c]
+    caps = capped_classes(r.state())
     if klass not in caps:
         caps.append(klass)
-    r.set(waiting="owner", waiting_reason=reason, waiting_since=now(), waiting_cap=",".join(caps))
+    r.set(waiting="owner", waiting_reason=reason, waiting_since=core.now(), waiting_cap=",".join(caps))
     r.journal("blocked", f"waiting on owner: {reason}")
     path = r.dir / "handoff.md"
     if path.exists():
@@ -1637,11 +1039,11 @@ def write_needs_you(r: Run, klass: str, count: int, evidence: str) -> None:
     print(f"WAITING-OWNER {r.key} {reason}")
 
 
-def failure_history_problems(r: Run, text: str) -> list[str]:
+def failure_history_problems(r: core.Run, text: str) -> list[str]:
     """Each recorded class must appear with its current count, including 0 after a pass."""
     missing = []
     state = r.state()
-    for klass in FAILURE_CLASSES:
+    for klass in core.FAILURE_CLASSES:
         raw = state.get(f"fail_{klass}", "")
         if not raw.isdigit():
             continue
@@ -1652,11 +1054,17 @@ def failure_history_problems(r: Run, text: str) -> list[str]:
     return ["handoff must list failure history: " + ", ".join(missing)]
 
 
-def observe_flaky(r: Run, ad, where: str, cmd: str, res: dict, build: str) -> None:
-    """Feed one test run to the flaky record, naming tests with the adapter's `failed_tests` if it has one."""
-    log = Path(res["log"])
-    flaky.observe(r, where, cmd, res["exit"] == 0, log.read_text(), build, now(),
-                  getattr(ad, "failed_tests", flaky.failed_tests))
+def test_namer(ad):
+    """The adapter's `failed_tests(output)` hook, or the shared runner patterns."""
+    return getattr(ad, "failed_tests", flaky.failed_tests)
+
+
+def observe_flaky(r: core.Run, ad, where: str, cmd: str, res: dict, built: core.Run, covers=None) -> None:
+    """Feed one test run to the flaky record. `built` holds the build and tree the command ran on."""
+    output, passed = Path(res["log"]).read_text(), res["exit"] == 0
+    env = not passed and core.classify_failure(ad, "test", output, r) in ("ENV_FLAKY", "ENV_BLOCKED", "UNVERIFIABLE")
+    flaky.observe(r, where, cmd, passed, output, built.build_id(), built.tree_id(), core.now(),
+                  test_namer(ad), covers, env)
 
 
 def test_notes(ad, log: Path) -> list[str]:
@@ -1665,22 +1073,37 @@ def test_notes(ad, log: Path) -> list[str]:
     return fn(log.read_text()) if callable(fn) else []
 
 
-def claimed_sim_problem(r: Run) -> str:
+def claimed_sim_problem(r: core.Run) -> str:
     """Adapter hook: the claimed simulator is not the one the pin names."""
-    fn = getattr(adapter(r), "claimed_sim_problem", None)
+    fn = getattr(core.adapter(r), "claimed_sim_problem", None)
     if not callable(fn):
         return ""
     return str(fn(r) or "")
 
 
+def forget_blocked(r: core.Run, keys: list[str]) -> None:
+    """`--retry-blocked`: run an ENV_BLOCKED step again. It can only end in a real result."""
+    state = r.state()
+    keys = [key for key in keys if state.get(key)]
+    if keys:
+        r.set(**{key: "" for key in keys})
+        r.journal("resumed", f"retrying after ENV_BLOCKED: {', '.join(k.removeprefix('blocked_') for k in keys)}")
+
+
 def cmd_checks(a) -> int:
-    r = Run(a.key).require()
+    r = core.Run(a.key).require()
     problem = claimed_sim_problem(r)
     if problem:
-        raise Fail(problem)
-    cmds, root, ad = r.config["commands"], r.root, adapter(r)
-    scrub = adapter_redact(ad, r)
+        raise core.Fail(problem)
+    cmds, root, ad = r.config["commands"], r.root, core.adapter(r)
+    refused = retry_cap_refusal(r, [step for name, step in CHECK_STEP.items() if (cmds.get(name) or "").strip()])
+    if refused:
+        print(refused)
+        return 3
+    scrub = core.adapter_redact(ad, r)
     results = []
+    if a.retry_blocked:
+        forget_blocked(r, [k for k in r.state() if k.startswith("blocked_") and not k.startswith("blocked_item_")])
     state = r.state()
     for name in ("typecheck", "lint", "test"):
         cmd = (cmds.get(name) or "").strip()
@@ -1696,13 +1119,17 @@ def cmd_checks(a) -> int:
         files = " ".join(shlex.quote(f) for f in a.files) if a.files else ""
         cmd = cmd.replace("{files}", files)
         # A fresh Run: lint or typecheck may have rewritten files, and build_id is cached.
-        build = Run(r.key).build_id() if name == "test" else ""
-        res = run_command(expand(cmd, r), root, r.dir / "logs" / f"check-{name}.log",
-                          cmds.get("tests_ran_regex", "") if name == "test" else "", ad.count_tests,
-                          redact=scrub)
+        built = core.Run(r.key)
+        if name == "test":
+            built.build_id()
+        res = core.run_command(core.expand(cmd, r), root, r.dir / "logs" / f"check-{name}.log",
+                               cmds.get("tests_ran_regex", "") if name == "test" else "", ad.count_tests,
+                               redact=scrub)
         res = {"name": name, **res}
         if name == "test":
-            observe_flaky(r, ad, "checks test", scrub(cmd) if scrub else cmd, res, build)
+            # A run with no --files covers every earlier `checks` test run, focused ones included.
+            observe_flaky(r, ad, CHECKS_TEST, scrub(cmd) if scrub else cmd, res, built,
+                          None if a.files else lambda entry: entry["where"] == CHECKS_TEST)
         if res["exit"] == 0:
             reset_failure(r, CHECK_STEP[name])
         results.append(res)
@@ -1722,13 +1149,16 @@ def cmd_checks(a) -> int:
         output = log.read_text() if log and log.is_file() else ""
         if res.get("known_red"):
             if output:
-                r.set(**{f"known_red_{res['name']}": failure_signature(output, r.root)})
+                r.set(**{f"known_red_{res['name']}": failure_signature(output, r.root, test_namer(ad))})
+            if res["name"] == "test":
+                flaky.excuse(r, CHECKS_TEST)
             reset_failure(r, step)
             continue
-        if output and r.state().get(f"known_red_{res['name']}") == failure_signature(output, r.root):
+        if output and r.state().get(f"known_red_{res['name']}") == failure_signature(
+                output, r.root, test_namer(ad)):
             continue
         evidence = failure_evidence(output, res.get("why", ""))
-        klass = classify_failure(ad, step, output, r)
+        klass = core.classify_failure(ad, step, output, r)
         count, kind = apply_failure(r, klass, step, evidence, res["name"])
         res["class"], res["count"], res["kind"] = klass, count, kind
         if kind == "blocked":
@@ -1762,34 +1192,35 @@ def cmd_checks(a) -> int:
     if not a.files:
         persisted = [scrub_result_cmd(res, scrub) for res in results]
         (r.dir / "verify" / "checks.json").write_text(json.dumps(
-            {"build": r.build_id(), "at": now(), "ok": ok, "results": persisted}, indent=2))
+            {"build": r.build_id(), "at": core.now(), "ok": ok, "results": persisted}, indent=2))
     if capped:
         return 3
     return 0 if ok else 1
 
 
-def baseline_known_red(r: Run, results: list[dict]) -> None:
+def baseline_known_red(r: core.Run, results: list[dict]) -> None:
     """Re-run each failing command on base in a throwaway worktree. Same failure → known-red."""
     failing = [res for res in results if res["exit"] != 0 and "why" not in res]
     if not failing:
         return
-    with worktree_at(r, r.state()["base_sha"], "base") as base_root:
+    find = test_namer(core.adapter(r))
+    with core.worktree_at(r, r.state()["base_sha"], "base") as base_root:
         for res in failing:
             log = Path(res["log"]).with_name(Path(res["log"]).stem + "-base.log")
-            base = run_command(res["cmd"], base_root, log)
-            mine = failure_signature(Path(res["log"]).read_text(), r.root)
-            theirs = failure_signature(log.read_text(), base_root)
+            base = core.run_command(res["cmd"], base_root, log)
+            mine = failure_signature(Path(res["log"]).read_text(), r.root, find)
+            theirs = failure_signature(log.read_text(), base_root, find)
             res["baseline"] = {"exit": base["exit"], "log": str(log), "same_signature": mine == theirs}
             res["known_red"] = base["exit"] != 0 and mine == theirs
 
 
 def cmd_detect(a) -> int:
-    main = main_root()
-    name = a.adapter or load_config(main)["adapter"].get("name", "generic")
+    main = core.main_root()
+    name = a.adapter or core.load_config(main)["adapter"].get("name", "generic")
     try:
         ad = importlib.import_module(f"adapters.{name}")
     except ModuleNotFoundError:
-        raise Usage(f"no adapter named {name}")
+        raise core.Usage(f"no adapter named {name}")
     found = ad.detect(main)
     print(f"# detected: stack={found.get('stack')} runner={found.get('runner') or '?'} (adapter {name})")
     print("[commands]")
@@ -1803,146 +1234,115 @@ def cmd_detect(a) -> int:
 
 # ---------------------------------------------------------------- proof and verify index
 
-def proofs(r: Run) -> list[dict]:
-    path = r.dir / "verify" / "proofs.jsonl"
-    return [json.loads(l) for l in path.read_text().splitlines() if l.strip()] if path.exists() else []
+def evidence_file(r: core.Run, given: str) -> str:
+    """`--evidence` as a full path: a file under the run's verify folder, written on the current build."""
+    path, folder = Path(given).resolve(), (r.dir / "verify").resolve()
+    if not path.exists():
+        raise core.Usage(f"evidence {given} does not exist")
+    if not path.is_file() or not path.is_relative_to(folder):
+        raise core.Fail(f"evidence {given} is not a file under {folder}: save what this run produced there")
+    if path.parent == folder and path.name in HARNESS_RECORDS:
+        raise core.Fail(f"evidence {given} is the harness's own record, not something the item showed")
+    written = path.stat()
+    if not written.st_size:
+        raise core.Fail(f"evidence {given} is empty")
+    changed_at, what = build_changed_at(r)
+    if written.st_mtime_ns < changed_at:
+        raise core.Fail(f"evidence {given} was written before {what}, so it does not show the current build: capture it again")
+    return str(path)
 
 
-def proofs_on_build(r: Run) -> tuple[dict, dict]:
-    """Latest device-result row and latest companion row for each item on this build.
+def build_changed_at(r: core.Run) -> tuple[int, str]:
+    """When the files last became the current build, in ns, and what says so.
 
-    A companion is an e2e proof beside a device item. It does not replace that item's result.
+    The newest file in the tree, or the folder of a file this run deleted. A row the run recorded on
+    another build also dates it, which covers a build that differs by simulator or toolchain.
     """
+    latest, what = 0, "this build"
+    listed = core.git(r.root, "ls-files", "-co", "--exclude-standard", "-z").split("\0")
+    gone = core.git(r.root, "diff", "--name-only", "--no-renames", "--diff-filter=D", "-z", r.state()["base_sha"]).split("\0")
+    for rel in filter(None, listed):
+        path = r.root / rel
+        if path.is_symlink() or path.is_file():
+            at = path.lstat().st_mtime_ns
+            if at > latest:
+                latest, what = at, f"{rel} last changed"
+    for rel in filter(None, gone):
+        folder = (r.root / rel).parent
+        while not folder.exists():
+            folder = folder.parent
+        at = folder.stat().st_mtime_ns
+        if not (r.root / rel).exists() and at > latest:
+            latest, what = at, f"{rel} was deleted"
     build = r.build_id()
-    latest, companions = {}, {}
-    for p in proofs(r):
-        if p.get("build") != build:
-            continue
-        if p.get("companion"):
-            companions[p["item"]] = p
-        else:
-            latest[p["item"]] = p
-    return latest, companions
-
-
-def selection(cmd: str) -> tuple:
-    """What a proof command selects: its test selectors when it has them, else its words."""
-    try:
-        words = shlex.split(cmd)
-    except ValueError:
-        words = cmd.split()
-    picked = set()
-    for i, word in enumerate(words):
-        m = re.match(r"-(only|skip)-testing(?::(.*))?$", word)
-        if m:
-            target = m.group(2) or (words[i + 1] if i + 1 < len(words) else "")
-            picked.add(f"{m.group(1)}:{target}")
-    # In a chain of commands the selectors speak for one link only, so compare every word.
-    if picked and not {"&&", "||", ";"} & set(words):
-        return ("selectors", words[0], *sorted(picked))
-    return ("words", *words)
-
-
-def item_with_same_selection(r: Run, item: str, cmd: str) -> str:
-    """The other item whose current proof on this build selects what `cmd` selects, or ""."""
-    wanted = selection(cmd)
-    for rows in proofs_on_build(r):
-        for other, row in rows.items():
-            if other != item and row.get("cmd") and selection(row["cmd"]) == wanted:
-                return other
-    return ""
-
-
-_NUMBERS = r"(\d+(?:-\d+)?(?:,\d+(?:-\d+)?)*)"
-# `path:3`, `path:3-7` or `path:3,9`; backticks allow a path with spaces.
-CITATION = re.compile(rf"`([^`\n]+):{_NUMBERS}`|([^\s`'\"()\[\]<>,;:=]+):{_NUMBERS}")
-
-
-def find_citations(root: Path, note: str) -> tuple[list[dict], list[str]]:
-    """The `path:line` citations in a text: those in the built tree (with the line), and those that are not."""
-    cites, missing = [], []
-    for m in CITATION.finditer(note):
-        rel, numbers = m.group(1) or m.group(3), m.group(2) or m.group(4)
-        path = root / rel
-        # A port, a ratio, a time or a URL is not a path: want a lettered suffix,
-        # a slash beside some letter, or a real file.
-        looks_like_path = (re.search(r"\.\w*[A-Za-z]\w*$", rel)
-                           or ("/" in rel and re.search("[A-Za-z]", rel)))
-        if "//" in rel or not (looks_like_path or path.is_file()):
-            continue
-        # The build is the tree a commit would take, so an ignored file is not in it.
-        in_tree = bool(path.is_file() and path.resolve().is_relative_to(root.resolve())
-                       and git(root, "--literal-pathspecs", "ls-files", "-co", "--exclude-standard",
-                               "--", rel, check=False))
-        lines = path.read_text(errors="replace").split("\n") if in_tree else []
-        if lines and lines[-1] == "":
-            lines.pop()
-        for part in numbers.split(","):
-            first, _, last = part.partition("-")
-            start, end = int(first), int(last or first)
-            if not 1 <= start <= end <= len(lines):
-                missing.append(f"{rel}:{part}")
-                continue
-            cites += [{"path": rel, "line": n, "text": lines[n - 1].rstrip("\r")}
-                      for n in range(start, end + 1)]
-    return cites, missing
+    for row in core.proofs(r):
+        if row.get("build") != build and row.get("at"):
+            at = int(dt.datetime.fromisoformat(row["at"]).timestamp()) * 10 ** 9
+            if at > latest:
+                latest, what = at, f"a proof on build {str(row.get('build'))[:12]}"
+    return latest, what
 
 
 def cited_lines(root: Path, note: str) -> list[dict]:
     """Every `path:line` in a static proof's note, with that line's text from the built tree."""
-    cites, missing = find_citations(root, note)
+    cites, missing = core.find_citations(root, note)
     if missing:
-        raise Fail(f"not in this build: {', '.join(missing)} (cite paths from the repo root)")
+        raise core.Fail(f"not in this build: {', '.join(missing)} (cite paths from the repo root)")
     if not cites:
-        raise Fail("a [static] pass needs --note citing what you read as path:line")
+        raise core.Fail("a [static] pass needs --note citing what you read as path:line")
     return cites
 
 
 def cmd_prove(a) -> int:
-    r = Run(a.key).require()
+    r = core.Run(a.key).require()
     problem = claimed_sim_problem(r)
     if problem:
-        raise Fail(problem)
+        raise core.Fail(problem)
+    refused = retry_cap_refusal(r, [core.METHOD_STEP.get(a.method.split(":")[0], "test")]) if a.cmd else ""
+    if refused:
+        print(refused)
+        return 3
     if a.forward_port:
-        return forward_port.prove(a, sys.modules[__name__])
-    items = {i["id"]: i for i in parse_intent(r.dir / "intent.md")}
+        return forward_port.prove(a)
+    items = {i["id"]: i for i in core.parse_intent(r.dir / "intent.md")}
     if a.item not in items:
-        raise Usage(f"{a.item} is not an acceptance item in intent.md ({', '.join(items)})")
+        raise core.Usage(f"{a.item} is not an acceptance item in intent.md ({', '.join(items)})")
     planned = items[a.item]["method"]
     companion = bool(getattr(a, "companion", False))
     base_planned = planned.split(":")[0]
     base_method = a.method.split(":")[0]
     if companion:
         if base_method != "e2e":
-            raise Usage("--companion records an e2e proof; pass --method e2e")
+            raise core.Usage("--companion records an e2e proof; pass --method e2e")
         if not a.cmd:
-            raise Usage("a companion is recorded by running it: use --cmd \"<the e2e test>\"")
+            raise core.Usage("a companion is recorded by running it: use --cmd \"<the e2e test>\"")
         if base_planned != "device":
-            raise Fail(f"{a.item} is planned as [{planned}]; --companion is only for a device item")
+            raise core.Fail(f"{a.item} is planned as [{planned}]; --companion is only for a device item")
     elif a.method != planned and a.result != "not-verified":
-        raise Fail(f"{a.item} is planned as [{planned}]; a [{a.method}] proof would relabel it. "
+        raise core.Fail(f"{a.item} is planned as [{planned}]; a [{a.method}] proof would relabel it. "
                    f"Prove it as {planned}, or record --result not-verified with the reason.")
     if a.result == "not-verified" and not a.note:
-        raise Usage("not-verified needs --note with the reason")
-    if a.evidence and not Path(a.evidence).exists():
-        raise Usage(f"evidence {a.evidence} does not exist")
+        raise core.Usage("not-verified needs --note with the reason")
+    given = evidence_file(r, a.evidence) if a.evidence else ""
     if a.reproduction:
-        diagnosis.check_reproduction_args(sys.modules[__name__], r, a, base_method)
+        diagnosis.check_reproduction_args(r, a, base_method)
     build = r.build_id()
-    result, evidence = a.result, a.evidence or ""
-    ad = adapter(r)
-    redact = adapter_redact(ad, r)
+    result, evidence = a.result, given
+    ad = core.adapter(r)
+    redact = core.adapter_redact(ad, r)
     scrub = redact or (lambda text: text)
     stored_cmd = a.cmd or ""
     class_note, capped = "", None
-    cites = []
+    cites, calls = [], None
     deployed, unseen = None, ""
     # With --cmd the run may turn into a pass, so its citations are checked before it starts.
     if base_method == "static" and (a.cmd or result == "pass"):
         cites = cited_lines(r.root, a.note or "")
     if a.cmd:
         if result == "not-verified":
-            raise Usage("--cmd decides the result itself; drop --result not-verified")
+            raise core.Usage("--cmd decides the result itself; drop --result not-verified")
+        if a.retry_blocked:
+            forget_blocked(r, [f"blocked_item_{a.item}"])
         blocked = r.state().get(f"blocked_item_{a.item}", "")
         if blocked:
             print(f"BLOCKED {a.item}: {blocked}")
@@ -1950,29 +1350,35 @@ def cmd_prove(a) -> int:
         regex = r.config["commands"].get("tests_ran_regex", "") if base_method in ("unit", "e2e") else ""
         name = f"{a.item}-companion-{build[:12]}.log" if companion else f"{a.item}-{build[:12]}.log"
         log = r.dir / "verify" / name
-        expanded = expand(a.cmd, r)
-        twin = item_with_same_selection(r, a.item, scrub(expanded))
+        expanded = core.expand(a.cmd, r)
+        twin = same_command.item_with_same_selection(r, a.item, scrub(expanded), verify_index.proofs_on_build(r), ad)
         if twin:
-            raise Fail(f"{twin} is already proven by this command on build {build[:12]}; "
+            raise core.Fail(f"{twin} is already proven by this command on build {build[:12]}; "
                        f"give {a.item} a command that selects its own test")
         if a.reproduction:  # deployed first, so a simulator is left holding this run's build
             before = r.dir / "verify" / f"{a.item}-deployed-on-{build[:12]}.log"
             deployed, unseen = diagnosis.run_on_deployed(
-                sys.modules[__name__], r, a, before, regex, ad, METHOD_STEP[base_method], redact)
-        res = run_command(expanded, r.root, log, regex, ad.count_tests, redact=redact)
+                r, a, before, regex, ad, core.METHOD_STEP[base_method], redact)
+        if base_method == "api":
+            res, calls = api_calls.run(r, a.cmd, r.root, log, ad, redact)
+            why = api_calls.problem(calls)
+            if why and res["exit"] == 0:
+                raise core.Fail(f"{a.item}: {why} (output: {log})")
+        else:
+            res = core.run_command(expanded, r.root, log, regex, ad.count_tests, redact=redact)
         evidence = str(log)
         stored_cmd = scrub(res["cmd"])
         if base_method in ("unit", "e2e"):
             where = f"{a.item} companion" if companion else a.item
-            observe_flaky(r, ad, where, scrub(a.cmd), res, build)
-        step = METHOD_STEP.get(base_method, "test")
+            observe_flaky(r, ad, where, scrub(a.cmd), res, r)
+        step = core.METHOD_STEP.get(base_method, "test")
         if res["exit"] == 0:
             result = "pass"
             reset_failure(r, step)
         else:
             output = log.read_text()
             line = failure_evidence(output, res.get("why", ""))
-            klass = classify_failure(ad, step, output, r)
+            klass = core.classify_failure(ad, step, output, r)
             blocked_name = f"item_{a.item}" if klass == "ENV_BLOCKED" else ""
             count, kind = apply_failure(r, klass, step, line, blocked_name)
             class_note = f"{klass} {count}" + (" free" if kind == "free" else "")
@@ -1988,23 +1394,25 @@ def cmd_prove(a) -> int:
             if kind == "capped":
                 capped = (klass, count, line)
     elif result is None:
-        raise Usage("give --cmd (the run decides pass/fail) or --result")
+        raise core.Usage("give --cmd (the run decides pass/fail) or --result")
     elif result == "pass":
-        if base_method in CMD_METHODS:
-            raise Fail(f"a [{base_method}] pass is recorded by running it: use --cmd \"<the test or call>\"")
+        if base_method in core.CMD_METHODS:
+            raise core.Fail(f"a [{base_method}] pass is recorded by running it: use --cmd \"<the test or call>\"")
         if base_method in EVIDENCE_METHODS and not evidence:
-            raise Fail(f"a [{base_method}] pass needs --evidence (screenshot, UI dump, or log)")
+            raise core.Fail(f"a [{base_method}] pass needs --evidence (screenshot, UI dump, or log)")
     if unseen and result == "pass":
         result, a.note = "not-verified", unseen
     note = scrub(a.note) if a.note else ""
     row = {"item": a.item, "method": a.method, "result": result, "build": build,
-           "evidence": evidence, "note": note, "cmd": stored_cmd, "at": now()}
+           "evidence": evidence, "note": note, "cmd": stored_cmd, "at": core.now()}
     if companion:
         row["companion"] = True
     if a.reproduction:
         row["reproduction"] = True
     if deployed:
         row["deployed"] = deployed
+    if calls is not None:
+        row["calls"] = calls
     if cites:
         row["cites"] = [{**c, "text": scrub(c["text"])} for c in cites]
     with (r.dir / "verify" / "proofs.jsonl").open("a") as f:
@@ -2012,6 +1420,10 @@ def cmd_prove(a) -> int:
     shown = f"{a.item} companion {result}" if companion else f"{a.item} {result}"
     print(f"PROOF {shown} [{a.method}] on {build[:12]}{' · ' + note if note else ''}"
           f"{' · ' + class_note if class_note else ''}{' → ' + evidence if evidence else ''}")
+    if calls:
+        listed = [f"{call['method']} {call['url']} {call['status']}" for call in calls]
+        more = f" and {len(listed) - 5} more" if len(listed) > 5 else ""
+        print(f"CALLS {', '.join(listed[:5])}{more}")
     if deployed:
         carried = f" with {', '.join(deployed['carried'])}" if deployed["carried"] else ""
         seen = failure_evidence(Path(deployed["log"]).read_text())
@@ -2022,64 +1434,9 @@ def cmd_prove(a) -> int:
     return 0 if result != "fail" else 1
 
 
-def verify_problems(r: Run) -> tuple[list[str], list[str], list[dict]]:
-    """(problems, lines of INDEX.md, item rows)."""
-    intent_path = r.dir / "intent.md"
-    items = parse_intent(intent_path)
-    text = intent_path.read_text()
-    c = r.contract()
-    waivers = contract_waivers(c["text"]) if c else {}
-    unquoted = unquoted_waiver_ids(c["text"]) if c else set()
-    build = r.build_id()
-    latest, companions = proofs_on_build(r)
-    problems, rows = [], []
-    if c and c["acceptance"] and len(c["acceptance"]) != len(items):
-        problems.append(f"contract has {len(c['acceptance'])} acceptance items, intent.md has {len(items)}")
-    for it in items:
-        p = latest.get(it["id"])
-        if not p:
-            state = "MISSING"
-            problems.append(f"{it['id']}: no proof on build {build[:12]}")
-        elif p["result"] == "fail":
-            state = "FAIL"
-            problems.append(f"{it['id']}: proof failed ({p['note'] or p['evidence']})")
-        elif p["result"] == "not-verified":
-            if proof_is_waived(it, p, waivers):
-                state = "WAIVED"
-            else:
-                state = f"not verified: {p['note']}"
-                if it["id"] in unquoted:
-                    problems.append(
-                        f"{it['id']}: waiver under ## Waivers needs the owner's words in double quotes")
-                elif it["risk"]:
-                    problems.append(f"{it['id']}: a risk item not verified needs an owner waiver under ## Waivers")
-        else:
-            state = "PASS"
-            if it["risk"] and p["method"].split(":")[0] == "static":
-                problems.append(f"{it['id']}: a risk item needs a non-static proof")
-        rows.append({**it, "state": state, "proof": p})
-    problems += declaration_problems(text, items, latest, waivers)
-    lines = [f"# {r.key} — final state · by item", "", f"Build `{build[:12]}`", "",
-             "| Item | Method | State | Evidence | What |", "|---|---|---|---|---|"]
-    for row in rows:
-        ev = (row["proof"] or {}).get("evidence", "")
-        ran = (row["proof"] or {}).get("deployed")
-        if ran:
-            ev = f"{ev} · deployed {ran['log']}"
-        comp = companions.get(row["id"])
-        if comp:
-            mark = f"companion {comp['result']}"
-            ev = f"{ev} · {mark}" if ev else mark
-        label = ""
-        if row.get("areas"):
-            label = " (" + ", ".join(f"risk:{area}" for area in row["areas"]) + ")"
-        lines.append(f"| {row['id']}{label} | {row['method']} | {row['state']} | {ev} | {row['text']} |")
-    return problems, lines, rows
-
-
 def cmd_verify_index(a) -> int:
-    r = Run(a.key).require()
-    problems, lines, _ = verify_problems(r)
+    r = core.Run(a.key).require()
+    problems, lines, _ = verify_index.verify_problems(r)
     (r.dir / "verify" / "INDEX.md").write_text("\n".join(lines) + "\n")
     print("\n".join(lines))
     if problems:
@@ -2091,51 +1448,37 @@ def cmd_verify_index(a) -> int:
 
 # ---------------------------------------------------------------- review
 
-def reviews_path(r: Run) -> Path:
-    return r.dir / "reports" / "reviews.json"
-
-
-def load_reviews(r: Run) -> list[dict]:
-    p = reviews_path(r)
-    return json.loads(p.read_text()) if p.exists() else []
-
-
-def known_checks(main: Path) -> set[str]:
-    p = main / ".harness" / "review-checks.md"
-    return set(re.findall(r"\bRC-\d+\b", p.read_text())) if p.exists() else set()
-
-
-def recorded_exemptions(r: Run, raw, kind: str) -> list[dict]:
+def recorded_exemptions(r: core.Run, raw, kind: str) -> list[dict]:
     """Plan-review reasons that no simulator test can drive a device item."""
     if not isinstance(raw, list):
-        raise Usage("exemptions must be a list")
+        raise core.Usage("exemptions must be a list")
     if kind != "plan":
-        raise Usage("exemptions belong on a plan review")
-    items = {it["id"]: it for it in parse_intent(r.dir / "intent.md")}
+        raise core.Usage("exemptions belong on a plan review")
+    items = {it["id"]: it for it in core.parse_intent(r.dir / "intent.md")}
     kept = []
     for k, ex in enumerate(raw, 1):
         if not isinstance(ex, dict):
-            raise Usage(f"exemption {k}: needs an item and a reason")
+            raise core.Usage(f"exemption {k}: needs an item and a reason")
         item = ex.get("item")
         shown = item.strip() if isinstance(item, str) else ""
         if not shown or shown not in items:
-            raise Usage(f"{shown or f'exemption {k}'} is not an acceptance item")
+            raise core.Usage(f"{shown or f'exemption {k}'} is not an acceptance item")
         if items[shown]["method"].split(":")[0] != "device":
-            raise Usage(f"{shown} is not a device item; an exemption is only for a device item "
+            raise core.Usage(f"{shown} is not a device item; an exemption is only for a device item "
                         "no simulator test can drive")
         reason = ex.get("reason")
         if not isinstance(reason, str) or not reason.strip():
-            raise Usage(f"exemption {k}: reason must say why no simulator test can drive {shown}")
+            raise core.Usage(f"exemption {k}: reason must say why no simulator test can drive {shown}")
         kept.append({"item": shown, "reason": reason.strip()})
     return kept
 
 
-def simulator_exemptions(r: Run) -> dict[str, str]:
+def simulator_exemptions(r: core.Run) -> dict[str, str]:
     """Item id → why no simulator test can drive it, from the latest plan review.
 
     An earlier exemption does not survive a later plan review that drops it.
     """
-    plans = [rv for rv in load_reviews(r) if rv.get("kind") == "plan"]
+    plans = [rv for rv in core.load_reviews(r) if rv.get("kind") == "plan"]
     if not plans:
         return {}
     raw = plans[-1].get("exemptions") or []
@@ -2152,12 +1495,12 @@ def simulator_exemptions(r: Run) -> dict[str, str]:
     return found
 
 
-def companion_problems(r: Run) -> list[str]:
+def companion_problems(r: core.Run) -> list[str]:
     """A not-verified device item needs a passing e2e companion, or a recorded exemption."""
-    latest, companions = proofs_on_build(r)
+    latest, companions = verify_index.proofs_on_build(r)
     exempt = simulator_exemptions(r)
     problems = []
-    for it in parse_intent(r.dir / "intent.md"):
+    for it in core.parse_intent(r.dir / "intent.md"):
         if it["method"].split(":")[0] != "device":
             continue
         proof = latest.get(it["id"])
@@ -2174,15 +1517,15 @@ def companion_problems(r: Run) -> list[str]:
     return problems
 
 
-def migration_problems(r: Run) -> list[str]:
+def migration_problems(r: core.Run) -> list[str]:
     """A run that touches migration proves the upgrade path by test, or says why it could not."""
     if "migration" not in r.state().get("lane_touches", "").split(","):
         return []
-    tagged = [it for it in parse_intent(r.dir / "intent.md") if it["migration"]]
+    tagged = [it for it in core.parse_intent(r.dir / "intent.md") if it["migration"]]
     if not tagged:
         return ["the lane touches migration: tag the item that proves the upgrade path "
                 "`migration`, as in `[unit, migration]`"]
-    latest, _ = proofs_on_build(r)
+    latest, _ = verify_index.proofs_on_build(r)
     problems = []
     for it in tagged:
         proof = latest.get(it["id"])
@@ -2197,63 +1540,64 @@ def migration_problems(r: Run) -> list[str]:
 
 
 def cmd_review(a) -> int:
-    r = Run(a.key).require()
-    reviews = load_reviews(r)
+    r = core.Run(a.key).require()
+    undecided = review_rounds.lane_problem(r.state())
+    if undecided and a.action != "resolve":
+        raise core.Fail(undecided)
+    reviews = core.load_reviews(r)
     if a.action == "record":
         data = json.loads(Path(a.file).read_text())
         kind = data.get("kind")
         if kind not in ("plan", "diagnosis", "code", "fresh", "security"):
-            raise Usage("review kind must be plan | diagnosis | code | fresh | security")
+            raise core.Usage("review kind must be plan | diagnosis | code | fresh | security")
         if kind == "diagnosis" and not (diagnosis.investigates(r.state()) and (r.dir / "diagnosis.md").exists()):
-            raise Usage("a diagnosis review needs an investigate run with a diagnosis.md")
+            raise core.Usage("a diagnosis review needs an investigate run with a diagnosis.md")
         head = r.head()
         if kind in review_rounds.CHAINED and data.get("head") != head:
-            raise Fail(f"review covers {str(data.get('head'))[:12]}, but HEAD is {head[:12]}: re-review HEAD")
+            raise core.Fail(f"review covers {str(data.get('head'))[:12]}, but HEAD is {head[:12]}: re-review HEAD")
         state = r.state()
         base = state.get("base_sha", "")
         start_problem = review_rounds.start_problem(kind, data, reviews, base)
         if start_problem:
-            raise Fail(start_problem)
-        cap_head = state.get("review_cap_head") or ""
+            raise core.Fail(start_problem)
         kinds = review_rounds.required(
-            state.get("lane"), security=bool(review_rounds.security_triggers(sys.modules[__name__], r)))
-        if (cap_head and kind in kinds
-                and not review_rounds.same_commit(str(data.get("head") or ""), cap_head)
-                and state.get("review_extra") != "1"):
-            raise Fail("round cap: the owner has not allowed another round")
+            state, security=bool(review_rounds.security_triggers(r)))
+        capped = review_rounds.cap_refusal(state, reviews, kind, head) if kind in kinds else ""
+        if capped:
+            raise core.Fail(capped)
         exemptions = recorded_exemptions(r, data["exemptions"], kind) if "exemptions" in data else None
-        checks, n, raised = known_checks(r.main), len(reviews) + 1, []
+        checks, n, raised = core.known_checks(r.main), len(reviews) + 1, []
         findings = []
         for k, f in enumerate(data.get("findings", []), 1):
             sev = f.get("severity")
             if sev not in SEVERITIES:
-                raise Usage(f"finding {k}: severity must be one of {SEVERITIES}")
+                raise core.Usage(f"finding {k}: severity must be one of {SEVERITIES}")
             if "tags" in f:
                 raw = f["tags"]
                 if not isinstance(raw, list) or any(not isinstance(t, str) or not t.strip() for t in raw):
-                    raise Usage(f"finding {k}: tags must be a list of non-empty strings")
+                    raise core.Usage(f"finding {k}: tags must be a list of non-empty strings")
                 tags = [t.strip() for t in raw]
                 f = {**f, "tags": tags}
             else:
                 tags = []
             if "data-integrity" in tags and sev not in ("P1", "P2"):
-                raise Fail(
+                raise core.Fail(
                     f"finding {k} tagged data-integrity is {sev}; "
                     "a wrong amount, date or record is at least P2")
             if kind in ("code", "fresh", "security"):
                 origin, origin_err = review_rounds.finding_origin(f)
                 if origin_err:
-                    raise Usage(f"finding {k}: {origin_err}")
+                    raise core.Usage(f"finding {k}: {origin_err}")
                 instances, inst_err = review_rounds.finding_instances(f)
                 if inst_err:
-                    raise Usage(f"finding {k}: {inst_err}")
+                    raise core.Usage(f"finding {k}: {inst_err}")
                 if origin == "pre-existing":
                     spots = [(str(f.get("file") or ""), f.get("line"))]
                     spots += [(item["file"], item["line"]) for item in instances or []]
                     for path, line_no in spots:
                         problem = pre_existing_line(r, path, line_no)
                         if problem:
-                            raise Fail(f"finding {k}: {problem}")
+                            raise core.Fail(f"finding {k}: {problem}")
                 f = {**f, "origin": origin}
                 if instances is not None:
                     f = {**f, "instances": instances}
@@ -2265,7 +1609,7 @@ def cmd_review(a) -> int:
                 sev = "P2"
             findings.append({**f, "id": f"R{n}-F{k}", "severity": sev, "status": "open",
                              "raised": f"R{n}-F{k}" in raised})
-        entry = {"n": n, "kind": kind, "head": data.get("head", head), "at": now(),
+        entry = {"n": n, "kind": kind, "head": data.get("head", head), "at": core.now(),
                  "file": str(Path(a.file).resolve()), "findings": findings}
         named = str(data.get("from") or "").strip() if kind in review_rounds.CHAINED and "from" in data else ""
         if named:
@@ -2275,7 +1619,7 @@ def cmd_review(a) -> int:
         if kind == "diagnosis":
             entry["diagnosis"] = diagnosis.fingerprint(r)
         reviews.append(entry)
-        reviews_path(r).write_text(json.dumps(reviews, indent=2))
+        core.reviews_path(r).write_text(json.dumps(reviews, indent=2))
         counts = {s: sum(f["severity"] == s for f in findings) for s in SEVERITIES}
         r.journal("found", f"review R{n} ({kind}) P1={counts['P1']} P2={counts['P2']} P3={counts['P3']}")
         print(f"RECORDED R{n} {kind} " + " ".join(f"{s}={c}" for s, c in counts.items()))
@@ -2284,8 +1628,8 @@ def cmd_review(a) -> int:
         if raised:
             print(f"LESSON FLOOR raised to P2: {', '.join(raised)}")
         counted = review_rounds.since_reset(reviews, state)
-        if kind in kinds and review_rounds.round_complete(counted, kinds, head):
-            number = review_rounds.round_count(counted, kinds, base)
+        if kind in kinds and review_rounds.round_ended(counted, kinds, head):
+            number = review_rounds.round_count(counted, kinds)
             if number >= 3 and review_rounds.open_blocking(reviews):
                 return apply_round_cap(r, reviews, number)
             if state.get("review_extra") == "1":
@@ -2293,28 +1637,29 @@ def cmd_review(a) -> int:
         return 0
     if a.action == "resolve":
         if a.how == "fixed" and a.reason:
-            raise Usage("marking a finding fixed takes no --reason")
+            raise core.Usage("marking a finding fixed takes no --reason")
         if a.how == "rejected" and not a.note:
-            raise Usage("rejecting a finding needs --note with the reason")
+            raise core.Usage("rejecting a finding needs --note with the reason")
         if a.how == "rejected" and a.reason not in REJECTION_REASONS:
-            raise Usage("rejecting a finding needs --reason wrong, intentional or not-worth-it")
+            raise core.Usage("rejecting a finding needs --reason wrong, intentional or not-worth-it")
         for rv in reviews:
             for f in rv["findings"]:
                 if f["id"] == a.finding:
                     f["status"], f["resolution"] = a.how, a.note or ""
                     if a.how == "rejected":
                         f["reason"] = a.reason
-                    reviews_path(r).write_text(json.dumps(reviews, indent=2))
+                    core.reviews_path(r).write_text(json.dumps(reviews, indent=2))
                     r.journal("fixed" if a.how == "fixed" else "decided",
                               f"{a.finding} {a.how} {a.reason or ''} {a.note or ''}".strip())
                     print(f"{a.finding} {a.how}" + (f" {a.reason}" if a.reason else ""))
                     return 0
-        raise Usage(f"no finding {a.finding}")
-    problems = review_problems(r, reviews)
+        raise core.Usage(f"no finding {a.finding}")
+    capped = review_rounds.cap_problem(r.state())
+    problems = review_problems(r, reviews) + ([capped] if capped else [])
     base = r.state().get("base_sha", "")
-    triggers = review_rounds.security_triggers(sys.modules[__name__], r)
+    triggers = review_rounds.security_triggers(r)
     for line in review_rounds.status_lines(
-            reviews, review_rounds.required(r.state().get("lane"), security=bool(triggers)),
+            reviews, review_rounds.required(r.state(), security=bool(triggers)),
             base, r.head(), triggers):
         print(line)
     for rv in reviews:
@@ -2331,12 +1676,12 @@ def cmd_review(a) -> int:
     return 0
 
 
-def pre_existing_line(r: Run, path: str, line) -> str | None:
+def pre_existing_line(r: core.Run, path: str, line) -> str | None:
     """Why a pre-existing tag is refused, or None when the line was already there."""
     rel = Path(path)
     if not path or rel.is_absolute() or ".." in rel.parts or isinstance(line, bool) or not isinstance(line, int):
         return "that line does not exist at HEAD"
-    shown = run(["git", "-C", str(r.root), "show", f"HEAD:{path}"], check=False)
+    shown = core.git_run(r.root, "show", f"HEAD:{path}")
     if shown.returncode != 0:
         return "that line does not exist at HEAD"
     text = shown.stdout.splitlines()
@@ -2344,24 +1689,27 @@ def pre_existing_line(r: Run, path: str, line) -> str | None:
         return "that line does not exist at HEAD"
     remote = r.config["repo"]["remote"]
     base = r.state().get("base", "main")
-    since = git(r.root, "merge-base", "HEAD", f"{remote}/{base}", check=False) or r.state().get("base_sha", "")
-    diff = git(r.root, "diff", "-U0", "--no-renames", since, "HEAD", "--", path)
+    since = core.git(r.root, "merge-base", "HEAD", f"{remote}/{base}", check=False) or r.state().get("base_sha", "")
+    diff = core.git(r.root, "diff", "-U0", "--no-renames", since, "HEAD", "--", path)
     if review_rounds.added_or_changed(diff, line):
         return "the run added or changed that line"
     return None
 
 
-def review_problems(r: Run, reviews: list[dict] | None = None) -> list[str]:
-    reviews = load_reviews(r) if reviews is None else reviews
+def review_problems(r: core.Run, reviews: list[dict] | None = None) -> list[str]:
+    reviews = core.load_reviews(r) if reviews is None else reviews
     state = r.state()
-    lane, head, problems = state.get("lane"), r.head(), []
+    undecided = review_rounds.lane_problem(state)
+    if undecided:
+        return [undecided]
+    lane, head, problems = state["lane"], r.head(), []
     base = state.get("base_sha", "")
     code = [rv for rv in reviews if rv["kind"] in ("code", "fresh")]
     if not any(rv["head"] == head for rv in code):
         problems.append(f"no code review covers HEAD {head[:12]}")
-    triggers = review_rounds.security_triggers(sys.modules[__name__], r)
+    triggers = review_rounds.security_triggers(r)
     problems += review_rounds.behind_lines(
-        reviews, review_rounds.required(lane, security=bool(triggers)), base, head, triggers)
+        reviews, review_rounds.required(state, security=bool(triggers)), base, head, triggers)
     if lane == "full":
         for kind in ("plan", "code", "fresh"):
             if not any(rv["kind"] == kind for rv in reviews):
@@ -2373,25 +1721,25 @@ def review_problems(r: Run, reviews: list[dict] | None = None) -> list[str]:
 
 # ---------------------------------------------------------------- handoff
 
-def handoff_problems(r: Run) -> list[str]:
+def handoff_problems(r: core.Run) -> list[str]:
     path = r.dir / "handoff.md"
     if not path.exists():
         return [f"missing {path}"]
-    sec = sections(path.read_text())
+    sec = core.sections(path.read_text())
     problems = []
     if "needs you" not in sec:
         problems.append("missing `## Needs you`")
     if "decided for you" not in sec:
         problems.append("missing `## Decided for you`")
     needs = [l.strip() for l in sec.get("needs you", "").splitlines() if l.strip()]
-    if needs == [NOTHING_LINE]:
+    if needs == [core.NOTHING_LINE]:
         pass
     elif not needs:
-        problems.append(f"`## Needs you` is empty: write the items, or exactly '{NOTHING_LINE}'")
+        problems.append(f"`## Needs you` is empty: write the items, or exactly '{core.NOTHING_LINE}'")
     else:
         for l in needs:
             body = l.lstrip("-*0123456789. ").strip()
-            if l == NOTHING_LINE:
+            if l == core.NOTHING_LINE:
                 problems.append("'Nothing needs you' cannot sit beside items")
             elif not body.startswith(NEEDS_TAGS):
                 problems.append(f"Needs-you item without a {'/'.join(NEEDS_TAGS)} tag: {l[:60]}")
@@ -2410,16 +1758,18 @@ def handoff_problems(r: Run) -> list[str]:
     checks = r.dir / "verify" / "checks.json"
     if checks.exists():
         red = [c["name"] for c in json.loads(checks.read_text())["results"] if c.get("known_red")]
-        if red and "known-red" not in text.lower():
-            problems.append(f"checks passed as known-red ({', '.join(red)}): say so in the handoff")
+        disclosed = [l for l in text.splitlines() if "known-red" in l.lower()]
+        problems += [f"the {name} check passed as known-red: name it in the handoff on a line that says "
+                     f"`known-red`, as in `- known-red: {name} — <what also fails on base>`"
+                     for name in red if not any(re.search(rf"(?<![\w-]){re.escape(name)}(?![\w-])", l) for l in disclosed)]
     try:
-        _, _, rows = verify_problems(r)
+        _, _, rows = verify_index.verify_problems(r)
         for row in rows:
             if row["state"] == "WAIVED":
                 id_lines = [line for line in text.splitlines() if re.search(rf"\b{row['id']}\b", line)]
                 if not any(re.search(r"\bWAIVED\b", line) for line in id_lines):
                     problems.append(f"{row['id']} is waived: the handoff must show it as WAIVED, not PASS")
-                if any(line_says_pass(line) for line in id_lines):
+                if any(verify_index.line_says_pass(line) for line in id_lines):
                     problems.append(f"{row['id']} is waived: the handoff shows PASS; a waiver is WAIVED")
             elif row["state"].startswith("not verified"):
                 if row["id"] not in text:
@@ -2427,19 +1777,19 @@ def handoff_problems(r: Run) -> list[str]:
                 reason = " ".join(row["proof"].get("note", "").split()).rstrip(".")
                 if row["migration"] and reason not in " ".join(text.split()):
                     problems.append(f"{row['id']} is a migration item: the handoff must give its reason: {reason}")
-    except (Fail, Usage):
+    except (core.Fail, core.Usage):
         pass
     problems += [f"flaky test missing from handoff: {t}"
                  for t in flaky.unnamed(text, flaky.names(r.dir))]
     problems += failure_history_problems(r, text)
     needs = sec.get("needs you", "")
-    for finding in review_rounds.pre_existing_of(load_reviews(r), ("P1", "P2")):
+    for finding in review_rounds.pre_existing_of(core.load_reviews(r), ("P1", "P2")):
         named = [line for line in needs.splitlines() if finding["id"] in line]
         if not any("[risk]" in line for line in named):
             problems.append(
                 f"{finding['id']} is pre-existing: name it under ## Needs you as a [risk] item")
-    problems += diagnosis.disclosure_problems(sys.modules[__name__], r, text)
-    problems += forward_port.disclosure_problems(sys.modules[__name__], r, text)
+    problems += diagnosis.disclosure_problems(r, text)
+    problems += forward_port.disclosure_problems(r, text)
     problems += probes.cap_disclosure_problems(r, text)
     problems += probes.pasted_problems(r, text, "the handoff")
     draft = r.dir / diagnosis.DRAFT
@@ -2449,7 +1799,7 @@ def handoff_problems(r: Run) -> list[str]:
 
 
 def cmd_handoff_check(a) -> int:
-    r = Run(a.key).require()
+    r = core.Run(a.key).require()
     problems = handoff_problems(r)
     if problems:
         print("HANDOFF INVALID:\n" + "\n".join(f"  - {p}" for p in problems))
@@ -2460,85 +1810,6 @@ def cmd_handoff_check(a) -> int:
 
 # ---------------------------------------------------------------- PR
 
-def pr_body_problems(r: Run, body: str, forward: bool = False) -> list[str]:
-    """What a draft PR body of this run lacks. `forward`: the Forward-port's body."""
-    items = forward_port.body_items(sys.modules[__name__], r) if forward else parse_intent(r.dir / "intent.md")
-    sec = sections(body)
-    problems = [f"PR body missing `## {s}`" for s in ("What", "Proof", "Notes") if s.lower() not in sec]
-    proof = sec.get("proof", "")
-    waived = waived_ids(r)
-    for i in items:
-        lines = [line for line in proof.splitlines() if re.search(rf"\b{i['id']}\b", line)]
-        if not lines:
-            problems.append(f"`## Proof` has no line for {i['id']}")
-            continue
-        if i["id"] not in waived:
-            continue
-        if not any(re.search(r"\bWAIVED\b", line) for line in lines):
-            problems.append(f"`## Proof` must show {i['id']} as WAIVED")
-        if any(line_says_pass(line) for line in lines):
-            problems.append(f"`## Proof` shows {i['id']} as PASS; a waiver is WAIVED")
-    problems += risk.problems(sys.modules[__name__], r, body)
-    notes = sec.get("notes", "")
-    for finding in review_rounds.pre_existing_of(load_reviews(r), ("P3",)):
-        if finding["id"] not in notes:
-            problems.append(f"`## Notes` must name pre-existing {finding['id']}")
-    problems += [f"PR body does not name flaky test {t}" for t in flaky.unnamed(body, flaky.names(r.dir))]
-    if re.search(r"(generated with|co-authored-by)", body, re.I):
-        problems.append("PR body carries tool attribution; registry convention is none")
-    return problems
-
-
-def cmd_pr(a) -> int:
-    r = Run(a.key).require()
-    s = r.state()
-    body_file = Path(a.body_file).expanduser().resolve()  # gh runs in the run root, not where the caller stood
-    if not body_file.is_file():
-        raise Usage(f"--body-file not found: {a.body_file}")
-    if a.forward_port:
-        return forward_port.open_pr(a, sys.modules[__name__], r, body_file)
-    body = body_file.read_text()
-    problems = diagnosis.build_problems(sys.modules[__name__], r)
-    problems += pr_body_problems(r, body)
-    problems += probes.pasted_problems(r, f"{a.title}\n{body}", "the PR title or body")
-    if r.dirty():
-        problems.append("worktree has uncommitted changes")
-    if problems:
-        print("PR REFUSED:\n" + "\n".join(f"  - {p}" for p in problems))
-        return 1
-    if hotfix.is_hotfix(s) and not s.get("pr"):
-        blocked = hotfix.settle(sys.modules[__name__], r)
-        if blocked:
-            print(f"PR REFUSED:\nBLOCKED by {blocked}")
-            return 3
-        s = r.state()
-    remote = r.config["repo"]["remote"]
-    git(r.root, "push", "--quiet", "-u", remote, s["branch"])
-    if s.get("pr"):
-        p = gh("pr", "edit", s["pr"], "--body-file", str(body_file), cwd=r.root)
-        if p.returncode != 0:
-            raise Usage(f"gh pr edit failed: {p.stderr.strip()}")
-        print(f"PR UPDATED {s['pr']}")
-        return 0
-    p = gh("pr", "create", "--draft", "--base", s["base"], "--head", s["branch"],
-           "--title", a.title, "--body-file", str(body_file), cwd=r.root)
-    if p.returncode != 0:
-        raise Usage(f"gh pr create failed: {p.stderr.strip()}")
-    url = p.stdout.strip().splitlines()[-1]
-    r.set(pr=url)
-    r.journal("shipped", f"draft PR {url}")
-    print(f"PR DRAFT {url}")
-    return 0
-
-
-def pr_view(r: Run) -> dict | None:
-    s = r.state()
-    if not s.get("pr"):
-        return None
-    p = gh("pr", "view", s["pr"], "--json", "isDraft,body,state,url,headRefOid", cwd=r.root)
-    return json.loads(p.stdout) if p.returncode == 0 else None
-
-
 # ---------------------------------------------------------------- done
 
 def _usable_count(value) -> int | None:
@@ -2547,7 +1818,7 @@ def _usable_count(value) -> int | None:
     return value
 
 
-def final_test_count(r: Run) -> tuple[int | None, str]:
+def final_test_count(r: core.Run) -> tuple[int | None, str]:
     """Count recorded by `checks` on this fingerprint, or a problem string."""
     path = r.dir / "verify" / "checks.json"
     if not path.is_file():
@@ -2565,16 +1836,7 @@ def final_test_count(r: Run) -> tuple[int | None, str]:
     return None, "adapter cannot count tests"
 
 
-def _expand_at(cmd: str, r: Run, root: Path) -> str:
-    """Like expand(), but `{root}` is this worktree, not the feature one."""
-    expanded = expand(cmd, r)
-    feature = shlex.quote(str(r.root))
-    if feature:
-        expanded = expanded.replace(feature, shlex.quote(str(root)))
-    return expanded
-
-
-def base_test_count(r: Run) -> tuple[int | None, str]:
+def base_test_count(r: core.Run) -> tuple[int | None, str]:
     """Run typecheck, then the test command, at the base commit and count it.
 
     iOS tests are `xcodebuild test-without-building`, so the count is only real
@@ -2583,20 +1845,20 @@ def base_test_count(r: Run) -> tuple[int | None, str]:
     cmds = r.config["commands"]
     cmd = (cmds.get("test") or "").strip()
     regex = (cmds.get("tests_ran_regex") or "").strip()
-    ad = adapter(r)
+    ad = core.adapter(r)
     counter = getattr(ad, "count_tests", None)
     if not cmd or not regex or not callable(counter):
         return None, "adapter cannot count tests"
-    with worktree_at(r, r.state()["base_sha"], "count-base") as base_root:
-        scrub = adapter_redact(ad, r)
+    with core.worktree_at(r, r.state()["base_sha"], "count-base") as base_root:
+        scrub = core.adapter_redact(ad, r)
         typecheck = (cmds.get("typecheck") or "").strip()
         if typecheck:
-            run_command(
-                _expand_at(typecheck, r, base_root), base_root,
+            core.run_command(
+                core._expand_at(typecheck, r, base_root), base_root,
                 r.dir / "logs" / "check-typecheck-base.log", redact=scrub)
         log = r.dir / "logs" / "check-test-base.log"
-        res = run_command(
-            _expand_at(cmd, r, base_root), base_root, log, regex, counter, redact=scrub)
+        res = core.run_command(
+            core._expand_at(cmd, r, base_root), base_root, log, regex, counter, redact=scrub)
         logged = log.read_text()
     count = _usable_count(res.get("tests_ran"))
     # A crash, or a zero printed by a command that already failed, is not a real
@@ -2609,7 +1871,7 @@ def base_test_count(r: Run) -> tuple[int | None, str]:
     return count, ""
 
 
-def test_count_problems(r: Run) -> list[str]:
+def test_count_problems(r: core.Run) -> list[str]:
     """I6: the final build's test count must be at least the base commit's.
 
     A lower count passes only when `## Removed tests` lines, each with a reason
@@ -2617,7 +1879,7 @@ def test_count_problems(r: Run) -> list[str]:
     a name covers one. An adapter that cannot count does not pass.
     """
     text = (r.contract() or {}).get("text") or ""
-    declared = contract_section_lines(text, "removed tests")
+    declared = core.contract_section_lines(text, "removed tests")
     problems = [
         f"removed tests declared without a reason: {line}"
         for line in declared if not removal_has_reason(line)
@@ -2627,7 +1889,7 @@ def test_count_problems(r: Run) -> list[str]:
     handoff = handoff_path.read_text() if handoff_path.is_file() else ""
     problems += [
         f"declared test removal missing from handoff: {line}"
-        for line in handoff_omits(handoff, valid)
+        for line in core.handoff_omits(handoff, valid)
     ]
     head, problem = final_test_count(r)
     if problem:
@@ -2647,25 +1909,34 @@ def test_count_problems(r: Run) -> list[str]:
     return problems
 
 
-def changed_files(r: Run) -> list[str]:
-    """The files this run changed, measured from the merge base with the remote base.
+def flaky_problems(r: core.Run) -> list[str]:
+    """A named flaky test blocks only when this run added or changed its file.
 
-    From the merge base, so a merge or rebase onto a newer base does not count other
-    people's files. With no merge base, from the recorded base sha.
+    A retry-pass that named no test always blocks, and so does a failure no pass has settled.
     """
-    s = r.state()
-    since = git(r.root, "merge-base", "HEAD", f"{r.config['repo']['remote']}/{s['base']}", check=False)
-    diff = git(r.root, "diff", "--name-only", "--no-renames", "-z", since or s["base_sha"], "HEAD")
-    return [path for path in diff.split("\0") if path]
-
-
-def flaky_problems(r: Run) -> list[str]:
-    """A flaky test blocks only when this run added or changed its file."""
     tests = flaky.names(r.dir)
+    out = [f"{row['where']}: `{row.get('cmd', '')}` failed, then passed on the same build, and its output named no "
+           "test. Nobody can say what is flaky, so only the owner can accept it (`harness wait`)"
+           for row in flaky.nameless(r.dir)]
+    out += [f"{', '.join(entry['tests'])} failed in {entry['where']} under `{entry['cmd']}`, and that command has not "
+            "passed since: run it again" for entry in flaky.unsettled(r)]
     if not tests:
-        return []
-    return [f"{test} is flaky and this run changed {path}: fix it"
-            for test, path in flaky.changed_by_run(tests, r.root, changed_files(r))]
+        return out
+    return out + [f"{test} is flaky and this run changed {path}: fix it"
+            for test, path in flaky.changed_by_run(tests, r.root, core.changed_files(r))]
+
+
+def owner_wait_problems(r: core.Run) -> list[str]:
+    """Every question to the owner this run has not had answered: a wait, a Retry cap or a round cap."""
+    s = r.state()
+    round_cap, caps, reason = review_rounds.cap_problem(s), capped_classes(s), s.get("waiting_reason", "")
+    out = [round_cap] if round_cap else []
+    if caps:
+        out.append(f"Retry cap for {', '.join(caps)} is open")
+    named = (round_cap and reason.startswith(review_rounds.CAP_REASON)) or (caps and reason.startswith(("Retry cap", *caps)))
+    if s.get("waiting") == "owner" and not named:
+        out.append(f"waiting on the owner: {reason}")
+    return out
 
 
 def report_gates(gates: list[tuple[str, list[str]]]) -> bool:
@@ -2677,23 +1948,25 @@ def report_gates(gates: list[tuple[str, list[str]]]) -> bool:
     return any(problems for _, problems in gates)
 
 
-def deliver(r: Run, note: str) -> dict:
+def deliver(r: core.Run, note: str) -> dict:
     """Mark the run delivered and return its scorecard."""
     if r.state().get("status") != "delivered":
-        r.set(status="delivered", delivered=now(), waiting="", waiting_reason="", waiting_since="")
+        r.set(status="delivered", delivered=core.now())
+        if r.state().get("waiting") != "owner":  # its questions are answered; an owner wait is never wiped here
+            core.release_wait(r)
         r.journal("shipped", note)
     import learn
-    return learn.write_scorecard(sys.modules[__name__], r, r.dir)
+    return learn.write_scorecard(r, r.dir)
 
 
-def finish_without_pr(r: Run, verdict: str, gate, gates: list, tree, questions) -> int:
+def finish_without_pr(r: core.Run, verdict: str, gate, gates: list, tree, questions) -> int:
     """`done` for an investigate run whose Verdict builds nothing: no checks, proofs or PR."""
-    h = sys.modules[__name__]
-    gate("diagnosis answered", lambda: diagnosis.answer_problems(h, r))
+    gate("diagnosis answered", lambda: diagnosis.answer_problems(r))
     gate("tree clean", tree)
     gate("no change in this repo", lambda: diagnosis.unchanged_problems(r))
     gate("no blocking question open", questions)
-    gate("handoff", lambda: handoff_problems(r) + diagnosis.ending_handoff_problems(h, r, verdict))
+    gate("no owner wait open", lambda: owner_wait_problems(r))
+    gate("handoff", lambda: handoff_problems(r) + diagnosis.ending_handoff_problems(r, verdict))
     if report_gates(gates):
         print("NOT DONE")
         return 1
@@ -2704,13 +1977,13 @@ def finish_without_pr(r: Run, verdict: str, gate, gates: list, tree, questions) 
 
 
 def cmd_done(a) -> int:
-    r = Run(a.key).require()
+    r = core.Run(a.key).require()
     gates: list[tuple[str, list[str]]] = []
 
     def gate(name, fn):
         try:
             gates.append((name, fn()))
-        except (Fail, Usage) as e:
+        except (core.Fail, core.Usage) as e:
             gates.append((name, [str(e)]))
 
     def tree():
@@ -2727,10 +2000,10 @@ def cmd_done(a) -> int:
         return [] if c["ok"] else ["checks failed on the final tree"]
 
     def verify():
-        return verify_problems(r)[0]
+        return verify_index.verify_problems(r)[0]
 
     def questions():
-        qs = parse_clarify(clarify_path(r))
+        qs = core.parse_clarify(core.clarify_path(r))
         return [f"{q['id']} blocking and {q.get('status')}" for q in qs
                 if q.get("blocking") == "true" and q.get("status") != "ANSWERED"]
 
@@ -2743,21 +2016,21 @@ def cmd_done(a) -> int:
         return out
 
     def pr():
-        v = pr_view(r)
+        v = core.pr_view(r)
         if not v:
             return ["no draft PR recorded (`harness.py pr`)"]
         out = [] if v.get("isDraft") else ["PR is not a draft"]
         if v.get("headRefOid") and v["headRefOid"] != r.head():
             out.append("PR head is not the final HEAD: push it")
         out += probes.pasted_problems(r, v.get("body", ""), "the PR body")
-        return out + pr_body_problems(r, v.get("body", ""))
+        return out + pull_request.pr_body_problems(r, v.get("body", ""))
 
     ended = diagnosis.ending(r)
     if ended:
         return finish_without_pr(r, ended, gate, gates, tree, questions)
     if diagnosis.investigates(r.state()):
-        gate("diagnosis gate", lambda: diagnosis.build_problems(sys.modules[__name__], r))
-        gate("Reproduction", lambda: diagnosis.reproduction_problems(sys.modules[__name__], r))
+        gate("diagnosis gate", lambda: diagnosis.build_problems(r))
+        gate("Reproduction", lambda: diagnosis.reproduction_problems(r))
     gate("tree clean", tree)
     gate("checks on final tree", checks)
     gate("test count", lambda: test_count_problems(r))
@@ -2767,13 +2040,14 @@ def cmd_done(a) -> int:
     gate("migration upgrade proof", lambda: migration_problems(r))
     gate("review covers HEAD, no open P1/P2", lambda: review_problems(r))
     gate("no blocking question open", questions)
+    gate("no owner wait open", lambda: owner_wait_problems(r))
     gate("adapter done gates", extra)
-    gate_fn = getattr(adapter(r), "done_gates", None)
+    gate_fn = getattr(core.adapter(r), "done_gates", None)
     if gate_fn:
-        gate(f"{r.config['adapter']['name']} adapter gates", lambda: gate_fn(r, sys.modules[__name__]))
+        gate(f"{r.config['adapter']['name']} adapter gates", lambda: gate_fn(r))
     gate("draft PR with ## Proof", pr)
     if forward_port.owed(r.state()):
-        gate("Forward-port", lambda: forward_port.done_problems(sys.modules[__name__], r))
+        gate("Forward-port", lambda: forward_port.done_problems(r))
     gate("handoff shape", lambda: handoff_problems(r))
 
     for test in flaky.names(r.dir):
@@ -2789,7 +2063,7 @@ def cmd_done(a) -> int:
         return 1
     card = deliver(r, "done checker passed")
     print(f"DONE {r.key} {r.state().get('pr')} · scorecard grade {card['grade']}")
-    owed = learn.device_owed(sys.modules[__name__], r.dir)
+    owed = learn.device_owed(r.dir)
     if owed:
         print(f"OWED device result from the owner: {', '.join(owed)} "
               f"(harness owner {r.key} device-result <item> pass|fail --note \"…\")")
@@ -2802,9 +2076,9 @@ def cmd_done(a) -> int:
 # ---------------------------------------------------------------- cleanup
 
 def cmd_cleanup(a) -> int:
-    r = Run(a.key).require()
+    r = core.Run(a.key).require()
     s = r.state()
-    v = pr_view(r)
+    v = core.pr_view(r)
     pr_state = (v or {}).get("state", "NONE")
     # An investigate run without a PR has nothing to merge. It must be over, with nothing committed:
     # delivered, or stopped on a Verdict that owes no handoff (`fix`, or none yet).
@@ -2813,26 +2087,26 @@ def cmd_cleanup(a) -> int:
         and (s.get("status") == "delivered" or (s.get("status") == "stopped" and diagnosis.ending(r) in ("", "fix")))
         and not diagnosis.unchanged_problems(r))
     if not ended_without_pr and pr_state != "MERGED" and not (a.closed and pr_state == "CLOSED"):
-        raise Fail(f"PR state is {pr_state}: cleanup runs after merge (or pass --closed for a closed PR)")
-    port_problems = forward_port.cleanup_problems(sys.modules[__name__], r, a.closed)
+        raise core.Fail(f"PR state is {pr_state}: cleanup runs after merge (or pass --closed for a closed PR)")
+    port_problems = forward_port.cleanup_problems(r, a.closed)
     if port_problems:
-        raise Fail("; ".join(port_problems))
+        raise core.Fail("; ".join(port_problems))
     root = Path(s["worktree"])
-    cleanup_fn = getattr(adapter(r), "cleanup", None)
+    cleanup_fn = getattr(core.adapter(r), "cleanup", None)
     if cleanup_fn:
-        for line in cleanup_fn(r, sys.modules[__name__]):
+        for line in cleanup_fn(r):
             print(line)
     if root.exists():
         if r.dirty():
-            raise Fail(f"worktree {root} has uncommitted changes: look before removing")
-        git(r.main, "worktree", "remove", str(root))
-    git(r.main, "branch", "-D", s["branch"], check=False)
-    forward_port.cleanup(sys.modules[__name__], r)
-    git(r.main, "worktree", "prune")
+            raise core.Fail(f"worktree {root} has uncommitted changes: look before removing")
+        core.git(r.main, "worktree", "remove", str(root))
+    core.git(r.main, "branch", "-D", s["branch"], check=False)
+    forward_port.cleanup(r)
+    core.git(r.main, "worktree", "prune")
     r.set(status="cleaned")
     r.journal("cleaned", f"PR {pr_state}; worktree and branch removed")
     import learn
-    learn.write_scorecard(sys.modules[__name__], r, r.dir)
+    learn.write_scorecard(r, r.dir)
     archive = r.main / "task" / "_archive" / r.key
     archive.parent.mkdir(parents=True, exist_ok=True)
     if archive.exists():
@@ -2873,7 +2147,7 @@ def parser() -> argparse.ArgumentParser:
         s.set_defaults(fn=fn)
         return s
 
-    s = keyed("state", cmd_state, "print or set flat state.yaml values")
+    s = keyed("state", cmd_state, "print state.yaml values, or set one no script owns")
     s.add_argument("--get")
     s.add_argument("--json", action="store_true", help="status, waiting, waiting_reason, pr, done as one JSON line")
     s.add_argument("--set", nargs="+", metavar="KEY=VALUE")
@@ -2917,6 +2191,8 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--files", nargs="*", help="focused run on these files (not recorded as final)")
     s.add_argument("--baseline", action="store_true",
                    help="re-run failing commands on base; identical failures count as known-red")
+    s.add_argument("--retry-blocked", action="store_true",
+                   help="run a step that stopped as ENV_BLOCKED again, once its cause is gone")
 
     s = sub.add_parser("detect", help="suggest [commands] for this repo from its manifests")
     s.add_argument("--adapter", help="adapter to detect with (default: config, else generic)")
@@ -2932,6 +2208,8 @@ def parser() -> argparse.ArgumentParser:
                    help="with --reproduction: prove it on a Hotfix's Forward-port, red on main before it")
     s.add_argument("--reproduction", action="store_true",
                    help="investigate runs: --cmd must fail on the deployed ref and pass on this tree")
+    s.add_argument("--retry-blocked", action="store_true",
+                   help="run an item that stopped as ENV_BLOCKED again, once its cause is gone")
     s.add_argument("--result", choices=["pass", "fail", "not-verified"])
     s.add_argument("--evidence")
     s.add_argument("--note")
@@ -2949,7 +2227,7 @@ def parser() -> argparse.ArgumentParser:
 
     keyed("handoff-check", cmd_handoff_check, "validate handoff.md")
 
-    s = keyed("pr", cmd_pr, "push the branch and open (or update) the draft PR")
+    s = keyed("pr", pull_request.cmd_pr, "push the branch and open (or update) the draft PR")
     s.add_argument("--title", required=True)
     s.add_argument("--body-file", required=True)
     s.add_argument("--forward-port", action="store_true",
@@ -2958,17 +2236,16 @@ def parser() -> argparse.ArgumentParser:
     keyed("done", cmd_done, "the done checker: exit 0 only when the run is finished")
 
     import bootstrap
-    from adapters import api, ios
     import learn
-    bootstrap.register(sub, sys.modules[__name__])
-    api.register(sub, sys.modules[__name__])
-    ios.register(sub, sys.modules[__name__])
-    learn.register(sub, sys.modules[__name__])
-    diagnosis.register(sub, sys.modules[__name__])
-    forward_port.register(sub, sys.modules[__name__])
-    probes.register(sub, sys.modules[__name__])
-    review_eval.register(sub, sys.modules[__name__])
-    risk.register(sub, sys.modules[__name__])
+    bootstrap.register(sub)
+    api.register(sub)
+    ios.register(sub)
+    learn.register(sub)
+    diagnosis.register(sub)
+    forward_port.register(sub)
+    probes.register(sub)
+    review_eval.register(sub)
+    risk.register(sub)
 
     s = keyed("cleanup", cmd_cleanup, "after merge: remove worktree and branch, archive the run folder")
     s.add_argument("--closed", action="store_true", help="also clean up when the PR was closed unmerged")
@@ -2993,10 +2270,10 @@ def main(argv: list[str] | None = None) -> int:
         finally:
             if holder_key:
                 touch_holder(holder_key)
-    except Fail as e:
+    except core.Fail as e:
         print(f"FAIL {e}")
         return 1
-    except Usage as e:
+    except core.Usage as e:
         print(f"ERROR {e}", file=sys.stderr)
         return 2
 

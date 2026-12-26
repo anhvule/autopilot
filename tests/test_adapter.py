@@ -8,6 +8,7 @@ from support import HARNESS, Repo
 
 sys.path.insert(0, str(HARNESS.parent))
 from adapters import generic  # noqa: E402
+import core  # noqa: E402
 import harness  # noqa: E402
 
 INTENT = """\
@@ -131,7 +132,16 @@ class KnownRed(unittest.TestCase):
         self.assertFalse((r.main / ".worktrees" / "_base-ABC-1").exists())
         (r.run_dir / "intent.md").write_text("## Acceptance\n- A1 [static] x\n")
         (r.run_dir / "handoff.md").write_text("## Needs you\nNothing needs you. Good to ship.\n## Decided for you\n- x.\n")
-        self.assertIn("known-red", r.h("handoff-check", "ABC-1")[1])
+        handoff, before = r.run_dir / "handoff.md", (r.run_dir / "handoff.md").read_text()
+        self.assertIn("the test check passed as known-red", r.h("handoff-check", "ABC-1")[1])
+        for line, named in (("- One check is known-red.", False), ("- known-red: lint — an old import", False),
+                            ("- known-red: test-ish things", False),
+                            ("- Known-red: test — test_legacy_rounding also fails on base", True)):
+            handoff.write_text(before + line + "\n")
+            out = r.h("handoff-check", "ABC-1")[1]
+            self.assertEqual("passed as known-red" not in out, named, f"{line}: {out}")
+        # A Known-red failure never passes, so `done` must not ask for a pass.
+        self.assertIn("PASS no flaky test from this run", r.h("done", "ABC-1")[1])
 
     def test_a_new_failure_is_not_known_red(self):
         r = self.r
@@ -140,6 +150,63 @@ class KnownRed(unittest.TestCase):
         code, out = r.h("checks", "ABC-1", "--baseline")
         self.assertEqual(code, 1)
         self.assertIn("FAIL test", out)
+
+    def test_a_failure_on_base_does_not_hide_one_whose_name_differs_by_a_digit(self):
+        red = RED.replace("test_legacy_rounding", "test_round_1")
+        r = Repo(test_cmd="python3 red.py", files={"red.py": red})
+        self.addCleanup(r.close)
+        r.h("init", "ABC-1")
+        self.assertEqual(r.h("checks", "ABC-1", "--baseline")[0], 0)
+        r.write("red.py", red.replace("test_round_1", "test_round_2"))
+        r.commit("red.py")
+        code, out = r.h("checks", "ABC-1", "--baseline")
+        self.assertEqual(code, 1, out)
+        self.assertIn("FAIL test", out)
+
+
+class Signature(unittest.TestCase):
+    """What one failure may differ in between base and branch, and what makes it another failure."""
+
+    def sig(self, text, root="/w/a"):
+        return harness.failure_signature(text, Path(root))
+
+    def test_durations_addresses_and_line_numbers_are_normalised(self):
+        for a, b in (
+            ("FAILED t.py::test_x - assert 1 == 2\n=== 1 failed, 5 passed in 0.12s ===",
+             "FAILED t.py::test_x - assert 1 == 2\n=== 1 failed, 9 passed in 13.40s ==="),
+            ("t.py:12: AssertionError", "t.py:340: AssertionError"),
+            ('File "t.py", line 12, in f: error', 'File "t.py", line 9, in f: error'),
+            ("src/a.ts(3,7): error TS1: x", "src/a.ts(41,2): error TS1: x"),
+            ("src/a.ts:3:7 - error TS1: x", "src/a.ts:41:2 - error TS1: x"),
+            ("  12:5  error  no-undef", "  7:15  error  no-undef"),
+            ("Makefile:3: test failed", "Makefile:5: test failed"),
+            ("error at <Foo object at 0x7f01ab>", "error at <Foo object at 0x55aa01>"),
+            ("error: connect 127.0.0.1:5123", "error: connect 127.0.0.1:6001"),
+            ("error: connect localhost:5123", "error: connect localhost:6001"),
+            ("    --- FAIL: TestAdd (0.01s)", "    --- FAIL: TestAdd (1.20s)"),
+            ("Tests  1 failed | 5 passed (6)", "Tests  1 failed | 8 passed (9)"),
+            ("Tests: 1 failed, 5 passed, 6 total", "Tests: 1 failed, 8 passed, 9 total"),
+            ("Executed 12 tests, with 1 failure (0 unexpected) in 0.120 (0.125) seconds",
+             "Executed 14 tests, with 1 failure (0 unexpected) in 3.4 (3.5) seconds"),
+            ("Test case 'A.testB()' failed on 'Clone 1 of iPhone 17 - App (812)' (0.1 seconds)",
+             "Test case 'A.testB()' failed on 'Clone 2 of iPhone 17 - App (9001)' (2.0 seconds)"),
+            ("2026-12-26 10:00:01.123 App[12:345] error x", "2026-12-27 11:20:01.9 App[99:1] error x"),
+        ):
+            self.assertEqual(self.sig(a), self.sig(b), a)
+        self.assertEqual(self.sig("/w/a/t.py failed"), self.sig("/w/b/t.py failed", "/w/b"))
+
+    def test_another_test_value_or_count_is_another_failure(self):
+        for a, b in (
+            ("FAIL: test_round_1", "FAIL: test_round_2"),
+            ("FAILED t.py::test_x[5s]", "FAILED t.py::test_x[10s]"),
+            ("--- FAIL: TestAdd/3 (0.01s)", "--- FAIL: TestAdd/4 (0.01s)"),
+            ("error: http2 broke", "error: http3 broke"),
+            ("AssertionError: 3 != 4", "AssertionError: 3 != 5"),
+            ("=== 1 failed, 5 passed in 1s ===", "=== 2 failed, 5 passed in 1s ==="),
+            ("2 tests failed", "3 tests failed"),
+            ("  1:1  error  no-undef", "  1:1  error  no-undef\n  9:1  error  no-undef"),
+        ):
+            self.assertNotEqual(self.sig(a), self.sig(b), a)
 
 
 class WorktreeAtRef(unittest.TestCase):
@@ -154,11 +221,11 @@ class WorktreeAtRef(unittest.TestCase):
         self.r.sh("git", "branch", "release/1")
         (self.r.main / "README.md").write_text("newer\n")
         self.r.sh("git", "commit", "-q", "-am", "newer")
-        self.run_ = harness.Run("ABC-1", start=self.r.main)
+        self.run_ = core.Run("ABC-1", start=self.r.main)
         self.path = self.r.main / ".worktrees" / "_at-ABC-1"
 
     def at(self, ref):
-        return harness.worktree_at(self.run_, ref, "at")
+        return core.worktree_at(self.run_, ref, "at")
 
     def assert_gone(self):
         self.assertFalse(self.path.exists())
@@ -181,7 +248,7 @@ class WorktreeAtRef(unittest.TestCase):
         self.assert_gone()
 
     def test_an_unknown_ref_is_a_usage_error_and_leaves_nothing(self):
-        with self.assertRaises(harness.Usage):
+        with self.assertRaises(core.Usage):
             with self.at("no-such-ref"):
                 self.fail("must not run")
         self.assert_gone()

@@ -56,8 +56,9 @@ Autopilot and Tower are present in-tree (not deferred). Verify local config with
 
 ## Changing the plugin
 
-CI runs `python3 selftest.py` on every pull request and every push to `main`. Run it locally after every change too:
+CI runs the selftest on every pull request and every push to `main`. Run it locally after every change too:
 
 ```bash
-python3 selftest.py
+python3 selftest.py            # one process, in order
+python3 selftest.py --jobs 4   # one process per test file, and the slowest tests; this is what CI runs
 ```

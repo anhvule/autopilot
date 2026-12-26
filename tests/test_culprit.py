@@ -7,7 +7,7 @@ from support import PLUGIN
 from test_investigate import DIAGNOSIS, Investigation
 
 sys.path.insert(0, str(PLUGIN / "skills" / "build" / "scripts"))
-import harness  # noqa: E402
+import core  # noqa: E402
 
 PR = "https://github.com/acme/repo/pull/7"
 
@@ -21,7 +21,7 @@ class Culprit(Investigation):
     def past_run(self, key="ABC-0", archived=True, pr=PR, **extra):
         d = self.r.main / "task" / ("_archive" if archived else "") / key
         d.mkdir(parents=True)
-        harness.write_flat(d / "state.yaml", {
+        core.write_flat(d / "state.yaml", {
             "ticket": key, "status": "cleaned" if archived else "delivered", "pr": pr,
             "branch": f"harness/{key.lower()}", "started": "2026-01-01T10:00:00+00:00",
             "delivered": "2026-01-01T12:00:00+00:00", "harness_version": "0.7.0", **extra})
@@ -60,7 +60,7 @@ class Culprit(Investigation):
         d = self.past_run(archived=False)
         self.gate()
         self.assertEqual(len(self.events(d)), 1)
-        self.assertEqual(harness.read_flat(d / "state.yaml")["status"], "delivered")
+        self.assertEqual(core.read_flat(d / "state.yaml")["status"], "delivered")
 
     def test_a_number_or_a_forward_port_pr_names_the_run_too(self):
         for culprit, extra in (("#7", {}), ("https://github.com/acme/repo/pull/8",

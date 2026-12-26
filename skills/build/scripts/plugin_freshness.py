@@ -16,6 +16,8 @@ import subprocess
 import time
 from pathlib import Path
 
+import core
+
 TREES = ("skills", "hooks", "agents")
 REMOTE_REF = "origin/main"
 
@@ -29,10 +31,7 @@ def plugin_root() -> Path:
 
 def _git(root: Path, *args: str) -> subprocess.CompletedProcess[str]:
     try:
-        return subprocess.run(
-            ["git", "-C", str(root), *args],
-            capture_output=True, text=True, timeout=2,
-        )
+        return core.git_run(root, *args, timeout=2)
     except subprocess.TimeoutExpired:
         return subprocess.CompletedProcess(args, 124, "", "git timed out")
 

@@ -111,11 +111,11 @@ A breaking change to an API's contract that the ticket contract lists in advance
 _Avoid_: allowed break, accepted breaking change
 
 **Lane**:
-The depth of a run, quick or full, chosen by a scripted consequence test rather than by the run's judgment.
+The depth of a run, quick or full, chosen by a scripted consequence test rather than by the run's judgment. It is decided before any review, and within a run it only rises: quick can become full, full never becomes quick.
 _Avoid_: mode, track
 
 **Review depth**:
-The reading the PR asks of the owner. The first row that applies wins: a full, escalated or investigate run is read the diff; a one-way change or more than 1,000 counted lines is read the diff; a Risk area or a Sensitive path is read the risky files; otherwise skim. Undo and Size can only raise it. The run cannot lower it.
+The reading the PR asks of the owner. The first row that applies wins: a full, escalated or investigate run is read the diff; a one-way change, more than 1,000 counted lines, or a rule the run added that would lower its own count is read the diff; a Risk area or a Sensitive path is read the risky files; otherwise skim. Undo and Size can only raise it. The run cannot lower it.
 _Avoid_: risk score, priority
 
 **Sensitive path**:
@@ -123,7 +123,7 @@ A changed path the owner always wants to read, matched by a glob from a short bu
 _Avoid_: risky file, protected path
 
 **Review round**:
-One pass of every required reviewer over one commit. The first reads the whole diff. Each later one reads only what changed since that reviewer last covered a commit. Fresh is required in the quick lane. Code and fresh are required in the full lane. One full-lane pass counts as one round.
+One pass of every required reviewer over one commit. The first reads the whole diff. Each later one reads only what changed since that reviewer last covered a commit. Fresh is required in the quick lane. Code and fresh are required in the full lane. One full-lane pass counts as one round. The round count is the most commits any one required reviewer has covered.
 _Avoid_: review (for the round), iteration
 
 **Pre-existing finding**:
@@ -157,7 +157,7 @@ _Avoid_: installer, init
 A numbered, independently checkable claim in a ticket contract, proven by exactly one proof.
 
 **Proof**:
-Evidence that one acceptance item holds on the final build, tagged with a single method; an item without one is "not verified", never relabeled. No two items rest on the same command, and a static proof cites the lines it read.
+Evidence that one acceptance item holds on the final build, tagged with a single method; an item without one is "not verified", never relabeled. No two items rest on the same command, which means the same tests, whatever other flags it carries. An `api` proof records the calls it made to the local server. A static proof cites the lines it read. An evidence file is one the run saved in its verify folder on this build.
 _Avoid_: test result, evidence trail
 
 **Risk area**:
@@ -183,17 +183,17 @@ An automated proof (for iOS, an XCUITest run as `e2e`) recorded on a `device` it
 The owner's pass or fail on a `device` item, recorded after the PR with `harness owner … device-result`. A fail is also a change-request.
 
 **Flaky test**:
-A test that failed and then passed on a retry of the same build. It is listed in the handoff and PR, and blocks `done` only when the run added or changed it.
+A test that failed and then passed on a retry of the same build, or of one whose changes cannot explain the pass. It is listed in the handoff and PR, and blocks `done` when the run added or changed it, or when nothing names the test.
 
 **Known-red**:
-A check failure the run proved also happens, with the same signature, on the base commit. It passes the done checker only when disclosed in the handoff.
+A check failure the run proved also happens, with the same signature, on the base commit. The signature keeps the names of the failing tests, digits included. It passes the done checker only when the handoff names the check.
 _Avoid_: flaky, pre-existing failure
 
 **Failure class**:
 The category a failed check is recorded under (BUILD_FAIL, TEST_FAIL, RUNTIME_BROKEN, LINT, ENV_FLAKY, ENV_BLOCKED, UNVERIFIABLE).
 
 **Retry cap**:
-How many times a run may retry one failure class before it waits on the owner.
+How many times a run may retry one failure class before it waits on the owner. Until the owner answers, nothing of that class runs again.
 
 **Checker**:
 A script that enforces a rule by exiting non-zero; the preferred form of any rule that matters.
@@ -225,6 +225,9 @@ _Avoid_: summary, report
 
 **Needs you**:
 The only channel to the owner: device steps, product calls, approvals and risks no source settles.
+
+**Script-owned key**:
+A run-state key that only a harness command may change: status, Lane, review and round keys, waiting keys, and the others `state --set` refuses. The refusal names the command that owns it.
 
 ## Operating
 

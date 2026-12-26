@@ -9,6 +9,8 @@ import json
 import re
 from pathlib import Path
 
+from adapters.selectors import selected_tests  # noqa: F401  (the core calls this hook)
+
 # How each runner reports the number of tests that ran, failures included.
 # A deleted failing test must move this number. One or more capture groups; empty
 # optional groups are skipped. A pattern with no group counts matching lines.

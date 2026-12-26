@@ -16,7 +16,7 @@ from test_harness import INTENT, PASSING_TEST, PR_BODY
 
 sys.path.insert(0, str(HARNESS.parent))
 from adapters import api  # noqa: E402
-import harness as harness_mod  # noqa: E402
+import core  # noqa: E402
 
 FAKE_SERVER = Path(__file__).resolve().parent / "fake_api_server.py"
 TOKEN = "super-secret-token-xyz-do-not-leak"
@@ -345,6 +345,59 @@ class LocalhostProveRedacted(unittest.TestCase):
         self.assertIn("***", evidence)
         blob = (r.run_dir / "verify" / "proofs.jsonl").read_text()
         self.assertNotIn(TOKEN, blob)
+
+    def prove(self, cmd):
+        code, out = self.r.h("prove", "ABC-1", "A1", "--method", "api", "--cmd", cmd)
+        path = self.r.run_dir / "verify" / "proofs.jsonl"
+        rows = [json.loads(l) for l in path.read_text().splitlines()] if path.exists() else []
+        return code, out, rows
+
+    def python(self, code):
+        return f"{shlex.quote(sys.executable)} -c {shlex.quote(code)}"
+
+    def test_a_proof_records_the_calls_it_made(self):
+        port = self.r.h("state", "ABC-1", "--get", "api_port")[1].strip()
+        code, out, rows = self.prove(_localhost_cmd())
+        self.assertEqual(code, 0, out)
+        self.assertEqual(rows[-1]["calls"], [{"method": "GET", "url": f"127.0.0.1:{port}/", "status": 200}])
+        self.assertIn(f"CALLS GET 127.0.0.1:{port}/ 200", out)
+        self.assertIn(f":{port}/", rows[-1]["cmd"])  # the command as it can be replayed
+
+    def test_a_client_that_ignores_proxies_and_writes_the_port_out_is_seen(self):
+        port = self.r.h("state", "ABC-1", "--get", "api_port")[1].strip()
+        code, out, rows = self.prove(self.python(
+            f"import http.client; c = http.client.HTTPConnection('localhost:{port}'); "
+            f"c.request('GET', '/?token={TOKEN}', headers={{'Authorization': 'Bearer {TOKEN}'}}); "
+            "assert c.getresponse().status == 200"))
+        self.assertEqual(code, 0, out)
+        self.assertEqual([c["url"] for c in rows[-1]["calls"]], [f"127.0.0.1:{port}/"])
+        self.assertNotIn(TOKEN, json.dumps(rows))
+
+    def test_the_harness_own_probe_is_seen(self):
+        code, out, rows = self.prove(f"{shlex.quote(sys.executable)} {shlex.quote(str(HARNESS))} "
+                                     "api probe ABC-1 / --save A1")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(len(rows[-1]["calls"]), 1)
+
+    def test_a_proof_that_calls_nothing_is_refused(self):
+        dead = "import socket; s = socket.create_server(('127.0.0.1', 0)); p = s.getsockname()[1]; s.close(); "
+        for cmd in ("true", self.python("print('GET / 200')"), self.python(
+                dead + "import contextlib, urllib.request\n"
+                "with contextlib.suppress(OSError): urllib.request.urlopen(f'http://127.0.0.1:{p}/')")):
+            code, out, rows = self.prove(cmd)
+            self.assertEqual(code, 1, out)
+            self.assertIn("this one made none", out)
+            self.assertEqual(rows, [])
+
+    def test_a_row_that_names_no_call_does_not_verify(self):
+        self.assertEqual(self.prove(_localhost_cmd())[0], 0)
+        path = self.r.run_dir / "verify" / "proofs.jsonl"
+        row = json.loads(path.read_text())
+        del row["calls"]
+        path.write_text(json.dumps(row) + "\n")
+        code, out = self.r.h("verify-index", "ABC-1")
+        self.assertEqual(code, 1, out)
+        self.assertIn("A1: an [api] proof records the calls", out)
 
     def test_prove_note_is_redacted_in_artifacts_and_transcript(self):
         r = self.r
@@ -1291,7 +1344,9 @@ class InspectorPortPairs(unittest.TestCase):
             "prove", "ABC-1", "A1", "--method", "api",
             "--cmd", (
                 f"{shlex.quote(sys.executable)} -c "
-                f"\"import sys; sys.exit(0 if '{{inspector}}' == '{inspector}' else 1)\""
+                f"\"import http.client, sys; c = http.client.HTTPConnection('127.0.0.1', {{port}}); "
+                f"c.request('GET', '/'); c.getresponse(); "
+                f"sys.exit(0 if '{{inspector}}' == '{inspector}' else 1)\""
             ),
         )
         self.assertEqual(code, 0, out)
@@ -1712,7 +1767,7 @@ class OpenApiHealthWait(unittest.TestCase):
 
         r = self._repo()
         self.assertEqual(r.h("api", "server", "start", "ABC-1")[0], 0)
-        run = harness_mod.Run("ABC-1", start=r.main).require()
+        run = core.Run("ABC-1", start=r.main).require()
         # Replace the healthy server with a live pid that looks unreaped to killpg.
         old = run.state().get("api_pid", "")
         if old:
@@ -1908,8 +1963,8 @@ class ClearHarnessDevLogOnStop(unittest.TestCase):
         root = Path(r.h("state", "ABC-1", "--get", "worktree")[1].strip())
         self.assertEqual(r.h("api", "server", "start", "ABC-1")[0], 0)
         self.assertTrue((root / ".harness-dev.log").is_file())
-        run = harness_mod.Run("ABC-1", start=r.main).require()
-        lines = api.cleanup(run, harness_mod)
+        run = core.Run("ABC-1", start=r.main).require()
+        lines = api.cleanup(run)
         self.assertTrue(any("STOPPED" in ln or "RELEASED" in ln for ln in lines), lines)
         self.assertFalse(
             (root / ".harness-dev.log").exists(),
@@ -2832,6 +2887,7 @@ class ContractDoneGate(unittest.TestCase):
             r.h("api", "server", "stop", "ABC-1")
 
     def _deliver(self, r: Repo, head: str) -> None:
+        self.assertEqual(r.h("lane", "ABC-1")[0], 0)
         self.assertEqual(r.h("review", "ABC-1", "record", "--file", r.review("fresh", head))[0], 0)
         self.assertEqual(r.h("checks", "ABC-1")[0], 0)
         self.assertEqual(
