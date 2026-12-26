@@ -506,10 +506,11 @@ def answer(h, r, kind: str, words: str, base: str = "") -> str:
     if kind == "redirect":  # back to phase 0, with a fresh Probe budget
         values.update(probe_calls="", probe_tokens="", probe_cap="")
     if kind == "stop":
-        values["status"] = "stopped"
+        values.update(status="stopped", waiting_cap="")
     elif s.get("status") == "stopped":
         values["status"] = "intake"
     r.set(**values)
+    h.release_wait(r)  # a Retry cap is its own question, and this answer was not for it
     r.journal("decided", f"diagnosis gate: owner {kind} (Verdict {verdict or '-'}{moved}): {words}")
     named, layer, _ = culprit(text)
     if kind == "go" and named:  # only a Diagnosis the owner accepted puts a fault on another run

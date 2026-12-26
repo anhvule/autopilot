@@ -48,7 +48,7 @@ except Exception as e:  # an adapter that cannot load is an environment error, n
 from core import (  # noqa: E402,F401
     PLUGIN_ROOT, METHODS, RISK_AREAS, RISK_AREA_LINE, CMD_METHODS, NOTHING_LINE, ACTIVE_STATUSES, EXCLUDES,
     SECRET_GLOBS, SECRET_OK, is_secret, DEFAULT_CONFIG, Fail, Usage, run, git, main_root, now, gh_cmd, gh,
-    load_config, Run, parse_flat, read_flat, write_flat, active_runs, owning_command, sections, parse_contract, _SECTION_BULLET,
+    load_config, Run, parse_flat, read_flat, write_flat, release_wait, active_runs, owning_command, sections, parse_contract, _SECTION_BULLET,
     contract_section_lines, handoff_omits, INTENT_ITEM_RE, parse_intent_items, parse_intent, listed_areas,
     count_problem, _waiver_line, contract_waivers, proof_is_waived, ensure_excludes, prepare_worktree,
     worktree_at, clarify_path, parse_clarify, add_question, adapter, adapter_name, load_adapter, expand, adapter_redact, run_command,
@@ -709,14 +709,19 @@ def cmd_note(a) -> int:
 
 def cmd_wait(a) -> int:
     r = Run(a.key).require()
-    if a.who == "clear":
+    s = r.state()
+    if a.who == "clear":  # the owner's answer to a Retry cap too: its class may run again
+        caps = capped_classes(s)
         r.set(waiting="", waiting_reason="", waiting_since="", waiting_cap="")
-        r.journal("resumed", "waiting cleared")
+        r.journal("resumed", "waiting cleared" + (f"; {', '.join(caps)} may run again" if caps else ""))
+        _drop_cap_needs(r, caps)
         print(f"RESUMED {a.key}")
         return 0
     if not a.reason:
         raise Usage("a waiting state needs a reason")
-    r.set(waiting=a.who, waiting_reason=a.reason, waiting_since=now(), waiting_cap="")
+    if a.who != "owner" and s.get("waiting") == "owner":
+        raise Fail(f"already waiting on the owner: {s.get('waiting_reason')}")
+    r.set(waiting=a.who, waiting_reason=a.reason, waiting_since=now())  # an open Retry cap stays recorded
     r.journal("blocked", f"waiting on {a.who}: {a.reason}")
     print(f"WAITING-{a.who.upper()} {a.key} {a.reason}")
     return 3
@@ -854,7 +859,8 @@ def cmd_clarify(a) -> int:
             raise Usage("a non-blocking question needs --assumed (what the run does meanwhile)")
         qid = add_question(r, a.context, a.options, a.blocking, a.assumed or "", a.stage)
         if a.blocking and r.state().get("unattended") == "true":
-            r.set(waiting="clarify", waiting_reason=f"{qid} {path}", waiting_since=now())
+            if r.state().get("waiting") != "owner":  # answering the question must not end an owner wait
+                r.set(waiting="clarify", waiting_reason=f"{qid} {path}", waiting_since=now())
             print(f"WAITING-HUB {r.key} {qid} {path}")
             return 3
         print(f"ASKED {qid} {path}")
@@ -992,18 +998,23 @@ def reset_failure(r: Run, step: str) -> None:
     updates: dict = {f"fail_{klass}": 0 for klass in klasses}
     if "ENV_FLAKY" in klasses:
         updates[f"fail_free_{step}"] = ""
-    caps = [c for c in state.get("waiting_cap", "").split(",") if c]
-    cleared = [k for k in klasses if k in caps]
-    if cleared:
-        left = [c for c in caps if c not in klasses]
-        if left:
-            updates["waiting_cap"] = ",".join(left)
-        else:
-            updates.update(waiting="", waiting_reason="", waiting_since="", waiting_cap="")
-            r.journal("resumed", f"{step} passed; {', '.join(cleared)} count reset")
     r.set(**updates)
-    if cleared:
-        _drop_cap_needs(r, cleared)
+
+
+def capped_classes(state: dict) -> list[str]:
+    """The Failure classes at their Retry cap that the owner has not answered."""
+    return [c for c in state.get("waiting_cap", "").split(",") if c]
+
+
+def retry_cap_refusal(r: Run, steps: list[str]) -> str:
+    """Why these steps may not run, or ''. A step is capped with its own class, or the one it last failed as."""
+    state = r.state()
+    caps = capped_classes(state)
+    hit = sorted({k for step in steps for k in (STEP_CLASS[step], state.get(f"fail_step_{step}", "")) if k in caps})
+    if not hit:
+        return ""
+    return (f"WAITING-OWNER {r.key} Retry cap for {', '.join(hit)}: nothing ran. "
+            f"When the owner has answered, run `harness wait {r.key} clear`")
 
 
 def _insert_needs(text: str, entry: str, klass: str) -> str:
@@ -1068,7 +1079,7 @@ def apply_round_cap(r: Run, reviews: list[dict], number: int) -> int:
     files = ", ".join(review_rounds.repeat_files(reviews)) or "none"
     entry = (f"- [risk] Review round {number} ended with open findings: {listed}. "
              f"Files flagged in more than one round: {files}. The run is waiting on you.")
-    reason = f"Review round {number} ended with open findings: {listed}"
+    reason = f"{review_rounds.CAP_REASON}{number} ended with open findings: {listed}"
     r.set(waiting="owner", waiting_reason=reason, waiting_since=now(),
           review_cap_head=r.head(), review_cap_round=str(number), review_extra="")
     r.journal("blocked", f"waiting on owner: {reason}")
@@ -1093,7 +1104,7 @@ def write_needs_you(r: Run, klass: str, count: int, evidence: str) -> None:
     entry = (f"- [risk] {klass} {count} in a row. Last evidence: {evidence}. "
              f"The run is waiting on you.")
     reason = f"{klass} {count} in a row. Last evidence: {evidence}"
-    caps = [c for c in r.state().get("waiting_cap", "").split(",") if c]
+    caps = capped_classes(r.state())
     if klass not in caps:
         caps.append(klass)
     r.set(waiting="owner", waiting_reason=reason, waiting_since=now(), waiting_cap=",".join(caps))
@@ -1161,6 +1172,10 @@ def cmd_checks(a) -> int:
     if problem:
         raise Fail(problem)
     cmds, root, ad = r.config["commands"], r.root, adapter(r)
+    refused = retry_cap_refusal(r, [step for name, step in CHECK_STEP.items() if (cmds.get(name) or "").strip()])
+    if refused:
+        print(refused)
+        return 3
     scrub = adapter_redact(ad, r)
     results = []
     if a.retry_blocked:
@@ -1347,6 +1362,10 @@ def cmd_prove(a) -> int:
     problem = claimed_sim_problem(r)
     if problem:
         raise Fail(problem)
+    refused = retry_cap_refusal(r, [METHOD_STEP.get(a.method.split(":")[0], "test")]) if a.cmd else ""
+    if refused:
+        print(refused)
+        return 3
     if a.forward_port:
         return forward_port.prove(a, sys.modules[__name__])
     items = {i["id"]: i for i in parse_intent(r.dir / "intent.md")}
@@ -1649,13 +1668,11 @@ def cmd_review(a) -> int:
         start_problem = review_rounds.start_problem(kind, data, reviews, base)
         if start_problem:
             raise Fail(start_problem)
-        cap_head = state.get("review_cap_head") or ""
         kinds = review_rounds.required(
             state, security=bool(review_rounds.security_triggers(sys.modules[__name__], r)))
-        if (cap_head and kind in kinds
-                and not review_rounds.same_commit(str(data.get("head") or ""), cap_head)
-                and state.get("review_extra") != "1"):
-            raise Fail("round cap: the owner has not allowed another round")
+        capped = review_rounds.cap_refusal(state, reviews, kind, head) if kind in kinds else ""
+        if capped:
+            raise Fail(capped)
         exemptions = recorded_exemptions(r, data["exemptions"], kind) if "exemptions" in data else None
         checks, n, raised = known_checks(r.main), len(reviews) + 1, []
         findings = []
@@ -1719,8 +1736,8 @@ def cmd_review(a) -> int:
         if raised:
             print(f"LESSON FLOOR raised to P2: {', '.join(raised)}")
         counted = review_rounds.since_reset(reviews, state)
-        if kind in kinds and review_rounds.round_complete(counted, kinds, head):
-            number = review_rounds.round_count(counted, kinds, base)
+        if kind in kinds and review_rounds.round_ended(counted, kinds, head):
+            number = review_rounds.round_count(counted, kinds)
             if number >= 3 and review_rounds.open_blocking(reviews):
                 return apply_round_cap(r, reviews, number)
             if state.get("review_extra") == "1":
@@ -1745,7 +1762,8 @@ def cmd_review(a) -> int:
                     print(f"{a.finding} {a.how}" + (f" {a.reason}" if a.reason else ""))
                     return 0
         raise Usage(f"no finding {a.finding}")
-    problems = review_problems(r, reviews)
+    capped = review_rounds.cap_problem(r.state())
+    problems = review_problems(r, reviews) + ([capped] if capped else [])
     base = r.state().get("base_sha", "")
     triggers = review_rounds.security_triggers(sys.modules[__name__], r)
     for line in review_rounds.status_lines(
@@ -2077,6 +2095,19 @@ def flaky_problems(r: Run) -> list[str]:
             for test, path in flaky.changed_by_run(tests, r.root, changed_files(r))]
 
 
+def owner_wait_problems(r: Run) -> list[str]:
+    """Every question to the owner this run has not had answered: a wait, a Retry cap or a round cap."""
+    s = r.state()
+    round_cap, caps, reason = review_rounds.cap_problem(s), capped_classes(s), s.get("waiting_reason", "")
+    out = [round_cap] if round_cap else []
+    if caps:
+        out.append(f"Retry cap for {', '.join(caps)} is open")
+    named = (round_cap and reason.startswith(review_rounds.CAP_REASON)) or (caps and reason.startswith(("Retry cap", *caps)))
+    if s.get("waiting") == "owner" and not named:
+        out.append(f"waiting on the owner: {reason}")
+    return out
+
+
 def report_gates(gates: list[tuple[str, list[str]]]) -> bool:
     """Print PASS/FAIL per gate. True when any failed."""
     for name, problems in gates:
@@ -2089,7 +2120,9 @@ def report_gates(gates: list[tuple[str, list[str]]]) -> bool:
 def deliver(r: Run, note: str) -> dict:
     """Mark the run delivered and return its scorecard."""
     if r.state().get("status") != "delivered":
-        r.set(status="delivered", delivered=now(), waiting="", waiting_reason="", waiting_since="")
+        r.set(status="delivered", delivered=now())
+        if r.state().get("waiting") != "owner":  # its questions are answered; an owner wait is never wiped here
+            release_wait(r)
         r.journal("shipped", note)
     import learn
     return learn.write_scorecard(sys.modules[__name__], r, r.dir)
@@ -2102,6 +2135,7 @@ def finish_without_pr(r: Run, verdict: str, gate, gates: list, tree, questions) 
     gate("tree clean", tree)
     gate("no change in this repo", lambda: diagnosis.unchanged_problems(r))
     gate("no blocking question open", questions)
+    gate("no owner wait open", lambda: owner_wait_problems(r))
     gate("handoff", lambda: handoff_problems(r) + diagnosis.ending_handoff_problems(h, r, verdict))
     if report_gates(gates):
         print("NOT DONE")
@@ -2176,6 +2210,7 @@ def cmd_done(a) -> int:
     gate("migration upgrade proof", lambda: migration_problems(r))
     gate("review covers HEAD, no open P1/P2", lambda: review_problems(r))
     gate("no blocking question open", questions)
+    gate("no owner wait open", lambda: owner_wait_problems(r))
     gate("adapter done gates", extra)
     gate_fn = getattr(adapter(r), "done_gates", None)
     if gate_fn:

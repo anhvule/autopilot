@@ -2,7 +2,7 @@
 
 A review names the commit it started from. The first starts at the run's base.
 Each later one starts at the commit that reviewer last covered, so the chain
-reaches HEAD with no gap. A file that names no start is a whole-diff review.
+reaches HEAD with no gap. Only a reviewer's first file may name no start: it read the whole diff.
 """
 from __future__ import annotations
 
@@ -59,41 +59,36 @@ def same_commit(a: str, b: str) -> bool:
     return n >= 7 and a[:n] == b[:n]
 
 
-def _start_of(review: dict, base: str) -> str:
-    named = str(review.get("from") or "").strip()
-    return named or base
-
-
 def covered_through(reviews: list[dict], kind: str, base: str) -> str:
-    """The commit this reviewer's chain has reached. `base` when it has not reviewed."""
+    """The commit this reviewer's chain has reached. `base` when it has not reviewed.
+
+    A later review that names no start, or starts elsewhere, leaves a gap, so it adds nothing.
+    """
     reached = base
-    for review in reviews:
-        if review.get("kind") != kind:
-            continue
-        end = str(review.get("head") or "")
-        if not str(review.get("from") or "").strip():
-            reached = end or reached
-            continue
-        if not same_commit(_start_of(review, base), reached):
-            break
-        reached = end or reached
+    for index, review in enumerate(rv for rv in reviews if rv.get("kind") == kind):
+        start = str(review.get("from") or "").strip() or ("" if index else base)
+        if same_commit(start, reached):
+            reached = str(review.get("head") or "") or reached
     return reached
 
 
 def start_problem(kind: str, data: dict, reviews: list[dict], base: str) -> str | None:
-    """Refuse a named start that is not the base, or not the last covered commit.
+    """Refuse a start that is not the base, or not the last covered commit.
 
-    No start at all is a whole-diff review, which keeps an older run folder valid.
+    A reviewer's first review may name none: it read the whole diff. Every later one must.
     """
     if kind not in CHAINED:
         return None
-    named = str(data.get("from") or "").strip() if "from" in data else ""
-    if not named:
+    named = str(data.get("from") or "").strip()
+    first = not any(review.get("kind") == kind for review in reviews)
+    if first and not named:
         return None
     expected = covered_through(reviews, kind, base)
+    if not named:
+        return f"{kind} review names no start: `from` must be {expected[:12]} (the commit it last covered)"
     if same_commit(named, expected):
         return None
-    if not any(review.get("kind") == kind for review in reviews):
+    if first:
         return f"{kind} review must start at the base {expected[:12]}, not {named[:12]}"
     return (f"{kind} review must start at {expected[:12]} (the commit it last covered), "
             f"not {named[:12]}")
@@ -209,59 +204,81 @@ def since_reset(reviews: list[dict], state: dict) -> list[dict]:
     return reviews[max(cut, 0):]
 
 
+CAP_REASON = "Review round "
+
+
+def cap_problem(state: dict) -> str:
+    """Why the round cap still holds this run, or ''. Rejecting or fixing a finding does not lift it."""
+    if not state.get("review_cap_head"):
+        return ""
+    number, key = state.get("review_cap_round") or "3", state.get("ticket") or "<T>"
+    if state.get("review_extra") == "1":
+        return (f"round cap (round {number}): the round the owner allowed has not ended. It ends when every "
+                "required reviewer covers HEAD, and lifts the cap when no P1/P2 is open")
+    return (f"round cap (round {number}) is open: only the owner's answer lifts it "
+            f"(`harness owner {key} another-round \"<their words>\"`)")
+
+
+def end_cap_wait(r, **values) -> None:
+    """The owner answered the round cap. A wait for something else stays open."""
+    r.set(**values)
+    if r.state().get("waiting_reason", "").startswith(CAP_REASON):
+        core.release_wait(r)
+
+
+def allow_round(r) -> None:
+    """`another-round`: exactly one more round. Clearing the wait does not allow one."""
+    end_cap_wait(r, review_extra="1")
+
+
 def reset_cap(r, review_count: int) -> None:
     """An owner `fix` starts the round count over. A later `harness sync` calls this too."""
-    r.set(review_cap_head="", review_cap_round="", review_extra="",
-          review_reset_n=str(review_count))
+    end_cap_wait(r, review_cap_head="", review_cap_round="", review_extra="",
+                 review_reset_n=str(review_count))
 
 
-def round_complete(reviews: list[dict], kinds: list[str], head: str) -> bool:
-    return bool(kinds) and all(
-        any(review.get("kind") == kind and same_commit(str(review.get("head") or ""), head)
-            for review in reviews)
-        for kind in kinds)
+def cap_refusal(state: dict, reviews: list[dict], kind: str, head: str) -> str:
+    """Why this required reviewer may not cover `head` past the round cap, or ''."""
+    cap_head = state.get("review_cap_head") or ""
+    if not cap_head or same_commit(head, cap_head):
+        return ""
+    if state.get("review_extra") != "1":
+        return "round cap: the owner has not allowed another round"
+    after = covered_heads([*since_reset(reviews, state), {"kind": kind, "head": head}], kind)
+    if len(after) > int(state.get("review_cap_round") or 3) + 1:
+        return f"round cap: the owner allowed one more round, and {kind} has already reviewed in it"
+    return ""
 
 
-def covered_heads(reviews: list[dict], kind: str, base: str = "") -> set[str]:
-    """Commits this reviewer has covered.
+def covered_heads(reviews: list[dict], kind: str) -> set[str]:
+    """The distinct commits this reviewer has covered."""
+    return {str(review["head"]) for review in reviews if review.get("kind") == kind and review.get("head")}
 
-    A security review that names no start, or starts at the base, read the whole diff,
-    so it also covers the commits reviewed before it. A later review covers its own head.
+
+def round_count(reviews: list[dict], kinds: list[str]) -> int:
+    """The largest number of distinct commits any one required reviewer has covered.
+
+    One full-lane pass is 1. Committing between two reviewers does not hold the count back.
     """
-    heads: set[str] = set()
-    for index, review in enumerate(reviews):
-        if review.get("kind") != kind:
-            continue
-        head = str(review.get("head") or "")
-        if not head:
-            continue
-        start = str(review.get("from") or "").strip()
-        whole = kind == "security" and (not start or (bool(base) and same_commit(start, base)))
-        heads.add(head)
-        if whole:
-            for earlier in reviews[:index]:
-                earlier_head = str(earlier.get("head") or "")
-                if earlier_head:
-                    heads.add(earlier_head)
-    return heads
+    return max((len(covered_heads(reviews, kind)) for kind in kinds), default=0)
 
 
-def round_count(reviews: list[dict], kinds: list[str], base: str = "") -> int:
-    """Commits every required reviewer has a review of. One full-lane pass is 1."""
-    if not kinds:
-        return 0
-    sets = [covered_heads(reviews, kind, base) for kind in kinds]
-    if any(not heads for heads in sets):
-        return 0
-    return len(set.intersection(*sets))
+def round_ended(reviews: list[dict], kinds: list[str], head: str) -> bool:
+    """Every required reviewer has covered HEAD, or has covered as many commits as the others."""
+    covered = [covered_heads(reviews, kind) for kind in kinds]
+    if not covered or not all(covered):
+        return False
+    return (all(any(same_commit(one, head) for one in heads) for heads in covered)
+            or len({len(heads) for heads in covered}) == 1)
 
 
 def status_lines(reviews: list[dict], kinds: list[str], base: str, head: str,
                  triggers: tuple[str, ...] = ()) -> list[str]:
     """The round in progress, and the range each reviewer still has to read."""
-    done = round_count(reviews, kinds, base)
+    done = round_count(reviews, kinds)
     late = behind(reviews, kinds, base, head)
-    number = done + 1 if late else max(done, 1)
+    started = any(same_commit(one, head) for kind in kinds for one in covered_heads(reviews, kind))
+    number = max(done, 1) if started else done + 1
     lines = [f"ROUND {number}"]
     lines += [f"{kind} {start[:12]}..{head[:12]}{_trigger_note(kind, triggers)}" for kind, start in late]
     if "security" in kinds and not any(kind == "security" for kind, _start in late):

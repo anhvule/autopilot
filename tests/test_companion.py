@@ -275,9 +275,10 @@ Risk areas: auth
         r = self.r
         self.ready_for_done()
         self.assertEqual(r.h("prove", "ABC-1", "A2", "--method", "e2e", "--companion", "--cmd", COMPANION)[0], 0)
+        first = r.sh("git", "-C", str(r.root), "rev-parse", "HEAD")
         r.write("greet.py", 'def greet():\n    return "hello"\n')
         head = r.commit("greet.py")
-        self.assertEqual(r.h("review", "ABC-1", "record", "--file", r.review("fresh", head, n=2))[0], 0)
+        self.assertEqual(r.h("review", "ABC-1", "record", "--file", r.review("fresh", head, n=2, start=first))[0], 0)
         self.assertEqual(r.h("checks", "ABC-1")[0], 0)
         self.assertEqual(r.h("prove", "ABC-1", "A1", "--method", "unit", "--cmd", PASSING)[0], 0)
         self.prove_open()

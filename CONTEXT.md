@@ -123,7 +123,7 @@ A changed path the owner always wants to read, matched by a glob from a short bu
 _Avoid_: risky file, protected path
 
 **Review round**:
-One pass of every required reviewer over one commit. The first reads the whole diff. Each later one reads only what changed since that reviewer last covered a commit. Fresh is required in the quick lane. Code and fresh are required in the full lane. One full-lane pass counts as one round.
+One pass of every required reviewer over one commit. The first reads the whole diff. Each later one reads only what changed since that reviewer last covered a commit. Fresh is required in the quick lane. Code and fresh are required in the full lane. One full-lane pass counts as one round. The round count is the most commits any one required reviewer has covered.
 _Avoid_: review (for the round), iteration
 
 **Pre-existing finding**:
@@ -193,7 +193,7 @@ _Avoid_: flaky, pre-existing failure
 The category a failed check is recorded under (BUILD_FAIL, TEST_FAIL, RUNTIME_BROKEN, LINT, ENV_FLAKY, ENV_BLOCKED, UNVERIFIABLE).
 
 **Retry cap**:
-How many times a run may retry one failure class before it waits on the owner.
+How many times a run may retry one failure class before it waits on the owner. Until the owner answers, nothing of that class runs again.
 
 **Checker**:
 A script that enforces a rule by exiting non-zero; the preferred form of any rule that matters.

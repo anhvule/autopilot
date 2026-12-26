@@ -73,7 +73,7 @@ def _make_worktree(h, r) -> Path:
 
 def _wait(h, r, port: Path, span: str, files: list[str]) -> int:
     reason = f"{CONFLICT} in {', '.join(files)}"
-    r.set(waiting="owner", waiting_reason=reason, waiting_since=h.now(), waiting_cap="")
+    r.set(waiting="owner", waiting_reason=reason, waiting_since=h.now())
     r.journal("blocked", f"waiting on owner: {reason}")
     print(f"WAITING-OWNER {r.key} {reason}\n"
           f"Nothing was resolved. The owner runs `git -C \"{port}\" cherry-pick {span}`, resolves and commits, "
@@ -121,7 +121,7 @@ def cmd_forward_port(a, h) -> int:
         r.set(forward_port_picked=head, forward_port_conflict="")
         r.journal("decided", f"Forward-port carries {span[:12]}..{head[:12]} in {port}")
     if r.state().get("waiting_reason", "").startswith(CONFLICT):
-        r.set(waiting="", waiting_reason="", waiting_since="")
+        h.release_wait(r)
     print(f"FORWARD-PORT {r.key}\nFORWARD_PORT_ROOT={port}")
     return 0
 

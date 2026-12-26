@@ -4,12 +4,12 @@
 
 **Blocked by:** 02
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] A review record after a reviewer's first is refused without a starting commit, or with one that is not the commit that reviewer last covered
-- [ ] Committing between two reviewers no longer holds the round count at 1
-- [ ] After the cap, `review resolve --how rejected` does not clear the cap and `done` exits 1
-- [ ] `done` has a gate `no owner wait open` that fails while any owner wait or round cap is recorded; delivery does not wipe an open wait
-- [ ] After a Retry cap, `checks` and `prove` for that Failure class are refused until the owner answers
-- [ ] The cap and `done` still share one rule for which findings block
-- [ ] Selftests cover each case above; `python3 selftest.py` passes; plugin version bumped
+- [x] A review record after a reviewer's first is refused without a starting commit, or with one that is not the commit that reviewer last covered
+- [x] Committing between two reviewers no longer holds the round count at 1
+- [x] After the cap, `review resolve --how rejected` does not clear the cap and `done` exits 1
+- [x] `done` has a gate `no owner wait open` that fails while any owner wait or round cap is recorded; delivery does not wipe an open wait
+- [x] After a Retry cap, `checks` and `prove` for that Failure class are refused until the owner answers
+- [x] The cap and `done` still share one rule for which findings block
+- [x] Selftests cover each case above; `python3 selftest.py` passes; plugin version bumped

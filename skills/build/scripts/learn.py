@@ -167,8 +167,7 @@ def cmd_owner(a, h) -> int:
             raise h.Usage("another-round needs the owner's words")
         if not r.exists() or not (h.read_flat(r.state_path).get("review_cap_head") or ""):
             raise h.Usage("no review round is waiting on the owner")
-        # The answer allows exactly one more round. Clearing the wait does not.
-        r.set(review_extra="1", waiting="", waiting_reason="", waiting_since="")
+        review_rounds.allow_round(r)
     ev = {"kind": a.kind, "text": " ".join(a.text), "layer": a.layer or "", "at": h.now()}
     if a.kind in diagnosis.ANSWERS:
         r = h.Run(a.key).require()  # a gate is only answered on a live run
@@ -397,8 +396,7 @@ def write_scorecard(h, r, d: Path) -> dict:
         # A run with no Lane has no required reviewers yet, so no round can be complete.
         "review_rounds": 0 if review_rounds.lane_problem(s) else review_rounds.round_count(
             review_rounds.since_reset(reviews, s),
-            review_rounds.required(s, security=bool(review_rounds.security_triggers(h, r))),
-            s.get("base_sha") or ""),
+            review_rounds.required(s, security=bool(review_rounds.security_triggers(h, r)))),
         "rejections": rejection_counts(reviews),
         "pre_existing": review_rounds.pre_existing_counts(reviews),
         "findings": {sev: sum(f["severity"] == sev for f in findings) for sev in ("P1", "P2", "P3")},

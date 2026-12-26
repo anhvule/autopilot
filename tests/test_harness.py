@@ -60,8 +60,10 @@ class LifecycleBase(unittest.TestCase):
         return self.r.commit("greet.py", "README.md")
 
     def deliver(self, head):
+        """Everything `done` needs. `head` None: the test has recorded its own reviews."""
         r = self.r
-        self.assertEqual(r.h("review", "ABC-1", "record", "--file", r.review("fresh", head))[0], 0)
+        if head:
+            self.assertEqual(r.h("review", "ABC-1", "record", "--file", r.review("fresh", head))[0], 0)
         self.assertEqual(r.h("checks", "ABC-1")[0], 0)
         self.assertEqual(r.h("prove", "ABC-1", "A1", "--method", "unit", "--cmd", PASSING_TEST)[0], 0)
         self.assertEqual(r.h("prove", "ABC-1", "A2", "--method", "static", "--result", "pass",
@@ -1137,6 +1139,7 @@ class FailureClasses(unittest.TestCase):
         self.assertEqual(r.h("checks", "ABC-1")[0], 1)
         self.assertEqual(r.h("checks", "ABC-1")[0], 1)
         self.assertEqual(r.h("checks", "ABC-1")[0], 3)
+        self.assertEqual(r.h("wait", "ABC-1", "clear")[0], 0)
         code, out = r.h("wait", "ABC-1", "owner", "pick a colour for the empty state")
         self.assertEqual(code, 3, out)
         write_commands(r, PASSING_TEST)
@@ -1145,7 +1148,40 @@ class FailureClasses(unittest.TestCase):
         self.assertIn("waiting: owner", state)
         self.assertIn("pick a colour", state)
 
-    def test_a_pass_removes_the_cap_needs_you_entry(self):
+    def test_a_retry_cap_refuses_its_class_until_the_owner_answers(self):
+        r = self.open()
+        r.write("fail_test.py", 'import sys\nopen("ran.txt", "a").write("x")\nprint("evidence-line")\nsys.exit(1)\n')
+        write_commands(r, "python3 fail_test.py")
+        for expected in (1, 1, 3):
+            self.assertEqual(r.h("checks", "ABC-1")[0], expected)
+        prove = ("prove", "ABC-1", "A1", "--method", "unit", "--cmd", "python3 fail_test.py")
+        # A second wait must not wipe the cap it sits on.
+        self.assertEqual(r.h("wait", "ABC-1", "owner", "something else")[0], 3)
+        write_commands(r, PASSING_TEST)
+        for args in (("checks", "ABC-1"), ("checks", "ABC-1", "--files", "greet.py"),
+                     ("checks", "ABC-1", "--baseline"), prove):
+            code, out = r.h(*args)
+            self.assertEqual(code, 3, out)
+            self.assertIn("Retry cap for TEST_FAIL: nothing ran", out)
+        self.assertEqual((r.root / "ran.txt").read_text(), "xxx")
+        self.assertIn("Retry cap for TEST_FAIL is open", r.h("done", "ABC-1")[1])
+        self.assertEqual(r.h("wait", "ABC-1", "clear")[0], 0)
+        # The answer buys one more try, not a new count.
+        code, out = r.h(*prove)
+        self.assertEqual(code, 3, out)
+        self.assertIn("TEST_FAIL 4", out)
+        self.assertEqual(r.h("wait", "ABC-1", "clear")[0], 0)
+        self.assertEqual(r.h("checks", "ABC-1")[0], 0)
+        self.assertIn("PASS no owner wait open", r.h("done", "ABC-1")[1])
+
+    def test_a_retry_cap_leaves_another_class_free_to_run(self):
+        r = self.open()
+        write_commands(r, PASSING_TEST)
+        r.force_state(waiting="owner", waiting_reason="RUNTIME_BROKEN 3 in a row", waiting_cap="RUNTIME_BROKEN")
+        self.assertEqual(r.h("checks", "ABC-1")[0], 0)
+        self.assertIn("waiting: owner", r.h("state", "ABC-1")[1])
+
+    def test_the_answer_removes_the_cap_needs_you_entry(self):
         r = self.open()
         r.write("fail_test.py", 'import sys\nprint("evidence-line")\nsys.exit(1)\n')
         write_commands(r, "python3 fail_test.py")
@@ -1153,6 +1189,7 @@ class FailureClasses(unittest.TestCase):
         self.assertEqual(r.h("checks", "ABC-1")[0], 1)
         self.assertEqual(r.h("checks", "ABC-1")[0], 3)
         self.assertIn("evidence-line", (r.run_dir / "handoff.md").read_text())
+        self.assertEqual(r.h("wait", "ABC-1", "clear")[0], 0)
         write_commands(r, PASSING_TEST)
         self.assertEqual(r.h("checks", "ABC-1")[0], 0)
         handoff = (r.run_dir / "handoff.md").read_text()
@@ -1174,7 +1211,6 @@ class FailureClasses(unittest.TestCase):
         write_commands(r, "python3 fail_test.py")
         self.assertEqual(r.h("checks", "ABC-1")[0], 1)
         self.assertEqual(r.h("checks", "ABC-1")[0], 1)
-        self.assertEqual(r.h("checks", "ABC-1")[0], 3)
         write_commands(r, PASSING_TEST)
         self.assertEqual(r.h("checks", "ABC-1")[0], 0)
         state = r.h("state", "ABC-1")[1]

@@ -66,6 +66,24 @@ class ReviewRounds(LifecycleBase):
         self.assertNotIn("fresh is behind:", out)
         self.assertIn("ROUND 1", out)
 
+    def test_a_later_review_must_name_the_commit_it_starts_from(self):
+        r = self.r
+        head = self.start()
+        self.assertEqual(r.h("review", "ABC-1", "record", "--file", r.review("fresh", head))[0], 0)
+        r.write("greet.py", 'def greet():\n    return "hi!"\n')
+        nxt = r.commit("greet.py", msg="again")
+        for start in (None, ""):
+            code, out = r.h("review", "ABC-1", "record", "--file", r.review("fresh", nxt, n=2, start=start))
+            self.assertEqual(code, 1, out)
+            self.assertIn(f"`from` must be {head[:12]}", out)
+        # An older run folder may hold such a file. It covers nothing, and the chain goes on from before it.
+        path = r.run_dir / "reports" / "reviews.json"
+        rows = json.loads(path.read_text())
+        path.write_text(json.dumps([*rows, {**rows[0], "n": 2, "head": nxt}]))
+        self.assertIn(f"fresh is behind: {head[:12]}..{nxt[:12]}", r.h("review", "ABC-1", "status")[1])
+        self.assertEqual(r.h("review", "ABC-1", "record", "--file", r.review("fresh", nxt, n=3, start=head))[0], 0)
+        self.assertEqual(r.h("review", "ABC-1", "status")[0], 0)
+
     def test_one_round_in_each_lane_counts_as_one(self):
         r = self.r
         head = self.start()
@@ -181,6 +199,100 @@ class RoundCap(LifecycleBase):
         self.assertEqual(code, 1, out)
         self.assertIn("has not allowed another round", out)
 
+    def cap(self):
+        """Three quick-lane rounds, the last with a P2 open. Returns the capped HEAD."""
+        _, _, head = self.advance(None, [P2], n=1)
+        _, _, head = self.advance(head, n=2)
+        code, out, head = self.advance(head, [P2], n=3)
+        self.assertEqual(code, 3, out)
+        return head
+
+    def reject(self, *ids):
+        for finding in ids:
+            self.assertEqual(self.r.h("review", "ABC-1", "resolve", finding, "--how", "rejected",
+                                      "--reason", "wrong", "--note", "not a defect")[0], 0)
+
+    def test_rejecting_the_findings_does_not_lift_the_cap(self):
+        r = self.r
+        head = self.cap()
+        self.reject("R1-F1", "R3-F1")
+        self.assertEqual(r.h("wait", "ABC-1", "clear")[0], 0)
+        self.assertTrue(r.h("state", "ABC-1", "--get", "review_cap_head")[1].strip())
+        code, out = r.h("review", "ABC-1", "status")
+        self.assertEqual(code, 1, out)
+        self.assertIn("round cap (round 3) is open", out)
+        # A clean review of the same commit is not an answer either.
+        self.assertEqual(r.h("review", "ABC-1", "record", "--file", r.review("fresh", head, n=4, start=head))[0], 0)
+        self.deliver(None)
+        code, out = r.h("done", "ABC-1")
+        self.assertEqual(code, 1, out)
+        self.assertIn("FAIL no owner wait open", out)
+        self.assertIn("PASS review covers HEAD, no open P1/P2", out)
+        self.assertEqual(out.count("FAIL"), 1, out)
+        # The owner's answer, then a round that ends clean, lifts it.
+        self.assertEqual(r.h("owner", "ABC-1", "another-round", "fine as it is")[0], 0)
+        self.assertIn("has not ended", r.h("done", "ABC-1")[1])
+        self.assertEqual(r.h("review", "ABC-1", "record", "--file", r.review("fresh", head, n=5, start=head))[0], 0)
+        code, out = r.h("done", "ABC-1")
+        self.assertEqual(code, 0, out)
+
+    def test_an_owner_wait_blocks_done_and_is_not_wiped(self):
+        r = self.r
+        self.deliver(self.start())
+        self.assertEqual(r.h("wait", "ABC-1", "owner", "pick a colour")[0], 3)
+        # An unattended question answered by the run must not end the owner's wait.
+        r.force_state(unattended="true")
+        r.h("clarify", "ABC-1", "ask", "--blocking", "--context", "which unit?", "--options", "A / B")
+        r.h("clarify", "ABC-1", "answer", "Q1", "A", "--by", "run", "--source", "session")
+        self.assertEqual(r.h("wait", "ABC-1", "clarify", "x")[0], 1)
+        code, out = r.h("done", "ABC-1")
+        self.assertEqual(code, 1, out)
+        self.assertIn("waiting on the owner: pick a colour", out)
+        self.assertEqual(json.loads(r.h("state", "ABC-1", "--json")[1])["waiting"], "owner")
+        r.h("wait", "ABC-1", "clear")
+        code, out = r.h("done", "ABC-1")
+        self.assertEqual(code, 0, out)
+
+    def test_committing_between_two_reviewers_does_not_hold_the_count(self):
+        r = self.r
+        head = self.start()
+        r.h("lane", "ABC-1", "--escalate", "second module")
+        last = {"fresh": self.base(), "code": self.base()}
+        codes = []
+        for n in range(1, 7):
+            kind = "fresh" if n % 2 else "code"
+            if n > 1:
+                r.write("greet.py", f'def greet():\n    return "hi{n}"\n')
+                head = r.commit("greet.py", msg=f"step {n}")
+            code, out = r.h("review", "ABC-1", "record", "--file",
+                            r.review(kind, head, [P2], n=n, start=last[kind]))
+            last[kind] = head
+            codes.append(code)
+            if n == 4:
+                self.assertEqual(json.loads(r.h("scorecard", "ABC-1")[1])["review_rounds"], 2)
+        self.assertEqual(codes, [0, 0, 0, 0, 0, 3], out)
+        self.assertIn("Review round 3", out)
+
+    def test_the_extra_round_gives_each_reviewer_one_commit(self):
+        r = self.r
+        head = self.start()
+        r.h("lane", "ABC-1", "--escalate", "second module")
+        start = self.base()
+        for n in range(1, 4):
+            if n > 1:
+                r.write("greet.py", f'def greet():\n    return "hi{n}"\n')
+                start, head = head, r.commit("greet.py", msg=f"round {n}")
+            for kind in ("fresh", "code"):
+                code, out = r.h("review", "ABC-1", "record", "--file", r.review(kind, head, [P2], n=n, start=start))
+        self.assertEqual(code, 3, out)
+        r.h("owner", "ABC-1", "another-round", "one more")
+        for n, expected in ((4, 0), (5, 1)):
+            r.write("greet.py", f'def greet():\n    return "hi{n}"\n')
+            start, head = head, r.commit("greet.py", msg=f"round {n}")
+            code, out = r.h("review", "ABC-1", "record", "--file", r.review("fresh", head, n=n, start=start))
+            self.assertEqual(code, expected, out)
+        self.assertIn("allowed one more round", out)
+
     def test_an_owner_fix_resets_the_count(self):
         code, _, head = self.advance(None, [P2], n=1)
         code, _, head = self.advance(head, n=2)
@@ -191,6 +303,7 @@ class RoundCap(LifecycleBase):
         self.assertEqual(code, 0, out)
         self.assertNotIn("WAITING-OWNER", out)
         self.assertEqual(self.r.h("state", "ABC-1", "--get", "review_cap_head")[1].strip(), "")
+        self.assertEqual(json.loads(self.r.h("state", "ABC-1", "--json")[1])["waiting"], "")
 
     def test_an_unattended_cap_is_blocked_in_autopilot(self):
         code, _, head = self.advance(None, [P2], n=1)

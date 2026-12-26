@@ -299,6 +299,15 @@ def owning_command(key: str) -> str:
     return ""
 
 
+def release_wait(r: "Run") -> None:
+    """End the wait that was just answered. A Retry cap it did not answer becomes the wait again."""
+    caps = r.state().get("waiting_cap", "")
+    if caps:
+        r.set(waiting="owner", waiting_reason=f"Retry cap: {caps}", waiting_since=now())
+    else:
+        r.set(waiting="", waiting_reason="", waiting_since="")
+
+
 def active_runs(main: Path) -> list[dict]:
     runs = []
     for sp in sorted((main / "task").glob("*/state.yaml")):
