@@ -104,6 +104,13 @@ class Repo:
             if code == 0:
                 body.write_text(body.read_text() + "\n" + section)
 
+    def force_state(self, key="ABC-1", **values):
+        """Write state.yaml directly, for a test that needs a state no command would reach here."""
+        path = self.main / "task" / key / "state.yaml"
+        state = dict(line.split(": ", 1) if ": " in line else (line.rstrip(":"), "")
+                     for line in path.read_text().splitlines())
+        path.write_text("".join(f"{k}: {v}\n" for k, v in {**state, **values}.items()))
+
     @property
     def run_dir(self):
         return self.main / "task" / "ABC-1"

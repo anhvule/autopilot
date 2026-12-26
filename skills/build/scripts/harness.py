@@ -48,7 +48,7 @@ except Exception as e:  # an adapter that cannot load is an environment error, n
 from core import (  # noqa: E402,F401
     PLUGIN_ROOT, METHODS, RISK_AREAS, RISK_AREA_LINE, CMD_METHODS, NOTHING_LINE, ACTIVE_STATUSES, EXCLUDES,
     SECRET_GLOBS, SECRET_OK, is_secret, DEFAULT_CONFIG, Fail, Usage, run, git, main_root, now, gh_cmd, gh,
-    load_config, Run, parse_flat, read_flat, write_flat, active_runs, sections, parse_contract, _SECTION_BULLET,
+    load_config, Run, parse_flat, read_flat, write_flat, active_runs, owning_command, sections, parse_contract, _SECTION_BULLET,
     contract_section_lines, handoff_omits, INTENT_ITEM_RE, parse_intent_items, parse_intent, listed_areas,
     count_problem, _waiver_line, contract_waivers, proof_is_waived, ensure_excludes, prepare_worktree,
     worktree_at, clarify_path, parse_clarify, add_question, adapter, adapter_name, load_adapter, expand, adapter_redact, run_command,
@@ -681,7 +681,14 @@ def cmd_state(a) -> int:
             if "=" not in kv:
                 raise Usage(f"expected KEY=VALUE, got {kv}")
             k, v = kv.split("=", 1)
+            # As the file reads it back: a line break would smuggle in a second key.
+            if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.-]*", k) or len((v + ".").splitlines()) > 1:
+                raise Usage(f"expected KEY=VALUE on one line, got {kv!r}")
             pairs[k] = v
+        owned = [f"{k} is script-owned: `{owning_command(k).replace('<T>', r.key)}` sets it"
+                 for k in pairs if owning_command(k)]
+        if owned:
+            raise Fail("; ".join(owned))
         r.set(**pairs)
     s = r.state()
     if a.json:
@@ -1125,6 +1132,15 @@ def claimed_sim_problem(r: Run) -> str:
     return str(fn(r) or "")
 
 
+def forget_blocked(r: Run, keys: list[str]) -> None:
+    """`--retry-blocked`: run an ENV_BLOCKED step again. It can only end in a real result."""
+    state = r.state()
+    keys = [key for key in keys if state.get(key)]
+    if keys:
+        r.set(**{key: "" for key in keys})
+        r.journal("resumed", f"retrying after ENV_BLOCKED: {', '.join(k.removeprefix('blocked_') for k in keys)}")
+
+
 def cmd_checks(a) -> int:
     r = Run(a.key).require()
     problem = claimed_sim_problem(r)
@@ -1133,6 +1149,8 @@ def cmd_checks(a) -> int:
     cmds, root, ad = r.config["commands"], r.root, adapter(r)
     scrub = adapter_redact(ad, r)
     results = []
+    if a.retry_blocked:
+        forget_blocked(r, [k for k in r.state() if k.startswith("blocked_") and not k.startswith("blocked_item_")])
     state = r.state()
     for name in ("typecheck", "lint", "test"):
         cmd = (cmds.get(name) or "").strip()
@@ -1355,6 +1373,8 @@ def cmd_prove(a) -> int:
     if a.cmd:
         if result == "not-verified":
             raise Usage("--cmd decides the result itself; drop --result not-verified")
+        if a.retry_blocked:
+            forget_blocked(r, [f"blocked_item_{a.item}"])
         blocked = r.state().get(f"blocked_item_{a.item}", "")
         if blocked:
             print(f"BLOCKED {a.item}: {blocked}")
@@ -2242,7 +2262,7 @@ def parser() -> argparse.ArgumentParser:
         s.set_defaults(fn=fn)
         return s
 
-    s = keyed("state", cmd_state, "print or set flat state.yaml values")
+    s = keyed("state", cmd_state, "print state.yaml values, or set one no script owns")
     s.add_argument("--get")
     s.add_argument("--json", action="store_true", help="status, waiting, waiting_reason, pr, done as one JSON line")
     s.add_argument("--set", nargs="+", metavar="KEY=VALUE")
@@ -2286,6 +2306,8 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--files", nargs="*", help="focused run on these files (not recorded as final)")
     s.add_argument("--baseline", action="store_true",
                    help="re-run failing commands on base; identical failures count as known-red")
+    s.add_argument("--retry-blocked", action="store_true",
+                   help="run a step that stopped as ENV_BLOCKED again, once its cause is gone")
 
     s = sub.add_parser("detect", help="suggest [commands] for this repo from its manifests")
     s.add_argument("--adapter", help="adapter to detect with (default: config, else generic)")
@@ -2301,6 +2323,8 @@ def parser() -> argparse.ArgumentParser:
                    help="with --reproduction: prove it on a Hotfix's Forward-port, red on main before it")
     s.add_argument("--reproduction", action="store_true",
                    help="investigate runs: --cmd must fail on the deployed ref and pass on this tree")
+    s.add_argument("--retry-blocked", action="store_true",
+                   help="run an item that stopped as ENV_BLOCKED again, once its cause is gone")
     s.add_argument("--result", choices=["pass", "fail", "not-verified"])
     s.add_argument("--evidence")
     s.add_argument("--note")

@@ -17,7 +17,7 @@ argument-hint: <TICKET> [--hub <slug>] [--unattended] [--fix] [--investigate]
 2. **Delivery stops at a draft PR**, opened through `harness pr`. Marking it ready, merging and picking reviewers belong to the owner, and the hooks refuse them.
 3. **Stage explicit paths.** Commits and PRs carry no tool attribution.
 4. **Secret files** (`.env*`, keys, certs) are copied or sourced by scripts. Never open them.
-5. **Disk is memory.** Every decision lands in the run folder. A resume reads the run folder, never the old conversation.
+5. **Disk is memory.** Every decision lands in the run folder. Scripts own `state.yaml`: `state --set` refuses a script-owned key and names its command ([run-files.md](references/run-files.md)). A resume reads the run folder, never the old conversation.
 6. **Proof is honest.** Each item is proven by its planned method or recorded as `not-verified` with the reason, and disclosed in the handoff. Never relabel it.
 7. **The author never reviews itself.** Reviews come from the reviewer agents, started cold.
 8. **The hub is read-only** except for the clarify file, which you write only through `harness clarify`.

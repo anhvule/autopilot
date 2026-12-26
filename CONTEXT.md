@@ -226,6 +226,9 @@ _Avoid_: summary, report
 **Needs you**:
 The only channel to the owner: device steps, product calls, approvals and risks no source settles.
 
+**Script-owned key**:
+A run-state key that only a harness command may change: status, Lane, review and round keys, waiting keys, and the others `state --set` refuses. The refusal names the command that owns it.
+
 ## Operating
 
 **Autopilot**:

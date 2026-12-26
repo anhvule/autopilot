@@ -2,6 +2,14 @@
 
 Everything a run writes lives in `task/<T>/` in the main checkout. That folder is git-excluded, and code lives only in ROOT. The scripts own `state.yaml`, `journal.md`, `.lock`, `verify/` and `reports/reviews.json`. `.lock` records the one-shot shell's pid and start time, the session process (the shell's parent, or `CLAUDE_PID` when that is set) and its start time, a heartbeat, and a session id when the environment has one. You write the files below.
 
+**State keys.** `harness state <T> --set KEY=VALUE` is for the values no script owns, and today those are:
+
+- `unattended`
+- the simulator, mock and local-server values an adapter reads (`sim_*`, `mock_*`, `api_*`), when its own command cannot repair them
+- any key of your own
+
+Every other key is **script-owned**: `--set` refuses it, changes nothing, and names the command that sets it. They are the status and delivery keys, the Lane, every review, round and waiting key, the run's identity, base and contract, the diagnosis gate, probe and Forward-port keys, `pr`, the `fail_`, `blocked_` and `known_red_` keys, the Size, undo and Sensitive path keys, and the tx arming.
+
 ## `diagnosis.md` (investigate runs)
 
 ```markdown
@@ -145,7 +153,7 @@ Sensitive path: src/login.py
 - With no items, the section is exactly: `Nothing needs you. Good to ship.`
 - Decided-for-you holds statements, never questions.
 - Every `not-verified` item must be named somewhere in the handoff. A waived risk item is shown as `WAIVED` on the same line as its id, never as `PASS`.
-- A failed `checks` step or `prove --cmd` records a **failure class** in `state.yaml` as `fail_<CLASS>: <count>`. The class is the step's (`BUILD_FAIL` for build, `TEST_FAIL` for test, `LINT` for lint, `RUNTIME_BROKEN` for server), unless the adapter's `failure_class` hook refines it (`ENV_FLAKY`, `ENV_BLOCKED`, `UNVERIFIABLE`). `BUILD_FAIL`, `TEST_FAIL`, `RUNTIME_BROKEN`, and a counted `ENV_FLAKY` stop on the third failure in a row. `LINT` has no cap. `ENV_FLAKY` gets one free retry per step that does not count (the failure and that retry leave the count at 0). `ENV_BLOCKED` stops that step, records why, and the other steps still run. The reason is kept on `blocked_typecheck`, `blocked_lint`, or `blocked_test` for a check, and on `blocked_item_<id>` for a proof; clear that state value to run it again. A pass removes that class's cap Needs-you line, and clears `waiting` only when no capped class remains. A known-red check does not count, and the same failure later does not count again. `UNVERIFIABLE` records the item as `not verified`. A pass resets that class's count to 0. The handoff lists every recorded class with its current count, including 0: `TEST_FAIL 2`.
+- A failed `checks` step or `prove --cmd` records a **failure class** in `state.yaml` as `fail_<CLASS>: <count>`. The class is the step's (`BUILD_FAIL` for build, `TEST_FAIL` for test, `LINT` for lint, `RUNTIME_BROKEN` for server), unless the adapter's `failure_class` hook refines it (`ENV_FLAKY`, `ENV_BLOCKED`, `UNVERIFIABLE`). `BUILD_FAIL`, `TEST_FAIL`, `RUNTIME_BROKEN`, and a counted `ENV_FLAKY` stop on the third failure in a row. `LINT` has no cap. `ENV_FLAKY` gets one free retry per step that does not count (the failure and that retry leave the count at 0). `ENV_BLOCKED` stops that step, records why, and the other steps still run. The reason is kept on `blocked_typecheck`, `blocked_lint`, or `blocked_test` for a check, and on `blocked_item_<id>` for a proof; run it again with `--retry-blocked` on `checks` or on that `prove`. A pass removes that class's cap Needs-you line, and clears `waiting` only when no capped class remains. A known-red check does not count, and the same failure later does not count again. `UNVERIFIABLE` records the item as `not verified`. A pass resets that class's count to 0. The handoff lists every recorded class with its current count, including 0: `TEST_FAIL 2`.
 - A **flaky test** is one that failed and then passed on a retry: the same `checks` test command, or the same `unit`/`e2e` `prove --cmd`, on an unchanged build, or a vitest `--retry` pass in `api e2e`. Its name goes to `verify/flaky.jsonl` and the journal. The handoff and the PR body must name it, and `done` lists it. `done` refuses only when the run's diff against base added or changed the test's file.
 
 ## Clarify block (written by `harness clarify ask`)

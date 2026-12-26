@@ -267,6 +267,38 @@ def write_flat(path: Path, values: dict) -> None:
     os.replace(tmp, path)
 
 
+# State keys only a harness command may change, with the command that owns each. A trailing `*` is a prefix.
+# This stops a fallible run early. It is not a security boundary: a run can still write the file (ADR 0007).
+SCRIPT_OWNED = (
+    (("status", "delivered", "closed_verdict"), "harness done <T>"),
+    (("ticket", "kind", "started", "harness_version", "worktree", "branch", "contract", "hub_slug", "no_reality_check",
+      "base", "base_sha", "base_kind", "main_base_sha", "deployed_*", "release_branch"), "harness init <T>"),
+    (("lane", "lane_*"), "harness lane <T>"),
+    (("review_extra",), 'harness owner <T> another-round "<their words>"'),
+    (("review_*",), "harness review <T> record"),
+    (("waiting", "waiting_*"), "harness wait <T> owner|clear"),
+    (("gate", "gate_read", "verdict", "reproduction"), 'harness owner <T> go|redirect|stop "<their words>"'),
+    (("probe_*",), "harness probe <T>"),
+    (("forward_port_*",), "harness forward-port <T>"),
+    (("pr",), "harness pr <T>"),
+    (("blocked_item_*",), "harness prove <T> <item> --cmd … --retry-blocked"),
+    (("blocked_*",), "harness checks <T> --retry-blocked"),
+    (("known_red_*",), "harness checks <T> --baseline"),
+    (("fail_*",), "harness checks <T>"),
+    (("size_*", "sensitive_paths", "undo"), "harness risk <T>"),
+    (("tx_*",), "harness ios tx arm|disarm <T>"),
+    (("escape_run",), "harness owner <T> go"),
+)
+
+
+def owning_command(key: str) -> str:
+    """The command that owns this state key, or '' when a run may set it with `state --set`."""
+    for patterns, command in SCRIPT_OWNED:
+        if any(key == p or (p.endswith("*") and key.startswith(p[:-1])) for p in patterns):
+            return command
+    return ""
+
+
 def active_runs(main: Path) -> list[dict]:
     runs = []
     for sp in sorted((main / "task").glob("*/state.yaml")):

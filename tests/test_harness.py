@@ -2,10 +2,11 @@ import json
 import os
 import subprocess
 import re
+import sys
 import unittest
 from pathlib import Path
 
-from support import CONTRACT, PLUGIN, REPO_REALITY, Repo
+from support import CONTRACT, HARNESS, PLUGIN, REPO_REALITY, Repo
 
 INTENT = """\
 # ABC-1 intent
@@ -348,9 +349,51 @@ class WatcherAndLock(unittest.TestCase):
         r.h("wait", "ABC-1", "owner", "pick a colour")
         s = json.loads(r.h("state", "ABC-1", "--json")[1])
         self.assertEqual((s["waiting"], s["waiting_reason"]), ("owner", "pick a colour"))
-        r.h("state", "ABC-1", "--set", "status=delivered", "pr=https://x/1")
+        r.force_state(status="delivered", pr="https://x/1")
         s = json.loads(r.h("state", "ABC-1", "--json")[1])
         self.assertEqual((s["done"], s["pr"]), (True, "https://x/1"))
+
+    def test_state_set_refuses_a_script_owned_key_and_names_its_command(self):
+        r = self.r
+        r.h("init", "ABC-1")
+        before = (r.run_dir / "state.yaml").read_text()
+        for pair, command in (("status=delivered", "harness done ABC-1"), ("lane=quick", "harness lane ABC-1"),
+                              ("review_extra=1", "harness owner ABC-1 another-round"),
+                              ("review_cap_head=", "harness review ABC-1 record"),
+                              ("waiting=", "harness wait ABC-1"), ("waiting_cap=", "harness wait ABC-1"),
+                              ("gate=go", "harness owner ABC-1 go"), ("base_sha=abc", "harness init ABC-1"),
+                              ("forward_port_picked=abc", "harness forward-port ABC-1"),
+                              ("blocked_item_A1=", "harness prove ABC-1"),
+                              ("blocked_test=", "harness checks ABC-1 --retry-blocked"),
+                              ("known_red_test=abc", "harness checks ABC-1 --baseline"),
+                              ("fail_TEST_FAIL=0", "harness checks ABC-1")):
+            code, out = r.h("state", "ABC-1", "--set", pair)
+            self.assertEqual(code, 1, (pair, out))
+            self.assertIn("script-owned", out)
+            self.assertIn(command, out)
+        # One owned key refuses the whole call, and a line break or a space cannot hide one.
+        self.assertEqual(r.h("state", "ABC-1", "--set", "mine=1", "status=delivered")[0], 1)
+        for pair in ("mine=1\nstatus: delivered", "mine=1\rstatus: delivered", " status=delivered", "a: b\nstatus=x"):
+            self.assertEqual(r.h("state", "ABC-1", "--set", pair)[0], 2, pair)
+        self.assertEqual((r.run_dir / "state.yaml").read_text(), before)
+
+    def test_state_set_still_sets_other_keys(self):
+        r = self.r
+        r.h("init", "ABC-1")
+        self.assertEqual(r.h("state", "ABC-1", "--set", "unattended=true", "mine=a=b")[0], 0)
+        self.assertEqual(r.h("state", "ABC-1", "--get", "mine")[1].strip(), "a=b")
+        self.assertEqual(r.h("state", "ABC-1", "--get", "unattended")[1].strip(), "true")
+
+    def test_every_key_init_and_the_gates_write_is_owned_or_listed(self):
+        """A key a command starts writing must be owned, or be named as one a run may set."""
+        r = self.r
+        r.h("init", "ABC-1")
+        r.h("lane", "ABC-1")
+        r.h("wait", "ABC-1", "owner", "why")
+        sys.path.insert(0, str(HARNESS.parent))
+        import core
+        free = {key for key in core.read_flat(r.run_dir / "state.yaml") if not core.owning_command(key)}
+        self.assertEqual(free, {"unattended"})
 
     def test_init_refuses_while_another_init_holds_the_lock(self):
         import fcntl
@@ -944,6 +987,13 @@ class FailureClasses(unittest.TestCase):
         self.assertIn("disk is full", out)
         self.assertEqual((r.root / "lint_runs.txt").read_text(), "1")
         self.assertNotIn("waiting: owner", r.h("state", "ABC-1")[1])
+        # `--retry-blocked` runs it again: still blocked is recorded again, and a fixed cause passes.
+        self.assertIn("BLOCKED lint", r.h("checks", "ABC-1", "--retry-blocked")[1])
+        self.assertEqual((r.root / "lint_runs.txt").read_text(), "2")
+        r.write("block_lint.py", "print('ok')\n")
+        self.assertIn("BLOCKED lint", r.h("checks", "ABC-1")[1])
+        self.assertIn("PASS lint", r.h("checks", "ABC-1", "--retry-blocked")[1])
+        self.assertIn("PASS lint", r.h("checks", "ABC-1")[1])
 
     def test_unverifiable_command_is_not_verified_and_a_risk_item_needs_a_waiver(self):
         r = self.open()
@@ -1049,6 +1099,9 @@ class FailureClasses(unittest.TestCase):
         self.assertEqual((r.root / "prove_runs.txt").read_text(), "1")
         rows = [json.loads(line) for line in (r.run_dir / "verify" / "proofs.jsonl").read_text().splitlines() if line.strip()]
         self.assertEqual(len([row for row in rows if row["item"] == "A1"]), 1)
+        self.assertEqual(r.h("prove", "ABC-1", "A1", "--method", "unit", "--cmd", "python3 block_prove.py",
+                             "--retry-blocked")[0], 1)
+        self.assertEqual((r.root / "prove_runs.txt").read_text(), "2")
         code, out = r.h("prove", "ABC-1", "A2", "--method", "unit", "--cmd", PASSING_TEST)
         self.assertEqual(code, 0, out)
         self.assertIn("PROOF A2 pass", out)
