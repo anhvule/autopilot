@@ -12,7 +12,7 @@ from support import PLUGIN, Repo
 HUB = PLUGIN / "skills" / "hub" / "scripts" / "hub.py"
 
 sys.path.insert(0, str(PLUGIN / "skills" / "build" / "scripts"))
-import harness  # noqa: E402
+import core  # noqa: E402
 
 # The read verbs the settings rules name. Bash `*` matches any text, including spaces.
 READ_VERBS = (
@@ -133,7 +133,7 @@ class Bootstrap(unittest.TestCase):
             name = "settings.local.json" if policy == "team" else "settings.json"
             deny = json.loads((r.main / ".claude" / name).read_text())["permissions"]["deny"]
             self.assertFalse((r.main / ".claude" / other).exists(), policy)
-            patterns = list(dict.fromkeys([*harness.SECRET_GLOBS, "credentials.json"]))
+            patterns = list(dict.fromkeys([*core.SECRET_GLOBS, "credentials.json"]))
             for rule in expected_deny(patterns):
                 self.assertIn(rule, deny, policy)
             self.assertEqual(deny.count("Read(.env)"), 1, policy)

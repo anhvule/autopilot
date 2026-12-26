@@ -24,12 +24,12 @@ import re
 import subprocess
 import time
 import tomllib
-import urllib.request
 from pathlib import Path
 
 PLUGIN = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PLUGIN / "skills" / "build" / "scripts"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import tracker  # noqa: E402
 import trigger  # noqa: E402
 
 HARNESS = PLUGIN / "skills" / "build" / "scripts" / "harness.py"
@@ -134,23 +134,8 @@ def contract_text(ticket: dict) -> str:
     return head + "## Goal\n" + (body or title) + "\n"
 
 
-class Linear:
-    """Minimal GraphQL client. NOT yet exercised against live Linear: check it on a scratch ticket first."""
-    URL = "https://api.linear.app/graphql"
-
-    def __init__(self):
-        self.key = os.environ.get("LINEAR_API_KEY") or subprocess.run(
-            ["security", "find-generic-password", "-s", "harness-linear", "-w"],
-            capture_output=True, text=True).stdout.strip()
-
-    def q(self, query: str, variables: dict | None = None) -> dict:
-        req = urllib.request.Request(self.URL, json.dumps({"query": query, "variables": variables or {}}).encode(),
-                                     {"Authorization": self.key, "Content-Type": "application/json"})
-        with urllib.request.urlopen(req, timeout=30) as r:
-            body = json.load(r)
-        if body.get("errors"):
-            raise RuntimeError(body["errors"][0]["message"])
-        return body["data"]
+class Linear(tracker.Linear):
+    """The shared client plus the Autopilot's own queries, and its one write."""
 
     def candidates(self, owner: str) -> list[dict]:
         data = self.q("""query($o:ID!){ issues(filter:{assignee:{id:{eq:$o}},state:{type:{in:["unstarted","started","backlog"]}}}){

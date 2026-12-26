@@ -180,7 +180,7 @@ def prove(a) -> int:
         log = r.dir / "verify" / f"{a.item}-forward-port-{tree[:12]}.log"
         if method == "api":
             res, row["calls"] = api_calls.run(r, a.cmd, port, log, ad, redact,
-                                                expand=lambda cmd, run: core._expand_at(cmd, run, port))
+                                              expand=lambda cmd, run: core._expand_at(cmd, run, port))
             why = api_calls.problem(row["calls"])
             if why and not res["exit"]:
                 raise core.Fail(f"{a.item}: {why} (output: {log})")
@@ -261,7 +261,7 @@ def open_pr(a, r, body_file: Path) -> int:
         print(f"PR UPDATED {url}")
         return 0
     p = core.gh("pr", "create", "--draft", "--base", r.config["repo"]["base"], "--head", branch,
-             "--title", a.title, "--body-file", str(body_file), cwd=port)
+                "--title", a.title, "--body-file", str(body_file), cwd=port)
     if p.returncode != 0:
         raise core.Usage(f"gh pr create failed: {p.stderr.strip()}")
     url = p.stdout.strip().splitlines()[-1]

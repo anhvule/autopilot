@@ -36,7 +36,6 @@ def _run() -> None:
     import json
     import os
     import re
-    import subprocess
     import sys
     import time
     from pathlib import Path
@@ -44,7 +43,7 @@ def _run() -> None:
     _PLUGIN = Path(__file__).resolve().parents[1]
     sys.path.insert(0, str(_PLUGIN / "skills" / "build" / "scripts"))
     sys.path.insert(0, str(_PLUGIN / "tower"))
-    import harness  # noqa: E402
+    import core  # noqa: E402
     import probes  # noqa: E402
     from adapters import ios  # noqa: E402
     from markers import TOWER_SESSION_MARKER, TOWER_SLACK_SEND_MARKER  # noqa: E402
@@ -114,7 +113,7 @@ def _run() -> None:
         """Build rule 9 as code: inside a run, tracker and chat tools are read-only."""
         if not main_dir or not REMOTE_TOOL.match(tool) or READ_VERB.search(tool.rsplit("__", 1)[-1]):
             return
-        if harness.active_runs(main_dir):
+        if core.active_runs(main_dir):
             block(f"{tool} writes to a tracker or chat: a run never does that. Put it in the handoff's Needs you, "
                   "or `harness.py clarify` it.")
 
@@ -182,13 +181,13 @@ def _run() -> None:
 
 
     def is_secret(path: str, extra: list[str]) -> bool:
-        return harness.is_secret(path, extra)
+        return core.is_secret(path, extra)
 
 
     def harness_main(cwd: str) -> Path | None:
         try:
-            main = harness.main_root(Path(cwd))
-        except harness.Usage:
+            main = core.main_root(Path(cwd))
+        except core.Usage:
             return None
         if (main / ".harness" / "config.toml").exists() or any((main / "task").glob("*/state.yaml")):
             return main
@@ -408,9 +407,9 @@ def _run() -> None:
 
 
     def value_runs(main_dir: Path | None) -> list[dict]:
-        if not main_dir or not harness.load_config(main_dir).get("app", {}).get("moves_value"):
+        if not main_dir or not core.load_config(main_dir).get("app", {}).get("moves_value"):
             return []
-        return harness.active_runs(main_dir)
+        return core.active_runs(main_dir)
 
 
     def ref_cache(main_dir: Path, run: dict) -> Path:
@@ -432,9 +431,9 @@ def _run() -> None:
         r"(?<![\w./])((?:/|\.{1,2}/)[^\s'\"`<>]+?\.(?:png|jpe?g|gif|mp4|mov))", re.I)
 
     def active_ios_runs(main: Path | None) -> list[dict]:
-        if not main or harness.load_config(main).get("adapter", {}).get("name") != "ios":
+        if not main or core.load_config(main).get("adapter", {}).get("name") != "ios":
             return []
-        return harness.active_runs(main)
+        return core.active_runs(main)
 
     def image_paths(response) -> list[str]:
         """Screenshot files named by a UI-driver response: a screenshotPath field, or a path in its text."""
@@ -504,9 +503,9 @@ def _run() -> None:
 
     def in_ios_run(cwd: str, main_dir: Path | None) -> bool:
         """True when cwd is inside a checkout that has an active iOS run."""
-        if not main_dir or harness.load_config(main_dir).get("adapter", {}).get("name") != "ios":
+        if not main_dir or core.load_config(main_dir).get("adapter", {}).get("name") != "ios":
             return False
-        if not harness.active_runs(main_dir):
+        if not core.active_runs(main_dir):
             return False
         here, main = Path(cwd).resolve(), main_dir.resolve()
         return here == main or here.is_relative_to(main)
@@ -1486,12 +1485,12 @@ def _run() -> None:
         r"|computer-use")
 
     def phase0_runs(main_dir: Path | None) -> list[dict]:
-        return [run for run in harness.active_runs(main_dir) if probes.in_phase0(run)] if main_dir else []
+        return [run for run in core.active_runs(main_dir) if probes.in_phase0(run)] if main_dir else []
 
     def probe_scripts(main_dir: Path) -> set[str]:
         """File names of the declared probe scripts: run directly, their output is not scrubbed."""
         names = set()
-        for template in (harness.load_config(main_dir).get("probes") or {}).values():
+        for template in (core.load_config(main_dir).get("probes") or {}).values():
             tokens = [word for word, _exp in _peel_to_command(_shell_tokens(str(template)))[1]]
             if tokens and (_basename(tokens[0]) in _NESTED_SHELLS or _interp_flag(tokens[0])):
                 tokens = [_first_operand(tokens) or ""]
@@ -1602,11 +1601,11 @@ def _run() -> None:
         lock_path.parent.mkdir(parents=True, exist_ok=True)
         with lock_path.open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            state = harness.read_flat(path) if path.exists() else {}
+            state = core.read_flat(path) if path.exists() else {}
             if not ios.tx_armed(state):
                 return False
             item = state.get("tx_armed") or ""
-            r = harness.Run(ticket, main_dir)
+            r = core.Run(ticket, main_dir)
             r.set(tx_armed="", tx_armed_at="", tx_account="")
             r.journal("decided", f"tx tap consumed for {item}: {label}")
             return True
@@ -1833,11 +1832,7 @@ def _run() -> None:
 
     def _git_visible(directory: Path) -> list[str] | None:
         """Paths git does not ignore, relative to directory. None when directory is not a work tree."""
-        proc = subprocess.run(
-            ["git", "-C", str(directory), "ls-files", "-z", "-c", "-o", "--exclude-standard"],
-            capture_output=True,
-            timeout=10,
-        )
+        proc = core.git_run(directory, "ls-files", "-z", "-c", "-o", "--exclude-standard", text=False, timeout=10)
         if proc.returncode != 0:
             return None
         return [part.decode("utf-8", "surrogateescape") for part in proc.stdout.split(b"\0") if part]
@@ -1902,7 +1897,7 @@ def _run() -> None:
             snap = read_snapshot(ref_cache(main_dir, run))
             if snap:
                 snaps.append(snap)
-        cfg = harness.load_config(main_dir)
+        cfg = core.load_config(main_dir)
         words = list(ios.ios_cfg(cfg)["value_words"]) + ios.approval_words(cfg)
         value_hits = []
         for ref in refs:
@@ -1987,7 +1982,7 @@ def _run() -> None:
         main_dir = harness_main(cwd)
         if main_dir:
             # An adapter that is unknown or cannot load would take its rules with it: raises, so exit 2.
-            harness.load_adapter(harness.adapter_name(harness.load_config(main_dir)))
+            core.load_adapter(core.adapter_name(core.load_config(main_dir)))
         if event.get("hook_event_name") == "PostToolUse":
             post_tool(event, main_dir)
             emit_plugin_warning(hook_event)
@@ -1998,7 +1993,7 @@ def _run() -> None:
         phase0_guard(tool, inp, main_dir)
         extra = []
         if main_dir:
-            extra = list(harness.load_config(main_dir).get("secrets", {}).get("patterns", []))
+            extra = list(core.load_config(main_dir).get("secrets", {}).get("patterns", []))
 
         # secrets, everywhere
         paths = [inp.get(k) for k in ("file_path", "notebook_path", "path") if inp.get(k)]
@@ -2058,7 +2053,7 @@ def _run() -> None:
             target = target.resolve()
             allowed = [main_dir / ".worktrees", main_dir / "task", main_dir / ".harness"]
             if target.is_relative_to(main_dir) and not any(target.is_relative_to(a) for a in allowed):
-                runs = harness.active_runs(main_dir)
+                runs = core.active_runs(main_dir)
                 if runs:
                     roots = ", ".join(f"{r.get('ticket')} → {r.get('worktree')}" for r in runs)
                     block(f"{target} is in the MAIN checkout while a run is active ({roots}). "

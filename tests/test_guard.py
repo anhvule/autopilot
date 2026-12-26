@@ -292,20 +292,19 @@ class HookLauncher(unittest.TestCase):
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
 
-        class BlockHarness:
+        class BlockCore:
             def find_spec(self, fullname, path=None, target=None):
-                if fullname == "harness" or fullname.startswith("harness."):
-                    raise ImportError("forced missing harness")
+                if fullname == "core":
+                    raise ImportError("forced missing core")
                 return None
 
-        finder = BlockHarness()
-        saved = {name: sys.modules.pop(name) for name in list(sys.modules)
-                 if name == "harness" or name.startswith("harness.")}
+        finder = BlockCore()
+        saved = {name: sys.modules.pop(name) for name in list(sys.modules) if name == "core"}
         sys.meta_path.insert(0, finder)
         try:
             try:
                 mod._run()
-                self.fail("_run should not succeed with harness blocked")
+                self.fail("_run should not succeed with core blocked")
             except SystemExit as e:
                 self.fail(f"_run raised SystemExit {e.code} before wrapper; expected ImportError")
             except Exception as e:
@@ -317,7 +316,7 @@ class HookLauncher(unittest.TestCase):
             sys.meta_path.remove(finder)
             sys.modules.update(saved)
         self.assertEqual(code, 2)
-        self.assertIn("forced missing harness", err)
+        self.assertIn("forced missing core", err)
         footer = GUARD.read_text().split('if __name__')[-1]
         self.assertIn("sys.exit(2)", footer)
         self.assertNotIn("allowed", footer)

@@ -103,7 +103,7 @@ def cmd_pr(a) -> int:
         print(f"PR UPDATED {s['pr']}")
         return 0
     p = core.gh("pr", "create", "--draft", "--base", s["base"], "--head", s["branch"],
-           "--title", a.title, "--body-file", str(body_file), cwd=r.root)
+                "--title", a.title, "--body-file", str(body_file), cwd=r.root)
     if p.returncode != 0:
         raise core.Usage(f"gh pr create failed: {p.stderr.strip()}")
     url = p.stdout.strip().splitlines()[-1]

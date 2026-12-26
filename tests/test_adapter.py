@@ -8,6 +8,7 @@ from support import HARNESS, Repo
 
 sys.path.insert(0, str(HARNESS.parent))
 from adapters import generic  # noqa: E402
+import core  # noqa: E402
 import harness  # noqa: E402
 
 INTENT = """\
@@ -220,11 +221,11 @@ class WorktreeAtRef(unittest.TestCase):
         self.r.sh("git", "branch", "release/1")
         (self.r.main / "README.md").write_text("newer\n")
         self.r.sh("git", "commit", "-q", "-am", "newer")
-        self.run_ = harness.Run("ABC-1", start=self.r.main)
+        self.run_ = core.Run("ABC-1", start=self.r.main)
         self.path = self.r.main / ".worktrees" / "_at-ABC-1"
 
     def at(self, ref):
-        return harness.worktree_at(self.run_, ref, "at")
+        return core.worktree_at(self.run_, ref, "at")
 
     def assert_gone(self):
         self.assertFalse(self.path.exists())
@@ -247,7 +248,7 @@ class WorktreeAtRef(unittest.TestCase):
         self.assert_gone()
 
     def test_an_unknown_ref_is_a_usage_error_and_leaves_nothing(self):
-        with self.assertRaises(harness.Usage):
+        with self.assertRaises(core.Usage):
             with self.at("no-such-ref"):
                 self.fail("must not run")
         self.assert_gone()

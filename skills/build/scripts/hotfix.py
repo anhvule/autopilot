@@ -83,7 +83,7 @@ def target(r) -> tuple[str, str]:
     if found == 2:
         return name, f"`{name}` does not exist on {remote}"
     if found or core.git_run(r.main, "fetch", "--quiet", "--no-tags", remote,
-                                f"+refs/heads/{name}:refs/remotes/{remote}/{name}").returncode:
+                             f"+refs/heads/{name}:refs/remotes/{remote}/{name}").returncode:
         return name, f"`{name}` could not be read from {remote}"
     if core.git_run(r.main, "merge-base", "--is-ancestor", s["deployed_sha"],
                     f"refs/remotes/{remote}/{name}").returncode:

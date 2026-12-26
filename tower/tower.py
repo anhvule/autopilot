@@ -44,7 +44,9 @@ from pathlib import Path
 PLUGIN = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(PLUGIN / "skills" / "build" / "scripts"))
-import harness  # noqa: E402  (parse_clarify only: Tower never writes a run folder)
+import core  # noqa: E402  (reads only: Tower never writes a run folder)
+import keychain  # noqa: E402
+import tracker  # noqa: E402
 from markers import (  # noqa: E402
     TOWER_READONLY_TOOLS,
     TOWER_SESSION_MARKER,
@@ -133,7 +135,7 @@ def handoff_verdict(repo_path: Path, tid: str) -> str:
     path = Path(repo_path) / "task" / tid / "handoff.md"
     if not path.exists():
         return ""
-    needs = harness.sections(path.read_text()).get("needs you", "").strip()
+    needs = core.sections(path.read_text()).get("needs you", "").strip()
     if not needs:
         return ""
     return " ".join(line.strip() for line in needs.splitlines() if line.strip())
@@ -182,7 +184,7 @@ def clarify_events(patterns: list[str]) -> list[dict]:
     for pattern in patterns:
         for f in sorted(glob.glob(pattern)):
             path, slug = Path(f), Path(f).parent.parent.name
-            for q in harness.parse_clarify(path):
+            for q in core.parse_clarify(path):
                 if q.get("status") != "NEEDS-OWNER":
                     continue
                 opts = split_options(q.get("options", ""))
@@ -197,7 +199,7 @@ def still_true(event: dict, ledger_path: Path, *, slack=None, linear=None) -> bo
     """Check against the real state just before sending: a stale event is dropped."""
     if event["source"] == "clarify":
         return any(q["id"] == event["qid"] and q.get("status") == "NEEDS-OWNER"
-                   for q in harness.parse_clarify(Path(event["path"])))
+                   for q in core.parse_clarify(Path(event["path"])))
     if event["source"] == "ledger":
         rec = json.loads(ledger_path.read_text()).get("tickets", {}).get(event["ticket"], {})
         return rec.get("status") == event["status"]
@@ -417,21 +419,6 @@ _CHANNEL_MISS = ("channel_not_found", "not_in_channel", "is_archived")
 _USER_ID = re.compile(r"[UW][A-Z0-9]+")
 
 
-def keychain_slack_token(service: str = "harness-tower-slack") -> str:
-    """macOS Keychain lookup. No runnable `security` tool means no token.
-
-    Linux and CI have none. WSL also has a `C:\\Windows\\security` directory on
-    PATH, and executing that directory raises PermissionError rather than
-    FileNotFoundError. Either way there is no token.
-    """
-    try:
-        return subprocess.run(
-            ["security", "find-generic-password", "-s", service, "-w"],
-            capture_output=True, text=True).stdout.strip()
-    except OSError:
-        return ""
-
-
 def mention_query(target: str, oldest: str | None = None) -> str:
     """Slack search query for messages that mention the configured user or bot."""
     target = (target or "").strip()
@@ -458,11 +445,14 @@ def mention_query(target: str, oldest: str | None = None) -> str:
     return q
 
 
+SLACK_SERVICE = "harness-tower-slack"  # the Keychain entry
+
+
 class Slack:
     """Slack client: pull mentions + channel history keyed by channel id; post only after Send."""
 
-    def __init__(self, token: str | None = None, service: str = "harness-tower-slack"):
-        self.token = token or os.environ.get("TOWER_SLACK_TOKEN") or keychain_slack_token(service)
+    def __init__(self, token: str | None = None, service: str = SLACK_SERVICE):
+        self.token = token or os.environ.get("TOWER_SLACK_TOKEN") or keychain.secret(service)
         self._names: dict[str, str] | None = None
 
     def call(self, method: str, **fields) -> dict:
@@ -772,24 +762,8 @@ def linear_events(client, seen) -> list[dict]:
     return out
 
 
-class LinearNotice:
+class LinearNotice(tracker.Linear):
     """Read-only Linear pull for Tower notices. Never claims, dispatches, or marks started."""
-
-    def __init__(self, token: str | None = None, service: str = "harness-linear"):
-        self.key = token or os.environ.get("LINEAR_API_KEY") or subprocess.run(
-            ["security", "find-generic-password", "-s", service, "-w"],
-            capture_output=True, text=True).stdout.strip()
-
-    def q(self, query: str, variables: dict | None = None) -> dict:
-        req = urllib.request.Request(
-            "https://api.linear.app/graphql",
-            json.dumps({"query": query, "variables": variables or {}}).encode(),
-            {"Authorization": self.key, "Content-Type": "application/json"})
-        with urllib.request.urlopen(req, timeout=30) as r:
-            body = json.load(r)
-        if body.get("errors"):
-            raise RuntimeError(body["errors"][0]["message"])
-        return body["data"]
 
     def pull(self) -> list[dict]:
         """Assigned unstarted/backlog tickets as notice fodder — not Autopilot candidates."""
@@ -981,7 +955,7 @@ def handle_update(update: dict, cfg: dict, run=subprocess.run, ask=None, slack=N
         hub_root = Path(cfg.get("hub_root", "")).expanduser()
         path = next((Path(f) for pat in cfg.get("clarify_globs", []) for f in glob.glob(pat)
                      if Path(f).parent.parent.name == slug and Path(f).stem == ticket), None)
-        qs = harness.parse_clarify(path) if path else []
+        qs = core.parse_clarify(path) if path else []
         q = next((q for q in qs if q["id"] == qid and q.get("status") == "NEEDS-OWNER"), None)
         options = split_options(q.get("options", "")) if q else []
         if not q or not idx.isdigit() or int(idx) >= len(options):
@@ -997,8 +971,7 @@ def handle_update(update: dict, cfg: dict, run=subprocess.run, ask=None, slack=N
 
 class Telegram:
     def __init__(self, service: str = "harness-tower"):
-        self.token = os.environ.get("TOWER_BOT_TOKEN") or subprocess.run(
-            ["security", "find-generic-password", "-s", service, "-w"], capture_output=True, text=True).stdout.strip()
+        self.token = os.environ.get("TOWER_BOT_TOKEN") or keychain.secret(service)
 
     def call(self, method: str, **fields) -> dict:
         data = urllib.parse.urlencode({k: v for k, v in fields.items() if v is not None}).encode()
@@ -1090,8 +1063,8 @@ def should_open_slack(cfg: dict, token_lookup=None) -> bool:
         return True
     if os.environ.get("TOWER_SLACK_TOKEN"):
         return True
-    lookup = keychain_slack_token if token_lookup is None else token_lookup
-    return bool((lookup() or "").strip())
+    token = keychain.secret(SLACK_SERVICE) if token_lookup is None else token_lookup()
+    return bool((token or "").strip())
 
 
 def load_config() -> dict:

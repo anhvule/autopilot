@@ -16,7 +16,7 @@ from test_harness import INTENT, PASSING_TEST, PR_BODY
 
 sys.path.insert(0, str(HARNESS.parent))
 from adapters import api  # noqa: E402
-import harness as harness_mod  # noqa: E402
+import core  # noqa: E402
 
 FAKE_SERVER = Path(__file__).resolve().parent / "fake_api_server.py"
 TOKEN = "super-secret-token-xyz-do-not-leak"
@@ -1767,7 +1767,7 @@ class OpenApiHealthWait(unittest.TestCase):
 
         r = self._repo()
         self.assertEqual(r.h("api", "server", "start", "ABC-1")[0], 0)
-        run = harness_mod.Run("ABC-1", start=r.main).require()
+        run = core.Run("ABC-1", start=r.main).require()
         # Replace the healthy server with a live pid that looks unreaped to killpg.
         old = run.state().get("api_pid", "")
         if old:
@@ -1963,7 +1963,7 @@ class ClearHarnessDevLogOnStop(unittest.TestCase):
         root = Path(r.h("state", "ABC-1", "--get", "worktree")[1].strip())
         self.assertEqual(r.h("api", "server", "start", "ABC-1")[0], 0)
         self.assertTrue((root / ".harness-dev.log").is_file())
-        run = harness_mod.Run("ABC-1", start=r.main).require()
+        run = core.Run("ABC-1", start=r.main).require()
         lines = api.cleanup(run)
         self.assertTrue(any("STOPPED" in ln or "RELEASED" in ln for ln in lines), lines)
         self.assertFalse(

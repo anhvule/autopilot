@@ -35,12 +35,12 @@ Plugin metadata: [`.claude-plugin/plugin.json`](../.claude-plugin/plugin.json) (
 |---|---|
 | `.claude-plugin/plugin.json` | Plugin manifest and skill list |
 | `skills/build/` | Goal-first build skill + `scripts/harness.py` checkers |
-| `skills/build/scripts/` | `harness.py`, `bootstrap.py`, `learn.py`, `trigger.py`, adapters |
+| `skills/build/scripts/` | `harness.py` (the CLI), `core.py` (the library every other module imports), `verify_index.py`, `pull_request.py`, `bootstrap.py`, `learn.py`, `trigger.py`, `tracker.py` and `keychain.py` (shared by Autopilot and Tower), adapters |
 | `skills/build/scripts/adapters/` | `generic.py`, `api.py`, `ios.py`, `ios_mock.py` |
 | `skills/build/references/` | Ticket contract, run files, iOS rules |
 | `skills/build-cleanup/` | Post-merge cleanup |
 | `skills/harness-init/` | Bootstrap `.harness/` in a target repo |
-| `skills/hub/` | Optional planning hub: `hub.py` (tasks, registry, clarify), `spec.py` (spec pipeline) |
+| `skills/hub/` | Optional planning hub: `hub.py` (the CLI), `hub_tasks.py` (registry, task folders, decisions), `spec.py` (spec pipeline) |
 | `skills/retro/` | Scorecards → escapes → fix ladder |
 | `skills/autopilot/` | Skill surface for the Autopilot loop |
 | `agents/` | Subagents (reviewers, probes, hub helpers) |

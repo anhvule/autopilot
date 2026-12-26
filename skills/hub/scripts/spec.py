@@ -1,6 +1,6 @@
 """Spec pipeline commands for hub.py: stage, question, coldread, spec-check, probe, figma-shards, ticket, kickoffs.
 
-Registered by `register(sub, m)`, where `m` is the hub module. Goal of the pipeline: ticket contracts a
+Registered by `register(sub)`. Goal of the pipeline: ticket contracts a
 build run can finish without asking anyone. `spec-check` is the gate.
 """
 from __future__ import annotations
@@ -14,6 +14,9 @@ import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 from pathlib import Path
+
+import core
+import hub_tasks
 
 STAGES = ("SCOPE", "INVESTIGATE", "ASK", "TICKETS", "COLDREAD", "READY")
 REQUIRED = ("brief.md", "findings/synthesis.md", "PRD.md", "INDEX.md", "DECISIONS.md", "tickets/README.md")
@@ -48,16 +51,16 @@ def table_rows(section: str) -> list[list[str]]:
 
 # ---------------------------------------------------------------- stage
 
-def cmd_stage(a, m) -> int:
-    hub = m.Hub()
+def cmd_stage(a) -> int:
+    hub = hub_tasks.Hub()
     d = hub.task(a.slug)
-    s = m.h.read_flat(d / "state.yaml")
+    s = core.read_flat(d / "state.yaml")
     if a.stage:
         if a.stage not in STAGES:
-            raise m.h.Usage(f"stage is one of {STAGES}")
+            raise core.Usage(f"stage is one of {STAGES}")
         s["stage"] = a.stage
-        m.h.write_flat(d / "state.yaml", s)
-        m.journal(d, "decided", f"stage {a.stage}")
+        core.write_flat(d / "state.yaml", s)
+        hub_tasks.journal(d, "decided", f"stage {a.stage}")
     print(f"STAGE {s.get('stage', '-')}")
     return 0
 
@@ -81,14 +84,14 @@ def parse_questions(path: Path) -> list[dict]:
     return out
 
 
-def cmd_question(a, m) -> int:
-    hub = m.Hub()
+def cmd_question(a) -> int:
+    hub = hub_tasks.Hub()
     d = hub.task(a.slug)
     path = d / "questions.md"
     qs = parse_questions(path)
     if a.action == "add":
         if not (a.title and a.context and a.options and a.recommend):
-            raise m.h.Usage("question add needs --title --context --options --recommend (self-contained)")
+            raise core.Usage("question add needs --title --context --options --recommend (self-contained)")
         qid = f"P{len(qs) + 1}"
         with path.open("a") as f:
             f.write(f"\n## {qid} {a.title}\nstatus: OPEN\ncontext: {a.context}\noptions: {a.options}\n"
@@ -103,22 +106,22 @@ def cmd_question(a, m) -> int:
         print(f"{len(open_qs)} open of {len(qs)}")
         return 0
     if not a.qid:
-        raise m.h.Usage(f"question {a.action} needs the question id (P<n>)")
+        raise core.Usage(f"question {a.action} needs the question id (P<n>)")
     if a.action == "answer":
         if not (a.answer and a.source):
-            raise m.h.Fail("an answer needs --answer and --source (`owner <date>` for the owner's answers)")
+            raise core.Fail("an answer needs --answer and --source (`owner <date>` for the owner's answers)")
         fields = {"status": "ANSWERED", "answer": a.answer, "source": a.source}
     else:  # default: unattended runs record the recommended default as an assumption
         q = next((q for q in qs if q["id"] == a.qid), None)
         if not q:
-            raise m.h.Usage(f"no {a.qid}")
+            raise core.Usage(f"no {a.qid}")
         fields = {"status": "DEFAULTED", "answer": q.get("recommend", ""), "source": "assumed (unattended), see brief.md"}
         with (d / "brief.md").open("a") as f:
             f.write(f"\n- Assumed {a.qid} {q.get('title')}: {q.get('recommend')} (owner to confirm)\n")
     set_question(path, a.qid, fields)
     if fields["status"] == "ANSWERED":
         q = next(q for q in parse_questions(path) if q["id"] == a.qid)
-        m.add_decision(d, f"{q['title']}: {a.answer}", a.source)
+        hub_tasks.add_decision(d, f"{q['title']}: {a.answer}", a.source)
     print(f"{a.qid} {fields['status']}")
     return 0
 
@@ -137,22 +140,22 @@ def set_question(path: Path, qid: str, fields: dict) -> None:
 
 # ---------------------------------------------------------------- cold read
 
-def cmd_coldread(a, m) -> int:
-    d = m.Hub().task(a.slug)
+def cmd_coldread(a) -> int:
+    d = hub_tasks.Hub().task(a.slug)
     contract = d / "tickets" / f"{a.ticket}.md"
     if not contract.exists():
-        raise m.h.Usage(f"no {contract}")
+        raise core.Usage(f"no {contract}")
     report = Path(a.file)
     qs = len(re.findall(r"(?m)^\s*(?:\d+[.)]|-)\s+.*\?\s*$", report.read_text())) if report.exists() else -1
     if report.exists() and re.search(r"(?i)^\s*0 questions\s*$", report.read_text(), re.M):
         qs = 0
     if qs < 0:
-        raise m.h.Usage(f"no cold-read report at {report}")
+        raise core.Usage(f"no cold-read report at {report}")
     out = d / "coldread" / f"{a.ticket}.json"
     out.parent.mkdir(exist_ok=True)
     out.write_text(json.dumps({"contract_sha": sha(contract), "questions": qs, "report": str(report),
                                "at": dt.datetime.now().isoformat(timespec="seconds")}))
-    m.journal(d, "found", f"cold read {a.ticket}: {qs} question(s)")
+    hub_tasks.journal(d, "found", f"cold read {a.ticket}: {qs} question(s)")
     print(f"COLDREAD {a.ticket} {qs} question(s)" + ("" if qs == 0 else ": fix the contract and read again"))
     return 0 if qs == 0 else 1
 
@@ -176,8 +179,7 @@ def parse_waves(d: Path) -> dict[str, int]:
 
 
 def contract_problems(t: str, text: str, ctx: dict) -> list[str]:
-    m = ctx["m"]
-    sec = m.h.sections(text)
+    sec = core.sections(text)
     hd, out = header(text), []
     p = lambda msg: out.append(f"{t}: {msg}")  # noqa: E731
     if hd["repo"] not in ctx["build_repos"]:
@@ -238,8 +240,8 @@ def contract_problems(t: str, text: str, ctx: dict) -> list[str]:
     return out
 
 
-def spec_problems(m, d: Path, only: str | None = None) -> list[str]:
-    hub = m.Hub()
+def spec_problems(d: Path, only: str | None = None) -> list[str]:
+    hub = hub_tasks.Hub()
     problems = [f"missing {f}" for f in REQUIRED if not (d / f).exists()]
     tickets = ticket_ids(d)
     if not tickets:
@@ -251,7 +253,7 @@ def spec_problems(m, d: Path, only: str | None = None) -> list[str]:
     decisions = len(re.findall(r"(?m)^\| \d+ \|", (d / "DECISIONS.md").read_text())) if (d / "DECISIONS.md").exists() else 0
     qs = parse_questions(d / "questions.md")
     problems += [f"product question {q['id']} '{q.get('title')}' is still OPEN" for q in qs if q.get("status") == "OPEN"]
-    ctx = {"m": m, "build_repos": [n for n, r in hub.cfg["repos"].items() if r.get("mode", "build") == "build"],
+    ctx = {"build_repos": [n for n, r in hub.cfg["repos"].items() if r.get("mode", "build") == "build"],
            "tickets": tickets, "waves": waves, "decisions": decisions}
     texts = {}
     for t in tickets:
@@ -273,13 +275,13 @@ def spec_problems(m, d: Path, only: str | None = None) -> list[str]:
     by_wave: dict[int, dict[str, str]] = {}
     for t in tickets:
         text = texts.get(t) or (d / "tickets" / f"{t}.md").read_text()
-        for f in re.findall(r"`([^`]+)`", m.h.sections(text).get("touches", "")):
+        for f in re.findall(r"`([^`]+)`", core.sections(text).get("touches", "")):
             other = by_wave.setdefault(waves.get(t, 0), {}).setdefault(f, t)
             if other != t:
                 problems.append(f"{t} and {other} are both in W{waves.get(t)} and both touch {f}")
     corpus = "\n".join(texts.values()) + ((d / "PRD.md").read_text() if (d / "PRD.md").exists() else "")
     if re.search(SECURITY_WORDS, corpus):
-        prd = m.h.sections((d / "PRD.md").read_text()) if (d / "PRD.md").exists() else {}
+        prd = core.sections((d / "PRD.md").read_text()) if (d / "PRD.md").exists() else {}
         if not prd.get("security", "").strip():
             problems.append("the spec touches money, auth, keys or personal data: PRD.md needs a `## Security` section")
     record = d / "break-it.md"
@@ -339,17 +341,17 @@ def break_it_problems(text: str) -> list[str]:
     return problems
 
 
-def cmd_spec_check(a, m) -> int:
-    d = m.Hub().task(a.slug)
-    problems = spec_problems(m, d, a.ticket)
+def cmd_spec_check(a) -> int:
+    d = hub_tasks.Hub().task(a.slug)
+    problems = spec_problems(d, a.ticket)
     if problems:
         print("SPEC NOT READY:\n" + "\n".join(f"  - {p}" for p in problems))
         return 1
-    s = m.h.read_flat(d / "state.yaml")
+    s = core.read_flat(d / "state.yaml")
     if not a.ticket and s.get("stage") != "READY":
         s["stage"] = "READY"
-        m.h.write_flat(d / "state.yaml", s)
-        m.journal(d, "shipped", "spec-check passed: READY")
+        core.write_flat(d / "state.yaml", s)
+        hub_tasks.journal(d, "shipped", "spec-check passed: READY")
     print(f"SPEC READY {a.slug}" + (f" · {a.ticket}" if a.ticket else ""))
     return 0
 
@@ -371,12 +373,12 @@ def redact(text: str, secrets: list[str]) -> str:
     return SECRET_KEYS.sub(lambda mm: mm.group(1) + '"[REDACTED]"', text)
 
 
-def cmd_probe(a, m) -> int:
+def cmd_probe(a) -> int:
     """GET one upstream URL with dev keys held inside this script; save the redacted payload as evidence."""
-    d = m.Hub().task(a.slug)
+    d = hub_tasks.Hub().task(a.slug)
     url = urllib.parse.urlsplit(a.url)
     if url.scheme not in ("https", "http") or (url.scheme == "http" and url.hostname not in ("localhost", "127.0.0.1")):
-        raise m.h.Fail("probes call https URLs (or http on localhost) only")
+        raise core.Fail("probes call https URLs (or http on localhost) only")
     env = load_env(Path(a.env_file).expanduser()) if a.env_file else {}
     headers, secret_values = {}, list(env.values())
 
@@ -394,22 +396,22 @@ def cmd_probe(a, m) -> int:
     except urllib.error.HTTPError as e:
         status, body = e.code, e.read().decode(errors="replace")
     except urllib.error.URLError as e:
-        raise m.h.Fail(f"probe failed: {e.reason}")
+        raise core.Fail(f"probe failed: {e.reason}")
     out = d / "probes" / f"{a.name}.json"
     out.parent.mkdir(exist_ok=True)
     record = {"url": redact(a.url, secret_values), "method": "GET", "status": status,
               "at": dt.datetime.now().isoformat(timespec="seconds"), "body": redact(body, secret_values)}
     out.write_text(json.dumps(record, indent=2))
-    m.journal(d, "found", f"probe {a.name}: GET {record['url']} → {status}")
+    hub_tasks.journal(d, "found", f"probe {a.name}: GET {record['url']} → {status}")
     print(f"PROBE {a.name} {status} → {out}")
     return 0
 
 
 # ---------------------------------------------------------------- figma shards
 
-def cmd_figma_shards(a, m) -> int:
+def cmd_figma_shards(a) -> int:
     """Deterministic shard plan from Figma metadata XML: one shard per section (split at --max frames)."""
-    d = m.Hub().task(a.slug)
+    d = hub_tasks.Hub().task(a.slug)
     root = ET.fromstring(Path(a.metadata).read_text())
     pages = [root] if root.tag != "document" else list(root)
     shards: list[tuple[str, list[tuple[str, str]]]] = []
@@ -437,14 +439,14 @@ def cmd_figma_shards(a, m) -> int:
 
 # ---------------------------------------------------------------- ticket link and kickoffs
 
-def cmd_ticket(a, m) -> int:
+def cmd_ticket(a) -> int:
     """Rename a draft ticket id to its tracker id everywhere in the task (file, waves, depends-on, clarify)."""
-    d = m.Hub().task(a.slug)
+    d = hub_tasks.Hub().task(a.slug)
     old, new = d / "tickets" / f"{a.draft}.md", d / "tickets" / f"{a.tracker_id}.md"
     if not old.exists():
-        raise m.h.Usage(f"no ticket {a.draft}")
+        raise core.Usage(f"no ticket {a.draft}")
     if new.exists():
-        raise m.h.Usage(f"{a.tracker_id} already exists")
+        raise core.Usage(f"{a.tracker_id} already exists")
     # An id rename changes no rule: every cold read valid before it stays valid after it.
     valid = []
     for t in ticket_ids(d):
@@ -466,15 +468,15 @@ def cmd_ticket(a, m) -> int:
         data = json.loads(cr.read_text())
         data["contract_sha"] = sha(d / "tickets" / f"{t}.md")
         cr.write_text(json.dumps(data))
-    m.journal(d, "decided", f"ticket {a.draft} is now {a.tracker_id}")
+    hub_tasks.journal(d, "decided", f"ticket {a.draft} is now {a.tracker_id}")
     print(f"LINKED {a.draft} → {a.tracker_id}")
     return 0
 
 
-def cmd_kickoffs(a, m) -> int:
-    d = m.Hub().task(a.slug)
+def cmd_kickoffs(a) -> int:
+    d = hub_tasks.Hub().task(a.slug)
     waves = parse_waves(d)
-    hub = m.Hub()
+    hub = hub_tasks.Hub()
     for t in sorted(ticket_ids(d), key=lambda t: (waves.get(t, 99), t)):
         text = (d / "tickets" / f"{t}.md").read_text()
         repo = header(text)["repo"]
@@ -487,7 +489,7 @@ def cmd_kickoffs(a, m) -> int:
 
 # ---------------------------------------------------------------- repo reality
 
-def cmd_reality(a, m) -> int:
+def cmd_reality(a) -> int:
     """Run the cold reader against a registered repo and write its table into the contract.
 
     The reader is a command (`--reader` or `HARNESS_COLD_READER`). It is given the checkout
@@ -498,21 +500,21 @@ def cmd_reality(a, m) -> int:
     import shlex
     import subprocess
 
-    hub = m.Hub()
+    hub = hub_tasks.Hub()
     repo = Path(hub.repo(a.repo)["path"])
     contract = Path(a.contract).expanduser()
     if not contract.is_file():
-        raise m.h.Usage(f"no contract at {contract}")
+        raise core.Usage(f"no contract at {contract}")
     reader = (a.reader or os.environ.get("HARNESS_COLD_READER", "")).strip()
     if not reader:
-        raise m.h.Usage("hub reality needs a cold reader: pass --reader or set HARNESS_COLD_READER")
+        raise core.Usage("hub reality needs a cold reader: pass --reader or set HARNESS_COLD_READER")
     proc = subprocess.run([*shlex.split(reader), str(repo), str(contract)], capture_output=True, text=True)
     if proc.returncode != 0:
         detail = (proc.stderr or proc.stdout).strip() or "cold reader failed"
-        raise m.h.Fail(detail)
+        raise core.Fail(detail)
     table = proc.stdout.strip()
     if not table:
-        raise m.h.Fail("cold reader printed no repo reality table")
+        raise core.Fail("cold reader printed no repo reality table")
     import reality
     contract.write_text(reality.upsert_repo_reality(contract.read_text(), table))
     print(f"REALITY {contract}")
@@ -521,14 +523,11 @@ def cmd_reality(a, m) -> int:
 
 # ---------------------------------------------------------------- CLI
 
-def register(sub, m) -> None:
-    def bind(fn):
-        return lambda a: fn(a, m)
-
+def register(sub) -> None:
     s = sub.add_parser("stage", help="show or set a spec task's stage")
     s.add_argument("slug")
     s.add_argument("stage", nargs="?")
-    s.set_defaults(fn=bind(cmd_stage))
+    s.set_defaults(fn=cmd_stage)
 
     s = sub.add_parser("question", help="product questions: add, list (the one ASK batch), answer, default")
     s.add_argument("action", choices=["add", "list", "answer", "default"])
@@ -540,24 +539,24 @@ def register(sub, m) -> None:
     s.add_argument("--recommend")
     s.add_argument("--answer")
     s.add_argument("--source")
-    s.set_defaults(fn=bind(cmd_question))
+    s.set_defaults(fn=cmd_question)
 
     s = sub.add_parser("reality", help="run the cold reader and write ## Repo reality into a contract")
     s.add_argument("repo", help="registered repo the reader checks")
     s.add_argument("contract", help="contract file to update")
     s.add_argument("--reader", help="cold reader command; it prints the table (or set HARNESS_COLD_READER)")
-    s.set_defaults(fn=bind(cmd_reality))
+    s.set_defaults(fn=cmd_reality)
 
     s = sub.add_parser("coldread", help="record a cold reader's report for a ticket (pinned to the contract hash)")
     s.add_argument("slug")
     s.add_argument("ticket")
     s.add_argument("--file", required=True)
-    s.set_defaults(fn=bind(cmd_coldread))
+    s.set_defaults(fn=cmd_coldread)
 
     s = sub.add_parser("spec-check", help="the spec gate: exit 0 only when every ticket can be built unasked")
     s.add_argument("slug")
     s.add_argument("--ticket", help="check one ticket (before marking it ready in a tracker)")
-    s.set_defaults(fn=bind(cmd_spec_check))
+    s.set_defaults(fn=cmd_spec_check)
 
     s = sub.add_parser("probe", help="GET one upstream URL with keys held in-script; save redacted payload")
     s.add_argument("slug")
@@ -565,21 +564,21 @@ def register(sub, m) -> None:
     s.add_argument("--url", required=True)
     s.add_argument("--env-file", help="deny-listed dev secrets file; values fill ${VAR} and are redacted")
     s.add_argument("--header", nargs="*", help='e.g. "Authorization: Bearer ${API_KEY}"')
-    s.set_defaults(fn=bind(cmd_probe))
+    s.set_defaults(fn=cmd_probe)
 
     s = sub.add_parser("figma-shards", help="shard plan from Figma metadata XML → figma/shards.md")
     s.add_argument("slug")
     s.add_argument("--metadata", required=True)
     s.add_argument("--max", type=int, default=8, help="frames per shard")
-    s.set_defaults(fn=bind(cmd_figma_shards))
+    s.set_defaults(fn=cmd_figma_shards)
 
     s = sub.add_parser("ticket", help="rename a draft ticket id to its tracker id across the task")
     s.add_argument("action", choices=["link"])
     s.add_argument("slug")
     s.add_argument("draft")
     s.add_argument("tracker_id")
-    s.set_defaults(fn=bind(cmd_ticket))
+    s.set_defaults(fn=cmd_ticket)
 
     s = sub.add_parser("kickoffs", help="print /harness:build kickoff pointers in wave order")
     s.add_argument("slug")
-    s.set_defaults(fn=bind(cmd_kickoffs))
+    s.set_defaults(fn=cmd_kickoffs)

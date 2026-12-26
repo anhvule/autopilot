@@ -23,10 +23,11 @@ def _event() -> dict:
     return event if isinstance(event, dict) else {}
 
 
-def _main_dir(cwd: str, harness) -> Path | None:
+def _main_dir(cwd: str) -> Path | None:
+    import core
     try:
-        main = harness.main_root(Path(cwd) if cwd else Path.cwd())
-    except harness.Usage:
+        main = core.main_root(Path(cwd) if cwd else Path.cwd())
+    except core.Usage:
         return None
     if (main / ".harness" / "config.toml").exists() or any((main / "task").glob("*/state.yaml")):
         return main
@@ -36,18 +37,20 @@ def _main_dir(cwd: str, harness) -> Path | None:
 def main() -> int:
     sys.path.insert(0, str(_PLUGIN / "skills" / "build" / "scripts"))
     try:
-        import harness
-        from adapters import api
-    except (Exception, SystemExit) as e:  # harness.py itself ends with SystemExit when a sibling fails
+        import core
+        from adapters import NAMES
+        adapters = {name: core.load_adapter(name) for name in NAMES}  # one that cannot load is said, not skipped (ADR 0004)
+    except Exception as e:
         print(f"api session-end: the harness cannot load, so no server was stopped: {e}", file=sys.stderr)
         return 2
+    api = adapters["api"]
     event = _event()
     cwd = event.get("cwd") or os.environ.get("CLAUDE_PROJECT_DIR") or "."
-    main = _main_dir(str(cwd), harness)
+    main = _main_dir(str(cwd))
     if not main:
         return 0
     try:
-        cfg = harness.load_config(main)
+        cfg = core.load_config(main)
     except Exception:
         return 0
     if cfg.get("adapter", {}).get("name") != "api":

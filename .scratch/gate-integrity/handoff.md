@@ -7,17 +7,23 @@ Read this, then `spec.md`, then only the tickets in your batch. Work a small bat
 | Ticket | State |
 |---|---|
 | 01–07, 18, 19 | done, one commit each |
-| 08–17, 20–22 | not started |
+| 20 | done, three commits (siblings with generic and iOS, then API, then the contract step) |
+| 08–17, 21, 22 | not started |
 
 18 and 19 came first because neither is blocked and both help the rest: a faster suite, and a core module for new code to import.
 
 Milestone M1 is finished.
 
-**Next batch:** 08, which opens 09, 10, 11, 13 → 12. Also open now, in any order: 14, 15, 16, 17, 20 (then 21, 22). Doing 20 before 08 would save migrating the Verifier's new modules later.
+**Next batch:** 08, which opens 09, 10, 11, 13 → 12. Also open now, in any order: 14, 15, 16, 17, 21 (then 22).
 
 ## What the next session can rely on
 
-- **`skills/build/scripts/core.py`** holds git, config, `Run`, flat state, contract and intent parsing, clarify reads, worktrees, adapter lookup, `run_command` and proof reads. It imports no sibling (`tests/test_core.py`). New modules should import it instead of taking the `h` handle. `harness.py` still re-exports its names until ticket 20.
+- **`skills/build/scripts/core.py`** holds git, config, `Run`, flat state, contract and intent parsing, clarify reads, worktrees, adapter lookup, `run_command` and proof reads. It imports no sibling. Every module imports it, `harness.py` included, and `harness.py` re-exports nothing: write `core.Run`, not `harness.Run`.
+- **Nothing imports an entry script, and no function takes one.** `tests/test_core.py` holds both rules, and loads each module on its own to catch an import cycle. The Verifier (08) goes in its own module; `harness.py` only registers it.
+- **Adapter hooks take no handle**: `done_gates(r)`, `cleanup(r)`, `init_notes(r)`, `doctor_checks(main, cfg)`, `bootstrap_worktree_copy(main)`, `register(sub)`. Ticket 21's protocol starts from these.
+- **`core.git_run(cwd, *args)`** returns the finished process, for a caller that reads the exit code. `core.git(cwd, *args)` returns the text and raises. A `["git", "-C", …]` list anywhere else fails a test.
+- **`verify_index.py`** holds `verify_problems`, `proofs_on_build`, the coverage rules and the waivers. **`pull_request.py`** holds `pr_body_problems`, `index_states` and `harness pr`. Both came out of `harness.py`, because `learn` and `forward_port` reached them through the handle. 08 and 09 can import them.
+- **`tracker.Linear`** and **`keychain.secret(service)`** are shared by Autopilot and Tower, which subclass the client for their own queries. Ticket 08's keyed hash can read its key with `keychain.secret`; nothing writes to the Keychain yet.
 - **`core.SCRIPT_OWNED`** is the one list of script-owned keys, with the command that owns each. Add a key there when a command starts writing one. `state --set` refuses the whole call when any key is owned. When 11 lands, check the command each owner key names.
 - **`--retry-blocked`** on `checks` and `prove` is new. Before 02, the documented way to retry an `ENV_BLOCKED` step was to clear its key by hand, which `--set` now refuses.
 - **`core.load_adapter(name)`** and `core.adapter_problem(name)` read `adapters.NAMES`. Ticket 21's registry replaces that tuple.
@@ -50,7 +56,7 @@ Added by 06 and 07:
 - **`same_command.selection(cmd, ad)`** says what a Proof command selects. The adapter hook is `selected_tests(words)`, and `adapters/selectors.py` holds the runner table. `flaky.observe()` still keys a pending failure by the command's words; it could use this.
 - **`api_calls.run(...)`** runs an `api` Proof behind a relay and returns the calls. The row keeps them as `calls`, beside the real command, so 09 can replay it. A row without a local call reads as FAIL in the index, rows from before 0.7.46 included.
 - **`evidence_file()`** and `build_changed_at()` in `harness.py` decide whether an evidence file belongs to the build.
-- **`index_states(r)`** gives each item the index does not hold as a pass, for the PR body.
+- **`pull_request.index_states(r)`** gives each item the index does not hold as a pass, for the PR body.
 - **`risk.numstat()`** reads no attributes but the base's, through an empty git folder that borrows the repo's objects. 08 can use the same trick on the PR head.
 - **`simple_commands(cmd)`** in the guard gives the words of every command a shell line would run. 13 can use it to spot owner verbs.
 
@@ -61,12 +67,19 @@ Choices made in 06 and 07 that the tickets left open:
 - 06, evidence: "written on this build" is judged by file times: newer than every file in the tree, than the folder of a deleted file, and than any proof row from another build. A copied or touched file gets a new time, so this catches a stale file and not a forged one. That is the Verifier's.
 - 06, PR body: only the word `PASS` is refused, as the handoff check already did. A FAIL item is covered too. A device item the owner has passed may say PASS.
 - 07, Size: a text file the run marks `binary` or `-diff` is counted as well, since git printed no lines for it. Any added `linguist-generated` rule makes the depth `read the diff`, even when it matches nothing.
-- 07, guard: it also covers curl to GitHub, GitHub MCP tools, `gh pr edit --base`, `gh alias`, moving a branch through the refs API, and the `ccr/ready_for_review` and `ccr/auto_merge` routes a cloud session has. A GitHub write whose body or address it cannot read is refused. `git push` straight to the base branch is not covered; no ticket has that yet.
+- 07, guard: it also covers curl to GitHub, GitHub MCP tools, `gh pr edit --base`, `gh alias`, moving a branch through the refs API, and the `ccr/ready_for_review` and `ccr/auto_merge` routes a cloud session has. A GitHub write whose body or address it cannot read is refused. `git push` straight to the base branch is not covered yet; ticket 13 has it.
+
+Choices made in 20 that the ticket left open:
+
+- `hub.py` is an entry script too, and `spec.py` took it as an argument. The parts they share are now `hub_tasks.py`.
+- The guard and the session-end hook import `core`, not `harness.py`. A broken `harness.py` therefore no longer makes the guard refuse every call; a broken `core`, `probes` or adapter of that repo still does. The session-end hook still exits 2 when any adapter cannot load (ADR 0004). It saves almost no time (172 modules loaded against 180), because `probes` still brings in most siblings, so ticket 17 is as open as before.
+- With no `security` tool (Linux, CI), Autopilot's Linear client now has an empty key and Linear refuses the call. Before, it crashed on the missing program. Tower's Slack lookup already behaved this way.
+- `risk.py` still runs its own `git` for the empty git folder, and `hub.py` its `git init`: neither is a `git -C` call.
 
 ## Tests
 
 - `python3 selftest.py --jobs 3` takes about seven minutes on two cores. `python3 selftest.py test_guard` runs one file.
-- Last run: 979 tests, and every one passes except **`test_gc_reaps_gone_root_and_stops_orphan`** in `test_api`. It fails the same way in the cloud workspace on the code before this work, and passes in CI.
+- Last run: 989 tests, and every one passes except **`test_gc_reaps_gone_root_and_stops_orphan`** in `test_api`. It fails the same way in the cloud workspace on the code before this work, and passes in CI.
 - That failure leaves a `fake_api_server.py` holding port 8800 which ignores SIGTERM, and the next run then fails about 80 API tests. Before rerunning: `pgrep -af fake_api_server`, then `kill -9` those pids.
 - `test_entry_launcher` needs a Python older than 3.11. `uv python install 3.10` puts one in `~/.local/bin`; add that folder to `PATH`.
 - `test_scenario_pack_serves_logs_and_stops` in `test_ios` is flaky: it failed once on the old code and once during 06 (the last request was not in the log yet), and passed in the full runs.

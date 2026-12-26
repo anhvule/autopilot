@@ -4,11 +4,11 @@
 
 **Blocked by:** 19
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Sibling modules import the core library module; no function takes the entry script as an argument
-- [ ] Adapters migrate in two batches, generic and iOS first, then API, each green alone
-- [ ] Raw `git -C` subprocess calls use the shared git helper
-- [ ] The tracker client and the Keychain lookup are written once and used by Autopilot and Tower
-- [ ] The re-exports are removed
-- [ ] Selftests cover each case above; `python3 selftest.py` passes; plugin version bumped
+- [x] Sibling modules import the core library module; no function takes the entry script as an argument
+- [x] Adapters migrate in two batches, generic and iOS first, then API, each green alone
+- [x] Raw `git -C` subprocess calls use the shared git helper
+- [x] The tracker client and the Keychain lookup are written once and used by Autopilot and Tower
+- [x] The re-exports are removed
+- [x] Selftests cover each case above; `python3 selftest.py` passes; plugin version bumped

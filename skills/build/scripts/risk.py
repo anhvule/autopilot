@@ -239,7 +239,7 @@ def numstat(r, since: str) -> tuple[list[tuple[int, int, str]], set[str], list[s
 def added_rules(r, since: str) -> list[str]:
     """Each `linguist-generated` rule this run added to a `.gitattributes`, as `<file>: <rule>`."""
     text = core.git(r.root, "diff", "-U0", "--text", "--no-color", "--no-renames", "--no-ext-diff", "--no-textconv",
-                 "--src-prefix=a/", "--dst-prefix=b/", since, "HEAD", "--", ":(glob)**/.gitattributes")
+                    "--src-prefix=a/", "--dst-prefix=b/", since, "HEAD", "--", ":(glob)**/.gitattributes")
     found, where = [], ""
     for line in text.splitlines():
         if line.startswith("+++ "):

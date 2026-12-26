@@ -56,7 +56,7 @@ class TicketCommand(unittest.TestCase):
             return Resp()
 
         out, err = io.StringIO(), io.StringIO()
-        with redirect_stdout(out), redirect_stderr(err), patch("autopilot.urllib.request.urlopen", open_url):
+        with redirect_stdout(out), redirect_stderr(err), patch("tracker.urllib.request.urlopen", open_url):
             try:
                 code = ap.main(["ticket", *args, "--contract", str(dest)])
             except SystemExit as e:
@@ -152,7 +152,7 @@ class TicketCommand(unittest.TestCase):
             raise urllib.error.URLError("timed out")
 
         out, err = io.StringIO(), io.StringIO()
-        with redirect_stdout(out), redirect_stderr(err), patch("autopilot.urllib.request.urlopen", open_url):
+        with redirect_stdout(out), redirect_stderr(err), patch("tracker.urllib.request.urlopen", open_url):
             try:
                 code = ap.main(["ticket", "JAC-6", "--contract", str(dest)])
             except SystemExit as e:
