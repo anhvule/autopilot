@@ -107,7 +107,7 @@ Choices made in 20 that the ticket left open:
 - Last run: 1019 tests, and every one passes except **`test_gc_reaps_gone_root_and_stops_orphan`** in `test_api`. It fails the same way in the cloud workspace on the code before this work, and passes in CI.
 - That failure leaves a `fake_api_server.py` holding port 8800 which ignores SIGTERM, and the next run then fails about 80 API tests. Before rerunning: `pgrep -af fake_api_server`, then `kill -9` those pids.
 - `test_entry_launcher` needs a Python older than 3.11. `uv python install 3.10` puts one in `~/.local/bin`; add that folder to `PATH`.
-- `test_scenario_pack_serves_logs_and_stops` in `test_ios` is flaky: it failed once on the old code and once during 06 (the last request was not in the log yet), and passed in the full runs.
+- `test_scenario_pack_serves_logs_and_stops` in `test_ios` was flaky until 08: the iOS mock answered before it wrote its log line. It now logs first.
 - `test_plugin_freshness` fails until the version is bumped, so bump before the full run.
 
 ## Per ticket

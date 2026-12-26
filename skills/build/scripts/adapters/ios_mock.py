@@ -47,15 +47,16 @@ def main() -> None:
             else:
                 status, headers = 501, {"Content-Type": "application/json"}
                 body = json.dumps({"error": "no mock route", "route": key}).encode()
+            # Before the answer: a client that has its answer may read the log at once.
+            with log.open("a") as f:
+                f.write(json.dumps({"at": time.time(), "route": key, "matched": match, "status": status,
+                                    "request_body": body_in[:2000]}) + "\n")
             self.send_response(status)
             for k, v in headers.items():
                 self.send_header(k, v)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
-            with log.open("a") as f:
-                f.write(json.dumps({"at": time.time(), "route": key, "matched": match, "status": status,
-                                    "request_body": body_in[:2000]}) + "\n")
 
         do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = handle_any
 
