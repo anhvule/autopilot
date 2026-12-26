@@ -183,10 +183,10 @@ An automated proof (for iOS, an XCUITest run as `e2e`) recorded on a `device` it
 The owner's pass or fail on a `device` item, recorded after the PR with `harness owner … device-result`. A fail is also a change-request.
 
 **Flaky test**:
-A test that failed and then passed on a retry of the same build. It is listed in the handoff and PR, and blocks `done` only when the run added or changed it.
+A test that failed and then passed on a retry of the same build, or of one whose changes cannot explain the pass. It is listed in the handoff and PR, and blocks `done` when the run added or changed it, or when nothing names the test.
 
 **Known-red**:
-A check failure the run proved also happens, with the same signature, on the base commit. It passes the done checker only when disclosed in the handoff.
+A check failure the run proved also happens, with the same signature, on the base commit. The signature keeps the names of the failing tests, digits included. It passes the done checker only when the handoff names the check.
 _Avoid_: flaky, pre-existing failure
 
 **Failure class**:

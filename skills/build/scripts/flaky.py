@@ -1,8 +1,9 @@
 """Flaky tests: a failure that passes when retried on the same build is recorded, not absorbed.
 
-A failing test run leaves its test names in `logs/flaky-pending.json`. A pass of the same
-command on the same build moves them to `verify/flaky.jsonl` and the journal. A pass on a
-changed tree is a fix, so the pending names are dropped.
+A failing test run leaves its test names in `logs/flaky-pending.json`, under its command. Only a
+pass of that command, or of one that covers it, settles them. On the same build, or on a tree
+whose changes cannot explain the pass, they move to `verify/flaky.jsonl` and the journal. On a
+tree with other changes the pass is a fix. A named failure nothing has settled blocks `done`.
 """
 from __future__ import annotations
 
@@ -10,6 +11,9 @@ import json
 import re
 from pathlib import Path, PurePosixPath
 
+import core
+
+PROSE = (".md", ".markdown", ".rst", ".adoc")
 _PATH = r"[^\s>:]+\.[cm]?[jt]sx?"
 _UNITTEST = re.compile(r"(?m)^(?:FAIL|ERROR): (\w+) \(([\w.]+)\)")
 _NAME_PATTERNS = (
@@ -54,7 +58,12 @@ def rows(run_dir: Path) -> list[dict]:
 
 
 def names(run_dir: Path) -> list[str]:
-    return list(dict.fromkeys(row["test"] for row in rows(run_dir)))
+    return list(dict.fromkeys(row["test"] for row in rows(run_dir) if row["test"]))
+
+
+def nameless(run_dir: Path) -> list[dict]:
+    """The retry-passes whose failing output named no test, so nobody can say what is flaky."""
+    return [row for row in rows(run_dir) if not row["test"]]
 
 
 def unnamed(text: str, tests: list[str]) -> list[str]:
@@ -73,27 +82,107 @@ def record(run, where: str, tests: list[str], build: str, at: str) -> None:
         print(f"FLAKY {test} ({where})")
 
 
-def observe(run, where: str, cmd: str, passed: bool, output: str, build: str, at: str,
-            find=failed_tests) -> None:
-    """Note one test run. A pass after a failure of the same command and build records flakes."""
-    path = run.dir / "logs" / "flaky-pending.json"
-    pending = json.loads(path.read_text()) if path.is_file() else {}
-    key = f"{where}\n{cmd}"  # a narrower command that passes must not clear the wider one's failure
-    last = pending.pop(key, None)
-    same = bool(last) and last["build"] == build
-    if not passed:
-        seen = (last["tests"] if same else []) + find(output)
-        pending[key] = {"build": build, "tests": list(dict.fromkeys(seen))}
-    elif same:
-        if last["tests"]:
-            record(run, where, last["tests"], build, at)
-        else:
-            run.journal("flaky", f"{where}: passed on retry; the failing output named no test")
-            print(f"WARN {where} passed on retry, but the failing output named no test")
-    elif not last:
-        return
+def record_nameless(run, where: str, cmd: str, build: str, at: str) -> None:
+    path = run.dir / "verify" / "flaky.jsonl"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a") as f:
+        f.write(json.dumps({"test": "", "where": where, "cmd": cmd, "build": build, "at": at}) + "\n")
+    run.journal("flaky", f"{where}: passed on retry; the failing output named no test")
+    print(f"WARN {where} passed on retry, but the failing output named no test: `done` refuses that")
+
+
+def _pending_path(run) -> Path:
+    return run.dir / "logs" / "flaky-pending.json"
+
+
+def _pending(run) -> dict:
+    path = _pending_path(run)
+    saved = json.loads(path.read_text()) if path.is_file() else {}
+    return {key: entry for key, entry in saved.items() if entry.get("tree")}  # older entries name no tree
+
+
+def _save(run, pending: dict) -> None:
+    path = _pending_path(run)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(pending))
+
+
+def _changed(root: Path, old: str, new: str) -> list[str] | None:
+    """Files that differ between two trees. None when git no longer has one of them."""
+    p = core.run(["git", "-C", str(root), "diff", "--name-only", "--no-renames", "-z", old, new])
+    return None if p.returncode else [rel for rel in p.stdout.split("\0") if rel]
+
+
+def _cannot_explain(root: Path, old: str, new: str) -> bool:
+    """Whether the changes between two trees cannot be why a test went from red to green.
+
+    Only prose that no other file names is known to reach no test. Any other file might be
+    code the test runs, so changing it counts as a fix.
+    """
+    changed = _changed(root, old, new)
+    if not changed:  # the same files on another build: the simulator or toolchain changed
+        return False
+    if any(PurePosixPath(rel).suffix.lower() not in PROSE for rel in changed):
+        return False
+    others = [f":(exclude,icase)*{suffix}" for suffix in PROSE]
+    return not any(core.run(["git", "-C", str(root), "grep", "-qIF", "-e", PurePosixPath(rel).name,
+                             new, "--", ".", *others]).returncode == 0 for rel in changed)
+
+
+def _untouched(tests: list[str], root: Path, old: str, new: str) -> list[str]:
+    """The tests whose own file is the same in both trees."""
+    texts = [(rel, core.run(["git", "-C", str(root), "show", f"{tree}:{rel}"]).stdout)
+             for rel in _changed(root, old, new) or [] for tree in (old, new)]
+    return [test for test in tests if not any(text and in_file(test, rel, text) for rel, text in texts)]
+
+
+def observe(run, where: str, cmd: str, passed: bool, output: str, build: str, tree: str, at: str,
+            find=failed_tests, covers=None, env_failure: bool = False) -> None:
+    """Note one test run of `cmd` on `build`, whose files are `tree`.
+
+    `covers(entry)` says that this command also runs what an earlier, different one ran. A pass
+    of any other command settles nothing: it may not have run the failing test.
+    """
+    pending = _pending(run)
+    key = " ".join(cmd.split())
+    if not passed:
+        last, found = pending.pop(key, None), find(output)
+        if env_failure and not found and not last:  # the environment failed, so no test did
+            return
+        kept = last["tests"] if last and (last["build"] == build or _cannot_explain(run.root, last["tree"], tree)) else []
+        pending[key] = {"where": where, "cmd": key, "build": build, "tree": tree,
+                        "tests": list(dict.fromkeys([*kept, *found]))}
+        return _save(run, pending)
+    settled = [k for k, entry in pending.items() if k == key or (covers and covers(entry))]
+    for k in settled:
+        entry = pending.pop(k)
+        if entry["build"] != build and not _cannot_explain(run.root, entry["tree"], tree):
+            continue  # a fix
+        if entry["tests"]:
+            record(run, where, entry["tests"], build, at)
+        elif k == key:
+            record_nameless(run, where, key, build, at)
+    if settled:
+        _save(run, pending)
+
+
+def excuse(run, where: str) -> None:
+    """These failures are Known-red: they need no pass before `done`. A later pass still shows a flake."""
+    pending = _pending(run)
+    for entry in pending.values():
+        if entry["where"] == where:
+            entry["known_red"] = True
+    _save(run, pending)
+
+
+def unsettled(run) -> list[dict]:
+    """Named failures that no pass has settled, less the tests whose own file has changed since."""
+    out = []
+    for entry in _pending(run).values():
+        tests = [] if entry.get("known_red") else _untouched(entry["tests"], run.root, entry["tree"], run.tree_id())
+        if tests:
+            out.append({**entry, "tests": tests})
+    return out
 
 
 def _declares(text: str, keyword: str, name: str) -> bool:

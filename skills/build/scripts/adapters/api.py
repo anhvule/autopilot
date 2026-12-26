@@ -971,8 +971,13 @@ def run_e2e_vitest(r, h, *, tags: list[str], spec: str | None = None,
             retried = h.flaky.retry_passes(redact(proc.stdout + proc.stderr, r))
             if retried:
                 h.flaky.record(r, "api e2e", retried, build, h.now())
+            else:
+                h.flaky.record_nameless(r, "api e2e", selected, build, h.now())
+    # Selected tags grow with the diff. A run of more tags, with no spec, covers a run of fewer.
     h.flaky.observe(r, "api e2e", selected, proc.returncode == 0,
-                    redact(proc.stdout + proc.stderr, r), build, h.now())
+                    redact(proc.stdout + proc.stderr, r), build, r.tree_id(), h.now(),
+                    covers=None if spec else lambda entry: (
+                        entry["where"] == "api e2e" and set(entry["cmd"].split()) <= {*tags}))
     if proc.returncode != 0:
         raise h.Fail(f"api e2e exited {proc.returncode} → {log_path}")
     lines.append(f"E2E ok junit={out_dir / 'junit.xml'}")

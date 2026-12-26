@@ -915,16 +915,42 @@ def scrub_result_cmd(res: dict, scrub) -> dict:
         return res
     return {**res, "cmd": scrub(res["cmd"])}
 RETRY_CAP = {"BUILD_FAIL": 2, "TEST_FAIL": 2, "RUNTIME_BROKEN": 2, "ENV_FLAKY": 2}
+CHECKS_TEST = "checks test"  # where the flaky record says a `checks` test run failed
 CHECK_STEP = {"typecheck": "build", "lint": "lint", "test": "test"}
 
 
-def failure_signature(text: str, root: Path) -> str:
-    """Normalized failing lines, so the same failure on base and branch compares equal."""
+# What differs between two runs of the same failure. Every other digit belongs to a name or a value.
+_ADDRESS = re.compile(r"\b0x[0-9a-fA-F]+\b|(?<=\blocalhost:)\d+|\b(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?\b")
+_VARIES = (
+    _ADDRESS,
+    re.compile(r"\b\d{4}-\d\d-\d\d[T ](?=\d\d:)|\b\d\d:\d\d:\d\d(?:[.,]\d+)?(?:Z|[+-]\d\d:?\d\d)?\b"),  # a clock time
+    re.compile(r"(?<![\w.])\d+(?:\.\d+)?(?:\s*\(\d+(?:\.\d+)?\))?\s*"  # a duration
+               r"(?:ms|s|m|secs?|seconds?|mins?|minutes?)\b"),
+    re.compile(r"(?<=\.)(\w+)(?::\d+(?::\d+)?|\(\d+(?:,\d+)?\))(?!\w)"),  # a line: `a.py:12`, `a.ts:3:7`, `a.ts(3,7)`
+    re.compile(r"(?i)\blines?\s+\d+(?:-\d+)?"),
+    re.compile(r"^(\s*[^\s:]+):\d+(?::\d+)?(?=:)"),  # `Makefile:12: …`
+    re.compile(r"(?<=failed on )'[^']*'|(?<=\w)\[\d+:\d+\]"),  # Xcode: a simulator clone with its pid, `App[12:345]`
+    re.compile(r"^\s*\d+:\d+(?=\s)"),  # eslint: `  12:5  error …`
+    # How many tests did not fail. It grows with every test the run adds, and hides no failure.
+    re.compile(r"\b\d+(?=\s+(?:passed|passing|skipped|total|ignored|filtered out|measured|warnings?|tests?(?!\s+fail))\b)"),
+    re.compile(r"((?:# (?:passed|skipped)|\d failed) )\(\d+\)"),  # vitest: `1 failed | 5 passed (6)`
+)
+
+
+def failure_signature(text: str, root: Path, find=flaky.failed_tests) -> str:
+    """The failing tests by name, and the failing lines without what varies between two runs.
+
+    The same failure on base and branch compares equal. Another test, or one more failure, does not.
+    """
     text = text.replace(str(root), "ROOT")
     lines = [l for l in text.splitlines() if re.search(r"(?i)\b(fail|failed|error|assert)", l)]
-    lines = lines or text.splitlines()[-30:]
-    norm = sorted({re.sub(r"\b[0-9a-f]{7,40}\b|\d+(\.\d+)?\s*m?s\b|\d+", "#", l).strip() for l in lines})
-    return hashlib.sha256("\n".join(norm).encode()).hexdigest()[:16]
+    norm = []
+    for line in lines or text.splitlines()[-30:]:
+        for pattern in _VARIES:
+            line = pattern.sub(lambda m: f"{m[1]}#" if m.re.groups else "#", line)
+        norm.append(line.strip())
+    names = [_ADDRESS.sub("#", name) for name in find(text)]
+    return hashlib.sha256("\n".join([*sorted(names), "", *sorted(norm)]).encode()).hexdigest()[:16]
 
 
 def failure_evidence(output: str, why: str = "") -> str:
@@ -1136,11 +1162,17 @@ def failure_history_problems(r: Run, text: str) -> list[str]:
     return ["handoff must list failure history: " + ", ".join(missing)]
 
 
-def observe_flaky(r: Run, ad, where: str, cmd: str, res: dict, build: str) -> None:
-    """Feed one test run to the flaky record, naming tests with the adapter's `failed_tests` if it has one."""
-    log = Path(res["log"])
-    flaky.observe(r, where, cmd, res["exit"] == 0, log.read_text(), build, now(),
-                  getattr(ad, "failed_tests", flaky.failed_tests))
+def test_namer(ad):
+    """The adapter's `failed_tests(output)` hook, or the shared runner patterns."""
+    return getattr(ad, "failed_tests", flaky.failed_tests)
+
+
+def observe_flaky(r: Run, ad, where: str, cmd: str, res: dict, built: Run, covers=None) -> None:
+    """Feed one test run to the flaky record. `built` holds the build and tree the command ran on."""
+    output, passed = Path(res["log"]).read_text(), res["exit"] == 0
+    env = not passed and classify_failure(ad, "test", output, r) in ("ENV_FLAKY", "ENV_BLOCKED", "UNVERIFIABLE")
+    flaky.observe(r, where, cmd, passed, output, built.build_id(), built.tree_id(), now(),
+                  test_namer(ad), covers, env)
 
 
 def test_notes(ad, log: Path) -> list[str]:
@@ -1195,13 +1227,17 @@ def cmd_checks(a) -> int:
         files = " ".join(shlex.quote(f) for f in a.files) if a.files else ""
         cmd = cmd.replace("{files}", files)
         # A fresh Run: lint or typecheck may have rewritten files, and build_id is cached.
-        build = Run(r.key).build_id() if name == "test" else ""
+        built = Run(r.key)
+        if name == "test":
+            built.build_id()
         res = run_command(expand(cmd, r), root, r.dir / "logs" / f"check-{name}.log",
                           cmds.get("tests_ran_regex", "") if name == "test" else "", ad.count_tests,
                           redact=scrub)
         res = {"name": name, **res}
         if name == "test":
-            observe_flaky(r, ad, "checks test", scrub(cmd) if scrub else cmd, res, build)
+            # A run with no --files covers every earlier `checks` test run, focused ones included.
+            observe_flaky(r, ad, CHECKS_TEST, scrub(cmd) if scrub else cmd, res, built,
+                          None if a.files else lambda entry: entry["where"] == CHECKS_TEST)
         if res["exit"] == 0:
             reset_failure(r, CHECK_STEP[name])
         results.append(res)
@@ -1221,10 +1257,13 @@ def cmd_checks(a) -> int:
         output = log.read_text() if log and log.is_file() else ""
         if res.get("known_red"):
             if output:
-                r.set(**{f"known_red_{res['name']}": failure_signature(output, r.root)})
+                r.set(**{f"known_red_{res['name']}": failure_signature(output, r.root, test_namer(ad))})
+            if res["name"] == "test":
+                flaky.excuse(r, CHECKS_TEST)
             reset_failure(r, step)
             continue
-        if output and r.state().get(f"known_red_{res['name']}") == failure_signature(output, r.root):
+        if output and r.state().get(f"known_red_{res['name']}") == failure_signature(
+                output, r.root, test_namer(ad)):
             continue
         evidence = failure_evidence(output, res.get("why", ""))
         klass = classify_failure(ad, step, output, r)
@@ -1272,12 +1311,13 @@ def baseline_known_red(r: Run, results: list[dict]) -> None:
     failing = [res for res in results if res["exit"] != 0 and "why" not in res]
     if not failing:
         return
+    find = test_namer(adapter(r))
     with worktree_at(r, r.state()["base_sha"], "base") as base_root:
         for res in failing:
             log = Path(res["log"]).with_name(Path(res["log"]).stem + "-base.log")
             base = run_command(res["cmd"], base_root, log)
-            mine = failure_signature(Path(res["log"]).read_text(), r.root)
-            theirs = failure_signature(log.read_text(), base_root)
+            mine = failure_signature(Path(res["log"]).read_text(), r.root, find)
+            theirs = failure_signature(log.read_text(), base_root, find)
             res["baseline"] = {"exit": base["exit"], "log": str(log), "same_signature": mine == theirs}
             res["known_red"] = base["exit"] != 0 and mine == theirs
 
@@ -1429,7 +1469,7 @@ def cmd_prove(a) -> int:
         stored_cmd = scrub(res["cmd"])
         if base_method in ("unit", "e2e"):
             where = f"{a.item} companion" if companion else a.item
-            observe_flaky(r, ad, where, scrub(a.cmd), res, build)
+            observe_flaky(r, ad, where, scrub(a.cmd), res, r)
         step = METHOD_STEP.get(base_method, "test")
         if res["exit"] == 0:
             result = "pass"
@@ -1866,8 +1906,10 @@ def handoff_problems(r: Run) -> list[str]:
     checks = r.dir / "verify" / "checks.json"
     if checks.exists():
         red = [c["name"] for c in json.loads(checks.read_text())["results"] if c.get("known_red")]
-        if red and "known-red" not in text.lower():
-            problems.append(f"checks passed as known-red ({', '.join(red)}): say so in the handoff")
+        disclosed = [l for l in text.splitlines() if "known-red" in l.lower()]
+        problems += [f"the {name} check passed as known-red: name it in the handoff on a line that says "
+                     f"`known-red`, as in `- known-red: {name} — <what also fails on base>`"
+                     for name in red if not any(re.search(rf"(?<![\w-]){re.escape(name)}(?![\w-])", l) for l in disclosed)]
     try:
         _, _, rows = verify_problems(r)
         for row in rows:
@@ -2087,11 +2129,19 @@ def test_count_problems(r: Run) -> list[str]:
 
 
 def flaky_problems(r: Run) -> list[str]:
-    """A flaky test blocks only when this run added or changed its file."""
+    """A named flaky test blocks only when this run added or changed its file.
+
+    A retry-pass that named no test always blocks, and so does a failure no pass has settled.
+    """
     tests = flaky.names(r.dir)
+    out = [f"{row['where']}: `{row.get('cmd', '')}` failed, then passed on the same build, and its output named no "
+           "test. Nobody can say what is flaky, so only the owner can accept it (`harness wait`)"
+           for row in flaky.nameless(r.dir)]
+    out += [f"{', '.join(entry['tests'])} failed in {entry['where']} under `{entry['cmd']}`, and that command has not "
+            "passed since: run it again" for entry in flaky.unsettled(r)]
     if not tests:
-        return []
-    return [f"{test} is flaky and this run changed {path}: fix it"
+        return out
+    return out + [f"{test} is flaky and this run changed {path}: fix it"
             for test, path in flaky.changed_by_run(tests, r.root, changed_files(r))]
 
 

@@ -191,7 +191,7 @@ class Run:
         cached = getattr(self, "_cached_build_id", None)
         if cached is not None:
             return cached
-        tree = self._tree_hash()
+        tree = self.tree_id()
         extra = self._fingerprint_extra()
         if not extra:
             result = tree
@@ -199,6 +199,12 @@ class Run:
             result = hashlib.sha256(f"{tree}\0{extra}".encode()).hexdigest()
         self._cached_build_id = result
         return result
+
+    def tree_id(self) -> str:
+        """The git tree of the files as they are, committed or not. Cached like ``build_id``."""
+        if getattr(self, "_cached_tree_id", None) is None:
+            self._cached_tree_id = self._tree_hash()
+        return self._cached_tree_id
 
     def _tree_hash(self) -> str:
         if not self.dirty():
