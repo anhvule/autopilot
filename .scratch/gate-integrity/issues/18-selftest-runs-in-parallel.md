@@ -4,10 +4,10 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] `selftest.py --jobs N` runs test files in separate processes and fails if any fails
-- [ ] CI uses it and prints the 20 slowest tests
-- [ ] Tests that share a port, a home folder or a lock are isolated so parallel runs stay green
-- [ ] The default with no flag is unchanged
-- [ ] Selftests cover each case above; `python3 selftest.py` passes; plugin version bumped
+- [x] `selftest.py --jobs N` runs test files in separate processes and fails if any fails
+- [x] CI uses it and prints the 20 slowest tests
+- [x] Tests that share a port, a home folder or a lock are isolated so parallel runs stay green
+- [x] The default with no flag is unchanged
+- [x] Selftests cover each case above; `python3 selftest.py` passes; plugin version bumped

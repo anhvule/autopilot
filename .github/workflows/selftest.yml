@@ -25,4 +25,4 @@ jobs:
       - name: Run selftest
         env:
           PYTHONDONTWRITEBYTECODE: "1"
-        run: python3 selftest.py
+        run: python3 selftest.py --jobs 4
