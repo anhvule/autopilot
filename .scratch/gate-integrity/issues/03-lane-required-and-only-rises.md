@@ -4,7 +4,7 @@
 
 **Blocked by:** 02
 
-**Status:** needs-triage
+**Status:** ready-for-agent
 
 - [ ] `review record`, `review status` and `done` exit 1 with `no Lane decided` when `lane` never ran
 - [ ] A second `lane` call that would lower full or escalated to quick is refused and leaves the Lane unchanged

@@ -4,7 +4,7 @@
 
 **Blocked by:** 19
 
-**Status:** needs-triage
+**Status:** ready-for-agent
 
 - [ ] Sibling modules import the core library module; no function takes the entry script as an argument
 - [ ] Adapters migrate in two batches, generic and iOS first, then API, each green alone

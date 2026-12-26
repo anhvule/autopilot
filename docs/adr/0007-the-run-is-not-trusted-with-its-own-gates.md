@@ -1,6 +1,6 @@
 # The run is not trusted with its own gates
 
-**Status:** proposed (owner chose the adversarial threat model on 2026-12-26; the mechanism below is still open for grilling)
+**Status:** accepted (owner, 2026-12-26: adversarial threat model, with the Verifier as the boundary and checks and reviewers run twice per run)
 
 Every gate the Done checker reads is a file the run can write, and every owner verb is a command the run can type. The 2026-12-26 review found a run can reach `done` exit 0, or mark itself delivered, without the Proof or the Review round the gate promises: `state --set` takes any key, the guard allows edits under `task/` and `.harness/`, `review record` accepts any JSON, and `owner go` checks no caller. That is acceptable only if the run is assumed to be honest. The owner has decided it is not: a run is treated as an adversary of its own gates.
 

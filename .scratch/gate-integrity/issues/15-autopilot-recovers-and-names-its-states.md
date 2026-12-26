@@ -4,7 +4,7 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** needs-triage
+**Status:** ready-for-agent
 
 - [ ] A claim older than its dispatch window with no terminal is dispatched once or released, and never starts a second run
 - [ ] `failed`, `lost` and `adopted` are either defined in `CONTEXT.md` or removed

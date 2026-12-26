@@ -4,7 +4,7 @@
 
 **Blocked by:** 08
 
-**Status:** needs-triage
+**Status:** ready-for-agent
 
 - [ ] An Owner token names one verb and one ticket, is single-use, and expires in 15 minutes
 - [ ] Each owner verb exits 1 without a valid token and does not change state

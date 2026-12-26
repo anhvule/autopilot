@@ -4,7 +4,7 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** needs-triage
+**Status:** ready-for-agent
 
 - [ ] `selftest.py --jobs N` runs test files in separate processes and fails if any fails
 - [ ] CI uses it and prints the 20 slowest tests

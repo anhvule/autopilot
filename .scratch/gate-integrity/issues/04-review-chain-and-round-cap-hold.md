@@ -4,7 +4,7 @@
 
 **Blocked by:** 02
 
-**Status:** needs-triage
+**Status:** ready-for-agent
 
 - [ ] A review record after a reviewer's first is refused without a starting commit, or with one that is not the commit that reviewer last covered
 - [ ] Committing between two reviewers no longer holds the round count at 1

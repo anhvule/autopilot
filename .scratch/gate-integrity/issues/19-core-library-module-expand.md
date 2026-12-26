@@ -4,7 +4,7 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** needs-triage
+**Status:** ready-for-agent
 
 - [ ] A core library module holds git, config, run, journal, time and failure types
 - [ ] The entry script re-exports every moved name; no sibling changes in this ticket

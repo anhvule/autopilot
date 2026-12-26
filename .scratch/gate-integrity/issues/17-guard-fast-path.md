@@ -4,7 +4,7 @@
 
 **Blocked by:** 01
 
-**Status:** needs-triage
+**Status:** ready-for-agent
 
 - [ ] The launcher caches the resolved interpreter by path and modification time and starts no version probe on a cache hit
 - [ ] On the fast path the guard imports neither the harness, an adapter, nor a network module, asserted by a selftest that lists loaded modules

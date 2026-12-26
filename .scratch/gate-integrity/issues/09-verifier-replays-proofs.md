@@ -4,7 +4,7 @@
 
 **Blocked by:** 06, 08
 
-**Status:** needs-triage
+**Status:** ready-for-agent
 
 - [ ] Each Proof method declares whether it replays
 - [ ] A replayable Proof whose command fails on the PR head fails Verification and names the item

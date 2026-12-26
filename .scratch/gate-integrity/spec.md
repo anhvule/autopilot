@@ -1,8 +1,8 @@
 # Spec: gate integrity, speed and structure
 
-**Status:** needs-triage (ready-for-agent once the owner approves the Verifier decision in ADR 0007 and the ticket breakdown)
+**Status:** ready-for-agent
 
-Source: the two-axis code review of 2026-12-26 at `6ad8e80` (PR #93). Vocabulary: `CONTEXT.md`, plus "New terms" below. Architecture: ADR 0001 (shared core + stack adapter), ADR 0002 (goal-first), ADR 0004 (hooks fail closed), ADR 0007 (the run is not trusted with its own gates; proposed).
+Source: the two-axis code review of 2026-12-26 at `6ad8e80` (PR #93). Vocabulary: `CONTEXT.md`, plus "New terms" below. Architecture: ADR 0001 (shared core + stack adapter), ADR 0002 (goal-first), ADR 0004 (hooks fail closed), ADR 0007 (the run is not trusted with its own gates).
 
 Ordered delivery, in four milestones and 22 tickets. One ticket and one draft PR at a time. Milestone M1 has no blockers and goes first.
 
@@ -150,5 +150,5 @@ The owner reads a draft PR because the harness says it is proven and reviewed. T
 ## Further Notes
 
 - M1 is worth doing whatever becomes of ADR 0007: those gates are wrong for an honest run too.
-- If the owner rejects the Verifier, M2 shrinks to ticket 13 (guard denials) plus a keyed hash on gate files, and the threat model in ADR 0007 must be restated as "fallible".
+- The owner accepted the Verifier as the boundary on 2026-12-26 (ADR 0007).
 - Measured on 2026-12-26: guard about 150 ms a call; harness import about 42 ms of it; selftest more than 9 minutes on 2 cores.

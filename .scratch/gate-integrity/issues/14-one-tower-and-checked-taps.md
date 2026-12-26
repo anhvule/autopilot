@@ -4,7 +4,7 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** needs-triage
+**Status:** ready-for-agent
 
 - [ ] A second `tower run` exits 2 while the first holds the lock
 - [ ] A tap from a sender who is not the owner, in the owner's chat, does nothing

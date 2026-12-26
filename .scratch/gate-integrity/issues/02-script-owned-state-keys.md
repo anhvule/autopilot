@@ -4,7 +4,7 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** needs-triage
+**Status:** ready-for-agent
 
 - [ ] One list of Script-owned keys, with prefixes for the dynamic blocked-item and known-red keys
 - [ ] `state --set status=delivered`, `lane=quick`, `review_extra=1` and a waiting key each exit 1 and name the owning command

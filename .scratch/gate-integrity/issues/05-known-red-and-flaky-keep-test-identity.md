@@ -4,7 +4,7 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** needs-triage
+**Status:** ready-for-agent
 
 - [ ] Base failing `test_round_1` does not make a new failure in `test_round_2` Known-red
 - [ ] Durations, addresses and line numbers are still normalised

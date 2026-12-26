@@ -4,7 +4,7 @@
 
 **Blocked by:** 09
 
-**Status:** needs-triage
+**Status:** ready-for-agent
 
 - [ ] `harness-init` offers the workflow and writes it only on yes
 - [ ] The workflow runs checks and replay on the PR head and fails when either fails

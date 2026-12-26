@@ -4,7 +4,7 @@
 
 **Blocked by:** 02
 
-**Status:** needs-triage
+**Status:** ready-for-agent
 
 - [ ] Edit, Write and the common shell redirects to review records, Proof rows, the checks result, the state file and the repo's harness config are refused during a run
 - [ ] The harness's own commands can still write them

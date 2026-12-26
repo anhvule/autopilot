@@ -4,7 +4,7 @@
 
 **Blocked by:** 20
 
-**Status:** needs-triage
+**Status:** ready-for-agent
 
 - [ ] Every optional hook is declared once on the protocol; no hand-rolled attribute lookups remain
 - [ ] The core, the guard, Bootstrap and probes import no adapter by name

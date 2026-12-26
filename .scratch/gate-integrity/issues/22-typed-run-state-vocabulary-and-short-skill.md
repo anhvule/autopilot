@@ -4,7 +4,7 @@
 
 **Blocked by:** 20
 
-**Status:** needs-triage
+**Status:** ready-for-agent
 
 - [ ] Booleans are booleans; each key is named once; the file format is unchanged
 - [ ] `cmd_review` and `cmd_doctor` are split along record, resolve, status and per-check lines

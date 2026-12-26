@@ -4,7 +4,7 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** needs-triage
+**Status:** ready-for-agent
 
 - [ ] Two Proofs whose commands select the same tests are refused as the same command, whatever flags differ; the adapter supplies the reduction where it can
 - [ ] An `api` Proof records the calls it made, and one with none is refused

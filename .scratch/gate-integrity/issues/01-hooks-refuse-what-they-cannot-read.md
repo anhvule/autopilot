@@ -4,7 +4,7 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** needs-triage
+**Status:** ready-for-agent
 
 - [ ] The guard exits 2 with one line when stdin is not a valid event
 - [ ] The session-end hook exits 0 or 2 on an import failure, never 1, and ADR 0004 records why a session-end hook may exit 0 with no interpreter

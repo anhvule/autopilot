@@ -4,7 +4,7 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** needs-triage
+**Status:** ready-for-agent
 
 - [ ] `eval check` exits 1 when a scored reviewer has no saved score, and names the reviewer and the command
 - [ ] A scoring run asks before it spends tokens, and `--yes` skips the question

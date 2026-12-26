@@ -4,7 +4,7 @@
 
 **Blocked by:** 04, 08
 
-**Status:** needs-triage
+**Status:** ready-for-agent
 
 - [ ] The Verifier runs every required reviewer on the PR head and stores their findings in the Verification
 - [ ] An open P1/P2 from the Verifier fails Verification, returns the run to running, and counts as a Review round toward the cap
