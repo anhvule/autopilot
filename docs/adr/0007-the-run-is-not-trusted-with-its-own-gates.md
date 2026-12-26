@@ -1,0 +1,28 @@
+# The run is not trusted with its own gates
+
+**Status:** proposed (owner chose the adversarial threat model on 2026-12-26; the mechanism below is still open for grilling)
+
+Every gate the Done checker reads is a file the run can write, and every owner verb is a command the run can type. The 2026-12-26 review found a run can reach `done` exit 0, or mark itself delivered, without the Proof or the Review round the gate promises: `state --set` takes any key, the guard allows edits under `task/` and `.harness/`, `review record` accepts any JSON, and `owner go` checks no caller. That is acceptable only if the run is assumed to be honest. The owner has decided it is not: a run is treated as an adversary of its own gates.
+
+A run has a shell under the owner's user account. No guard rule and no key on disk can stop such a process from writing a file or reading a key. So the gates cannot be made safe from inside the run.
+
+## Decision
+
+- **The run's `done` is a claim.** A run still ends when the Done checker exits 0, but that no longer delivers anything.
+- **A Verifier decides delivery.** The Verifier is a harness process that the run did not start: Autopilot, CI, or the owner's own terminal. It works from the PR head in a fresh worktree and trusts nothing in the run folder. It runs the checks again, replays each Proof it can replay, and dispatches the required reviewers itself. Its result is a Verification, kept where the run cannot write.
+- **Only a Verification sets Run status to delivered.** Autopilot and Tower read the Verification, never the run's state file.
+- **Owner verbs need the owner.** `owner go`, `owner another-round`, `owner fix`, `wait clear` and a Waiver are accepted only with an Owner token, which comes from a Tower tap or from the Verifier's terminal, never from the run's session.
+- **The cheap layer stays.** The guard still denies the obvious writes and the CLI still refuses script-owned keys. These catch a fallible run early and cost nothing. They are not the security boundary.
+
+## Consequences
+
+- A run costs more: checks and reviewers run twice, once by the run and once by the Verifier. The run's own review becomes a fast inner loop; the Verifier's is the one that counts.
+- A hand-started run with no Autopilot needs the owner to run the Verifier, or CI to run the part that needs no model.
+- A Proof the Verifier cannot replay (a device result, a tx proof on a test account, a live probe) is listed as "run-attested" in the PR, and Review depth is raised for it.
+- The run folder stops being evidence. Scorecards and Retro read the Verification.
+
+## Considered options
+
+- **Sign gate files with a key the model cannot read.** Rejected as the boundary: the run's shell runs as the owner, so it can read any key the harness scripts can, Keychain included. Kept only as tamper evidence inside the Verification store.
+- **Deny more in the guard.** Rejected as the boundary: a shell can write a file in more ways than a pattern list can name.
+- **Run the model as a separate OS user or in a sandbox.** Not rejected; it is the stronger form of the same idea and is a later milestone. The Verifier is needed either way, because a sandboxed run can still fake a review file.
