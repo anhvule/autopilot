@@ -12,18 +12,19 @@ Read this, then `spec.md`, then only the tickets in your batch. Work a small bat
 | 20 | done, three commits (siblings with generic and iOS, then API, then the contract step) |
 | 11 | done, two commits and two handoff notes |
 | 13 | done, one commit and a handoff note |
-| 12 | done, on its own branch (see below) |
-| 14–17, 21, 22 | not started |
+| 12 | done, one commit and a handoff note |
+| 14 | done, on its own branch (see below) |
+| 15–17, 21, 22 | not started |
 
 18 and 19 came first because neither is blocked and both help the rest: a faster suite, and a core module for new code to import.
 
-Milestone M1 is finished, and M2 is under way. 08 (PR #95), 09 (PR #96), 10 (PR #98), 24 (PR #99), 23 (PR #100), 11 (PR #101) and 13 (PR #102) are merged into `setup/matt-pocock-skills`.
+Milestones M1 and M2 are finished, and M3 is under way. 08 (PR #95), 09 (PR #96), 10 (PR #98), 24 (PR #99), 23 (PR #100), 11 (PR #101), 13 (PR #102) and 12 (PR #103) are merged into `setup/matt-pocock-skills`.
 
 Tickets 23 (a Team repo's config) and 24 (the done gates nobody rechecks) were added on 2026-12-26, for two gaps 08 left.
 
-12 is on `gate-integrity/12-ci-verifier`, in draft PR #103 into the same branch. With it, every M2 ticket is done.
+14 is on `gate-integrity/14-one-tower-checked-taps`, in a draft PR into the same branch.
 
-**Next batch:** open now, in any order: 14, 15, 16, 17, 21 (then 22).
+**Next batch:** open now, in any order: 15, 16, 17, 21 (then 22).
 
 ## What the next session can rely on
 
@@ -102,6 +103,16 @@ Added by 12:
 - **`replay.read_claims(run)`** reads a run's Proofs, and `replay_all(claims, …, done)` replays them. They were one function.
 - **`verifier.committed_config()`** is the part of `base_config()` that needs no network.
 - **In tests**, `WithCI` in `tests/test_ci.py` runs `harness ci` in a clone, as a runner does, and `fake_gh.py` answers `gh api` from `api` in its state: a part of the path → the answer.
+
+Added by 14:
+
+- **`tower.Taps`** reads Telegram: `recover()` once at the start, then `poll()`. It saves its place in `~/.harness/tower/updates.json` before it handles each update. The old `poll()` function is gone.
+- **`tower.from_owner(update, chat_id)`** is the one sender check, for taps and typed questions. `handle_update` drops everything else, so a new button needs no check of its own.
+- **`tower.Ask`** is a reply with buttons. A handler that needs another tap returns one.
+- **A draft file** keeps `sending`, `attempt`, `asked` and `posted`. `load_draft` hides a posted one. `slack.post` may only be called after the draft is saved with `sending`.
+- **`tower.surely_not_posted(error)`** says whether Slack plainly refused. Anything else is in doubt.
+- **For 15**: Autopilot already holds `autopilot.lock`, and a second one exits 1, not 2 as Tower does.
+- **In tests**, `FakeTelegram` in `tower/selftest.py` gives an update again until an offset confirms it, and `Killed` ends a call as a dead process would.
 
 ## Choices made that the tickets left open
 
@@ -255,6 +266,20 @@ Choices made in 12 that the ticket left open:
 - **iOS** is offered only without `{sim}` in the check commands.
 - **Known limits.** The PR's code runs in the CI job and could tamper with it, as it can on the owner's machine (ADR 0007). The secret filter goes by shape, by names and by the values it knows, so a short secret under an ordinary name can get through. Commands in the block are public on a public repo.
 - **Not exercised live.** No repo has the workflow yet. The calls to GitHub were checked by hand against a real run of this repo's own CI.
+
+Decided by the owner for 14: see the ticket (private chat only; ask after a crash in Send; late taps count, and a late Send is asked again).
+
+Choices made in 14 that the ticket left open:
+
+- **A second Tower** is refused in shadow mode too, because both write the same `seen.log` and drafts.
+- **A typed question** needs the owner as sender as well.
+- **A timeout or a lost answer** from Slack is treated like a crash: Tower asks. So are Slack's own unsure errors, such as `fatal_error`.
+- **A crash in any other tap** drops that tap. Tower says so at the next start, and the owner taps again.
+- **"Off"** is the first poll after a start, or a gap of 15 minutes past the poll interval, because a sleeping Mac is as good as off. Telegram does not say when a tap was made.
+- **`Send again`** names the attempt it is about, so two taps on it post once. It is asked again when it is late, as Send is.
+- **A saved place** older than two days is not used. Telegram keeps updates for a day, and may count from any number after a quiet week.
+- **Known limits.** With `run --once` every tap is late, so Send never posts; it needs the running loop. The lock is per `$HARNESS_HOME`, so a Tower on another machine with the same bot is not seen. Another bot needs `updates.json` deleted. Two drafts for one Slack message (a crash between the draft and the notice can make them) are two Sends.
+- **Not exercised live.** No real Telegram or Slack was called.
 
 Choices made in 20 that the ticket left open:
 
