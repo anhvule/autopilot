@@ -420,11 +420,18 @@ def _booting(port: int):
     """Hold this port on this machine while a server boots on it.
 
     Every repo has its own ledger. Without this, two of them can boot on one port at once, and the one that
-    loses sees the winner answer and takes that server for its own.
+    loses sees the winner answer and takes that server for its own. The folder is not `$TMPDIR`: an agent
+    session often has one of its own, and then nothing would be shared.
     """
-    folder = Path(tempfile.gettempdir()) / f"harness-ports-{os.getuid()}"
-    folder.mkdir(mode=0o700, exist_ok=True)
-    with (folder / str(port)).open("w") as lock:
+    folder = Path("/tmp") / f"harness-ports-{os.getuid()}"
+    try:
+        folder.mkdir(mode=0o700, exist_ok=True)
+        lock = (folder / str(port)).open("w")
+    except OSError as e:  # a sandbox without /tmp: boot unguarded, as before
+        print(f"WARN no port lock ({e}): another repo that starts a server right now could get the same port")
+        yield
+        return
+    with lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         yield
 

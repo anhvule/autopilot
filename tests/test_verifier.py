@@ -445,6 +445,7 @@ class PortRace(unittest.TestCase):
             r.sh("git", "push", "-q", "origin", "main")
             self.assertEqual(r.h("init", "ABC-1")[0], 0)
             self.addCleanup(r.h, "api", "server", "stop", "ABC-1")
+            r.env["TMPDIR"] = str(r.main.parent)  # as two agent sessions have
             repos.append((said, r))
         starts = [subprocess.Popen([sys.executable, str(HARNESS), "api", "server", "start", "ABC-1"], cwd=r.main, env=r.env,
                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) for _, r in repos]
