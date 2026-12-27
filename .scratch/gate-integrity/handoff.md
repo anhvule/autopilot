@@ -21,7 +21,7 @@ Milestone M1 is finished, and M2 is under way. 08 (PR #95), 09 (PR #96), 10 (PR 
 
 Tickets 23 (a Team repo's config) and 24 (the done gates nobody rechecks) were added on 2026-12-26, for two gaps 08 left.
 
-12 is on `gate-integrity/12-ci-verifier`, in a draft PR into the same branch. With it, every M2 ticket is done.
+12 is on `gate-integrity/12-ci-verifier`, in draft PR #103 into the same branch. With it, every M2 ticket is done.
 
 **Next batch:** open now, in any order: 14, 15, 16, 17, 21 (then 22).
 
