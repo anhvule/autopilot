@@ -66,7 +66,7 @@ class Repo:
         self.env = {**os.environ, **GIT_ENV, "FAKE_GH_STATE": str(self.gh_state),
                     "HARNESS_GH": f"{shlex.quote(sys.executable)} {shlex.quote(str(FAKE_GH))}",
                     "HARNESS_TRANSCRIPTS": str(base / "transcripts")}
-        fake = base / "bin"
+        fake = base / "fake-keychain"
         fake.mkdir()
         (fake / "security").write_text("#!/bin/sh\nexit 44\n")  # a Mac's real Keychain is never touched
         (fake / "security").chmod(0o755)

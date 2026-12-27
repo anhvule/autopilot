@@ -1046,7 +1046,7 @@ class FailureClasses(unittest.TestCase):
         code, out = r.h("verify-index", "ABC-1")
         self.assertEqual(code, 1, out)
         self.assertIn("A1: a risk item not verified needs an owner waiver", out)
-        (r.main / "tickets" / "ABC-1.md").write_text(contract_of(2, '- A1: "no runner in ci"'))
+        self.assertEqual(r.owner("waive", "A1", "no runner in ci")[0], 0)
         code, out = r.h("verify-index", "ABC-1")
         self.assertEqual(code, 0, out)
         a1 = next(line for line in out.splitlines() if line.startswith("| A1 "))
