@@ -11,16 +11,14 @@ Read this, then `spec.md`, then only the tickets in your batch. Work a small bat
 | 23 | done, one commit and two handoff notes |
 | 20 | done, three commits (siblings with generic and iOS, then API, then the contract step) |
 | 11 | done, two commits and two handoff notes |
-| 13 | done, on its own branch (see below) |
+| 13 | done, one commit and a handoff note |
 | 12, 14–17, 21, 22 | not started |
 
 18 and 19 came first because neither is blocked and both help the rest: a faster suite, and a core module for new code to import.
 
-Milestone M1 is finished, and M2 is under way. 08 (PR #95), 09 (PR #96), 10 (PR #98), 24 (PR #99), 23 (PR #100) and 11 (PR #101) are merged into `setup/matt-pocock-skills`.
+Milestone M1 is finished, and M2 is under way. 08 (PR #95), 09 (PR #96), 10 (PR #98), 24 (PR #99), 23 (PR #100), 11 (PR #101) and 13 (PR #102) are merged into `setup/matt-pocock-skills`.
 
 Tickets 23 (a Team repo's config) and 24 (the done gates nobody rechecks) were added on 2026-12-26, for two gaps 08 left.
-
-13 is on `gate-integrity/13-guard-gate-files`, in draft PR #102 into the same branch.
 
 **Next batch:** 12, open now. Also open now, in any order: 14, 15, 16, 17, 21 (then 22).
 
