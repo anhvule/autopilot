@@ -61,7 +61,6 @@ SLUG_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+){0,3}$")
 # Files the harness itself writes in `verify/`: never evidence for an item.
 HARNESS_RECORDS = {"proofs.jsonl", "INDEX.md", "checks.json", "flaky.jsonl", "forward-port.jsonl"}
 EVIDENCE_METHODS = {"sim", "mock", "tx", "device"}  # a pass needs an evidence file
-SEVERITIES = ("P1", "P2", "P3")
 NEEDS_TAGS = ("[device]", "[product]", "[approval]", "[risk]")
 
 # Words in a contract's goal or acceptance that force the full lane on their own.
@@ -465,8 +464,11 @@ def watcher_state(s: dict) -> dict:
     # An owner fix reopens a closed run: its Verdict is not shown again until `done` closes it.
     closed = s.get("closed_verdict") and s.get("status") in ("delivered", "cleaned")
     ended = {"verdict": s["closed_verdict"]} if closed else {}
+    # The Verifier sent this claim back. The time tells one return from the next.
+    back = {"returned": s["review_returned_at"]} if s.get("review_returned_at") and s.get("status") == "work" else {}
     return {
         **ended,
+        **back,
         "status": s.get("status", ""),
         "waiting": s.get("waiting", ""),
         "waiting_reason": s.get("waiting_reason", ""),
@@ -811,31 +813,6 @@ def retry_cap_refusal(r: core.Run, steps: list[str]) -> str:
             f"When the owner has answered, run `harness wait {r.key} clear`")
 
 
-def _insert_needs(text: str, entry: str, klass: str) -> str:
-    lines = text.splitlines()
-    start = next((i for i, line in enumerate(lines) if re.match(r"^##\s+Needs you\s*$", line, re.I)), None)
-    if start is None:
-        extra = f"\n## Needs you\n{entry}\n"
-        if not re.search(r"(?m)^##\s+Decided for you\s*$", text, re.I):
-            extra += "\n## Decided for you\n- Stopped for a retry cap.\n"
-        return text.rstrip() + "\n" + extra
-    end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith("## ")), len(lines))
-    kept = []
-    for line in lines[start + 1:end]:
-        stripped = line.strip()
-        if stripped == core.NOTHING_LINE:
-            continue
-        if stripped.startswith("- [risk]") and f"{klass} " in stripped and "in a row" in stripped:
-            continue
-        kept.append(line)
-    while kept and not kept[-1].strip():
-        kept.pop()
-    body = (kept + ["", entry]) if kept else [entry]
-    # A replaced Needs-you section must not keep a blank that glues it to the next heading.
-    merged = lines[:start + 1] + body + ([""] if end < len(lines) else []) + lines[end:]
-    return "\n".join(merged).rstrip() + "\n"
-
-
 def _drop_cap_needs(r: core.Run, klasses: list[str]) -> None:
     """Remove the cap's Needs-you lines. An empty section becomes the nothing-needs-you line."""
     path = r.dir / "handoff.md"
@@ -865,34 +842,6 @@ def _remove_cap_line(text: str, klass: str) -> str:
     return "\n".join(merged).rstrip() + "\n"
 
 
-def apply_round_cap(r: core.Run, reviews: list[dict], number: int) -> int:
-    """Round 3 or later ended with a P1/P2 open: one Needs-you entry, then wait."""
-    listed = ", ".join(
-        f"{f['id']} ({f['severity']}) {f.get('file', '')}".rstrip()
-        for f in review_rounds.open_blocking(reviews)) or "none"
-    files = ", ".join(review_rounds.repeat_files(reviews)) or "none"
-    entry = (f"- [risk] Review round {number} ended with open findings: {listed}. "
-             f"Files flagged in more than one round: {files}. The run is waiting on you.")
-    reason = f"{review_rounds.CAP_REASON}{number} ended with open findings: {listed}"
-    r.set(waiting="owner", waiting_reason=reason, waiting_since=core.now(),
-          review_cap_head=r.head(), review_cap_round=str(number), review_extra="")
-    r.journal("blocked", f"waiting on owner: {reason}")
-    path = r.dir / "handoff.md"
-    if path.exists():
-        text = "\n".join(
-            line for line in path.read_text().splitlines()
-            if not line.strip().startswith("- [risk] Review round ")) + "\n"
-        path.write_text(_insert_needs(text, entry, "Review round"))
-    else:
-        path.write_text(
-            f"# {r.key} handoff\n\n## Needs you\n{entry}\n\n"
-            "## Decided for you\n"
-            "- Stopped at the review round cap.\n")
-    print(f"NEEDS-YOU {entry[2:]}")
-    print(f"WAITING-OWNER {r.key} {reason}")
-    return 3
-
-
 def write_needs_you(r: core.Run, klass: str, count: int, evidence: str) -> None:
     """At a retry cap: waiting on the owner, and one Needs-you entry quoting the last evidence line."""
     entry = (f"- [risk] {klass} {count} in a row. Last evidence: {evidence}. "
@@ -905,7 +854,7 @@ def write_needs_you(r: core.Run, klass: str, count: int, evidence: str) -> None:
     r.journal("blocked", f"waiting on owner: {reason}")
     path = r.dir / "handoff.md"
     if path.exists():
-        path.write_text(_insert_needs(path.read_text(), entry, klass))
+        path.write_text(core.insert_needs(path.read_text(), entry, klass))
     else:
         path.write_text(
             f"# {r.key} handoff\n\n## Needs you\n{entry}\n\n"
@@ -1442,49 +1391,9 @@ def cmd_review(a) -> int:
         if capped:
             raise core.Fail(capped)
         exemptions = recorded_exemptions(r, data["exemptions"], kind) if "exemptions" in data else None
-        checks, n, raised = core.known_checks(r.main), len(reviews) + 1, []
-        findings = []
-        for k, f in enumerate(data.get("findings", []), 1):
-            sev = f.get("severity")
-            if sev not in SEVERITIES:
-                raise core.Usage(f"finding {k}: severity must be one of {SEVERITIES}")
-            if "tags" in f:
-                raw = f["tags"]
-                if not isinstance(raw, list) or any(not isinstance(t, str) or not t.strip() for t in raw):
-                    raise core.Usage(f"finding {k}: tags must be a list of non-empty strings")
-                tags = [t.strip() for t in raw]
-                f = {**f, "tags": tags}
-            else:
-                tags = []
-            if "data-integrity" in tags and sev not in ("P1", "P2"):
-                raise core.Fail(
-                    f"finding {k} tagged data-integrity is {sev}; "
-                    "a wrong amount, date or record is at least P2")
-            if kind in ("code", "fresh", "security"):
-                origin, origin_err = review_rounds.finding_origin(f)
-                if origin_err:
-                    raise core.Usage(f"finding {k}: {origin_err}")
-                instances, inst_err = review_rounds.finding_instances(f)
-                if inst_err:
-                    raise core.Usage(f"finding {k}: {inst_err}")
-                if origin == "pre-existing":
-                    spots = [(str(f.get("file") or ""), f.get("line"))]
-                    spots += [(item["file"], item["line"]) for item in instances or []]
-                    for path, line_no in spots:
-                        problem = pre_existing_line(r, path, line_no)
-                        if problem:
-                            raise core.Fail(f"finding {k}: {problem}")
-                f = {**f, "origin": origin}
-                if instances is not None:
-                    f = {**f, "instances": instances}
-            else:
-                f = {key: value for key, value in f.items() if key not in ("origin", "instances")}
-            cited = f.get("check") or ""
-            if cited in checks and sev == "P3":
-                raised.append(f"R{n}-F{k}")
-                sev = "P2"
-            findings.append({**f, "id": f"R{n}-F{k}", "severity": sev, "status": "open",
-                             "raised": f"R{n}-F{k}" in raised})
+        checks, n = core.known_checks(r.main), len(reviews) + 1
+        findings, raised = review_rounds.read_findings(
+            data.get("findings", []), kind, f"R{n}", checks, lambda path, line: old_line_problem(r, path, line))
         entry = {"n": n, "kind": kind, "head": data.get("head", head), "at": core.now(),
                  "file": str(Path(a.file).resolve()), "findings": findings}
         named = str(data.get("from") or "").strip() if kind in review_rounds.CHAINED and "from" in data else ""
@@ -1496,7 +1405,7 @@ def cmd_review(a) -> int:
             entry["diagnosis"] = diagnosis.fingerprint(r)
         reviews.append(entry)
         core.reviews_path(r).write_text(json.dumps(reviews, indent=2))
-        counts = {s: sum(f["severity"] == s for f in findings) for s in SEVERITIES}
+        counts = {s: sum(f["severity"] == s for f in findings) for s in review_rounds.SEVERITIES}
         r.journal("found", f"review R{n} ({kind}) P1={counts['P1']} P2={counts['P2']} P3={counts['P3']}")
         print(f"RECORDED R{n} {kind} " + " ".join(f"{s}={c}" for s, c in counts.items()))
         for ex in exemptions or []:
@@ -1505,9 +1414,13 @@ def cmd_review(a) -> int:
             print(f"LESSON FLOOR raised to P2: {', '.join(raised)}")
         counted = review_rounds.since_reset(reviews, state)
         if kind in kinds and review_rounds.round_ended(counted, kinds, head):
-            number = review_rounds.round_count(counted, kinds)
-            if number >= 3 and review_rounds.open_blocking(reviews):
-                return apply_round_cap(r, reviews, number)
+            number = review_rounds.round_count(counted, kinds) + review_rounds.returns(state)
+            opened = review_rounds.open_blocking(reviews)
+            if number >= review_rounds.CAP and opened:
+                listed = ", ".join(f"{f['id']} ({f['severity']}) {f.get('file', '')}".rstrip() for f in opened)
+                files = ", ".join(review_rounds.repeat_files(reviews)) or "none"
+                return review_rounds.open_cap(r, number, head, f"ended with open findings: {listed}",
+                                              f"Files flagged in more than one round: {files}. ")
             if state.get("review_extra") == "1":
                 r.set(review_cap_head="", review_cap_round="", review_extra="")
         return 0
@@ -1536,7 +1449,7 @@ def cmd_review(a) -> int:
     triggers = review_rounds.security_triggers(r)
     for line in review_rounds.status_lines(
             reviews, review_rounds.required(r.state(), security=bool(triggers)),
-            base, r.head(), triggers):
+            base, r.head(), triggers, review_rounds.returns(r.state())):
         print(line)
     for rv in reviews:
         opened = [f for f in rv["findings"] if f["status"] == "open"]
@@ -1552,24 +1465,11 @@ def cmd_review(a) -> int:
     return 0
 
 
-def pre_existing_line(r: core.Run, path: str, line) -> str | None:
-    """Why a pre-existing tag is refused, or None when the line was already there."""
-    rel = Path(path)
-    if not path or rel.is_absolute() or ".." in rel.parts or isinstance(line, bool) or not isinstance(line, int):
-        return "that line does not exist at HEAD"
-    shown = core.git_run(r.root, "show", f"HEAD:{path}")
-    if shown.returncode != 0:
-        return "that line does not exist at HEAD"
-    text = shown.stdout.splitlines()
-    if line < 1 or line > len(text):
-        return "that line does not exist at HEAD"
-    remote = r.config["repo"]["remote"]
-    base = r.state().get("base", "main")
-    since = core.git(r.root, "merge-base", "HEAD", f"{remote}/{base}", check=False) or r.state().get("base_sha", "")
-    diff = core.git(r.root, "diff", "-U0", "--no-renames", since, "HEAD", "--", path)
-    if review_rounds.added_or_changed(diff, line):
-        return "the run added or changed that line"
-    return None
+def old_line_problem(r: core.Run, path: str, line) -> str | None:
+    """Why a finding may not call this line pre-existing, or None when it was there before the run."""
+    base = f"{r.config['repo']['remote']}/{r.state().get('base', 'main')}"
+    since = core.git(r.root, "merge-base", "HEAD", base, check=False) or r.state().get("base_sha", "")
+    return review_rounds.old_line_problem(r.root, since, path, line)
 
 
 def review_problems(r: core.Run, reviews: list[dict] | None = None) -> list[str]:

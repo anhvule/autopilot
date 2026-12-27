@@ -393,17 +393,38 @@ class Pass:
         rec.pop("verified_head", None)  # working again: its next claim is a new one
         if term in ("missing", "dead") and not s["pr"]:
             return self.set_status(tid, rec, "lost", f"{tid} lost: agent gone before a PR")
+        if s.get("returned") and term == "idle" and self.d.pr_state(path, s["pr"]) == "MERGED":
+            return self.clean_up(tid, rec)  # the owner merged it as it was
+        self.watch_open(tid, rec, s, term)
+
+    def watch_open(self, tid: str, rec: dict, s: dict, term: str) -> None:
+        """A run that is not over: it waits on the owner, has a claim back from the Verifier, or is working."""
         if s["waiting"]:
             if rec["status"] != "blocked":
                 self.set_status(tid, rec, "blocked", f"{tid} needs you: {s['waiting_reason']}", notify=True)
+        elif s.get("returned") and rec.get("returned") != s["returned"]:
+            self.hand_back(tid, rec, s, term)
         elif rec["status"] != "running":
             self.set_status(tid, rec, "running", f"{tid} running")
+
+    def hand_back(self, tid: str, rec: dict, s: dict, term: str) -> None:
+        """Tell the run, once, that its claim failed. The findings are in its run folder."""
+        if term in ("missing", "dead"):
+            if rec["status"] != "blocked":
+                self.set_status(tid, rec, "blocked", f"{tid} not verified {s['pr']}, and its window is gone", notify=True)
+            return
+        if self.dry:
+            return print(f"would send {tid} back to its run")
+        self.d.terminal.send(tid, f"/harness:build {tid} --unattended --returned")
+        rec["returned"] = s["returned"]
+        self.set_status(tid, rec, "running", f"{tid} not verified {s['pr']}: sent back to the run")
 
     def settle_claim(self, tid: str, rec: dict, path: str, pr: str) -> None:
         """The run claims done. Delivered needs a passing Verification of the PR's head as it is now.
 
-        The Verifier runs once per claim and head. After a failure the owner can run it again by hand, and
-        the next pass reads the new result.
+        The Verifier runs once per claim and head. A failure the run can fix sends the claim back, and the run
+        is told. Any other one blocks the ticket: the owner can run the Verifier again by hand, and the next
+        pass reads the new result.
         """
         if not pr:
             if rec["status"] != "blocked":
@@ -422,6 +443,11 @@ class Pass:
                 return  # the head moved while the Verifier worked: the next pass takes the new one
             rec["verified_head"] = head
             self.save()
+            now = self.d.harness_state(path, tid)
+            if not passed(found) and now and not now["done"]:
+                rec.pop("verified_head")
+                self.event(f"{tid} not verified {pr}: {'; '.join(found['problems']) if found else said}")
+                return self.watch_open(tid, rec, now, self.d.terminal.status(tid))
         if passed(found):
             if rec["status"] != "delivered":
                 self.set_status(tid, rec, "delivered", f"{tid} delivered {pr}", notify=True)

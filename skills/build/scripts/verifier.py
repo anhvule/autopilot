@@ -2,7 +2,8 @@
 
 A run's `done` is a claim. `harness verify <T>` reads that claim from the run folder and nothing else. The
 tree is the PR head, in a fresh worktree. The check commands come from the config committed on the base.
-The Proofs are the run's commands, run again here (`replay.py`).
+The Proofs are the run's commands, run again here (`replay.py`). The reviewers are started here, whatever the
+run's own reviews say (`verifier_reviews.py`).
 What it finds is a Verification, stored where Autopilot looks for it (`verification.py`).
 """
 from __future__ import annotations
@@ -16,8 +17,10 @@ from pathlib import Path
 import core
 import known_red
 import replay
+import review_rounds
 import session
 import verification
+import verifier_reviews
 
 CHECKS = ("typecheck", "lint", "test")
 # A run starts these for its own tree. The Verifier has none of its own yet, and the run's would answer for the run.
@@ -190,17 +193,77 @@ def claimed_checks(r: core.Run) -> str:
         return "none"
 
 
-def settle(r: core.Run, passed: bool, note: str) -> None:
-    """Copy the result into the run's state, for its scorecard and cleanup. No gate reads it from there."""
-    if r.state().get("status") not in core.FINISHED_STATUSES:
-        return  # the owner reopened the run while the Verifier worked
+REPORT = "verification.json"
+
+
+def report(r: core.Run, record: dict, path: Path) -> None:
+    """A copy of what failed, for the run to read, gone after a pass. The Verification stays where no run writes."""
+    target, rows = r.dir / "reports" / REPORT, record["reviews"]
+    if not record["problems"]:
+        return target.unlink(missing_ok=True)
+    out = {"head": record["head"], "at": record["at"], "problems": record["problems"], "verification": str(path),
+           "findings": [{**f, "review": row["kind"]} for row in rows for f in row["findings"] if f["status"] == "open"]}
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps(out, indent=2))
+
+
+def send_back(r: core.Run, head: str, problems: list[str]) -> None:
+    """The claim failed: the run is running again, and the failure counts as a Review round.
+
+    At round 3 the run waits on the owner instead of going on, as it does when its own round 3 ends open.
+    """
+    state = r.state()
+    number = review_rounds.returns(state) + 1
+    r.set(status="work", claimed="", delivered="", review_returns=str(number), review_returned=head,
+          review_returned_at=core.now())
+    try:
+        kinds = review_rounds.required(state, security=bool(review_rounds.security_triggers(r)))
+    except core.Fail:  # no Lane: nothing the run reviewed counts
+        kinds = []
+    own = review_rounds.round_count(review_rounds.since_reset(core.load_reviews(r), state), kinds)
+    if own + number >= review_rounds.CAP:
+        review_rounds.open_cap(r, own + number, head, f"ended with a failed Verification: {'; '.join(problems)}",
+                               by="verifier")
+
+
+def settle(r: core.Run, started: str, record: dict, returned: bool, note: str) -> bool:
+    """Copy the result into the run's state, for its scorecard and cleanup. No gate reads it from there.
+
+    True when the claim went back to the run just now.
+    """
+    if r.state().get("status") != started:
+        return False  # the owner reopened the run while the Verifier worked
+    passed = record["result"] == verification.PASS
+    r.journal("shipped" if passed else "found", " ".join(note.split()))
     if passed:
-        r.set(status="delivered", delivered=core.now())
+        if r.state().get("review_cap_by"):
+            review_rounds.lift_cap(r)
+        r.set(status="delivered", delivered=core.now(), review_returned="", review_returned_at="")
+        if started == "work":
+            r.set(claimed=core.now())
+    elif started == "work":
+        returned = False  # the owner ran it again by hand: the run has this claim back already
+    elif returned:
+        send_back(r, record["head"], record["problems"])
     else:
         r.set(status=core.CLAIMED, delivered="")
-    r.journal("shipped" if passed else "found", note)
     import learn
     learn.write_scorecard(r, r.dir)
+    return returned
+
+
+def print_reviews(rows: list[dict]) -> None:
+    for row in rows:
+        ids = [f["id"] for f in review_rounds.open_blocking([row])]
+        what = row["why"] or (f"open: {', '.join(ids)}" if ids else "no P1/P2 open")
+        again = " (this head was already reviewed)" if row.get("reused") else ""
+        print(f"{'ERROR' if row['result'] == verifier_reviews.ERROR else 'FAIL' if ids else 'PASS'} "
+              f"{row['kind']} review {row['from'][:12]}..: {what}{again}"
+              + (f"  → {row['folder']}" if row["result"] == verifier_reviews.ERROR else ""))
+        for f in row["findings"]:
+            if f["status"] == "open" and f["id"] not in ids:
+                print(f"     - {f['id']} {f['severity']} {f['origin']}, does not block: "
+                      f"{f.get('file') or '-'}:{f.get('line') or 0} {f['summary']}")
 
 
 def cmd_verify(a) -> int:
@@ -209,32 +272,56 @@ def cmd_verify(a) -> int:
     if inside:
         raise core.Fail(f"the run cannot verify itself: {inside}. Run `harness verify {r.key}` from your own terminal, "
                         f"or leave it to Autopilot")
-    status = r.state().get("status", "")
-    if status not in core.FINISHED_STATUSES:
-        raise core.Fail(f"{r.key} has not claimed done (status {status or '-'}): there is no claim to verify")
+    if bool(a.dismiss) != bool((a.note or "").strip()):
+        raise core.Usage("--dismiss needs --note with your reason, and --note goes with --dismiss")
     store = verification.folder(r.main, r.key)
     with only_one(store, r.key):
-        config, base, base_sha, source = base_config(r.main, r.config)
-        pr = view_pr(r)
-        head = pr["headRefOid"]
-        problems, results, proofs = pr_problems(r.key, pr, config, base), [], []
-        print(f"VERIFY {r.key} {pr['url']} at {head[:12]} · checks from {source}")
-        if not problems:
-            remote = config["repo"]["remote"]
-            pushed = fetch(r.main, remote, pr["headRefName"])
-            if pr["state"] == "OPEN" and pushed != head:  # a PR in another repo, or a push a moment ago
-                problems = [f"the PR head is not {remote}/{pr['headRefName']} ({pushed[:12] or 'missing'})"]
-        if not problems:
-            if core.git_run(r.main, "cat-file", "-e", f"{head}^{{commit}}").returncode:
-                raise core.Usage(f"cannot fetch the PR head {head[:12]}")
-            results, proofs, problems = check_head(r, Candidate(r, config, store), head, base_sha)
-            problems += replay.body_problems(pr.get("body") or "", proofs)
-        said = claimed_checks(r)
-        path = verification.save(r.main, {
-            "ticket": r.key, "head": head, "pr": pr["url"], "base": base, "base_sha": base_sha, "config": source,
-            "claim": {"status": status, "checks": said}, "checks": results, "proofs": proofs,
-            "run_attested": [row["item"] for row in proofs if row["result"] == replay.ATTESTED], "problems": problems,
-            "result": verification.FAIL if problems else verification.PASS, "at": core.now()})
+        if a.dismiss:
+            found = verifier_reviews.dismiss(r.main, r.key, a.dismiss, a.note.strip())
+            r.journal("decided", f"owner dismissed {a.dismiss}: {' '.join(a.note.split())}")
+            print(f"DISMISSED {a.dismiss} {found['severity']} {found['summary']}")
+        return check_claim(r, store, bool(a.dismiss))
+
+
+def check_claim(r: core.Run, store: Path, dismissed: bool) -> int:
+    status, returned = r.state().get("status", ""), r.state().get("review_returned", "")
+    # A claim the Verifier sent back can be checked again by hand, while the PR is still at that head.
+    if status not in core.FINISHED_STATUSES and not (status == "work" and returned):
+        if dismissed:
+            print(f"{r.key} has not claimed done: its next claim is checked with this answer")
+            return 0
+        raise core.Fail(f"{r.key} has not claimed done (status {status or '-'}): there is no claim to verify")
+    config, base, base_sha, source = base_config(r.main, r.config)
+    pr = view_pr(r)
+    head = pr["headRefOid"]
+    if status == "work" and head != returned:
+        if dismissed:
+            print(f"The PR has moved on from {returned[:12]}: {r.key}'s next claim is checked with this answer")
+            return 0
+        raise core.Fail(f"{r.key} has not claimed done again since the Verifier sent it back at {returned[:12]}")
+    refused, own, errors, results, proofs, reviews = pr_problems(r.key, pr, config, base), [], [], [], [], []
+    print(f"VERIFY {r.key} {pr['url']} at {head[:12]} · checks from {source}")
+    if not refused:
+        remote = config["repo"]["remote"]
+        pushed = fetch(r.main, remote, pr["headRefName"])
+        if pr["state"] == "OPEN" and pushed != head:  # a PR in another repo, or a push a moment ago
+            refused = [f"the PR head is not {remote}/{pr['headRefName']} ({pushed[:12] or 'missing'})"]
+    if not refused:
+        if core.git_run(r.main, "cat-file", "-e", f"{head}^{{commit}}").returncode:
+            raise core.Usage(f"cannot fetch the PR head {head[:12]}")
+        c = Candidate(r, config, store)
+        results, proofs, own = check_head(r, c, head, base_sha)
+        own += replay.body_problems(pr.get("body") or "", proofs)
+        reviews, found, errors = verifier_reviews.review_head(r, c, head, base_sha)
+        own += found
+    problems, said = refused + own + errors, claimed_checks(r)
+    record = {
+        "ticket": r.key, "head": head, "pr": pr["url"], "base": base, "base_sha": base_sha, "config": source,
+        "claim": {"status": status, "checks": said}, "checks": results, "proofs": proofs,
+        "run_attested": [row["item"] for row in proofs if row["result"] == replay.ATTESTED],
+        "reviews": reviews, "spent": verifier_reviews.bill(verification.history(r.main, r.key), head, reviews),
+        "problems": problems, "result": verification.FAIL if problems else verification.PASS, "at": core.now()}
+    path = verification.save(r.main, record)
     for res in results:
         why = f" ({res['why']})" if res["why"] else ""
         print(f"{res['result']} {res['name']}{why}" + (f"  → tail -50 {res['log']}" if res["result"] == "FAIL" else ""))
@@ -242,16 +329,25 @@ def cmd_verify(a) -> int:
         why = f": {row['why']}" if row["why"] else ""
         print(f"{row['result']} {row['item']}{' companion' if row.get('companion') else ''} [{row['method']}]{why}"
               + (f"  → tail -50 {row['log']}" if row["result"] == "FAIL" and row["log"] else ""))
+    print_reviews(reviews)
     for problem in problems:
         print(f"     - {problem}")
     if said == "pass" and any(res["result"] == "FAIL" for res in results):
         print("OVERSTATED the run recorded its checks as passed")
-    settle(r, not problems, f"Verification of {head[:12]}: {'passed' if not problems else '; '.join(problems)}")
+    report(r, record, path)
+    back = settle(r, status, record, bool(own), f"Verification of {head[:12]}: {'; '.join(problems) or 'passed'}")
     print(f"{'NOT VERIFIED' if problems else 'VERIFIED'} {r.key} {head[:12]} → {path}")
+    if back:
+        print(f"SENT BACK {r.key} is running again: {r.dir / 'reports' / REPORT} says what to fix")
+    if any(review_rounds.open_blocking([row]) for row in reviews):
+        print(f"A finding that is wrong is yours to dismiss: harness verify {r.key} --dismiss <id> --note \"<why>\"")
     return 1 if problems else 0
 
 
 def register(sub) -> None:
     s = sub.add_parser("verify", help="outside the run: check the PR head and decide whether the run is delivered")
     s.add_argument("key", help="run key: the ticket id, or adhoc-<slug>")
+    s.add_argument("--dismiss", metavar="ID", help="your answer to a finding of the Verifier's reviewers: it no longer "
+                                                   "blocks. The PR is then checked again")
+    s.add_argument("--note", help="why you dismiss it")
     s.set_defaults(fn=cmd_verify)

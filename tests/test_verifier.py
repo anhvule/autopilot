@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from support import CONFIG, HARNESS, Repo
+from support import CONFIG, FAKE_CLAUDE, HARNESS, Repo
 from test_harness import PASSING_TEST, LifecycleBase
 
 sys.path.insert(0, str(HARNESS.parent))
@@ -32,13 +32,13 @@ class Claimed(LifecycleBase):
         self.r = Repo(test_cmd=CHECK, files=self.files)
         self.addCleanup(self.r.close)
         base = Path(self.r.tmp.name).resolve()
-        self.home, fake = base / "home", base / "bin"
+        self.home, fake, self.plan = base / "home", base / "bin", base / "reviewers.json"
         fake.mkdir()
         (fake / "security").write_text("#!/bin/sh\nexit 44\n")  # a Mac's real Keychain is never touched
         (fake / "security").chmod(0o755)
         for name in AGENT_ENVS:
             self.r.env.pop(name, None)
-        self.r.env.update(HARNESS_HOME=str(self.home), PATH=f"{fake}{os.pathsep}{self.r.env['PATH']}")
+        self.r.env.update(HARNESS_HOME=str(self.home), HARNESS_CLAUDE=str(FAKE_CLAUDE), FAKE_CLAUDE=str(self.plan), PATH=f"{fake}{os.pathsep}{self.r.env['PATH']}")
         env = patch.dict(os.environ, {"HARNESS_HOME": str(self.home), "PATH": self.r.env["PATH"]})
         env.start()
         self.addCleanup(env.stop)
@@ -60,8 +60,12 @@ class Claimed(LifecycleBase):
         (self.r.run_dir / ".lock").write_text(
             f"pid: {proc.pid}\nstarted: {started}\nsession_pid: {proc.pid}\nsession_started: {started}\n")
 
-    def verify(self):
-        return self.r.h("verify", "ABC-1")
+    def verify(self, *args):
+        return self.r.h("verify", "ABC-1", *args)
+
+    def reclaim(self):
+        """The run claims done again, as after a claim the Verifier sent back. Its own gates are not what is tested."""
+        self.r.force_state(status="claimed-done", review_returns="", waiting="", review_cap_head="", review_cap_by="")
 
     def state(self, key):
         return self.r.h("state", "ABC-1", "--get", key)[1].strip()
@@ -112,7 +116,8 @@ class Delivery(Claimed):
         self.assertEqual(code, 1, out)
         self.assertIn("test failed on the PR head", out)
         self.assertIn("OVERSTATED", out)
-        self.assertEqual((self.state("status"), self.state("delivered")), ("claimed-done", ""))
+        self.assertEqual((self.state("status"), self.state("delivered")), ("work", ""))
+        self.assertIn("SENT BACK", out)
         self.assertEqual(self.record()["result"], "fail")
         self.assertIsNone(verification.passing(self.r.main, "ABC-1", head))
 
@@ -242,7 +247,8 @@ class Proofs(Claimed):
         code, out = self.verify()
         self.assertEqual(code, 1, out)
         self.assertIn(words, out)
-        self.assertEqual(self.state("status"), "claimed-done")
+        self.assertEqual(self.state("status"), "work")
+        self.reclaim()
         return out
 
     def test_each_proof_is_replayed_and_kept_in_the_verification(self):

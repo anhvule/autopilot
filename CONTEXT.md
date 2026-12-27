@@ -123,7 +123,7 @@ A changed path the owner always wants to read, matched by a glob from a short bu
 _Avoid_: risky file, protected path
 
 **Review round**:
-One pass of every required reviewer over one commit. The first reads the whole diff. Each later one reads only what changed since that reviewer last covered a commit. Fresh is required in the quick lane. Code and fresh are required in the full lane. One full-lane pass counts as one round. The round count is the most commits any one required reviewer has covered.
+One pass of every required reviewer over one commit. The first reads the whole diff. Each later one reads only what changed since that reviewer last covered a commit. Fresh is required in the quick lane. Code and fresh are required in the full lane. One full-lane pass counts as one round. The round count is the most commits any one required reviewer has covered, plus one for each claim the Verifier sent back.
 _Avoid_: review (for the round), iteration
 
 **Pre-existing finding**:
@@ -139,11 +139,11 @@ The checker that decides when a run is finished; a goal-first run ends only when
 _Avoid_: definition of done (as prose)
 
 **Verifier**:
-The harness process, not started by the run, that decides whether a run is delivered. Autopilot starts it when a run claims done; the owner starts it with `harness verify`. It takes the tree from the PR head and the check commands from the base, runs each Proof's command again there, and reads the run folder only for the claim it is checking.
+The harness process, not started by the run, that decides whether a run is delivered. Autopilot starts it when a run claims done; the owner starts it with `harness verify`. It takes the tree from the PR head and the check commands from the base, runs each Proof's command again there, dispatches the reviewers the Lane requires itself, and reads the run folder only for the claim it is checking.
 _Avoid_: auditor, second run
 
 **Verification**:
-The Verifier's record for one PR head: what the checks did there, what each replayed Proof did, which items are Run-attested, and pass or fail. It is kept under the owner's home, never in the repo. One that is missing, altered or about another head is never a pass.
+The Verifier's record for one PR head: what the checks did there, what each replayed Proof did, which items are Run-attested, what the Verifier's own reviewers found, and pass or fail. The run's own reviews and its rejections do not count in it: only the owner dismisses a finding. It is kept under the owner's home, never in the repo. One that is missing, altered or about another head is never a pass.
 _Avoid_: verdict (that is a Diagnosis's conclusion), attestation
 
 **Run-attested**:
@@ -274,7 +274,7 @@ The API adapter's on-disk table (`.harness/ports.ledger`) that assigns a localho
 _Avoid_: ports file, port map
 
 **Run status**:
-A ticket's place in the ledger: claimed → dispatched → running ⇄ blocked → delivered → cleaning → cleaned. Blocked means the run is waiting on the owner or a step failed, a failed Verification included. Delivered means a passing Verification exists for the PR's head as it is now; a run whose `done` exited 0 has only claimed it (`claimed-done` in its own state). A run that ends without a PR has no head to verify, so the owner's answer at the Diagnosis gate closes it.
+A ticket's place in the ledger: claimed → dispatched → running ⇄ blocked → delivered → cleaning → cleaned. Blocked means the run is waiting on the owner or a step failed. A failed Verification the run can fix sends the ticket back to running; one it cannot, such as a reviewer that crashed, blocks it. Delivered means a passing Verification exists for the PR's head as it is now; a run whose `done` exited 0 has only claimed it (`claimed-done` in its own state). A run that ends without a PR has no head to verify, so the owner's answer at the Diagnosis gate closes it.
 _Avoid_: phase, stage
 
 **Live run**:

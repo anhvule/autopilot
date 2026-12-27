@@ -38,6 +38,7 @@ class Fake:
         self.archived, self.notes, self.t = set(), [], 1000.0
         self.heads, self.found, self.verified = {}, {}, []  # PR heads, stored Verifications, Verifier runs
         self.verdict = {"result": "pass", "problems": []}   # what the next Verifier run stores; None stores nothing
+        self.sends_back = {}  # what a failing Verifier run writes into the run's own state
 
     def candidates(self): return self.tickets
     def harness_state(self, path, t): return self.states.get(t)
@@ -51,6 +52,7 @@ class Fake:
         self.verified.append((t, head))
         if self.verdict:
             self.found[t, head] = self.verdict
+        self.states[t] = {**self.states[t], **self.sends_back}
         return "ERROR gh is down"
 
     def cleaned(self, path, t): return t in self.archived
@@ -343,6 +345,53 @@ class Loop(unittest.TestCase):
         self.d.verdict = {"result": "pass", "problems": []}
         self.go()
         self.assertEqual(self.status("IOS-1"), "delivered")
+
+    BACK = {"status": "work", "done": False, "returned": "2026-12-27T10:00:00+00:00"}
+    TOLD = ("IOS-1", "/harness:build IOS-1 --unattended --returned")
+
+    def test_a_claim_the_verifier_sent_back_is_told_to_the_run_once(self):
+        self.d.verdict, self.d.sends_back = self.FAILED, self.BACK
+        self.claim()
+        self.go()
+        self.assertEqual((self.status("IOS-1"), self.d.terminal.sent[1:]), ("running", [self.TOLD]))
+        self.go()
+        self.assertEqual(self.d.terminal.sent[1:], [self.TOLD])
+        # The next claim is on the same head, fails again, and is told again.
+        self.d.states["IOS-1"].update(status="claimed-done", done=True)
+        self.d.sends_back = {**self.BACK, "returned": "2026-12-27T11:00:00+00:00"}
+        self.go()
+        self.assertEqual((len(self.d.verified), self.d.terminal.sent[1:]), (2, [self.TOLD] * 2))
+
+    def test_a_claim_sent_back_at_the_round_cap_waits_and_is_told_after_the_answer(self):
+        self.d.verdict = self.FAILED
+        self.d.sends_back = {**self.BACK, "waiting": "owner", "waiting_reason": "Review round 3 ended"}
+        self.claim()
+        self.go()
+        self.assertEqual((self.status("IOS-1"), self.d.terminal.sent[1:]), ("blocked", []))
+        self.assertTrue(any("needs you: Review round 3 ended" in n for n in self.d.notes))
+        self.d.states["IOS-1"].update(waiting="", waiting_reason="")
+        self.go()
+        self.assertEqual((self.status("IOS-1"), self.d.terminal.sent[1:]), ("running", [self.TOLD]))
+
+    def test_a_claim_sent_back_to_a_window_that_is_gone_is_blocked_until_it_is_back(self):
+        self.d.verdict, self.d.sends_back = self.FAILED, self.BACK
+        self.claim()
+        window = self.d.terminal.windows.pop("IOS-1")
+        self.go()
+        self.go()
+        self.assertEqual((self.status("IOS-1"), self.d.terminal.sent[1:]), ("blocked", []))
+        self.assertEqual(sum("its window is gone" in n for n in self.d.notes), 1)
+        self.d.terminal.windows["IOS-1"] = window
+        self.go()
+        self.assertEqual((self.status("IOS-1"), self.d.terminal.sent[1:]), ("running", [self.TOLD]))
+
+    def test_a_claim_sent_back_whose_pr_the_owner_merged_is_cleaned_up(self):
+        self.d.verdict, self.d.sends_back = self.FAILED, self.BACK
+        self.claim()
+        self.go()
+        self.d.prs["https://x/7"] = "MERGED"
+        self.go()
+        self.assertEqual(self.status("IOS-1"), "cleaning")
 
     def test_a_verifier_that_stores_nothing_blocks_with_its_last_line(self):
         self.d.verdict = None

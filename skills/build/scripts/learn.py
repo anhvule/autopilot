@@ -16,6 +16,7 @@ import core
 import diagnosis
 import review_rounds
 import risk
+import verifier_reviews
 
 GRADES = "ABCD"
 RETRO_EVERY = 5
@@ -401,7 +402,8 @@ def write_scorecard(r, d: Path) -> dict:
         # A run with no Lane has no required reviewers yet, so no round can be complete.
         "review_rounds": 0 if review_rounds.lane_problem(s) else review_rounds.round_count(
             review_rounds.since_reset(reviews, s),
-            review_rounds.required(s, security=bool(review_rounds.security_triggers(r)))),
+            review_rounds.required(s, security=bool(review_rounds.security_triggers(r)))) + review_rounds.returns(s),
+        "verifier_reviews": verifier_reviews.cost(r.main, s.get("ticket") or r.key),
         "rejections": rejection_counts(reviews),
         "pre_existing": review_rounds.pre_existing_counts(reviews),
         "findings": {sev: sum(f["severity"] == sev for f in findings) for sev in ("P1", "P2", "P3")},
@@ -547,6 +549,12 @@ def cmd_scoreboard(a) -> int:
         print(f"   median hours to PR {sorted(hrs)[len(hrs) // 2] if hrs else 'unknown'} · "
               f"output tokens {sum(t['output'] for t in tokens) if tokens else 'unknown'}"
               f"{f' ({len(group) - len(tokens)} runs unknown)' if tokens and len(tokens) < len(group) else ''}")
+        bills = [c["verifier_reviews"] for c in group if (c.get("verifier_reviews") or {}).get("reviews")]
+        if bills:
+            unpriced = sum(b["unpriced"] for b in bills)
+            print(f"   Verifier reviews {sum(b['reviews'] for b in bills)} · "
+                  f"${sum(b['usd'] for b in bills if b['usd'] != 'unknown'):.2f}"
+                  f"{f' ({unpriced} with no known cost)' if unpriced else ''}")
         totals: dict = {}
         for card in group:
             for kind, row in (card.get("rejections") or {}).items():

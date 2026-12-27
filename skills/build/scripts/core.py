@@ -302,6 +302,7 @@ SCRIPT_OWNED = (
       "base", "base_sha", "base_kind", "main_base_sha", "deployed_*", "release_branch"), "harness init <T>"),
     (("lane", "lane_*"), "harness lane <T>"),
     (("review_extra",), 'harness owner <T> another-round "<their words>"'),
+    (("review_return*",), "harness verify <T>"),
     (("review_*",), "harness review <T> record"),
     (("waiting", "waiting_*"), "harness wait <T> owner|clear"),
     (("gate", "gate_read", "verdict", "reproduction"), 'harness owner <T> go|redirect|stop "<their words>"'),
@@ -402,6 +403,32 @@ def handoff_omits(handoff: str, lines: list[str]) -> list[str]:
         if re.search(rf"(?m)(?<!\S){re.escape(line)}(?!\S)", handoff) is None:
             missing.append(line)
     return missing
+
+
+def insert_needs(text: str, entry: str, klass: str) -> str:
+    """The handoff with one more Needs-you entry. An older entry for the same Retry cap is replaced."""
+    lines = text.splitlines()
+    start = next((i for i, line in enumerate(lines) if re.match(r"^##\s+Needs you\s*$", line, re.I)), None)
+    if start is None:
+        extra = f"\n## Needs you\n{entry}\n"
+        if not re.search(r"(?m)^##\s+Decided for you\s*$", text, re.I):
+            extra += "\n## Decided for you\n- Stopped for a retry cap.\n"
+        return text.rstrip() + "\n" + extra
+    end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith("## ")), len(lines))
+    kept = []
+    for line in lines[start + 1:end]:
+        stripped = line.strip()
+        if stripped == NOTHING_LINE:
+            continue
+        if stripped.startswith("- [risk]") and f"{klass} " in stripped and "in a row" in stripped:
+            continue
+        kept.append(line)
+    while kept and not kept[-1].strip():
+        kept.pop()
+    body = (kept + ["", entry]) if kept else [entry]
+    # A replaced Needs-you section must not keep a blank that glues it to the next heading.
+    merged = lines[:start + 1] + body + ([""] if end < len(lines) else []) + lines[end:]
+    return "\n".join(merged).rstrip() + "\n"
 
 
 INTENT_ITEM_RE = re.compile(r"^-\s+(A\d+)\s+\[([^\]]+)\]\s+(.+)$")
@@ -530,8 +557,10 @@ def prepare_worktree(main: Path, cfg: dict, root: Path, log: Path) -> list[str]:
 
 
 @contextlib.contextmanager
-def worktree_at(r: Run, ref: str, label: str, notes: list | None = None):
+def worktree_at(r: Run, ref: str, label: str, notes: list | None = None, prepare: bool = True):
     """A prepared, throwaway, detached worktree of `ref` (sha, tag or branch).
+
+    With `prepare=False` it holds the committed files and nothing else: no copied secrets, no setup.
 
     Lives at `.worktrees/_<label>-<key>` and is removed on the way out, however
     the block ends. A leftover from a killed run is removed first. Preparing is
@@ -542,7 +571,8 @@ def worktree_at(r: Run, ref: str, label: str, notes: list | None = None):
         git(r.main, "worktree", "remove", "--force", str(root))
     try:
         git(r.main, "worktree", "add", "--quiet", "--detach", str(root), ref)
-        prepared = prepare_worktree(r.main, r.config, root, r.dir / "logs" / f"setup-{label}.log")
+        log = r.dir / "logs" / f"setup-{label}.log"
+        prepared = prepare_worktree(r.main, r.config, root, log) if prepare else []
         if notes is not None:
             notes.extend(prepared)
         yield root
@@ -717,9 +747,16 @@ def load_reviews(r: Run) -> list[dict]:
     return json.loads(p.read_text()) if p.exists() else []
 
 
+REVIEW_CHECKS = ".harness/review-checks.md"
+
+
+def check_names(text: str) -> set[str]:
+    return set(re.findall(r"\bRC-\d+\b", text))
+
+
 def known_checks(main: Path) -> set[str]:
-    p = main / ".harness" / "review-checks.md"
-    return set(re.findall(r"\bRC-\d+\b", p.read_text())) if p.exists() else set()
+    p = main / REVIEW_CHECKS
+    return check_names(p.read_text()) if p.exists() else set()
 
 
 def pr_view(r: Run) -> dict | None:

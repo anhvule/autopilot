@@ -15,6 +15,7 @@ LAUNCH = HOOKS / "launch.py"
 GUARD = HOOKS / "guard.py"
 SESSION_END = HOOKS / "api_session_end.py"
 FAKE_GH = Path(__file__).resolve().parent / "fake_gh.py"
+FAKE_CLAUDE = Path(__file__).resolve().parent / "fake_claude.py"
 
 GIT_ENV = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com",
            "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com",

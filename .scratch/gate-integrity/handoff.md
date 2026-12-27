@@ -6,18 +6,18 @@ Read this, then `spec.md`, then only the tickets in your batch. Work a small bat
 
 | Ticket | State |
 |---|---|
-| 01–09, 18, 19 | done, one commit each |
+| 01–10, 18, 19 | done, one commit each |
 | 20 | done, three commits (siblings with generic and iOS, then API, then the contract step) |
-| 10–17, 21, 22, 24 | not started |
+| 11–17, 21, 22, 24 | not started |
 | 23 | not started, waits on triage |
 
 18 and 19 came first because neither is blocked and both help the rest: a faster suite, and a core module for new code to import.
 
-Milestone M1 is finished, and 08 starts M2. 08 is on `gate-integrity/08-verifier`, in draft PR #95 into `setup/matt-pocock-skills`. 09 is on `gate-integrity/09-verifier-replays-proofs`, in draft PR #96 into the same branch; it contains 08's commits, so merge #95 first.
+Milestone M1 is finished, and M2 is under way. 08 (PR #95) and 09 (PR #96) are merged into `setup/matt-pocock-skills`. 10 is on `gate-integrity/10-verifier-dispatches-reviewers`, in a draft PR into the same branch.
 
 Tickets 23 (a Team repo's config) and 24 (the done gates nobody rechecks) were added on 2026-12-26, for two gaps 08 left.
 
-**Next batch:** 10, 11, 12, 13 and 24, all open now. Also open now, in any order: 14, 15, 16, 17, 21 (then 22).
+**Next batch:** 11, 12, 13 and 24, all open now. Also open now, in any order: 14, 15, 16, 17, 21 (then 22).
 
 ## What the next session can rely on
 
@@ -35,7 +35,7 @@ Tickets 23 (a Team repo's config) and 24 (the done gates nobody rechecks) were a
 Added by 08:
 
 - **`verification.py`** is the store: `save(main, record)`, `load(main, ticket, head)` and `passing(…)`. A record is `~/.harness/verifications/<folder name>-<path hash>/<T>/<head>.json`, and `$HARNESS_HOME` moves it. It imports only `keychain`, so Autopilot and Tower can read it. 11's tokens can live beside it and use the same key.
-- **`verifier.py`** is `harness verify`. `check_head()` returns the results and the problems; 09 and 10 add their problems to the same list before `verification.save`. `Candidate` is a `core.Run` on the PR head with no run files behind it, for an adapter hook that wants a run.
+- **`verifier.py`** is `harness verify`. `check_head()` returns the results and the problems; `check_claim()` puts every problem in one list before `verification.save`. `Candidate` is a `core.Run` on the PR head with no run files behind it, for an adapter hook that wants a run.
 - **`base_config(main, local)`** gives the config committed on the base, starting at the remote's default branch.
 - **`session.inside_run(r)`** says why a command counts as started by the run, or `''`. 11's `owner-token` needs the same refusal. The process-identity helpers moved there from `harness.py`.
 - **`known_red.failure_signature`** and `test_namer` moved out of `harness.py` too.
@@ -44,6 +44,16 @@ Added by 08:
 - **`core.REPLAYS`** declares each Proof method. `verify_index.why_not_replayed(row, config, ad)` gives the reason a passed row is Run-attested, and `prove`, the index, the PR check, Review depth and the Verifier all ask it.
 - **Two adapter hooks**, for 21's protocol: `serves(config, method)` and the context manager `server(r, method)`. The API adapter starts `[api] server` under the ledger key `<T>-verify`, so the run's own server is not touched. The iOS adapter starts the scenario pack's mock.
 - **`Candidate.set()`** keeps values in memory, so adapter code that writes run state works on it.
+
+Added by 10:
+
+- **`verifier_reviews.py`** dispatches the reviewers. `review_head()` returns a row for each required reviewer, what the run has to fix, and the reviewers that failed. It is separate from `check_head()`, so 12 can run the checks and the replay without a model.
+- **A reviewer's row** in the Verification keeps `covered` (the last commit it read here), its open and dismissed `findings`, and its `cost`. `verification.history(main, ticket)` gives every trusted record, the last saved at the end; the next review starts from the last row.
+- **`review_rounds.read_findings()`** is the one check of a reviewer's findings. `review record` refuses a finding that breaks a rule; the Verifier takes the severity or origin that blocks. `open_cap()` and `lift_cap()` moved there from `harness.py`, and `core.insert_needs()` too.
+- **State keys**: `review_returns` counts the claims sent back, `review_returned` is the head, `review_returned_at` tells one return from the next, and `review_cap_by` says the Verifier opened the cap. `state --json` shows `returned` while the run has the claim back; Autopilot tells the run once for each.
+- **`core.worktree_at(…, prepare=False)`** gives the committed files alone: no copied secrets and no setup.
+- **`harness verify <T> --dismiss <id> --note "…"`** is the owner's answer to a finding. 11 has to put it behind a token.
+- **In tests**, `tests/fake_claude.py` stands in for the reviewer program and reads what to say from `$FAKE_CLAUDE`. `Claimed.reclaim()` makes a sent-back run claim again.
 - **In tests**, a run is held by the test process, so `harness verify` refuses there. `Claimed` in `tests/test_verifier.py` hands the run to another process, drops the agent variables and puts a fake `security` on `PATH`. `fake_gh.py` now reports the pushed branch's head, not the caller's `HEAD`.
 
 ## Choices made that the tickets left open
@@ -95,7 +105,7 @@ Choices made in 08 that the ticket left open:
 - **Not checked yet**: the I6 test count, `[done] extra` and the adapter's done gates, so deleting a test still passes here: ticket 24. A Hotfix's Forward-port PR is not verified either, and no ticket has that.
 - **`{port}`, `{inspector}` and `{mock_port}`** in a check command fail Verification, because only the run has those servers. 09 has a server of its own now, and lifting this is in ticket 24. `{sim}` uses the simulator the run claimed.
 - **No PR**: an investigate run that ends without one is still set to delivered by `done`; the owner's answer at the gate closes it. Autopilot never calls such a ticket delivered.
-- **After a failure** the run stays `claimed-done` and the ticket is blocked. 10 sends it back to running as a Review round. The Verifier runs once per claim and head; the owner can run it again by hand.
+- **After a failure** 10 now decides what happens (below). The Verifier runs once per claim and head; the owner can run it again by hand.
 - **After delivery** a new PR head is verified again. A merged PR goes straight to cleanup, verified or not.
 - **Autopilot waits** for the Verifier, up to two hours, so one slow suite holds up the whole pass. 15 could change that.
 - **Retro** counts finished runs, claimed or delivered. Otherwise a hand-started run that nobody verified would vanish from it.
@@ -103,7 +113,7 @@ Choices made in 08 that the ticket left open:
 
 Choices made in 09 that the ticket left open:
 
-- **What a replay shows**: the command passes on the PR head. The run chose the command, so `python3 -c "print('Ran 3 tests')"` or `pytest || true` still passes. Judging whether it tests the item is for 10's reviewers. A command made only of steps like `echo` and `true` is refused, and so are two items on one command.
+- **What a replay shows**: the command passes on the PR head. The run chose the command, so `python3 -c "print('Ran 3 tests')"` or `pytest || true` still passes. Judging whether it tests the item is for the Verifier's reviewers. A command made only of steps like `echo` and `true` is refused, and so are two items on one command.
 - **`sim` is Run-attested**, which the spec does not say. Its simulator holds the build the run installed, so a replay would answer for the run.
 - **A command through `harness` is a live probe**, `harness api probe` and `harness api e2e` included: it reads the run's folder and calls the run's server. An API repo that proves its items that way gets Run-attested items. `curl` against `{port}` replays.
 - **`api` on the generic adapter is Run-attested**, because the Verifier has no server to call there.
@@ -114,6 +124,24 @@ Choices made in 09 that the ticket left open:
 - **A Reproduction** is replayed on the PR head only. That it failed on the deployed ref is still the run's word.
 - **Server start runs `[api] migrate`**, as a run's own start does, on whatever local database the copied config names.
 
+Decided by the owner for 10:
+
+- **A run's rejection counts for nothing** in a Verification, and the Verifier's reviewers are not shown it. Only the owner dismisses what they file.
+- **The Verifier follows the run's Lane.** A known gap: the Lane comes from what the run declared, so a run that understates it gets the fresh-eyes reviewer alone. Security is decided again from the PR's diff with the base's globs, and from the Risk areas the run declared.
+- **A later head** is read from the commit the reviewer last covered, and its open findings are checked. A rebase means the whole diff.
+
+Choices made in 10 that the ticket left open:
+
+- **What goes back to the run**: every failure the run can fix, a failed check, a Proof or the PR body included, because story 34 says a failed Verification. A reviewer that crashed, and a PR that is not the ticket's, stay `claimed-done` and blocked, with no round counted.
+- **The count**: each return adds one to the run's own rounds. A run that needed two rounds itself waits on the owner at the first return. `another-round` allows one more claim, and a failure of that one asks again.
+- **An open finding stays open** until its reviewer names it under `fixed`. A clean output that does not name it closes nothing.
+- **The same head is not reviewed twice**, except by a reviewer that failed. So running `harness verify` again after a dismissal costs no tokens, and the checks do run again.
+- **The reviewers run even when a check failed**, so the run gets everything in one return.
+- **The intent and the contract** are the run's copies, as the ticket says. The learned review checks come from the base.
+- **What a reviewer may do**: read the worktree, run a short list of git commands there, and write in its own folder. It starts outside the PR's tree, so nothing there configures it. The owner's own user settings do load. This limits an honest reviewer that is misled; it is not a sandbox.
+- **A run whose window is gone** stays blocked and is told when the window is back. Restarting it is not covered; 15 could.
+- **Not exercised live.** The flags were checked against Claude Code 2.1.358 with no login. The first real Verification shows whether the permission rules let a reviewer do its work: read `reviews/<n>-<kind>/reviewer.log` in the Verification's folder.
+
 Choices made in 20 that the ticket left open:
 
 - `hub.py` is an entry script too, and `spec.py` took it as an argument. The parts they share are now `hub_tasks.py`.
@@ -123,8 +151,8 @@ Choices made in 20 that the ticket left open:
 
 ## Tests
 
-- `python3 selftest.py --jobs 3` takes about seven minutes on two cores. `python3 selftest.py test_guard` runs one file.
-- Last run: 1035 tests, and every one passes except **`test_gc_reaps_gone_root_and_stops_orphan`** in `test_api`. It fails the same way in the cloud workspace on the code before this work, and passes in CI.
+- `python3 selftest.py --jobs 3` takes about 13 minutes on two cores. `python3 selftest.py test_guard` runs one file.
+- Last run (2026-12-27, with 10): 1066 tests, and every one passes except **`test_gc_reaps_gone_root_and_stops_orphan`** in `test_api`. It fails the same way in the cloud workspace on the code before this work, and passes in CI.
 - That failure leaves a `fake_api_server.py` holding port 8800 which ignores SIGTERM, and the next run then fails about 80 API tests. Before rerunning: `pgrep -af fake_api_server`, then `kill -9` those pids.
 - `test_entry_launcher` needs a Python older than 3.11. `uv python install 3.10` puts one in `~/.local/bin`; add that folder to `PATH`.
 - `test_scenario_pack_serves_logs_and_stops` in `test_ios` was flaky until 08: the iOS mock answered before it wrote its log line. It now logs first.
