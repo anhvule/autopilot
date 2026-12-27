@@ -1,13 +1,12 @@
 #!/usr/bin/env python3
 """Find a Python 3.11+ interpreter. Must stay runnable on Python 3.9.
 
-hooks/launch.py and the entry scripts share this finder (ADR 0004).
+hooks/launch.py and the entry scripts share this finder (ADR 0004). A cache hit loads
+neither `shutil` nor `subprocess`: on an old `python3` it is on the way of every hook.
 """
 from __future__ import annotations
 
 import os
-import shutil
-import subprocess
 import sys
 
 MIN = (3, 11)
@@ -20,8 +19,64 @@ INSTALL_MSG = (
 )
 
 
+def which(name):
+    """The program PATH gives for name, or None. `shutil.which` without its imports, or the current folder."""
+    for folder in os.environ.get("PATH", os.defpath).split(os.pathsep):
+        path = os.path.join(folder, name)
+        if folder and os.path.isfile(path) and os.access(path, os.X_OK):
+            return path
+    return None
+
+
+def cache_file():
+    return os.path.join(os.environ.get("HARNESS_HOME") or os.path.expanduser("~/.harness"), "interpreter")
+
+
+def _entry(path):
+    """What the cache holds for path, or None when it may not be cached.
+
+    Only an interpreter PATH gives right now under one of the names below counts. The file can be
+    edited by anyone who can run a command, so it never adds a program that was not already in reach.
+    """
+    if not os.path.isabs(path) or path not in [which(name) for name in NAMES + ("python3",)]:
+        return None
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return "%s\n%d %d %d\n" % (path, st.st_mtime_ns, st.st_size, st.st_ino)
+
+
+def cached():
+    """The interpreter an earlier lookup found, while its file and PATH are as they were. Else None."""
+    try:
+        with open(cache_file(), encoding="utf-8") as f:
+            held = f.read(8192)
+        path = held.split("\n", 1)[0]
+        return path if held == _entry(path) else None
+    except (OSError, ValueError):
+        return None
+
+
+def remember(path):
+    """Keep what the full lookup found. A cache that cannot be written only costs time."""
+    entry = _entry(path)
+    if entry is None:
+        return
+    target = cache_file()
+    part = "%s.%d" % (target, os.getpid())
+    try:
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        with open(part, "w", encoding="utf-8") as f:
+            f.write(entry)
+        os.replace(part, target)
+    except (OSError, ValueError):
+        pass
+
+
 def version_of(exe):
     """Return (major, minor) for exe, or None if it cannot be probed."""
+    import subprocess
     try:
         out = subprocess.check_output(
             [exe, "-c", "import sys; print('%d.%d' % sys.version_info[:2])"],
@@ -36,18 +91,19 @@ def version_of(exe):
 
 def resolve():
     """Pick the first Python 3.11+ the hooks and entry scripts should use, or None."""
+    import subprocess
     for name in NAMES:
-        path = shutil.which(name)
+        path = which(name)
         if path:
             ver = version_of(path)
             if ver and ver >= MIN:
                 return path
-    path = shutil.which("python3")
+    path = which("python3")
     if path:
         ver = version_of(path)
         if ver and ver >= MIN:
             return path
-    uv = shutil.which("uv")
+    uv = which("uv")
     if uv:
         try:
             out = subprocess.check_output(

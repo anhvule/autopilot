@@ -113,6 +113,10 @@ def run_jobs(tests: Path, names: list[str], jobs: int) -> int:
             if not ok:
                 failed.append(job["name"])
                 print(job["out"] or "it ran no test", flush=True)
+            else:  # a passing file's output is dropped, except what it measured
+                for line in job["out"].splitlines():
+                    if line.startswith("HOOK TIME"):
+                        print(f"  {line}", flush=True)
     print(f"\nSLOWEST {min(SLOWEST, len(took))}")
     for seconds, test in sorted(took, reverse=True)[:SLOWEST]:
         print(f"  {seconds:6.2f}s {test}")
