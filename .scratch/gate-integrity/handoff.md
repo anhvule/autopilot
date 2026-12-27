@@ -22,7 +22,7 @@ Milestones M1 and M2 are finished, and M3 is under way. 08 (PR #95), 09 (PR #96)
 
 Tickets 23 (a Team repo's config) and 24 (the done gates nobody rechecks) were added on 2026-12-26, for two gaps 08 left.
 
-14 is on `gate-integrity/14-one-tower-checked-taps`, in a draft PR into the same branch.
+14 is on `gate-integrity/14-one-tower-checked-taps`, in draft PR #104 into the same branch.
 
 **Next batch:** open now, in any order: 15, 16, 17, 21 (then 22).
 
@@ -291,7 +291,7 @@ Choices made in 20 that the ticket left open:
 ## Tests
 
 - `python3 selftest.py --jobs 3` takes about 13 minutes on two cores. `python3 selftest.py test_guard` runs one file.
-- Last run (2026-12-27, with 12): 1177 tests, and every one passes except **`test_gc_reaps_gone_root_and_stops_orphan`** in `test_api`. It fails the same way in the cloud workspace on the code before this work, and passes in CI. The cause is the workspace: the server is stopped, but process 1 there takes a second or more to clear a dead process, so `_pid_alive` still finds it (state `Z`). The harness is not at fault.
+- Last run (2026-12-27, with 14): 1191 tests, and every one passes except **`test_gc_reaps_gone_root_and_stops_orphan`** in `test_api`. It fails the same way in the cloud workspace on the code before this work, and passes in CI. The cause is the workspace: the server is stopped, but process 1 there takes a second or more to clear a dead process, so `_pid_alive` still finds it (state `Z`). The harness is not at fault.
 - A full run can leave a `fake_api_server.py` behind (one on port 20000 with 13, on 8800 before). It is not from that test, which leaves none when run alone. The next run may then fail about 80 API tests. Before rerunning: `pgrep -af fake_api_server`, then `kill -9` those pids.
 - `test_entry_launcher` needs a Python older than 3.11. `uv python install 3.10` puts one in `~/.local/bin`; add that folder to `PATH`.
 - `test_scenario_pack_serves_logs_and_stops` in `test_ios` was flaky until 08: the iOS mock answered before it wrote its log line. It now logs first.
