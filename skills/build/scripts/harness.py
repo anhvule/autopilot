@@ -877,7 +877,7 @@ def observe_flaky(r: core.Run, ad, where: str, cmd: str, res: dict, built: core.
     """Feed one test run to the flaky record. `built` holds the build and tree the command ran on."""
     output, passed = Path(res["log"]).read_text(), res["exit"] == 0
     env = not passed and core.classify_failure(ad, "test", output, r) in ("ENV_FLAKY", "ENV_BLOCKED", "UNVERIFIABLE")
-    flaky.observe(r, where, cmd, passed, output, built.build_id(), built.tree_id(), core.now(),
+    flaky.observe(r, where, cmd, passed, output, built.build_fingerprint(), built.tree_id(), core.now(),
                   known_red.test_namer(ad), covers, env)
 
 
@@ -918,10 +918,10 @@ def cmd_checks(a) -> int:
             continue
         files = " ".join(shlex.quote(f) for f in a.files) if a.files else ""
         cmd = cmd.replace("{files}", files)
-        # A fresh Run: lint or typecheck may have rewritten files, and build_id is cached.
+        # A fresh Run: lint or typecheck may have rewritten files, and the Build fingerprint is cached.
         built = core.Run(r.key)
         if name == "test":
-            built.build_id()
+            built.build_fingerprint()
         res = core.run_command(core.expand(cmd, r), root, r.dir / "logs" / f"check-{name}.log",
                                cmds.get("tests_ran_regex", "") if name == "test" else "", ad.count_tests,
                                redact=scrub)
@@ -992,7 +992,7 @@ def cmd_checks(a) -> int:
     if not a.files:
         persisted = [scrub_result_cmd(res, scrub) for res in results]
         (r.dir / "verify" / "checks.json").write_text(json.dumps(
-            {"build": r.build_id(), "at": core.now(), "ok": ok, "results": persisted}, indent=2))
+            {"build": r.build_fingerprint(), "at": core.now(), "ok": ok, "results": persisted}, indent=2))
     if capped:
         return 3
     return 0 if ok else 1
@@ -1071,7 +1071,7 @@ def build_changed_at(r: core.Run) -> tuple[int, str]:
         at = folder.stat().st_mtime_ns
         if not (r.root / rel).exists() and at > latest:
             latest, what = at, f"{rel} was deleted"
-    build = r.build_id()
+    build = r.build_fingerprint()
     for row in core.proofs(r):
         if row.get("build") != build and row.get("at"):
             at = int(dt.datetime.fromisoformat(row["at"]).timestamp()) * 10 ** 9
@@ -1123,7 +1123,7 @@ def cmd_prove(a) -> int:
     given = evidence_file(r, a.evidence) if a.evidence else ""
     if a.reproduction:
         diagnosis.check_reproduction_args(r, a, base_method)
-    build = r.build_id()
+    build = r.build_fingerprint()
     result, evidence = a.result, given
     ad = core.adapter(r)
     redact = core.adapter_redact(ad, r)
@@ -1346,94 +1346,120 @@ def cmd_review(a) -> int:
     undecided = review_rounds.lane_problem(r.state())
     if undecided and a.action != "resolve":
         raise core.Fail(undecided)
-    reviews = core.load_reviews(r)
-    if a.action == "record":
-        data = json.loads(Path(a.file).read_text())
-        kind = data.get("kind")
-        if kind not in ("plan", "diagnosis", "code", "fresh", "security"):
-            raise core.Usage("review kind must be plan | diagnosis | code | fresh | security")
-        if kind == "diagnosis" and not (diagnosis.investigates(r.state()) and (r.dir / "diagnosis.md").exists()):
-            raise core.Usage("a diagnosis review needs an investigate run with a diagnosis.md")
-        head = r.head()
-        if kind in review_rounds.CHAINED and data.get("head") != head:
-            raise core.Fail(f"review covers {str(data.get('head'))[:12]}, but HEAD is {head[:12]}: re-review HEAD")
-        state = r.state()
-        base = state.get("base_sha", "")
-        start_problem = review_rounds.start_problem(kind, data, reviews, base)
-        if start_problem:
-            raise core.Fail(start_problem)
-        kinds = review_rounds.required(
-            state, security=bool(review_rounds.security_triggers(r)))
-        capped = review_rounds.cap_refusal(state, reviews, kind, head) if kind in kinds else ""
-        if capped:
-            raise core.Fail(capped)
-        exemptions = recorded_exemptions(r, data["exemptions"], kind) if "exemptions" in data else None
-        checks, n = core.known_checks(r.main), len(reviews) + 1
-        findings, raised = review_rounds.read_findings(
-            data.get("findings", []), kind, f"R{n}", checks, lambda path, line: old_line_problem(r, path, line))
-        entry = {"n": n, "kind": kind, "head": data.get("head", head), "at": core.now(),
-                 "file": str(Path(a.file).resolve()), "findings": findings}
-        named = str(data.get("from") or "").strip() if kind in review_rounds.CHAINED and "from" in data else ""
-        if named:
-            entry["from"] = review_rounds.canon_start(named, review_rounds.covered_through(reviews, kind, base))
-        if exemptions is not None:
-            entry["exemptions"] = exemptions
-        if kind == "diagnosis":
-            entry["diagnosis"] = diagnosis.fingerprint(r)
-        reviews.append(entry)
-        core.reviews_path(r).write_text(json.dumps(reviews, indent=2))
-        counts = {s: sum(f["severity"] == s for f in findings) for s in review_rounds.SEVERITIES}
-        r.journal("found", f"review R{n} ({kind}) P1={counts['P1']} P2={counts['P2']} P3={counts['P3']}")
-        print(f"RECORDED R{n} {kind} " + " ".join(f"{s}={c}" for s, c in counts.items()))
-        for ex in exemptions or []:
-            print(f"EXEMPT {ex['item']}: {ex['reason']}")
-        if raised:
-            print(f"LESSON FLOOR raised to P2: {', '.join(raised)}")
-        counted = review_rounds.since_reset(reviews, state)
-        if kind in kinds and review_rounds.round_ended(counted, kinds, head):
-            number = review_rounds.round_count(counted, kinds) + review_rounds.returns(state)
-            opened = review_rounds.open_blocking(reviews)
-            if number >= review_rounds.CAP and opened:
-                listed = ", ".join(f"{f['id']} ({f['severity']}) {f.get('file', '')}".rstrip() for f in opened)
-                files = ", ".join(review_rounds.repeat_files(reviews)) or "none"
-                return review_rounds.open_cap(r, number, head, f"ended with open findings: {listed}",
-                                              f"Files flagged in more than one round: {files}. ")
-            if state.get("review_extra") == "1":
-                r.set(review_cap_head="", review_cap_round="", review_extra="")
+    action = {"record": review_record, "resolve": review_resolve}.get(a.action, review_status)
+    return action(r, a, core.load_reviews(r))
+
+
+def review_record(r: core.Run, a, reviews: list[dict]) -> int:
+    data = json.loads(Path(a.file).read_text())
+    head = refuse_review(r, data, reviews)
+    kind, state = data["kind"], r.state()
+    kinds = review_rounds.required(state, security=bool(review_rounds.security_triggers(r)))
+    capped = review_rounds.cap_refusal(state, reviews, kind, head) if kind in kinds else ""
+    if capped:
+        raise core.Fail(capped)
+    entry, raised = review_entry(r, a, data, reviews, head)
+    reviews.append(entry)
+    core.reviews_path(r).write_text(json.dumps(reviews, indent=2))
+    counts = {s: sum(f["severity"] == s for f in entry["findings"]) for s in review_rounds.SEVERITIES}
+    r.journal("found", f"review R{entry['n']} ({kind}) P1={counts['P1']} P2={counts['P2']} P3={counts['P3']}")
+    print(f"RECORDED R{entry['n']} {kind} " + " ".join(f"{s}={c}" for s, c in counts.items()))
+    for ex in entry.get("exemptions") or []:
+        print(f"EXEMPT {ex['item']}: {ex['reason']}")
+    if raised:
+        print(f"REVIEW CHECK raised to P2: {', '.join(raised)}")
+    return end_round(r, reviews, kinds, head) if kind in kinds else 0
+
+
+def refuse_review(r: core.Run, data: dict, reviews: list[dict]) -> str:
+    """Raise when this review cannot be recorded: its kind, the commit it covers, or where it starts. Returns HEAD."""
+    kind = data.get("kind")
+    if kind not in ("plan", "diagnosis", "code", "fresh", "security"):
+        raise core.Usage("review kind must be plan | diagnosis | code | fresh | security")
+    if kind == "diagnosis" and not (diagnosis.investigates(r.state()) and (r.dir / "diagnosis.md").exists()):
+        raise core.Usage("a diagnosis review needs an investigate run with a diagnosis.md")
+    head = r.head()
+    if kind in review_rounds.CHAINED and data.get("head") != head:
+        raise core.Fail(f"review covers {str(data.get('head'))[:12]}, but HEAD is {head[:12]}: re-review HEAD")
+    start_problem = review_rounds.start_problem(kind, data, reviews, r.state().get("base_sha", ""))
+    if start_problem:
+        raise core.Fail(start_problem)
+    return head
+
+
+def review_entry(r: core.Run, a, data: dict, reviews: list[dict], head: str) -> tuple[dict, list[str]]:
+    """The review as it is stored, and the ids of the findings a Review check raised."""
+    kind, n = data["kind"], len(reviews) + 1
+    exemptions = recorded_exemptions(r, data["exemptions"], kind) if "exemptions" in data else None
+    findings, raised = review_rounds.read_findings(
+        data.get("findings", []), kind, f"R{n}", core.known_checks(r.main),
+        lambda path, line: old_line_problem(r, path, line))
+    entry = {"n": n, "kind": kind, "head": data.get("head", head), "at": core.now(),
+             "file": str(Path(a.file).resolve()), "findings": findings}
+    named = str(data.get("from") or "").strip() if kind in review_rounds.CHAINED and "from" in data else ""
+    if named:
+        covered = review_rounds.covered_through(reviews, kind, r.state().get("base_sha", ""))
+        entry["from"] = review_rounds.canon_start(named, covered)
+    if exemptions is not None:
+        entry["exemptions"] = exemptions
+    if kind == "diagnosis":
+        entry["diagnosis"] = diagnosis.fingerprint(r)
+    return entry, raised
+
+
+def end_round(r: core.Run, reviews: list[dict], kinds: list[str], head: str) -> int:
+    """When this review ended a round: open the round cap, or lift it after the extra round. Returns the exit code."""
+    state = r.state()
+    counted = review_rounds.since_reset(reviews, state)
+    if not review_rounds.round_ended(counted, kinds, head):
         return 0
-    if a.action == "resolve":
-        if a.how == "fixed" and a.reason:
-            raise core.Usage("marking a finding fixed takes no --reason")
-        if a.how == "rejected" and not a.note:
-            raise core.Usage("rejecting a finding needs --note with the reason")
-        if a.how == "rejected" and a.reason not in REJECTION_REASONS:
-            raise core.Usage("rejecting a finding needs --reason wrong, intentional or not-worth-it")
-        for rv in reviews:
-            for f in rv["findings"]:
-                if f["id"] == a.finding:
-                    f["status"], f["resolution"] = a.how, a.note or ""
-                    if a.how == "rejected":
-                        f["reason"] = a.reason
-                    core.reviews_path(r).write_text(json.dumps(reviews, indent=2))
-                    r.journal("fixed" if a.how == "fixed" else "decided",
-                              f"{a.finding} {a.how} {a.reason or ''} {a.note or ''}".strip())
-                    print(f"{a.finding} {a.how}" + (f" {a.reason}" if a.reason else ""))
-                    return 0
+    number = review_rounds.round_count(counted, kinds) + review_rounds.returns(state)
+    opened = review_rounds.open_blocking(reviews)
+    if number >= review_rounds.CAP and opened:
+        listed = ", ".join(f"{f['id']} ({f['severity']}) {f.get('file', '')}".rstrip() for f in opened)
+        files = ", ".join(review_rounds.repeat_files(reviews)) or "none"
+        return review_rounds.open_cap(r, number, head, f"ended with open findings: {listed}",
+                                      f"Files flagged in more than one round: {files}. ")
+    if state.get("review_extra") == "1":
+        r.set(review_cap_head="", review_cap_round="", review_extra="")
+    return 0
+
+
+def review_resolve(r: core.Run, a, reviews: list[dict]) -> int:
+    if a.how == "fixed" and a.reason:
+        raise core.Usage("marking a finding fixed takes no --reason")
+    if a.how == "rejected" and not a.note:
+        raise core.Usage("rejecting a finding needs --note with the reason")
+    if a.how == "rejected" and a.reason not in REJECTION_REASONS:
+        raise core.Usage("rejecting a finding needs --reason wrong, intentional or not-worth-it")
+    found = next((f for rv in reviews for f in rv["findings"] if f["id"] == a.finding), None)
+    if found is None:
         raise core.Usage(f"no finding {a.finding}")
-    capped = review_rounds.cap_problem(r.state())
+    found["status"], found["resolution"] = a.how, a.note or ""
+    if a.how == "rejected":
+        found["reason"] = a.reason
+    core.reviews_path(r).write_text(json.dumps(reviews, indent=2))
+    r.journal("fixed" if a.how == "fixed" else "decided",
+              f"{a.finding} {a.how} {a.reason or ''} {a.note or ''}".strip())
+    print(f"{a.finding} {a.how}" + (f" {a.reason}" if a.reason else ""))
+    return 0
+
+
+def review_status(r: core.Run, a, reviews: list[dict]) -> int:
+    state = r.state()
+    capped = review_rounds.cap_problem(state)
     problems = review_problems(r, reviews) + ([capped] if capped else [])
-    base = r.state().get("base_sha", "")
     triggers = review_rounds.security_triggers(r)
     for line in review_rounds.status_lines(
-            reviews, review_rounds.required(r.state(), security=bool(triggers)),
-            base, r.head(), triggers, review_rounds.returns(r.state())):
+            reviews, review_rounds.required(state, security=bool(triggers)),
+            state.get("base_sha", ""), r.head(), triggers, review_rounds.returns(state)):
         print(line)
     for rv in reviews:
-        opened = [f for f in rv["findings"] if f["status"] == "open"]
         shown = []
-        for f in opened:
-            also = "".join(f" {i['file']}:{i['line']}" for i in f.get("instances") or [])
-            shown.append(f"{f['id']}({f['severity']}){also}")
+        for f in rv["findings"]:
+            if f["status"] == "open":
+                also = "".join(f" {i['file']}:{i['line']}" for i in f.get("instances") or [])
+                shown.append(f"{f['id']}({f['severity']}){also}")
         print(f"R{rv['n']} {rv['kind']} @{rv['head'][:12]} open: " + (", ".join(shown) or "none"))
     if problems:
         print("NOT CLEAR:\n" + "\n".join(f"  - {p}" for p in problems))
@@ -1573,7 +1599,7 @@ def final_test_count(r: core.Run) -> tuple[int | None, str]:
     if not path.is_file():
         return None, "no test count for the final build"
     data = json.loads(path.read_text())
-    if data.get("build") != r.build_id():
+    if data.get("build") != r.build_fingerprint():
         return None, "no test count for the final build"
     for res in data.get("results", []):
         if res.get("name") != "test":
@@ -1745,8 +1771,8 @@ def cmd_done(a) -> int:
         if not p.exists():
             return ["no full `checks` run recorded"]
         c = json.loads(p.read_text())
-        if c["build"] != r.build_id():
-            return [f"checks ran on {c['build'][:12]}, not the final tree {r.build_id()[:12]}"]
+        if c["build"] != r.build_fingerprint():
+            return [f"checks ran on {c['build'][:12]}, not the final tree {r.build_fingerprint()[:12]}"]
         return [] if c["ok"] else ["checks failed on the final tree"]
 
     def verify():

@@ -237,14 +237,14 @@ class Run:
         out = git(self.root, "status", "--porcelain")
         return [l for l in out.splitlines() if l.strip()]
 
-    def build_id(self) -> str:
+    def build_fingerprint(self) -> str:
         """Fingerprint of the built tree, plus adapter inputs when the adapter provides them.
 
         A clean tree is ``HEAD^{tree}``. A dirty tree is hashed through a temporary index,
         so the same files match whether or not they have been committed. There is no path
         ignore list. Adapters without ``fingerprint_extra(run)`` get that tree hash unchanged.
         """
-        cached = getattr(self, "_cached_build_id", None)
+        cached = getattr(self, "_cached_build_fingerprint", None)
         if cached is not None:
             return cached
         tree = self.tree_id()
@@ -253,11 +253,11 @@ class Run:
             result = tree
         else:
             result = hashlib.sha256(f"{tree}\0{extra}".encode()).hexdigest()
-        self._cached_build_id = result
+        self._cached_build_fingerprint = result
         return result
 
     def tree_id(self) -> str:
-        """The git tree of the files as they are, committed or not. Cached like ``build_id``."""
+        """The git tree of the files as they are, committed or not. Cached like ``build_fingerprint``."""
         if getattr(self, "_cached_tree_id", None) is None:
             self._cached_tree_id = self._tree_hash()
         return self._cached_tree_id

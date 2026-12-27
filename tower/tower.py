@@ -144,8 +144,8 @@ def autopilot_repos() -> dict:
     return tomllib.loads(path.read_text()).get("repos") or {}
 
 
-def handoff_verdict(repo_path: Path, tid: str) -> str:
-    """Needs-you snippet from task/<T>/handoff.md. Empty when missing — never invents a verdict."""
+def handoff_needs(repo_path: Path, tid: str) -> str:
+    """The Needs-you text from task/<T>/handoff.md. Empty when missing — never invents one."""
     path = Path(repo_path) / "task" / tid / "handoff.md"
     if not path.exists():
         return ""
@@ -156,16 +156,16 @@ def handoff_verdict(repo_path: Path, tid: str) -> str:
 
 
 def delivered_text(tid: str, rec: dict, repos: dict | None = None) -> str:
-    """PR-ready notice: title, handoff verdict, and link — omitting any piece that is missing."""
+    """PR-ready notice: title, Needs-you text, and link — omitting any piece that is missing."""
     detail = rec.get("detail", "")
     title = (rec.get("title") or "").strip()
     link = (m.group(0) if (m := URL_RE.search(detail)) else "")
-    verdict = ""
+    needs = ""
     repo = rec.get("repo", "")
     repo_cfg = (repos if repos is not None else autopilot_repos()).get(repo) or {}
     if repo_cfg.get("path"):
-        verdict = handoff_verdict(Path(repo_cfg["path"]).expanduser(), tid)
-    parts = [p for p in (title, verdict, link) if p]
+        needs = handoff_needs(Path(repo_cfg["path"]).expanduser(), tid)
+    parts = [p for p in (title, needs, link) if p]
     return f"{NOTICE['delivered']} · {' · '.join(parts if parts else [detail or tid])}"
 
 

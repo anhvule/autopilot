@@ -435,7 +435,7 @@ def reproductions(r) -> tuple[bool, list[dict]]:
     ever = [p for p in core.proofs(r) if p.get("reproduction") and p.get("deployed", {}).get("sha", sha) == sha]
     if not ever:
         return False, []
-    build = r.build_id()
+    build = r.build_fingerprint()
     return True, list({p["item"]: p for p in ever if p["build"] == build}.values())
 
 
@@ -452,7 +452,7 @@ def reproduction_problems(r) -> list[str]:
                 if p["result"] == "fail"]
     if never_seen(r, ever):
         return []
-    return [f"no Reproduction proof on build {r.build_id()[:12]}: "
+    return [f"no Reproduction proof on build {r.build_fingerprint()[:12]}: "
             f"`harness prove {r.key} A1 --method <m> --reproduction --cmd \"<the check>\"`"]
 
 

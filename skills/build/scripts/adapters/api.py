@@ -938,7 +938,7 @@ def run_e2e_vitest(r, *, tags: list[str], spec: str | None = None,
     log_path = r.dir / "logs" / "api-e2e.log"
     log_path.parent.mkdir(parents=True, exist_ok=True)
     cmd_display = " ".join(shlex.quote(a) for a in argv)
-    build = r.build_id()
+    build = r.build_fingerprint()
     selected = " ".join([*tags, spec or ""])
     try:
         proc = subprocess.run(argv, cwd=str(r.root), capture_output=True, text=True, env=env)
@@ -1888,7 +1888,7 @@ def load_generated_base(main: Path, base_ref: str) -> dict:
 
 
 def write_contract_artifacts(
-    out_dir: Path, base: dict, head: dict, result: dict, *, build_id: str,
+    out_dir: Path, base: dict, head: dict, result: dict, *, fingerprint: str,
 ) -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / "base.json").write_text(json.dumps(base, indent=2) + "\n")
@@ -1904,7 +1904,7 @@ def write_contract_artifacts(
             ("\n".join(result["notes"]) + "\n") if result["notes"] else ""
         )
     # Stamp the build the diff ran against so `done` can require this exact tree.
-    (out_dir / "build.txt").write_text(build_id + "\n")
+    (out_dir / "build.txt").write_text(fingerprint + "\n")
 
 
 def _default_base_ref(r) -> str:
@@ -2458,7 +2458,7 @@ def cmd_contract_diff(a) -> int:
             result = prod_result
 
     out_dir = r.dir / "verify" / "contract"
-    write_contract_artifacts(out_dir, base, head, result, build_id=r.build_id())
+    write_contract_artifacts(out_dir, base, head, result, fingerprint=r.build_fingerprint())
     note_n = len(result.get("notes") or [])
     r.journal(
         "decided",
@@ -2526,7 +2526,7 @@ def contract_gate(r) -> list[str]:
         return []
 
     out_dir = r.dir / "verify" / "contract"
-    build = r.build_id()
+    build = r.build_fingerprint()
     stamped = ""
     stamp_path = out_dir / "build.txt"
     if stamp_path.is_file():

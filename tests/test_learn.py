@@ -81,6 +81,18 @@ class Scoreboard(unittest.TestCase):
         self.assertIn("ESCAPE ABC-20 fix missed by review: double submit", out)
         self.assertIn("RC-1 fired in 1 of 5 runs", out)
 
+    def test_an_older_scorecard_is_read_under_todays_keys(self):
+        """0.7.66 and older wrote `lesson_floor_raises`. The file itself is left as it is."""
+        fake_run(self.main, "ABC-1", lesson_floor_raises=2)
+        fake_run(self.main, "ABC-2", review_check_raises=1)
+        saved = self.main / "task" / "_archive" / "ABC-1" / "scorecard.json"
+        before = saved.read_text()
+        code, out = self.r.h("scoreboard", "--json")
+        self.assertEqual(code, 0, out)
+        self.assertEqual({c["ticket"]: c["review_check_raises"] for c in json.loads(out)}, {"ABC-1": 2, "ABC-2": 1})
+        self.assertNotIn("lesson_floor_raises", out)
+        self.assertEqual(saved.read_text(), before)
+
 
 class Retro(unittest.TestCase):
     def setUp(self):

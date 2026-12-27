@@ -70,7 +70,7 @@ class DataIntegritySeverity(unittest.TestCase):
         code, out = self.record(data, "r4-f1-check.json")
         self.assertEqual(code, 1, out)
         self.assertIn("data-integrity", out)
-        self.assertNotIn("LESSON FLOOR", out)
+        self.assertNotIn("REVIEW CHECK", out)
         self.assertFalse((self.r.run_dir / "reports" / "reviews.json").exists())
 
     def test_p1_data_integrity_is_accepted_and_an_untagged_p3_still_records(self):

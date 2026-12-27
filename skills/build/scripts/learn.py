@@ -463,7 +463,7 @@ def write_scorecard(r, d: Path) -> dict:
         "rejections": rejection_counts(reviews),
         "pre_existing": review_rounds.pre_existing_counts(reviews),
         "findings": {sev: sum(f["severity"] == sev for f in findings) for sev in ("P1", "P2", "P3")},
-        "lesson_floor_raises": sum(bool(f.get("raised")) for f in findings),
+        "review_check_raises": sum(bool(f.get("raised")) for f in findings),
         "checks_fired": sorted({f["check"] for f in findings if f.get("check")}),
         "items": len(latest), "proven": sum(p["result"] == "pass" for p in latest.values()),
         "not_verified": sum(p["result"] == "not-verified" for p in latest.values()),
@@ -529,13 +529,18 @@ def retro_log(main: Path) -> list[dict]:
     return json.loads(p.read_text()) if p.exists() else []
 
 
+# Scorecard keys that were renamed: the name in an older Scorecard, and the one it has now.
+RENAMED_KEYS = {"lesson_floor_raises": "review_check_raises"}
+
+
+def read_card(path: Path) -> dict:
+    """A saved Scorecard, with the keys of an older one under their names of today."""
+    return {RENAMED_KEYS.get(key, key): value for key, value in json.loads(path.read_text()).items()}
+
+
 def cards(main: Path) -> list[dict]:
-    out = []
-    for d in all_run_dirs(main):
-        p = d / "scorecard.json"
-        if p.exists():
-            out.append(json.loads(p.read_text()))
-    return out
+    saved = (d / "scorecard.json" for d in all_run_dirs(main))
+    return [read_card(path) for path in saved if path.exists()]
 
 
 def finished_at(record: dict) -> str:
