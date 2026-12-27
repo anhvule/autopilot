@@ -1,6 +1,5 @@
 """One protocol names every adapter hook, and one registry every adapter (gate integrity ticket 21, ADR 0001)."""
 import ast
-import dataclasses
 import json
 import shutil
 import subprocess
@@ -95,7 +94,7 @@ class Protocol(unittest.TestCase):
     def test_every_hook_on_the_protocol_is_called(self):
         read = {node.attr for path in OUTSIDE for node in ast.walk(ast.parse(path.read_text()))
                 if isinstance(node, ast.Attribute)}
-        self.assertEqual({f.name for f in dataclasses.fields(Adapter)} - read, set())
+        self.assertEqual(set(Adapter._fields) - read, set())
 
     def test_a_hook_the_protocol_does_not_name_fails_as_the_adapter_loads(self):
         with self.assertRaisesRegex(TypeError, "detct"):
@@ -157,10 +156,10 @@ class Shared(unittest.TestCase):
 
 
 class Loading(Hook):
-    def test_the_guard_loads_every_adapter_and_no_network_library(self):
+    def test_the_guard_loads_every_adapter_and_no_slow_library(self):
         loaded = self.traced("Bash", {"command": "ls"}, self.r.main)["loaded"]
         self.assertLessEqual({f"adapters.{name}" for name in adapters.REGISTRY}, set(loaded))
-        self.assertEqual({"urllib.request", "http.client", "ssl"} & set(loaded), set())
+        self.assertEqual({"urllib.request", "http.client", "ssl", "dataclasses", "inspect"} & set(loaded), set())
 
 
 class CopiedPlugin(unittest.TestCase):

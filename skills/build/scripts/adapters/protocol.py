@@ -4,14 +4,15 @@ An adapter module ends with `ADAPTER = Adapter(name=…, detect=…, …)` and g
 of each other hook is what the core does without it, so no caller has to ask whether a hook is there. A hook name
 that is not declared here fails as the adapter loads.
 
-This module imports no harness code, so an adapter and the core can both use it.
+This module imports no harness code, so an adapter and the core can both use it. These are named tuples and not
+dataclasses: `dataclasses` loads `inspect`, which would cost every guarded call several milliseconds.
 """
 from __future__ import annotations
 
 import contextlib
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any, ContextManager, NamedTuple
 
 
@@ -37,15 +38,14 @@ class Slot(NamedTuple):
 
 
 # The rest are optional. A hook takes no handle to the core: it imports `core` itself.
-@dataclass(frozen=True, kw_only=True)
-class Adapter:
+class Adapter(NamedTuple):
     name: str
     detect: Callable[[Path], dict]                    # (repo) -> suggested [commands], with `stack` and `runner`
     count_tests: Callable[[str, str], int]            # (regex, output) -> tests that ran
 
     # Bootstrap and doctor
     markers: Callable[[Path, list[str]], list[str]] | None = None  # (repo, tracked files) -> why this adapter may fit
-    probe_suggestion: Mapping[str, str] = field(default_factory=dict)  # probe name -> a command to offer the owner
+    probe_suggestion: Mapping[str, str] = MappingProxyType({})  # probe name -> a command to offer the owner
     bootstrap_worktree_copy: Callable[[Path], list[str]] = lambda main: []  # untracked files every worktree needs
     seal_secret_excludes: Callable[[Path], None] = lambda main: None
     doctor_checks: Callable[[Path, dict], list] = lambda main, cfg: []  # (repo, config) -> [(name, () -> problem)]

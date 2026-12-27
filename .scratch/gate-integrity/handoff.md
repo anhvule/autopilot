@@ -161,7 +161,7 @@ Added by 21 (first PR):
 - **`core.all_adapters()`** is for what holds in a repo of any stack: `core.slots()` (the placeholders), `core.excludes()`, the script-owned keys and `secret_values`. `core.server_slots(cmd)` gives the ones that stand for a server's port.
 - **`secret_text.py`** has `redact_auth()` and `root_secret_files()`, which are about no stack. They were in `api.py`.
 - **`trial`** is the hook for doctor's round trip: iOS holds a simulator from the pin for as long as it lasts.
-- **`api.py` imports `urllib.request` inside the functions that use it.** The guard loads every adapter on every call, and a test fails when that brings in a network library. A new adapter has to do the same with a slow import.
+- **`api.py` imports `urllib.request` inside the functions that use it.** The guard loads every adapter on every call, and a test fails when that brings in a network library, `dataclasses` or `inspect`. A new adapter has to keep a slow import inside a function too.
 
 ## Choices made that the tickets left open
 
