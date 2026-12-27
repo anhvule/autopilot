@@ -8,7 +8,7 @@ Tower defaults to **shadow mode**: it runs the full check-once pass and appends 
 |---|---|---|
 | `shadow` | `true` | Log would-sends; send nothing |
 | `live_reviewed` | `false` | Set `true` only after the shadow-week + cost review |
-| `chat_id` | (required) | Owner's Telegram chat |
+| `chat_id` | (required) | Owner's private chat with the bot. In a group, notices go out and taps do nothing |
 | `slack_channels` / `slack_interval` | `[]` / `900` | Slack pull allowlist and cadence |
 | `hub_root` / `clarify_globs` | | Clarify answers and Slack Run → hub task |
 
@@ -55,6 +55,16 @@ Live Telegram requires **both** `shadow = false` and `live_reviewed = true`. Set
    Then `tower.py run` constructs the real Telegram client, sends notices, and polls for taps. Force shadow anytime with `--shadow`.
 
 4. **Sanity** — `tower.py check` prints the current mode (shadow / blocked-live / live) plus chat_id and token status.
+
+## Taps
+
+- **One Tower.** `tower.py run` holds `~/.harness/tower/tower.lock`. A second one exits 2, a shadow one included.
+- **Only you.** A tap or a question counts only when you sent it, in your private chat with the bot. There `chat_id` is also your user id. In a group it is not, so nothing counts, and `tower.py check` says so.
+- **Once.** Tower saves its place in Telegram's stream (`updates.json`) before it handles each tap, so a restart never repeats one. If it stopped in the middle of a tap, it tells you, and you tap again.
+- **Made while Tower was off.** Telegram keeps taps for a day. After a restart every one counts, except Send: Tower posts nothing and asks you to tap Send again. A gap of 15 minutes between polls, such as a sleeping Mac, counts as off too. With `run --once` every tap is made while Tower is off, so Send needs the running loop.
+- **A Send in doubt.** After a crash or a timeout in the middle of a post, Slack may or may not have it. Tower asks, with **Send again** and **Drop**, and posts nothing until you tap. When Slack plainly refused, the draft stays and Send works again.
+
+If you give Tower another bot, delete `updates.json`: the new bot counts its updates from another number.
 
 ## Selftest
 
