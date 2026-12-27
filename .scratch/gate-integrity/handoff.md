@@ -8,8 +8,7 @@ Read this, then `spec.md`, then only the tickets in your batch. Work a small bat
 |---|---|
 | 01–10, 18, 19 | done, one commit each |
 | 20 | done, three commits (siblings with generic and iOS, then API, then the contract step) |
-| 11–17, 21, 22, 24 | not started |
-| 23 | not started, waits on triage |
+| 11–17, 21–24 | not started |
 
 18 and 19 came first because neither is blocked and both help the rest: a faster suite, and a core module for new code to import.
 
@@ -17,7 +16,7 @@ Milestone M1 is finished, and M2 is under way. 08 (PR #95) and 09 (PR #96) are m
 
 Tickets 23 (a Team repo's config) and 24 (the done gates nobody rechecks) were added on 2026-12-26, for two gaps 08 left.
 
-**Next batch:** 11, 12, 13 and 24, all open now. Also open now, in any order: 14, 15, 16, 17, 21 (then 22).
+**Next batch:** 11, 12, 13, 23 and 24, all open now. Also open now, in any order: 14, 15, 16, 17, 21 (then 22).
 
 ## What the next session can rely on
 
@@ -99,7 +98,7 @@ Choices made in 06 and 07 that the tickets left open:
 Choices made in 08 that the ticket left open:
 
 - **Who may verify**: any agent session is refused, not only the run's own (`CLAUDECODE` and the two session ids), then the recorded session, then any process above the caller that holds the run. So Autopilot must not be started from an agent session; the ticket would show as blocked with that reason.
-- **Team repo**: the base has no committed config, so the main checkout's file is used and the record's `config` says so. The run can edit that file. This is a real gap for team repos: ticket 23. It waits on triage for where the approved copy lives.
+- **Team repo**: the base has no committed config, so the main checkout's file is used and the record's `config` says so. The run can edit that file. This is a real gap for team repos: ticket 23. The owner settled where the approved copy lives: signed, in the Verification store, written by a command that refuses inside a run's session.
 - **Which PR**: it must come from this ticket's branch (`<prefix><t>` or `hotfix/<T>`), target the base (a Hotfix may target any release branch), and have the head that the remote branch has.
 - **Known-red**: the Verifier decides it again, by running the failed command where the PR head left the base. The run's own claim is not read.
 - **Not checked yet**: the I6 test count, `[done] extra` and the adapter's done gates, so deleting a test still passes here: ticket 24. A Hotfix's Forward-port PR is not verified either, and no ticket has that.
@@ -137,7 +136,7 @@ Choices made in 10 that the ticket left open:
 - **An open finding stays open** until its reviewer names it under `fixed`. A clean output that does not name it closes nothing.
 - **The same head is not reviewed twice**, except by a reviewer that failed. So running `harness verify` again after a dismissal costs no tokens, and the checks do run again.
 - **The reviewers run even when a check failed**, so the run gets everything in one return.
-- **The intent and the contract** are the run's copies, as the ticket says. The learned review checks come from the base.
+- **The intent and the contract** are the run's copies, as the ticket says. The learned review checks come from the base. A Team repo commits none, so there they come from the main checkout, which the run can edit: the same gap as its config, and 23 can cover both.
 - **What a reviewer may do**: read the worktree, run a short list of git commands there, and write in its own folder. It starts outside the PR's tree, so nothing there configures it. The owner's own user settings do load. This limits an honest reviewer that is misled; it is not a sandbox.
 - **A run whose window is gone** stays blocked and is told when the window is back. Restarting it is not covered; 15 could.
 - **Not exercised live.** The flags were checked against Claude Code 2.1.358 with no login. The first real Verification shows whether the permission rules let a reviewer do its work: read `reviews/<n>-<kind>/reviewer.log` in the Verification's folder.
