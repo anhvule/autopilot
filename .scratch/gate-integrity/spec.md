@@ -4,12 +4,12 @@
 
 Source: the two-axis code review of 2026-12-26 at `6ad8e80` (PR #93). Vocabulary: `CONTEXT.md`, plus "New terms" below. Architecture: ADR 0001 (shared core + stack adapter), ADR 0002 (goal-first), ADR 0004 (hooks fail closed), ADR 0007 (the run is not trusted with its own gates).
 
-Ordered delivery, in four milestones and 24 tickets. One ticket and one draft PR at a time. Milestone M1 has no blockers and goes first.
+Ordered delivery, in four milestones and 25 tickets. One ticket and one draft PR at a time. Milestone M1 has no blockers and goes first.
 
 - **M1 Honest checkers** (01–07): each gate does what `CONTEXT.md` says, even for an honest run.
 - **M2 Verifier** (08–13, 23, 24): delivery is decided outside the run.
 - **M3 Operating** (14–16): Tower, Autopilot and the Reviewer score.
-- **M4 Speed and structure** (17–22): the guard's latency, the selftest's time, and the core/adapter seam.
+- **M4 Speed and structure** (17–22, 25): the guard's latency, the selftest's time, and the core/adapter seam.
 
 ## New terms (to add to `CONTEXT.md` when their ticket lands)
 

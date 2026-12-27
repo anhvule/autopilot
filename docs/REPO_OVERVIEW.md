@@ -36,7 +36,7 @@ Plugin metadata: [`.claude-plugin/plugin.json`](../.claude-plugin/plugin.json) (
 | `.claude-plugin/plugin.json` | Plugin manifest and skill list |
 | `skills/build/` | Goal-first build skill + `scripts/harness.py` checkers |
 | `skills/build/scripts/` | `harness.py` (the CLI), `core.py` (the library every other module imports), `verify_index.py`, `pull_request.py`, `bootstrap.py`, `learn.py`, `trigger.py`, `tracker.py` and `keychain.py` (shared by Autopilot and Tower), adapters |
-| `skills/build/scripts/adapters/` | `generic.py`, `api.py`, `ios.py`, `ios_mock.py` |
+| `skills/build/scripts/adapters/` | The registry (`__init__.py`), the hooks an adapter may give (`protocol.py`), and `generic.py`, `api.py`, `ios.py`, `ios_mock.py` |
 | `skills/build/references/` | Ticket contract, run files, iOS rules |
 | `skills/build-cleanup/` | Post-merge cleanup |
 | `skills/harness-init/` | Bootstrap `.harness/` in a target repo |
@@ -154,7 +154,7 @@ Under [`agents/`](../agents/):
 
 ## 8. Adapters
 
-Core calls stack adapters through fixed hooks ([ADR 0001](adr/0001-shared-core-plus-generated-stack-adapter.md)).
+Core calls stack adapters through the hooks in [`protocol.py`](../skills/build/scripts/adapters/protocol.py) ([ADR 0001](adr/0001-shared-core-plus-generated-stack-adapter.md)). A new one takes its module and a line in the registry, `adapters/__init__.py`.
 
 | Adapter | Path | What it does |
 |---|---|---|

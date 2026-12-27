@@ -53,7 +53,9 @@ def _run(raw: bytes = b"") -> None:
     import core  # noqa: E402
     import gate_guard  # noqa: E402
     import probes  # noqa: E402
-    from adapters import ios  # noqa: E402
+    import adapters  # noqa: E402
+    adapters.load_all()  # one that cannot load would take its rules with it: raises, so exit 2 (ADR 0004)
+    from adapters import ios  # noqa: E402  (its rules are still in this file; ticket 21's second PR moves them)
     from markers import TOWER_SESSION_MARKER, TOWER_SLACK_SEND_MARKER  # noqa: E402
 
     TAP_TOOLS = re.compile(r"^mcp__.+__(tap|long_press|touch|batch)$")

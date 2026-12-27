@@ -30,9 +30,9 @@ def template(r: core.Run, cmd: str) -> str:
     root = s.get("worktree", "")
     if root and shlex.quote(root) == root:
         cmd = re.sub(rf"{re.escape(root)}(?![\w.-])", "{root}", cmd)
-    for slot, field in (("{port}", "api_port"), ("{inspector}", "api_inspector"), ("{mock_port}", "mock_port")):
-        if s.get(field):
-            cmd = re.sub(rf"(?i)\b(localhost|127\.0\.0\.1):{s[field]}(?!\d)", lambda m: f"{m[1]}:{slot}", cmd)
+    for slot in core.slots():
+        if slot.port and s.get(slot.key):
+            cmd = re.sub(rf"(?i)\b(localhost|127\.0\.0\.1):{s[slot.key]}(?!\d)", lambda m: f"{m[1]}:{slot.token}", cmd)
     return cmd
 
 
@@ -55,8 +55,7 @@ class Servers:
     def problem(self, config: dict, method: str) -> str:
         """Start what this method needs. Why it did not start, or ''. An adapter with none to offer is no problem."""
         kind = method if method.startswith("mock:") else "server"
-        serves = getattr(self.ad, "serves", None)
-        if self.up == kind or not serves or not serves(config, method):
+        if self.up == kind or not self.ad.serves(config, method):
             return ""
         if kind not in self.broken:
             self.stack.close()
@@ -84,7 +83,7 @@ def run_command(c: core.Run, root: Path, row: dict, log: Path, servers: Servers,
     base = method.split(":")[0]
     if same_command.checks_nothing(cmd):
         return "its command checks nothing"
-    slots = any(slot in cmd for slot in ("{port}", "{inspector}", "{mock_port}"))
+    slots = core.server_slots(cmd)
     regex = c.config["commands"].get("tests_ran_regex", "") if base in ("unit", "e2e") else ""
     if base in ("unit", "e2e") and not regex:
         return "the base sets no tests_ran_regex, so nothing shows that a test ran"

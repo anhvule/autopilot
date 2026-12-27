@@ -92,11 +92,10 @@ def _plain(words: list[str]) -> tuple:
 
 def selection(cmd: str, ad) -> tuple:
     """What a proof command selects. Equal selections are the same command."""
-    reduce = getattr(ad, "selected_tests", None) or (lambda words: None)
     links = _links(cmd)
     real = [words for op, words in links
             if words[0] not in NO_OPS and not (op in ("|", "|&") and words[0] in FILTERS)]
-    found = [reduce(words) or _plain(words) for words in real or [w for _, w in links]]
+    found = [ad.selected_tests(words) or _plain(words) for words in real or [w for _, w in links]]
     if any(link[:2] == ("words", "cd") for link in found):  # the order says where each one runs
         return tuple(dict.fromkeys(found))
     return tuple(sorted(set(found)))

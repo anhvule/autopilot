@@ -1,7 +1,7 @@
 """The core library: git, config, the run folder and its journal, time, and the two failure types.
 
 Siblings and adapters import this module, never the entry script. It imports none of them: an adapter
-is looked up by name through `adapter(run)`.
+is looked up in the registry (`adapters.REGISTRY`) when it is asked for.
 """
 from __future__ import annotations
 
@@ -9,7 +9,6 @@ import contextlib
 import datetime as dt
 import fnmatch
 import hashlib
-import importlib
 import json
 import os
 import re
@@ -20,7 +19,10 @@ import tempfile
 import tomllib
 from collections.abc import Callable
 from pathlib import Path
-from typing import NamedTuple
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from adapters.protocol import Adapter, Slot
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[3]
 # Each Proof method, and whether the Verifier can replay it on the PR head. The rest need a screen someone drove,
@@ -35,8 +37,7 @@ NOTHING_LINE = "Nothing needs you. Good to ship."
 ACTIVE_STATUSES = {"intake", "work"}
 CLAIMED = "claimed-done"              # `done` exited 0: the run's own claim, which only a Verification makes delivered
 FINISHED_STATUSES = {CLAIMED, "delivered"}
-EXCLUDES = ("task/", ".worktrees/", ".harness-dev.log", ".harness-port", ".harness/simulator-pin.json",
-            ".harness/doctor/")
+EXCLUDES = ("task/", ".worktrees/", ".harness/doctor/")  # the core's own; `excludes()` adds the adapters'
 SECRET_GLOBS = [".env", ".env.*", ".dev.vars", ".dev.vars.*", "*.pem", "*.key", "*.p12", "*.pfx",
                 "*.keystore", "*.jks", "id_rsa*", "id_ed25519*", "*.secrets", "secrets.*"]
 # What a secret looks like in a text, and what to call it.
@@ -156,36 +157,41 @@ def adapter_name(cfg: dict) -> str:
 
 def adapter_problem(name: str) -> str:
     """Why this `[adapter] name` cannot be used, or ''."""
-    from adapters import NAMES
-    return "" if name in NAMES else f"unknown adapter '{name}' (one of {', '.join(NAMES)})"
+    from adapters import REGISTRY
+    return "" if name in REGISTRY else f"unknown adapter '{name}' (one of {', '.join(REGISTRY)})"
 
 
-def load_adapter(name: str):
-    """The adapter module. One that is unknown or cannot load is an error: its gates must not vanish."""
+def load_adapter(name: str) -> Adapter:
+    """The adapter. One that is unknown or cannot load is an error: its gates must not vanish."""
+    import adapters
     problem = adapter_problem(name)
     if problem:
         raise Usage(problem)
     try:
-        return importlib.import_module(f"adapters.{name}")
+        return adapters.load(name)
     except Exception as e:
         raise Usage(f"adapter {name} failed to load: {type(e).__name__}: {e}")
 
 
-class Gate(NamedTuple):
-    """One of an adapter's done gates. The run's own `done` asks every one; `again`, `attest` and `stays` say what
-    the Verifier does with it, and a gate sets exactly one of them (ADR 0007).
-    """
-    name: str
-    done: Callable  # (run) -> problems
-    again: Callable | None = None   # (candidate, evidence) -> problems, or None when it does not apply to this PR
-    look: Callable | None = None    # (candidate, start) -> what `again` needs from a running tree, the head's and the base's
-    attest: Callable | None = None  # (claimed run, evidence) -> the same as `again`, for a record only the run has
-    stays: str = ""                 # why it is about the run's own machine, so it means nothing once the run is over
+def all_adapters() -> tuple[Adapter, ...]:
+    """Every adapter in the registry, for what holds in a repo of any stack."""
+    from adapters import REGISTRY
+    return tuple(load_adapter(name) for name in REGISTRY)
 
 
-def adapter_gates(ad) -> tuple[Gate, ...]:
-    """The adapter's optional `GATES`."""
-    return getattr(ad, "GATES", ())
+def slots() -> tuple[Slot, ...]:
+    """Every placeholder an adapter fills. A repo of another stack gets the same refusal for one it cannot fill."""
+    return tuple(slot for ad in all_adapters() for slot in ad.slots)
+
+
+def server_slots(cmd: str) -> list[Slot]:
+    """The placeholders in `cmd` that stand for a local server's port."""
+    return [slot for slot in slots() if slot.port and slot.token in cmd]
+
+
+def excludes() -> list[str]:
+    """What git must not see: the core's own paths and every adapter's, so a changed `[adapter] name` leaves none out."""
+    return [*EXCLUDES, *(path for ad in all_adapters() for path in ad.excludes)]
 
 
 # ---------------------------------------------------------------- run folder and state
@@ -287,11 +293,7 @@ class Run:
                     pass
 
     def _fingerprint_extra(self) -> str:
-        fn = getattr(adapter(self), "fingerprint_extra", None)
-        if not callable(fn):
-            return ""
-        extra = fn(self)
-        return "" if extra is None else str(extra)
+        return str(adapter(self).fingerprint_extra(self) or "")
 
     def contract(self) -> dict | None:
         path = self.state().get("contract")
@@ -323,7 +325,7 @@ def write_flat(path: Path, values: dict) -> None:
 
 
 # State keys only a harness command may change, with the command that owns each. A trailing `*` is a prefix.
-# This stops a fallible run early. It is not a security boundary: a run can still write the file (ADR 0007).
+# An adapter adds its own as `owned_keys`. This stops a fallible run early. It is not a security boundary: a run can still write the file (ADR 0007).
 SCRIPT_OWNED = (
     (("status", "claimed", "closed_verdict"), "harness done <T>"),
     (("delivered",), "harness verify <T>"),
@@ -343,14 +345,13 @@ SCRIPT_OWNED = (
     (("known_red_*",), "harness checks <T> --baseline"),
     (("fail_*",), "harness checks <T>"),
     (("size_*", "sensitive_paths", "undo"), "harness risk <T>"),
-    (("tx_*",), "harness ios tx arm|disarm <T>"),
     (("escape_run",), "harness owner <T> go"),
 )
 
 
 def owning_command(key: str) -> str:
     """The command that owns this state key, or '' when a run may set it with `state --set`."""
-    for patterns, command in SCRIPT_OWNED:
+    for patterns, command in (*SCRIPT_OWNED, *(own for ad in all_adapters() for own in ad.owned_keys)):
         if any(key == p or (p.endswith("*") and key.startswith(p[:-1])) for p in patterns):
             return command
     return ""
@@ -559,7 +560,7 @@ def ensure_excludes(main: Path) -> None:
     exclude = Path(git(main, "rev-parse", "--path-format=absolute", "--git-path", "info/exclude"))
     exclude.parent.mkdir(parents=True, exist_ok=True)
     lines = exclude.read_text().splitlines() if exclude.exists() else []
-    missing = [e for e in EXCLUDES if e not in lines]
+    missing = [e for e in excludes() if e not in lines]
     if missing:
         with exclude.open("a") as f:
             f.write("".join(f"{e}\n" for e in missing))
@@ -651,30 +652,25 @@ def add_question(r: Run, context: str, options: str, blocking: bool, assumed: st
 
 # ---------------------------------------------------------------- checks (adapter commands)
 
-def adapter(r: Run):
+def adapter(r: Run) -> Adapter:
     return load_adapter(adapter_name(r.config))
 
 
 def expand(cmd: str, r: Run) -> str:
-    """Fill run placeholders: {root}, {sim}, {mock_port}, {port}/{inspector} (API ledger)."""
+    """Fill run placeholders: {root}, and each adapter's `slots`."""
     s = r.state()
-    for key, field, how in (("{sim}", "sim_udid", "harness.py ios sim <T> claim"),
-                            ("{mock_port}", "mock_port", "harness.py ios mock <T> start <scenario>"),
-                            ("{port}", "api_port", "harness.py api server <T> start"),
-                            ("{inspector}", "api_inspector", "harness.py api server <T> start")):
-        if key in cmd:
-            if not s.get(field):
-                raise Usage(f"{key} needs a value first: run `{how}`")
-            cmd = cmd.replace(key, s[field])
+    for slot in slots():
+        if slot.token in cmd:
+            if not s.get(slot.key):
+                raise Usage(f"{slot.token} needs a value first: run `{slot.how}`")
+            cmd = cmd.replace(slot.token, s[slot.key])
     return cmd.replace("{root}", shlex.quote(s.get("worktree", "")))
 
 
-def adapter_redact(ad, r):
+def adapter_redact(ad: Adapter, r: Run) -> Callable[[str], str] | None:
     """Optional adapter.redact(text, r) → scrubbed text for durable verify artifacts."""
-    fn = getattr(ad, "redact", None)
-    if not callable(fn):
-        return None
-    return lambda text: fn(text, r)
+    redact = ad.redact
+    return (lambda text: redact(text, r)) if redact else None
 
 
 def run_command(cmd: str, cwd: Path, log: Path, regex: str = "", count_tests=None, redact=None,
@@ -709,18 +705,14 @@ STEP_CLASS = {"build": "BUILD_FAIL", "lint": "LINT", "test": "TEST_FAIL", "serve
 METHOD_STEP = {"unit": "test", "e2e": "test", "api": "server"}
 
 
-def classify_failure(ad, step: str, output: str, r: Run) -> str:
-    """Step default, refined by an optional adapter `failure_class(step, output, run)` hook."""
-    fn = getattr(ad, "failure_class", None)
-    if callable(fn):
-        try:
-            got = fn(step, output, r)
-        except Exception as e:
-            print(f"WARN failure_class hook failed: {e}")
-            got = None
-        if isinstance(got, str) and got in FAILURE_CLASSES:
-            return got
-    return STEP_CLASS[step]
+def classify_failure(ad: Adapter, step: str, output: str, r: Run) -> str:
+    """Step default, refined by the adapter's `failure_class`."""
+    try:
+        got = ad.failure_class(step, output, r)
+    except Exception as e:
+        print(f"WARN failure_class hook failed: {e}")
+        got = None
+    return got if got in FAILURE_CLASSES else STEP_CLASS[step]
 
 
 # ---------------------------------------------------------------- proof and verify index

@@ -111,6 +111,13 @@ _Avoid_: backport, cherry-pick (as the name of the obligation)
 The stack-specific half of a build harness (build/test commands, state reachability, proof drivers) that the core calls through fixed hooks.
 _Avoid_: plugin, integration
 
+**Adapter protocol**:
+The one list of hooks a stack adapter may give, each with what the core does without it.
+_Avoid_: adapter interface, adapter API
+
+**Adapter registry**:
+The plugin's list of stack adapters by name. A repo's config picks a name from it and cannot add one. Not the Repo registry.
+
 **Generic adapter**:
 The minimal stack adapter that only wraps a repo's typecheck, lint and test commands.
 

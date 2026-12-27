@@ -15,8 +15,6 @@ import suite_count
 import verification
 
 PASS, FAIL, ATTESTED = replay.PASS, replay.FAIL, replay.ATTESTED
-# A placeholder in a check command, and where the adapter's server puts its value.
-SLOTS = {"{port}": "api_port", "{inspector}": "api_inspector", "{mock_port}": "mock_port"}
 
 
 @dataclass
@@ -63,15 +61,14 @@ def claimed_contract(claimed: core.Run) -> str:
 
 def serve(c: core.Run, ad, cmd: str, servers: replay.Servers) -> str:
     """Start what this check command calls, on the tree `c` is at. Why it cannot run, or ''."""
-    needs = [slot for slot in SLOTS if slot in cmd]
+    needs = core.server_slots(cmd)
     if not needs:
         return ""
-    method = getattr(ad, "check_method", None)
     try:
-        why = servers.problem(c.config, method(c)) if method else ""
+        why = servers.problem(c.config, ad.check_method(c))
     except (core.Fail, core.Usage) as e:
         why = str(e)
-    unset = [slot for slot in needs if not c.state().get(SLOTS[slot])]
+    unset = [slot.token for slot in needs if not c.state().get(slot.key)]
     return why or (f"it needs {', '.join(unset)}, and no server the Verifier can start here has one" if unset else "")
 
 
@@ -143,7 +140,7 @@ def look(c: core.Run, ad, ev: Evidence, tree: str, servers: replay.Servers) -> N
         if why:
             raise core.Fail(why)
 
-    for gate in core.adapter_gates(ad):
+    for gate in ad.gates:
         if gate.look:
             try:
                 ev.seen.setdefault(gate.name, {})[tree] = gate.look(c, start)
@@ -158,7 +155,7 @@ def adapter_gates(claimed: core.Run | None, c: core.Run, ad, ev: Evidence, again
     only those (`again` False) when it takes the others from CI.
     """
     rows, problems = [], []
-    for gate in core.adapter_gates(ad):
+    for gate in ad.gates:
         if gate.stays or (gate.attest and claimed is None) or (gate.again and not again):
             continue
         try:

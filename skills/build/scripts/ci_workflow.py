@@ -89,7 +89,7 @@ def write(main: Path, cfg: dict, repo: str, sha: str) -> None:
         print(f"PINNED {PATH} to {repo}@{sha[:12]}")
     else:
         values = {"PREFIX": cfg["repo"]["branch_prefix"], "HARNESS": repo, "COMMIT": sha,
-                  "RUNNER": "macos-latest" if core.adapter_name(cfg) == "ios" else "ubuntu-latest"}
+                  "RUNNER": core.load_adapter(core.adapter_name(cfg)).ci_runner}
         text = re.sub(r"__([A-Z]+)__", lambda m: values[m[1]], TEMPLATE.read_text())
         print(f"WROTE {PATH} (the harness at {repo}@{sha[:12]})")
         print("NEXT add the steps that install this repo's tools where the file says so. It counts once it is on the base")

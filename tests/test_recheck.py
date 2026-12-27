@@ -12,7 +12,7 @@ from test_verifier import Claimed
 sys.path.insert(0, str(HARNESS.parent))
 import core  # noqa: E402
 import verification  # noqa: E402
-from adapters import NAMES, api, ios  # noqa: E402
+from adapters import api, ios  # noqa: E402
 
 COUNT = "python3 -c \"print(open('suite.txt').read())\""
 REMOVAL = "2: the old greeting is gone"
@@ -348,8 +348,8 @@ class Ios(UncountedBase):
 
 class Gates(unittest.TestCase):
     def test_every_adapter_gate_says_what_the_verifier_does_with_it(self):
-        for name in NAMES:
-            for gate in core.adapter_gates(core.load_adapter(name)):
+        for ad in core.all_adapters():
+            for gate in ad.gates:
                 self.assertEqual(sum(map(bool, (gate.again, gate.attest, gate.stays))), 1, gate.name)
         self.assertEqual([(g.name, "again" if g.again else "attest" if g.attest else "stays") for g in ios.GATES],
                          [("claimed simulator", "stays"), ("design review", "attest"), ("UI screenshot", "again"),

@@ -20,7 +20,6 @@ import argparse
 import datetime as dt
 import fcntl
 import hashlib
-import importlib
 import json
 import re
 import shlex
@@ -56,7 +55,7 @@ try:
     import verification
     import verifier
     import verify_index
-    from adapters import api, ios
+    core.all_adapters()  # one that cannot load is said now, not when a command first needs it
 except Exception as e:  # an adapter that cannot load is an environment error, not a failed rule
     print(f"ERROR the harness failed to load: {type(e).__name__}: {e}", file=sys.stderr)
     raise SystemExit(2)
@@ -437,8 +436,7 @@ def cmd_init(a) -> int:
     print(f"NEW {key}\nROOT={root}\nRUN={r.dir}\nCONTRACT={contract or todo}")
     if a.investigate:
         print(f"DEPLOYED={deployed_sha or f'unknown ({no_deployed})'}")
-    notes_fn = getattr(core.adapter(r), "init_notes", None)
-    for line in notes_fn(r) if notes_fn else []:
+    for line in core.adapter(r).init_notes(r):
         print(line)
     return 0
 
@@ -883,20 +881,6 @@ def observe_flaky(r: core.Run, ad, where: str, cmd: str, res: dict, built: core.
                   known_red.test_namer(ad), covers, env)
 
 
-def test_notes(ad, log: Path) -> list[str]:
-    """Adapter hook: extra lines `checks` prints under the test result."""
-    fn = getattr(ad, "test_notes", None)
-    return fn(log.read_text()) if callable(fn) else []
-
-
-def claimed_sim_problem(r: core.Run) -> str:
-    """Adapter hook: the claimed simulator is not the one the pin names."""
-    fn = getattr(core.adapter(r), "claimed_sim_problem", None)
-    if not callable(fn):
-        return ""
-    return str(fn(r) or "")
-
-
 def forget_blocked(r: core.Run, keys: list[str]) -> None:
     """`--retry-blocked`: run an ENV_BLOCKED step again. It can only end in a real result."""
     state = r.state()
@@ -908,7 +892,7 @@ def forget_blocked(r: core.Run, keys: list[str]) -> None:
 
 def cmd_checks(a) -> int:
     r = core.Run(a.key).require()
-    problem = claimed_sim_problem(r)
+    problem = core.adapter(r).claimed_sim_problem(r)
     if problem:
         raise core.Fail(problem)
     cmds, root, ad = r.config["commands"], r.root, core.adapter(r)
@@ -997,7 +981,7 @@ def cmd_checks(a) -> int:
         tail = f"  → tail -50 {res['log']}" if label == "FAIL" and res.get("log") else ""
         print(f"{label} {res['name']}{why}{klass}{tail}")
         if res["name"] == "test":
-            for note in test_notes(ad, Path(res["log"])):
+            for note in ad.test_notes(Path(res["log"]).read_text()):
                 print(f"  {note}")
     if not ok and not a.baseline and any(
             res["exit"] and "why" not in res and res.get("kind") not in ("blocked",) and not res.get("skipped")
@@ -1033,16 +1017,13 @@ def baseline_known_red(r: core.Run, results: list[dict]) -> None:
 def cmd_detect(a) -> int:
     main = core.main_root()
     name = a.adapter or core.load_config(main)["adapter"].get("name", "generic")
-    try:
-        ad = importlib.import_module(f"adapters.{name}")
-    except ModuleNotFoundError:
-        raise core.Usage(f"no adapter named {name}")
+    ad = core.load_adapter(name)
     found = ad.detect(main)
     print(f"# detected: stack={found.get('stack')} runner={found.get('runner') or '?'} (adapter {name})")
     print("[commands]")
     for k in ("typecheck", "lint", "test", "tests_ran_regex"):
         print(f"{k} = {json.dumps(found.get(k, ''))}")
-    for probe, command in getattr(ad, "PROBE_SUGGESTION", {}).items():
+    for probe, command in ad.probe_suggestion.items():
         # A comment: it is offered to the owner, and the script is theirs to write.
         print(f"# suggested probe: --set probes.{probe}={json.dumps(command)}")
     return 0
@@ -1111,7 +1092,7 @@ def cited_lines(root: Path, note: str) -> list[dict]:
 
 def cmd_prove(a) -> int:
     r = core.Run(a.key).require()
-    problem = claimed_sim_problem(r)
+    problem = core.adapter(r).claimed_sim_problem(r)
     if problem:
         raise core.Fail(problem)
     refused = retry_cap_refusal(r, [core.METHOD_STEP.get(a.method.split(":")[0], "test")]) if a.cmd else ""
@@ -1614,8 +1595,7 @@ def base_test_count(r: core.Run) -> tuple[int | None, str]:
     cmd = (cmds.get("test") or "").strip()
     regex = (cmds.get("tests_ran_regex") or "").strip()
     ad = core.adapter(r)
-    counter = getattr(ad, "count_tests", None)
-    if not cmd or not regex or not callable(counter):
+    if not cmd or not regex:
         return None, suite_count.UNCOUNTED
     with core.worktree_at(r, r.state()["base_sha"], "count-base") as base_root:
         scrub = core.adapter_redact(ad, r)
@@ -1626,7 +1606,7 @@ def base_test_count(r: core.Run) -> tuple[int | None, str]:
                 r.dir / "logs" / "check-typecheck-base.log", redact=scrub)
         log = r.dir / "logs" / "check-test-base.log"
         res = core.run_command(
-            core._expand_at(cmd, r, base_root), base_root, log, regex, counter, redact=scrub)
+            core._expand_at(cmd, r, base_root), base_root, log, regex, ad.count_tests, redact=scrub)
         count = suite_count.on_base(res, regex, log.read_text())
     return (None, suite_count.UNCOUNTED) if count is None else (count, "")
 
@@ -1812,7 +1792,7 @@ def cmd_done(a) -> int:
     gate("no blocking question open", questions)
     gate("no owner wait open", lambda: owner_wait_problems(r))
     gate("adapter done gates", extra)
-    adapter_gates = core.adapter_gates(core.adapter(r))
+    adapter_gates = core.adapter(r).gates
     if adapter_gates:
         gate(f"{r.config['adapter']['name']} adapter gates", lambda: [p for g in adapter_gates for p in g.done(r)])
     gate("draft PR with ## Proof", pr)
@@ -1868,10 +1848,8 @@ def cmd_cleanup(a) -> int:
     if port_problems:
         raise core.Fail("; ".join(port_problems))
     root = Path(s["worktree"])
-    cleanup_fn = getattr(core.adapter(r), "cleanup", None)
-    if cleanup_fn:
-        for line in cleanup_fn(r):
-            print(line)
+    for line in core.adapter(r).cleanup(r):
+        print(line)
     if root.exists():
         if r.dirty():
             raise core.Fail(f"worktree {root} has uncommitted changes: look before removing")
@@ -2015,8 +1993,8 @@ def parser() -> argparse.ArgumentParser:
     import bootstrap
     import learn
     bootstrap.register(sub)
-    api.register(sub)
-    ios.register(sub)
+    for ad in core.all_adapters():
+        ad.register(sub)
     learn.register(sub)
     diagnosis.register(sub)
     forward_port.register(sub)
