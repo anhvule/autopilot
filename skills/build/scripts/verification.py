@@ -157,3 +157,25 @@ def approved_contract(main: Path, ticket: str) -> str:
     if not record or (record.get("repo"), record.get("ticket"), record.get("kind")) != about:
         return ""
     return str(record.get("text") or "")
+
+
+# ---------------------------------------------------------------- the approved config
+
+CONFIG = "config"
+
+
+def config_path(main: Path) -> Path:
+    return home() / repo_id(main) / "_config.json"
+
+
+def approve_config(main: Path, text: str) -> Path:
+    """Keep this text as the config the owner approved for the repo. It replaces an earlier one."""
+    return _write(main, config_path(main), {"kind": CONFIG, "text": text, "by": "owner"})
+
+
+def approved_config(main: Path) -> str:
+    """The approved config's text. '' when there is none that can be trusted."""
+    record = _read(config_path(main))
+    if not record or (record.get("repo"), record.get("kind")) != (repo_id(main), CONFIG):
+        return ""
+    return str(record.get("text") or "")
