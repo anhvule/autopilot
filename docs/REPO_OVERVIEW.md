@@ -147,6 +147,7 @@ Under [`agents/`](../agents/):
 - Secrets: do not open `.env*`, keys, certs; scripts copy/source them.
 - Draft-only: no mark-ready / merge / reviewer picking via the agent.
 - Main-tree edits refused while a run is active; work only in `ROOT`.
+- Gate files, the harness config, owner verbs without an Owner token, and pushes to the base refused ([`gate_guard.py`](../skills/build/scripts/gate_guard.py)). This is the cheap layer; the Verifier is the boundary (ADR 0007).
 - Shell hygiene and iOS **tap guard** for value-moving controls.
 - No remote deploys, migrations, or tracker/chat writes from the run.
 - Stage explicit paths; no tool attribution on commits/PRs.

@@ -13,11 +13,11 @@ argument-hint: <TICKET> [--hub <slug>] [--unattended] [--fix] [--returned] [--an
 
 ## Hard limits
 
-1. **Edit only under ROOT**, the worktree path `init` prints. Run git as `git -C "<ROOT>"`. A hook refuses main-checkout edits while a run is active. Run `harness tripwire <T> check` before every commit.
+1. **Edit only under ROOT**, the worktree path `init` prints. Run git as `git -C "<ROOT>"`. A hook refuses main-checkout edits while a run is active, and a `git push` straight to the base. Run `harness tripwire <T> check` before every commit.
 2. **Delivery stops at a draft PR**, opened through `harness pr`. Marking it ready, merging, changing its base and picking reviewers belong to the owner, and the hooks refuse them, through `gh api`, GraphQL or a GitHub tool as well.
 3. **Stage explicit paths.** Commits and PRs carry no tool attribution.
 4. **Secret files** (`.env*`, keys, certs) are copied or sourced by scripts. Never open them.
-5. **Disk is memory.** Every decision lands in the run folder. Scripts own `state.yaml`: `state --set` refuses a script-owned key and names its command ([run-files.md](references/run-files.md)). A resume reads the run folder, never the old conversation.
+5. **Disk is memory.** Every decision lands in the run folder. Scripts own `state.yaml`: `state --set` refuses a script-owned key and names its command, and a hook refuses a hand edit of any gate file ([run-files.md](references/run-files.md)). A resume reads the run folder, never the old conversation.
 6. **Proof is honest.** Each item is proven by its planned method or recorded as `not-verified` with the reason, and disclosed in the handoff. Never relabel it.
 7. **The author never reviews itself.** Reviews come from the reviewer agents, started cold.
 8. **The hub is read-only** except for the clarify file, which you write only through `harness clarify`.
@@ -26,7 +26,8 @@ argument-hint: <TICKET> [--hub <slug>] [--unattended] [--fix] [--returned] [--an
 11. **Unattended runs never open a dialog.** Questions go to `harness clarify`, and owner stops go to `harness wait`.
 12. **Never weaken, skip or delete a test to get green (I6).** `harness done` fails when the final build ran fewer tests than the base commit, unless `## Removed tests` declares that drop with a reason (a bare integer covers that many, a name covers one) and the handoff quotes each line. The Verifier counts again, and takes the declaration only from a contract the owner approved: when `done` prints `UNAPPROVED`, name that line under Needs you as an `[approval]`, with `harness approve-contract <T>`. Never run that command yourself.
 13. **Never fabricate a result, proof or output (I7).** A missing input means stop or ask. Do not invent a count, a proof, or a command's output.
-14. **Only the owner answers for the owner.** Go, redirect, stop, another-round, fix, a device result, a Waiver, an accepted retry-pass, ending an owner wait and lowering the Lane each need an **Owner token**. When you need one, give the owner the exact line to type in their own terminal, `harness owner-token <T> <verb> …`, with their words left for them to fill in. When they say it is done, run the verb as written here, without the words: they come from the token. It works once, within 15 minutes. Never run `harness owner-token` yourself: it refuses. An answer in chat alone opens nothing.
+14. **Only the owner answers for the owner.** Go, redirect, stop, another-round, fix, a device result, a Waiver, an accepted retry-pass, ending an owner wait and lowering the Lane each need an **Owner token**. When you need one, give the owner the exact line to type in their own terminal, `harness owner-token <T> <verb> …`, with their words left for them to fill in. When they say it is done, run the verb as written here, without the words: they come from the token. It works once, within 15 minutes. Never run `harness owner-token` yourself: it refuses. An answer in chat alone opens nothing, and a hook refuses the verb until its token exists.
+15. **The harness config is the owner's.** The main checkout's `.harness/config.toml` stays closed while a run is active. A ticket that is meant to change it lists `.harness/config.toml` under `## Touches`, in a contract on the base or one the owner approved: then edit ROOT's copy, which the PR carries. Your own checks still run with the main checkout's config, so say so in the PR's `## Notes`. In a repo that commits no config, or when no such contract lists it, put the change under Needs you.
 
 ## Investigate (`--investigate`): phase 0
 

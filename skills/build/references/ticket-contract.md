@@ -36,7 +36,7 @@ Figma node ids, png paths, states, copy source (UI tickets).
 | event | fires when | properties | answers |   (screen tickets)
 
 ## Touches
-`every/existing/file.ext` it may edit (required for auto-merge tickets)
+`every/existing/file.ext` it may edit (required for auto-merge tickets, and for one that changes `.harness/config.toml`)
 
 ## Out of scope
 
