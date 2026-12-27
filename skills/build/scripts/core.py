@@ -39,6 +39,16 @@ EXCLUDES = ("task/", ".worktrees/", ".harness-dev.log", ".harness-port", ".harne
             ".harness/doctor/")
 SECRET_GLOBS = [".env", ".env.*", ".dev.vars", ".dev.vars.*", "*.pem", "*.key", "*.p12", "*.pfx",
                 "*.keystore", "*.jks", "id_rsa*", "id_ed25519*", "*.secrets", "secrets.*"]
+# What a secret looks like in a text, and what to call it.
+SECRET_VALUES = [
+    (r"-----BEGIN [A-Z ]*PRIVATE KEY-----", "a PEM private key"),
+    (r"\bAKIA[0-9A-Z]{16}\b", "an AWS access key"),
+    (r"\b(sk|rk)_live_[0-9A-Za-z]{16,}", "a live API secret"),
+    (r"\bxox[abprs]-[0-9A-Za-z-]{10,}", "a Slack token"),
+    (r"hooks\.slack\.com/services/\S+", "a Slack webhook URL"),
+    (r"\bgh[pousr]_[0-9A-Za-z]{30,}", "a GitHub token"),
+    (r"(?i)\b\w*(secret|token|password|passwd|api_?key)\w*\s*[:=]\s*['\"]?[A-Za-z0-9/+_\-]{20,}", "a secret-named value"),
+]
 SECRET_OK = {".env.example", ".env.sample", ".env.template", ".dev.vars.example"}
 
 

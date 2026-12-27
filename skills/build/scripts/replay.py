@@ -14,6 +14,7 @@ import os
 import re
 import shlex
 from pathlib import Path
+from typing import NamedTuple
 
 import api_calls
 import core
@@ -156,8 +157,15 @@ def twins(rows: list[dict], ad) -> list[str]:
     return out
 
 
-def replay_all(claimed: core.Run, c: core.Run, root: Path) -> tuple[list[dict], list[str]]:
-    """Replay every Proof the run claims, on the PR head at `root`: (a row for each, problems)."""
+class Claims(NamedTuple):
+    """The Proofs a run claims. A row is found by its item and whether it is the companion."""
+    items: list[dict]
+    rows: dict[tuple[str, bool], dict]
+    device: frozenset = frozenset()  # items with a passed device result
+
+
+def read_claims(claimed: core.Run) -> Claims:
+    """What the run folder says. `core.Fail` when it cannot be read."""
     import learn  # it reads `risk`, which reads `verify_index`
     try:
         items = core.parse_intent(claimed.dir / "intent.md")
@@ -165,25 +173,37 @@ def replay_all(claimed: core.Run, c: core.Run, root: Path) -> tuple[list[dict], 
         for row in latest.values():  # a row from before `replay`, or one written by hand, may name the run's own tree
             if row.get("cmd") or row.get("replay"):
                 row["replay"] = template(claimed, row.get("replay") or row["cmd"])
-        owner = learn.device_results(claimed.dir)
+        passed = {item for item, row in learn.device_results(claimed.dir).items() if row.get("result") == "pass"}
     except (core.Fail, core.Usage, OSError, ValueError, KeyError, TypeError, AttributeError) as e:
-        return [], [f"the run's Proofs cannot be read: {e}"]
-    ad, rows, problems = core.adapter(c), [], []
+        raise core.Fail(f"the run's Proofs cannot be read: {e}")
+    return Claims(items, latest, frozenset(passed))
+
+
+def row_name(item: str, companion: bool) -> str:
+    return f"{item} companion" if companion else item
+
+
+def replay_all(claims: Claims, c: core.Run, root: Path, done: dict[str, dict] | None = None) -> tuple[list[dict], list[str]]:
+    """Replay every Proof the run claims, on the PR head at `root`: (a row for each, problems).
+
+    `done` holds the rows a CI run has already replayed, by `row_name`. They are kept as they are.
+    """
+    ad, rows, problems, done = core.adapter(c), [], [], done or {}
     c.at(root)
     with Servers(c, ad) as servers:
-        for it in items:
-            row = latest.get((it["id"], False))
-            if owner.get(it["id"], {}).get("result") == "pass":
+        for it in claims.items:
+            row = claims.rows.get((it["id"], False))
+            if it["id"] in claims.device:
                 # Nothing shows yet that the owner typed it (ticket 11), so it counts as the run's word.
                 rows.append({"item": it["id"], "method": it["method"], "areas": it["areas"], "result": ATTESTED,
                              "why": "a device result cannot be replayed", "log": "", "cmd": ""})
             elif not row:
                 problems.append(f"{it['id']}: the run recorded no Proof")
             else:
-                rows.append(replay_row(c, root, it, row, servers, ad))
-            beside = latest.get((it["id"], True))
+                rows.append(done.get(it["id"]) or replay_row(c, root, it, row, servers, ad))
+            beside = claims.rows.get((it["id"], True))
             if beside:
-                rows.append(replay_row(c, root, it, beside, servers, ad))
+                rows.append(done.get(row_name(it["id"], True)) or replay_row(c, root, it, beside, servers, ad))
     problems += [f"{row['item']}{' companion' if row.get('companion') else ''}: the Proof does not hold on the PR head: "
                  f"{row['why']}" for row in rows if row["result"] == FAIL]
     return rows, problems + twins(rows, ad)

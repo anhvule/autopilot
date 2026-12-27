@@ -26,6 +26,7 @@ disable-model-invocation: true
    - **Does this app move money or other irreversible value?** Ask only when `money_count > 0` or the adapter is `ios`, and cite two or three of the `money_files`. "Yes" turns on the iOS tap guard.
    - **3–5 real bugs this repo shipped before** (optional). These seed the review checks.
    - **Sensitive paths** (optional). Recommend no extra globs when the built-in list already covers CI workflows, Dockerfiles, migrations, auth, login, Fastfile and entitlements. Otherwise recommend the extra globs. They are written as `[review] sensitive` and are added to that list; they cannot remove a built-in glob. `doctor` warns when one matches no tracked file.
+   - **Run the Verifier's checks in CI?** Offer this only for a solo repo, or a team repo whose `.harness/config.toml` is committed on the base, on GitHub, and only when no check command uses `{sim}`. It adds `.github/workflows/harness-verify.yml`: on each PR a run opens, GitHub runs the checks and replays the Proofs, with no secret. Say what it costs: the PR body then carries the Proof commands in a hidden block that anyone who can read the PR can read, and it uses Actions minutes. Recommend yes when the checks need no secret and no copied file. Without a clear yes, write nothing.
    - **Production investigation?** (optional; ask on first setup only, when `inspect` shows no config, or when the owner asks.) These feed `/harness:build --investigate`, and skipping all of them is fine:
      - **Deployed ref:** a command whose last output line is the tag, branch or sha in production. Without one, the owner passes `--deployed <ref>`.
      - **Release branch:** the template a Hotfix PR targets, from `{ref}`, `{version}`, `{major}`, `{minor}` of the deployed ref's name (`release/{major}.{minor}`). Without one, the run asks.
@@ -35,6 +36,7 @@ disable-model-invocation: true
    harness bootstrap --policy <team|solo> --adapter <a> --money <yes|no> --base <b> --copy <files…> --set commands.setup="…" commands.typecheck="…" commands.lint="…" commands.test="…" commands.tests_ran_regex="…"
    ```
    For what the owner gave for production investigation, add to `--set`: `release.deployed_ref_cmd="…" release.branch_template="…" probes.<name>="<script> {query}"`. The command runs without a shell. `--set probes.<name>=` removes one.
+   Only when the owner said yes to CI, add `--ci`. It pins this harness by commit; when it says that commit cannot be used, pass `--ci <owner>/<repo>@<commit>`. Then open the workflow and add, where its comment says so, the steps from the repo's own CI that install its tools (Node, pnpm, uv…). Copy no `secrets.` value and no step that uses one. Running `--ci` again moves the pin and keeps those steps.
    Then turn each bug the owner gave into one check, appended to `.harness/review-checks.md`:
    ```
    ### RC-<n> <short name>
@@ -49,7 +51,7 @@ disable-model-invocation: true
 6. **Secure it.**
    - Team repo: run `harness backup` and report the snapshot path. When the repo is linked to a hub, that path is the hub's `backups/<repo>/<date>/`; the snapshot is committed there and pushed when the hub has a remote. Otherwise it stays under `~/.harness/backups`.
      The Verifier uses only a config the owner approved, because every run can edit this one. You cannot approve it: the command refuses inside an agent session. When `doctor` prints `WARN approved config`, make this an owner step under "Needs you", after the last config change: read `.harness/config.toml`, then run `python3 "<absolute path of the build skill>/scripts/harness.py" approve-config` from their own terminal in this repo. It prints what changed since the last approval. No run here is verified until then.
-   - Solo repo: list the files the owner should commit (`.harness/`, `.claude/settings.json`). Committing them is the owner's call.
+   - Solo repo: list the files the owner should commit (`.harness/`, `.claude/settings.json`, and the CI workflow when they asked for it: it starts to count once it is on the base). Committing them is the owner's call.
 7. **Report** with this box:
    ```
    **Read this**

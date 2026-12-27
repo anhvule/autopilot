@@ -19,6 +19,7 @@ import sys
 from pathlib import Path
 
 import approval
+import ci_workflow
 import core
 import plugin_freshness
 import risk
@@ -48,15 +49,6 @@ GUIDES = ("CLAUDE.md", "AGENTS.md", "README.md", "CONTRIBUTING.md")
 # Bash rule does not match it. A blanket `Bash(*pattern*)` would, and must not be added.
 READ_VERBS = ("cat", "less", "head", "tail", "grep", "rg", "sed", "awk", "cp", "mv", "echo",
               "tee", "xxd", "strings", "source")
-SECRET_VALUES = [
-    (r"-----BEGIN [A-Z ]*PRIVATE KEY-----", "a PEM private key"),
-    (r"\bAKIA[0-9A-Z]{16}\b", "an AWS access key"),
-    (r"\b(sk|rk)_live_[0-9A-Za-z]{16,}", "a live API secret"),
-    (r"\bxox[abprs]-[0-9A-Za-z-]{10,}", "a Slack token"),
-    (r"hooks\.slack\.com/services/\S+", "a Slack webhook URL"),
-    (r"\bgh[pousr]_[0-9A-Za-z]{30,}", "a GitHub token"),
-    (r"(?i)\b\w*(secret|token|password|passwd|api_?key)\w*\s*[:=]\s*['\"]?[A-Za-z0-9/+_\-]{20,}", "a secret-named value"),
-]
 REVIEW_CHECKS_HEADER = """# Review checks
 
 Learned, repo-local checks. Each is triggered by a diff shape and is at most two sentences.
@@ -292,6 +284,9 @@ def cmd_bootstrap(a) -> int:
                 continue
             check_probe(name, value)
         cfg.setdefault(section, {})[name] = value
+    if a.ci:  # everything that can refuse it comes before the first write
+        ci_workflow.refuse(main, cfg)
+        harness = ci_workflow.pin(a.ci, main)
     write_toml(main / ".harness" / "config.toml", cfg)
     print(f"WROTE .harness/config.toml (policy {a.policy}, adapter {a.adapter})")
 
@@ -299,6 +294,9 @@ def cmd_bootstrap(a) -> int:
     if not checks.exists():
         checks.write_text(REVIEW_CHECKS_HEADER)
         print("WROTE .harness/review-checks.md")
+
+    if a.ci:
+        ci_workflow.write(main, cfg, *harness)
 
     core.ensure_excludes(main)
     if a.policy == "team":
@@ -745,7 +743,7 @@ def take_snapshot(dest: str | None = None) -> int:
         if core.is_secret(str(rel), extra) or rel.suffix == ".log":
             raise core.Fail(f"refused: {rel} looks like a secret or log file")
         text = src.read_text(errors="ignore")
-        for pattern, what in SECRET_VALUES:
+        for pattern, what in core.SECRET_VALUES:
             if re.search(pattern, text):
                 raise core.Fail(f"refused: {rel} contains what looks like {what}; remove it and retry")
     manifest = "".join(f"{sha(src)}  {rel}\n" for src, rel in pairs)
@@ -838,6 +836,9 @@ def register(sub) -> None:
     s.add_argument("--money", choices=["yes", "no"], default="no", help="does the app move money or value")
     s.add_argument("--base")
     s.add_argument("--copy", nargs="*", help="untracked files copied into each worktree (e.g. .env)")
+    s.add_argument("--ci", nargs="?", const="installed", metavar="OWNER/REPO@COMMIT",
+                   help="also write the workflow that runs the Verifier's checks and Proof replay on each run's PR. It "
+                        "pins the harness to this checkout's commit, or to the one given")
     s.add_argument("--set", nargs="*", action="extend", metavar="SECTION.KEY=VALUE",
                    help="section.key=value; repeat the flag or pass several values after one")
     s.set_defaults(fn=cmd_bootstrap)

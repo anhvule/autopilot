@@ -150,7 +150,8 @@ def cmd_device_result(a) -> int:
     if not v:
         raise core.Fail("could not read the PR body; the result is recorded, update the PR by hand")
     body_file = d / "pr-body.md"
-    body = with_device_line(v.get("body", ""), item, row)
+    import ci_proofs  # it reads modules that read this one
+    body = with_device_line(ci_proofs.strip(v.get("body", "")), item, row)
     if "risk" not in core.sections(body):  # delivered before PR bodies carried the section
         body += "\n## Risk\n" + "\n".join(risk.lines(r)) + "\n"
     body_file.write_text(body)
