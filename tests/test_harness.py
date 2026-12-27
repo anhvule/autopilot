@@ -1263,11 +1263,12 @@ class FailureClasses(unittest.TestCase):
     def test_references_describe_failure_classes_and_caps(self):
         run_files = (PLUGIN / "skills" / "build" / "references" / "run-files.md").read_text()
         skill = (PLUGIN / "skills" / "build" / "SKILL.md").read_text()
+        proving = (PLUGIN / "skills" / "build" / "references" / "proving.md").read_text()
         self.assertIn("failure class", run_files.lower())
         self.assertIn("TEST_FAIL", run_files)
         self.assertIn("ENV_FLAKY", run_files)
         self.assertIn("retry cap", skill.lower())
-        self.assertIn("failure_class", skill)
+        self.assertIn("failure_class", proving)
 
 
 class ClarifyAnswer(unittest.TestCase):
