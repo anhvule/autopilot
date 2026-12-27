@@ -300,7 +300,7 @@ class HookLauncher(unittest.TestCase):
                 return None
 
         finder = BlockCore()
-        saved = {name: sys.modules.pop(name) for name in list(sys.modules) if name == "core"}
+        saved = {name: sys.modules.pop(name) for name in list(sys.modules) if name in ("core", "guard_rules")}
         sys.meta_path.insert(0, finder)
         try:
             try:

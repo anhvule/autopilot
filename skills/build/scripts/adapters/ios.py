@@ -21,6 +21,7 @@ from pathlib import Path
 
 import core
 from adapters.generic import count_tests as _count_tests, failure_class
+from adapters.ios_guard import DEFAULT_VALUE_WORDS, RULES, TX_ARM_MINUTES, capture_for, word_list
 from adapters.protocol import Adapter, Gate, Slot
 from adapters.selectors import selected_tests
 
@@ -74,10 +75,7 @@ def test_notes(output: str) -> list[str]:
 
 UI_DRIVER = "mobilebuildmcp@2.7.1"   # pinned; bump deliberately, then re-run the UI proofs once
 UI_DRIVER_NAME = "mobilebuildmcp"
-TX_ARM_MINUTES = 15
 DEFAULT_UI_GLOBS = ["*View.swift", "*Screen.swift", "*ViewController.swift", "*.xib", "*.storyboard", "*.xcassets/*"]
-DEFAULT_VALUE_WORDS = ["buy", "sell", "send", "pay", "confirm", "sign", "withdraw", "transfer", "deposit",
-                       "swap", "approve", "purchase", "checkout", "subscribe", "place order", "submit order"]
 DEFAULT_SECRET_WORDS = ["seed", "recovery phrase", "private key", "mnemonic", "otp"]
 DEV_MENU_WORDS = ["dev menu", "developer menu", "debug menu"]
 MOCK_SERVER = Path(__file__).resolve().parent / "ios_mock.py"
@@ -506,15 +504,7 @@ def server(r, method: str):
         stop_mock(r)
 
 
-# ---------------------------------------------------------------- tx arming (read by the tap guard)
-
-def tx_armed(state: dict) -> bool:
-    at = state.get("tx_armed_at", "")
-    try:
-        return bool(state.get("tx_armed")) and time.time() - float(at) < TX_ARM_MINUTES * 60
-    except ValueError:
-        return False
-
+# ---------------------------------------------------------------- tx arming (the Tap guard reads it in `ios_guard`)
 
 def cmd_tx(a) -> int:
     r = core.Run(a.key).require()
@@ -550,29 +540,10 @@ def cmd_design(a) -> int:
 
 # ---------------------------------------------------------------- PR media (screenshots on a media branch)
 
-def _word_list(raw) -> list[str]:
-    if raw is None:
-        return []
-    if isinstance(raw, str):
-        raw = [raw]
-    return [str(word).strip() for word in raw if str(word).strip()]
-
-
-def approval_words(cfg: dict) -> list[str]:
-    """Confirm, Approve, and `[ios] approve_words`. A tap on these needs a tx arming."""
-    words, seen = [], set()
-    for word in ["confirm", "approve", *_word_list((cfg.get("ios") or {}).get("approve_words"))]:
-        key = word.casefold()
-        if key not in seen:
-            seen.add(key)
-            words.append(word)
-    return words
-
-
 def secret_screen_words(cfg: dict) -> list[str]:
     """Built-in secret-screen words, then `[ios] secret_words`. Order is the refusal order."""
     words, seen = [], set()
-    for word in [*DEFAULT_SECRET_WORDS, *_word_list((cfg.get("ios") or {}).get("secret_words"))]:
+    for word in [*DEFAULT_SECRET_WORDS, *word_list((cfg.get("ios") or {}).get("secret_words"))]:
         key = word.casefold()
         if key not in seen:
             seen.add(key)
@@ -594,69 +565,6 @@ def matching_word(words: list[str], labels: list) -> str | None:
     for word in words:
         if word_in_labels(word, labels):
             return word
-    return None
-
-
-def _labels_path(main: Path, ticket: str) -> Path:
-    return main / "task" / ticket / "verify" / "ui-labels.json"
-
-
-def _captures_path(main: Path, ticket: str) -> Path:
-    return main / "task" / ticket / "verify" / "captures.json"
-
-
-def write_snapshot_labels(main: Path, ticket: str, labels: list[str]) -> None:
-    path = _labels_path(main, ticket)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(list(labels)))
-
-
-def read_snapshot_labels(main: Path, ticket: str) -> list[str] | None:
-    """Labels from the latest UI snapshot, or None when this run has not snapshotted yet."""
-    path = _labels_path(main, ticket)
-    if not path.is_file():
-        return None
-    try:
-        data = json.loads(path.read_text())
-    except json.JSONDecodeError:
-        return None
-    if not isinstance(data, list):
-        return None
-    return [str(label) for label in data]
-
-
-def record_capture(main: Path, ticket: str, image: Path, labels: list[str]) -> None:
-    """Remember one simulator screenshot and the labels of the snapshot it was taken with."""
-    path = _captures_path(main, ticket)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    entries = []
-    if path.is_file():
-        try:
-            loaded = json.loads(path.read_text())
-        except json.JSONDecodeError:
-            loaded = []
-        if isinstance(loaded, list):
-            entries = [entry for entry in loaded if isinstance(entry, dict)]
-    key = str(image.resolve())
-    entries = [entry for entry in entries if entry.get("path") != key]
-    entries.append({"path": key, "labels": list(labels)})
-    path.write_text(json.dumps(entries))
-
-
-def capture_for(main: Path, ticket: str, image: Path) -> dict | None:
-    path = _captures_path(main, ticket)
-    if not path.is_file():
-        return None
-    try:
-        entries = json.loads(path.read_text())
-    except json.JSONDecodeError:
-        return None
-    if not isinstance(entries, list):
-        return None
-    key = str(image.resolve())
-    for entry in reversed(entries):
-        if isinstance(entry, dict) and entry.get("path") == key and isinstance(entry.get("labels"), list):
-            return entry
     return None
 
 
@@ -1236,6 +1144,7 @@ ADAPTER = Adapter(
     test_notes=test_notes,
     claimed_sim_problem=claimed_sim_problem,
     gates=GATES,
+    guard=RULES,
     serves=serves,
     server=server,
     check_method=check_method,

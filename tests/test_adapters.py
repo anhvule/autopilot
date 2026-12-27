@@ -8,19 +8,18 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from support import HARNESS, PLUGIN, Repo
+from support import HARNESS, HOOKS, PLUGIN, Repo
 from test_fast_path import Hook
 
-sys.path.insert(0, str(HARNESS.parent))
+sys.path[:0] = [str(HARNESS.parent), str(HOOKS)]
 import adapters  # noqa: E402
 import core  # noqa: E402
-from adapters.protocol import Adapter  # noqa: E402
+import guard_rules  # noqa: E402
+from adapters.protocol import Adapter, GuardRules  # noqa: E402
 
 FOLDER = HARNESS.parent / "adapters"
 OUTSIDE = sorted(p for part in ("skills", "hooks") for p in (PLUGIN / part).rglob("*.py") if FOLDER not in p.parents)
 ADAPTER_MODULES = {path.stem for path in FOLDER.glob("*.py")} - {"__init__", "protocol"}
-# The guard's iOS rules move into the adapter in ticket 21's second PR, and this set is then empty.
-STILL_BY_NAME = {"hooks/guard.py: ios"}
 
 # A stack nobody ships. It has a hook of each kind: Bootstrap, the command line, a run, a done gate and session end.
 WEB = '''
@@ -28,7 +27,7 @@ from pathlib import Path
 
 import core
 from adapters import generic
-from adapters.protocol import Adapter, Gate, Slot
+from adapters.protocol import Adapter, Gate, GuardRules, Slot
 
 
 def hello(a):
@@ -38,6 +37,26 @@ def hello(a):
 
 def register(sub):
     sub.add_parser("web", help="the throwaway adapter").set_defaults(fn=hello)
+
+
+def after(call):
+    if call.main:
+        (call.main / "task" / "web-seen").write_text(call.tool)
+
+
+# A rule says itself where it holds: these only in a repo of this stack.
+def only_here(call, wrong, why):
+    return why if core.adapter_name(call.config) == "web" and wrong else ""
+
+
+RULES = GuardRules(
+    tool=lambda call: only_here(call, call.tool.endswith("__buy"), "WEB: no buying"),
+    shell=lambda call: only_here(call, "webctl" in call.inp["command"], "WEB: no webctl"),
+    edit=lambda call, path: only_here(call, path.endswith(".web"), "WEB: leave " + path),
+    reads_secret_itself=lambda call: call.inp["command"] == "webenv .env && cat .env",
+    calls_out=lambda words: "WEB deploy" if words[0] == "webdeploy" else "",
+    after=after,
+)
 
 
 def end(main, session):
@@ -58,6 +77,7 @@ ADAPTER = Adapter(
     init_notes=lambda r: [f"WEB notes for {r.key}"],
     session_end=end,
     gates=(Gate("web tab closed", lambda r: ["a tab is open"], stays="it is this machine's"),),
+    guard=RULES,
 )
 '''
 
@@ -79,7 +99,7 @@ def by_name(path: Path) -> list[str]:
 
 class Protocol(unittest.TestCase):
     def test_nothing_outside_the_folder_imports_an_adapter_by_name(self):
-        self.assertEqual({hit for path in OUTSIDE for hit in by_name(path)}, STILL_BY_NAME)
+        self.assertEqual([hit for path in OUTSIDE for hit in by_name(path)], [])
 
     def test_no_hook_is_looked_up_by_hand(self):
         found = []
@@ -94,7 +114,7 @@ class Protocol(unittest.TestCase):
     def test_every_hook_on_the_protocol_is_called(self):
         read = {node.attr for path in OUTSIDE for node in ast.walk(ast.parse(path.read_text()))
                 if isinstance(node, ast.Attribute)}
-        self.assertEqual(set(Adapter._fields) - read, set())
+        self.assertEqual({*Adapter._fields, *GuardRules._fields} - read, set())
 
     def test_a_hook_the_protocol_does_not_name_fails_as_the_adapter_loads(self):
         with self.assertRaisesRegex(TypeError, "detct"):
@@ -162,6 +182,50 @@ class Loading(Hook):
         self.assertEqual({"urllib.request", "http.client", "ssl", "dataclasses", "inspect"} & set(loaded), set())
 
 
+class PlainModule(unittest.TestCase):
+    """The guard's rules answer in this process: no hook is started (story 56)."""
+
+    def setUp(self):
+        self.r = Repo()
+        self.addCleanup(self.r.close)
+        self.config = self.r.main / ".harness" / "config.toml"
+        self.r.h("init", "ABC-1")
+
+    def ask(self, tool, **inp):
+        event = {"tool_name": tool, "tool_input": inp, "cwd": str(self.r.main), "session_id": ""}
+        return guard_rules.check(json.dumps(event).encode()).refusal
+
+    def use(self, name, money=False):
+        text = self.config.read_text().split("\n[adapter]")[0]
+        self.config.write_text(f'{text}\n[adapter]\nname = "{name}"\n[app]\nmoves_value = {str(money).lower()}\n')
+
+    def test_the_tap_guard_holds_in_every_repo_that_moves_value(self):
+        for name in adapters.REGISTRY:
+            self.use(name)
+            self.assertEqual(self.ask("mcp__x__touch", x=1, y=2), "", name)
+            self.use(name, money=True)
+            self.assertIn("raw coordinate touches are refused", self.ask("mcp__x__touch", x=1, y=2), name)
+
+    def test_shell_taps_are_refused_in_an_ios_run_only(self):
+        for name in adapters.REGISTRY:
+            self.use(name)
+            for command, why in (("axe tap", "shell taps are refused"), ('eval "$X"', "indirect shell commands")):
+                said = self.ask("Bash", command=command)
+                self.assertTrue(why in said if name == "ios" else said == "", (name, said))
+
+    def test_harness_api_on_a_remote_server_is_refused_in_phase_0_of_any_repo(self):
+        self.r.force_state(kind="investigate")
+        for name in adapters.REGISTRY:
+            self.use(name)
+            self.assertIn("`harness api` against a remote server",
+                          self.ask("Bash", command="python3 harness.py api probe ABC-1 https://prod.example.com/x"), name)
+            self.assertEqual(self.ask("Bash", command="python3 harness.py api probe ABC-1 http://localhost:8800/x"), "", name)
+
+    def test_nothing_is_held_between_two_calls(self):
+        self.assertIn("secret file", self.ask("Read", file_path=".env"))
+        self.assertEqual(self.ask("Read", file_path="a.txt"), "")
+
+
 class CopiedPlugin(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
@@ -214,6 +278,26 @@ class ThirdAdapter(CopiedPlugin):
         self.assertIn("{tab} needs a value first: run `harness.py web`", out)
         self.assertEqual(self.hook("guard.py")[0], 0)
         self.assertEqual(self.hook("api_session_end.py", "--session-end", session_id="s9"), (0, "WEB ended s9 in main\n"))
+
+    def test_its_guard_rules_hold_with_no_edit_to_the_guard(self):
+        def ask(tool, **inp):
+            code, out = self.hook("guard.py", tool_name=tool, tool_input=inp)
+            return out if code else ""
+        calls = {"no buying": ("mcp__shop__buy", {}), "no webctl": ("Bash", {"command": "webctl x"}),
+                 "leave a.web": ("Write", {"file_path": "a.web"})}
+        for tool, inp in calls.values():
+            self.assertEqual(ask(tool, **inp), "")  # a generic repo
+        self.assertEqual(self.h("bootstrap", "--policy", "solo", "--adapter", "web")[0], 0)
+        for why, (tool, inp) in calls.items():
+            self.assertEqual(ask(tool, **inp), f"harness guard: WEB: {why}\n")
+        self.assertIn("secret file", ask("Bash", command="cat .env"))
+        self.assertEqual(ask("Bash", command="webenv .env && cat .env"), "")
+        self.assertEqual(self.h("init", "ABC-1")[0], 0)
+        self.assertEqual(ask("Bash", command="webdeploy"), "")
+        self.r.force_state(kind="investigate")
+        self.assertIn("WEB deploy is refused in phase 0", ask("Bash", command="webdeploy"))
+        self.hook("guard.py", tool_name="mcp__x__y", hook_event_name="PostToolUse", tool_response={})
+        self.assertEqual((self.r.main / "task" / "web-seen").read_text(), "mcp__x__y")
 
     def test_a_module_under_another_name_is_refused(self):
         (self.folder / "web.py").write_text(WEB.replace('name="web"', 'name="wob"'))

@@ -36,7 +36,7 @@ Plugin metadata: [`.claude-plugin/plugin.json`](../.claude-plugin/plugin.json) (
 | `.claude-plugin/plugin.json` | Plugin manifest and skill list |
 | `skills/build/` | Goal-first build skill + `scripts/harness.py` checkers |
 | `skills/build/scripts/` | `harness.py` (the CLI), `core.py` (the library every other module imports), `verify_index.py`, `pull_request.py`, `bootstrap.py`, `learn.py`, `trigger.py`, `tracker.py` and `keychain.py` (shared by Autopilot and Tower), adapters |
-| `skills/build/scripts/adapters/` | The registry (`__init__.py`), the hooks an adapter may give (`protocol.py`), and `generic.py`, `api.py`, `ios.py`, `ios_mock.py` |
+| `skills/build/scripts/adapters/` | The registry (`__init__.py`), the hooks an adapter may give (`protocol.py`), and `generic.py`, `api.py`, `ios.py`, `ios_guard.py`, `ios_mock.py` |
 | `skills/build/references/` | Ticket contract, run files, iOS rules |
 | `skills/build-cleanup/` | Post-merge cleanup |
 | `skills/harness-init/` | Bootstrap `.harness/` in a target repo |
@@ -44,7 +44,7 @@ Plugin metadata: [`.claude-plugin/plugin.json`](../.claude-plugin/plugin.json) (
 | `skills/retro/` | Scorecards → escapes → fix ladder |
 | `skills/autopilot/` | Skill surface for the Autopilot loop |
 | `agents/` | Subagents (reviewers, probes, hub helpers) |
-| `hooks/` | `guard.py` + `hooks.json` Pre/PostToolUse |
+| `hooks/` | `hooks.json` runs `guard.py` Pre/PostToolUse; its rules are in `guard_rules.py`, and those of one stack in its adapter |
 | `autopilot/` | Autopilot loop (`autopilot.py`, `terminal.py`, `selftest.py`) |
 | `tower/` | Owner channel (`tower.py`, `selftest.py`) |
 | `tests/` | Plugin unit/integration tests; `fixtures/linear/` for Owner's-edit checks |
@@ -148,7 +148,7 @@ Under [`agents/`](../agents/):
 - Draft-only: no mark-ready / merge / reviewer picking via the agent.
 - Main-tree edits refused while a run is active; work only in `ROOT`.
 - Gate files, the harness config, owner verbs without an Owner token, and pushes to the base refused ([`gate_guard.py`](../skills/build/scripts/gate_guard.py)). This is the cheap layer; the Verifier is the boundary (ADR 0007).
-- Shell hygiene and iOS **tap guard** for value-moving controls.
+- Shell hygiene and the **tap guard** for value-moving controls ([`ios_guard.py`](../skills/build/scripts/adapters/ios_guard.py)).
 - No remote deploys, migrations, or tracker/chat writes from the run.
 - Stage explicit paths; no tool attribution on commits/PRs.
 

@@ -38,9 +38,10 @@ from pathlib import Path
 import core
 import flaky
 from adapters import generic
-from adapters.protocol import Adapter, Gate, Slot
+from adapters.protocol import Adapter, Gate, GuardRules, Slot
 from adapters.selectors import selected_tests as _selected_tests
 from secret_text import redact_auth, root_secret_files, secret_patterns
+from shell_words import LOCAL_URL, basename
 
 # The suite gives each test file a range of its own, so two files at once never take each other's port.
 BASE_PORT = int(os.environ.get("HARNESS_API_BASE_PORT") or 8800)
@@ -2835,6 +2836,14 @@ def end_session(main: Path, session: str) -> list[str]:
     return shutdown_session(main, session)
 
 
+def calls_remote_server(tokens: list[str]) -> str:
+    """Guard rule: `harness api … https://…` reaches production, whichever adapter the repo uses."""
+    if (any(basename(t) == "harness.py" for t in tokens[:2]) and "api" in tokens
+            and any("://" in t and not LOCAL_URL.match(t.split("=", 1)[-1]) for t in tokens)):
+        return "`harness api` against a remote server"
+    return ""
+
+
 _START = "harness.py api server <T> start"
 ADAPTER = Adapter(
     name="api",
@@ -2855,6 +2864,7 @@ ADAPTER = Adapter(
     redact=redact,
     secret_values=secret_values,
     gates=GATES,
+    guard=GuardRules(calls_out=calls_remote_server),
     serves=serves,
     server=server,
     check_method=check_method,

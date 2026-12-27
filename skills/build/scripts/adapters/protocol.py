@@ -37,6 +37,28 @@ class Slot(NamedTuple):
     trial: bool = True   # `doctor --full` does not run a test command that still holds it
 
 
+class Call(NamedTuple):
+    """One tool call, as the guard saw it."""
+    tool: str
+    inp: dict
+    cwd: str
+    main: Path | None  # the main checkout of the harness repo the call is made in, if it is one
+    config: dict       # that repo's config, or {}
+    event: dict        # the whole hook event
+
+
+class GuardRules(NamedTuple):
+    """What an adapter adds to the guard. The guard asks every adapter about every call in a harness repo or outside
+    one, so a rule says itself where it holds. A problem is the refusal the run reads, or ''.
+    """
+    tool: Callable[[Call], str] = lambda call: ""            # any call, before the secret rules
+    shell: Callable[[Call], str] = lambda call: ""           # a Bash call in a harness repo
+    edit: Callable[[Call, str], str] = lambda call, path: ""  # a write to this path in a harness repo
+    reads_secret_itself: Callable[[Call], bool] = lambda call: False  # this Bash call may name a secret file
+    calls_out: Callable[[list[str]], str] = lambda words: ""  # what of production this command reaches in phase 0
+    after: Callable[[Call], None] = lambda call: None        # a tool has answered (PostToolUse)
+
+
 # The rest are optional. A hook takes no handle to the core: it imports `core` itself.
 class Adapter(NamedTuple):
     name: str
@@ -72,6 +94,7 @@ class Adapter(NamedTuple):
     redact: Callable[[str, Any], str] | None = None   # (text, run) -> the text that may be kept
     secret_values: Callable[[Any], list[str]] = lambda r: []  # secrets this adapter's config names
     gates: tuple[Gate, ...] = ()
+    guard: GuardRules = GuardRules()
 
     # The Verifier's own servers
     serves: Callable[[dict, str], bool] = lambda config, method: False

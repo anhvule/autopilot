@@ -6,7 +6,7 @@ The harness scripts import `tomllib`, which arrived in Python 3.11. The hooks ra
 
 - `hooks.json` runs every hook through a small launcher. When the `python3` that starts it is 3.11+, the hook runs in that same process (see "One start per hook"). Otherwise the launcher tries `python3.13`, `python3.12`, `python3.11`, then `python3` if it is 3.11+, then `uv python find '>=3.11'`, and runs the hook with the first match.
 - If no 3.11+ interpreter is found, the launcher exits 2 with one line saying to install Python 3.11+.
-- `guard.py` treats any failure of its own, including imports, as a refusal: exit 2 with the error, never 1.
+- `guard.py` treats any failure of its own, including imports, as a refusal: exit 2 with the error, never 1. Since gate integrity ticket 21 the rules are a plain module, `guard_rules.py`, and `guard.py` imports it inside that protection.
 - Selftests run the launcher with only an old interpreter available and assert exit 2.
 
 - The guard also refuses an event it cannot parse, and any call in a repo whose `[adapter] name` is unknown or whose adapter cannot load. The adapter's rules would otherwise vanish in silence. Harness commands exit 2 there too.
