@@ -33,8 +33,8 @@ Tickets 23 (a Team repo's config) and 24 (the done gates nobody rechecks) were a
 
 22 is three stacked pull requests, as the owner decided on 2026-12-27. Merge them in this order:
 
-1. `gate-integrity/22-renames-and-splits`: the renamed words, and `cmd_review` and `cmd_doctor` in parts.
-2. The typed run state.
+1. #110, `gate-integrity/22-renames-and-splits`: the renamed words, and `cmd_review` and `cmd_doctor` in parts.
+2. #111, `gate-integrity/22-typed-run-state`: the typed run state.
 3. The short build skill.
 
 **Score the reviewers after 22's first PR is merged.** It changes line 104 of `run-files.md`, which the code and security scores cover (28 of the 42 runs). The owner chose that because no scores existed yet. The fresh-eyes score does not cover that file.
@@ -53,13 +53,13 @@ python3 skills/build/scripts/harness.py eval --reviewer security-reviewer
 
 ## What the next session can rely on
 
-- **`skills/build/scripts/core.py`** holds git, config, `Run`, flat state, contract and intent parsing, clarify reads, worktrees, adapter lookup, `run_command` and proof reads. It imports no sibling. Every module imports it, `harness.py` included, and `harness.py` re-exports nothing: write `core.Run`, not `harness.Run`.
+- **`skills/build/scripts/core.py`** holds git, config, `Run`, flat state, contract and intent parsing, clarify reads, worktrees, adapter lookup, `run_command` and proof reads. It imports no sibling but `run_state.py`. Every module imports it, `harness.py` included, and `harness.py` re-exports nothing: write `core.Run`, not `harness.Run`.
 - **Nothing imports an entry script, and no function takes one.** `tests/test_core.py` holds both rules, and loads each module on its own to catch an import cycle. The Verifier is `verifier.py`; `harness.py` only registers it.
 - **Adapter hooks take no handle.** 21 lists them all in `adapters/protocol.py`.
 - **`core.git_run(cwd, *args)`** returns the finished process, for a caller that reads the exit code. `core.git(cwd, *args)` returns the text and raises. A `["git", "-C", …]` list anywhere else fails a test.
 - **`verify_index.py`** holds `verify_problems`, `proofs_on_build`, the coverage rules and the waivers. **`pull_request.py`** holds `pr_body_problems`, `index_states` and `harness pr`. Both came out of `harness.py`, because `learn` and `forward_port` reached them through the handle. 08 and 09 can import them.
 - **`tracker.Linear`** and **`keychain.secret(service)`** are shared by Autopilot and Tower, which subclass the client for their own queries. `keychain.store(service, value)` adds a password over stdin and never replaces one; the Verifier's key is the only thing written.
-- **`core.SCRIPT_OWNED`** is the one list of script-owned keys, with the command that owns each. Add a key there when a command starts writing one. `state --set` refuses the whole call when any key is owned. 11 checked the command each owner key names: they are still the right ones, and each now asks for a token itself.
+- **`run_state.State`** names every key once, with its type and the command that owns it (22; it was `core.SCRIPT_OWNED`). Add a key there when a command starts writing one. `state --set` refuses the whole call when any key is owned. 11 checked the command each owner key names: they are still the right ones, and each now asks for a token itself.
 - **`--retry-blocked`** on `checks` and `prove` is new. Before 02, the documented way to retry an `ENV_BLOCKED` step was to clear its key by hand, which `--set` now refuses.
 - **`core.load_adapter(name)`** and `core.adapter_problem(name)` read `adapters.REGISTRY`.
 - **`Repo.force_state(key=…)`** in `tests/support.py` writes `state.yaml` directly, for a test that needs a state no command reaches.
@@ -187,6 +187,15 @@ Added by 22 (first PR):
 - **`review_record`, `review_resolve`, `review_status`** in `harness.py` are the three actions of `harness review`.
 - **`bootstrap.CHECKS`** lists doctor's checks: a name and a function that takes a `Checkup` and returns the problem or `''`. Add a check there.
 - **`tests/test_vocabulary.py`** fails when a retired word comes back in code.
+
+Added by 22 (second PR):
+
+- **`Run.state()`** returns a `run_state.State`. `state.lane` is the value with its type, and `''`, `0`, `False` or `[]` when the file has no such key. `State.lane` is the key itself: `state.must(State.base_sha)` raises when the file lacks it, `state.saved(key, default)` gives the raw text, `State.size_added in state` asks whether it is there.
+- **Families**: `state.fail("TEST_FAIL")` reads `fail_TEST_FAIL`, and `State.fail("TEST_FAIL").name` is what to write. The same for `fail_step`, `fail_free`, `known_red`, `blocked` and `blocked_item`.
+- **`r.set(…)`** takes typed values: True or False for the three flags, a list for `waiting_cap` and `lane_touches`. The wrong type raises. `core.read_state(path)` and `write_state(path, state)` are for a folder that is not the current run's.
+- **`core.read_flat`** is still there for the lock files and the hub's tasks, which are not run state.
+- **A fourth flag or list** needs its spelling in the file declared (`Flag(yes=…, no=…)`). `review_extra` is `1` or empty, the other two are `true` or `false`.
+- **`plugin_freshness` loads `argparse` only for its command line.** That pays for the new module on the guard's path; a test holds it.
 
 ## Choices made that the tickets left open
 
@@ -407,6 +416,10 @@ Choices made in 22 that the ticket left open:
 
 - **"Verdict" stays** in the design reviewer's JSON and in `eval`: the ticket names only Tower, and the first is a saved format.
 - **Old plans and blueprints** in `docs/` keep the old words. They are dated records.
+- **How the first two PRs were checked.** 4,886 calls of the test suite, 687 of them through the real hook, ran with the old code (`21cb19b`) and the new code from a copy of the same files: exit code, output and every file written were equal, apart from the renamed words, line 104, times and line numbers. 20,000 generated state files, with missing, empty and broken values, gave the same 31 answers. The guard gave the same answer 23,040 times (480 recorded calls, 48 run states, all three adapters).
+- **Not in that comparison**: 730 calls in iOS and API repos that start or stop a server or a simulator. The suite covers them with the new code.
+- **Median hook time**, base → 22, in the cloud workspace: 59.6 → 58.3 ms in a harness repo, 19.5 → 19.5 ms outside one.
+- **A state file with no `status` or `pr` at all** would print an empty value where it printed `None`. `init` has always written both.
 
 Choices made in 20 that the ticket left open:
 
