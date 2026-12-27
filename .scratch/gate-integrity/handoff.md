@@ -17,7 +17,7 @@ Read this, then `spec.md`, then only the tickets in your batch. Work a small bat
 | 15 | done, one commit and a handoff note |
 | 16 | code done and merged; the baseline scores are the owner's step (see below) |
 | 17 | done, one commit and a handoff note |
-| 21 | half done: the first of two PRs, one commit and a handoff note |
+| 21 | done in two PRs |
 | 22, 25 | not started |
 
 18 and 19 came first because neither is blocked and both help the rest: a faster suite, and a core module for new code to import.
@@ -28,7 +28,7 @@ Tickets 23 (a Team repo's config) and 24 (the done gates nobody rechecks) were a
 
 **16 has one box open.** PR #106 was merged without `evals/scores.json`: on 2026-12-27 the file was not on `setup/matt-pocock-skills`, and it was still missing after #107. `eval check` therefore fails when run by hand, and CI lets the missing file through until it exists. The owner runs the scoring and commits the file. Then run `eval check`, tick the ticket's last box and set it to done.
 
-21 is two pull requests, as the owner decided. The first is on `gate-integrity/21-adapter-protocol`, in draft PR #108 into the same branch: the protocol, the registry, and everything outside the guard's rules.
+21 is two pull requests, as the owner decided. The first is on `gate-integrity/21-adapter-protocol`, in draft PR #108 into the same branch: the protocol, the registry, and everything outside the guard's rules. The second is on `gate-integrity/21-guard-rules-in-adapters`, in draft PR #@PR2@ into the same branch, and holds the first one's commits: the guard is a plain module, with its iOS and API rules in their adapters. Merge #108 first.
 
 25 (adapters name their gate files) was added on 2026-12-27. The owner kept it out of 21, which had to leave every answer of the guard as it was.
 
@@ -40,7 +40,7 @@ python3 skills/build/scripts/harness.py eval --reviewer fresh-eyes-reviewer
 python3 skills/build/scripts/harness.py eval --reviewer security-reviewer
 ```
 
-**Next batch:** the rest of 21, then 22, then 25. A ticket that edits one of the three reviewers' agent files, `run-files.md` or an eval case makes scores out of date, and scoring again is the owner's step. 22 may well do that.
+**Next batch:** 22, then 25. A ticket that edits one of the three reviewers' agent files, `run-files.md` or an eval case makes scores out of date, and scoring again is the owner's step. 22 may well do that.
 
 ## What the next session can rely on
 
@@ -162,6 +162,14 @@ Added by 21 (first PR):
 - **`secret_text.py`** has `redact_auth()` and `root_secret_files()`, which are about no stack. They were in `api.py`.
 - **`trial`** is the hook for doctor's round trip: iOS holds a simulator from the pin for as long as it lasts.
 - **`api.py` imports `urllib.request` inside the functions that use it.** The guard loads every adapter on every call, and a test fails when that brings in a network library, `dataclasses` or `inspect`. A new adapter has to keep a slow import inside a function too.
+
+Added by 21 (second PR):
+
+- **`hooks/guard_rules.py`** is the guard. `check(raw)` answers one event and returns the refusal, so a test can ask it with no process. `hooks/guard.py` keeps the fast path, imports the rules inside its protection and prints the answer.
+- **`Adapter.guard`** is a `GuardRules`: `tool`, `shell`, `edit`, `reads_secret_itself`, `calls_out` and `after`. Each takes a `Call`. The guard asks every adapter about every call, so **a rule says itself where it holds**. The Tap guard holds in any repo that moves value, and `harness api` on a remote server is refused in any investigate run.
+- **The order in `check_call()`** decides which refusal a call gets. Keep it when adding a rule.
+- **`adapters/ios_guard.py`** has the Tap guard, shell taps, the type command, the snapshot cache and the tx arming. **`shell_words.py`** reads a shell line, for the guard and for adapters. `gate_guard` still gets its two parsers as arguments, and could import them.
+- **25** adds one more hook there, for an adapter's gate files.
 
 ## Choices made that the tickets left open
 
@@ -370,6 +378,10 @@ Choices made in 21 that the ticket left open:
 
 - **A placeholder, an excluded path or an owned key of one stack holds in every repo**, as before. A generic repo's command with `{sim}` in it is refused with the command that sets it, not run.
 - **`detect --adapter <unknown>`** now says `unknown adapter 'x' (one of …)`, as the config does. It said `no adapter named x`.
+- **"Port rules" in the ticket** are the placeholders with a port and the rule against `harness api` on a remote server. The guard had no other rule about ports.
+- **How the second PR was checked.** The old and the new guard answered the same calls from the same state: every call of the test suite through the real hook (820), and about 40,000 more in one process, recorded ones in repos of all three adapters and random taps, screens and shell lines. Exit code, output and files were equal. The one difference was a server both session-end hooks were asked to stop: the first had already stopped it.
+- **Median hook time**, base → 21, in the cloud workspace: 102 → 88 ms in a harness repo (much the same for all three adapters), 31 → 29 ms outside one.
+- **Not exercised live.** No real Claude Code session ran with the new guard, nor a Mac, a real simulator or the real UI driver.
 - **The keys in `inspect`** stay `ios_markers` and `api_markers`: `<name>_markers` for each adapter that has the hook.
 
 Choices made in 20 that the ticket left open:
@@ -382,7 +394,7 @@ Choices made in 20 that the ticket left open:
 ## Tests
 
 - `python3 selftest.py --jobs 3` takes 9 to 13 minutes on two cores. `python3 selftest.py test_guard` runs one file.
-- Last run (2026-12-27, with the first PR of 21): 1265 tests, all green in CI and in the cloud workspace.
+- Last run (2026-12-27, with the second PR of 21): 1270 tests, all green in CI and in the cloud workspace.
 - **The fake API server no longer outlives the suite.** On a stop signal it called `server.shutdown()`, which waits for a loop it never runs, so only `kill -9` ended it. `test_resume_reclaims_same_port` left one running, and about 90 API tests of the next run then failed on its port. The server now exits, and that test stops it. The same fault made `test_gc_reaps_gone_root_and_stops_orphan` fail in the cloud workspace: the harness had to use `SIGKILL` and looked before process 1 had cleared the dead process.
 - If about 90 API tests fail at once with `did not come up on port 20000`, a server from an older checkout may still be there: `pgrep -af fake_api_server`, then `kill -9` those pids.
 - Median hook time with 17, before and after: 163 → 28 ms outside a harness repo and 165 → 95 ms in one, on a quiet cloud workspace with `python3` 3.13. With `python3` 3.10 and the cache: 158 → 39 and 159 → 106. CI printed 28.9 and 88.7 ms, beside three other test files; nothing measured CI before 17.
