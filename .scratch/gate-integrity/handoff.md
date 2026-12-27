@@ -424,8 +424,8 @@ Choices made in 22 that the ticket left open:
 - **Old plans and blueprints** in `docs/` keep the old words. They are dated records.
 - **How the first two PRs were checked.** 4,886 calls of the test suite, 687 of them through the real hook, ran with the old code (`21cb19b`) and the new code from a copy of the same files: exit code, output and every file written were equal, apart from the renamed words, line 104, times and line numbers. 20,000 generated state files, with missing, empty and broken values, gave the same 31 answers. The guard gave the same answer 23,040 times (480 recorded calls, 48 run states, all three adapters).
 - **Not in that comparison**: 730 calls in iOS and API repos that start or stop a server or a simulator. The suite covers them with the new code.
-- **Median hook time**, base → 22, in the cloud workspace: 59.6 → 58.3 ms in a harness repo, 19.5 → 19.5 ms outside one.
-- **Moved rules keep their old text.** A rule that every run needs is shorter in the skill and whole in the reference, so 28 rules are in both. Change both when such a rule changes.
+- **Median hook time**, base → 22, in the cloud workspace: 59.7 → 58.7 ms in a harness repo, 19.5 → 19.5 ms outside one.
+- **Moved rules keep their old text.** A rule that every run needs is shorter in the skill and whole in the reference, so 25 rules are in both. Change both when such a rule changes.
 - **Not exercised live.** No real run has followed the short skill. The first one shows whether a run opens the right reference at the right time: look for a round cap, a flaky test or an Owner token that was handled without it.
 - **A state file with no `status` or `pr` at all** would print an empty value where it printed `None`. `init` has always written both.
 
