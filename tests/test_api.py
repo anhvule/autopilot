@@ -3,12 +3,14 @@ from __future__ import annotations
 
 import json
 import shlex
+import socket
 import subprocess
 import sys
 import tempfile
 import threading
 import tomllib
 import unittest
+import urllib.request
 from pathlib import Path
 
 from support import CONTRACT, HARNESS, REPO_REALITY, Repo
@@ -131,8 +133,23 @@ class PortLedger(unittest.TestCase):
         # ledger keeps the binding so resume can reclaim
         self.assertEqual(self.ledger()[0][0], port)
 
+    def test_the_fake_server_ends_on_a_stop_signal(self):
+        """One that only SIGKILL ends keeps its port after the suite, and the next suite's API tests then fail."""
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        p = subprocess.Popen([sys.executable, str(FAKE_SERVER), "--port", str(port)], stdout=subprocess.PIPE, text=True)
+        self.addCleanup(p.stdout.close)
+        self.addCleanup(p.kill)
+        self.assertIn("ready", p.stdout.readline())
+        # It says ready just before it handles signals. One answered call shows that it does.
+        urllib.request.urlopen(f"http://127.0.0.1:{port}/openapi.json").close()
+        p.terminate()
+        self.assertEqual(p.wait(timeout=10), 0)
+
     def test_resume_reclaims_same_port(self):
         r = self.r
+        self.addCleanup(r.h, "api", "server", "stop", "ABC-1")
         self.assertEqual(r.h("api", "server", "start", "ABC-1")[0], 0)
         port = self.ledger()[0][0]
         self.assertEqual(r.h("api", "server", "stop", "ABC-1")[0], 0)

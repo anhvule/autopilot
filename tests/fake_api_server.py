@@ -144,18 +144,15 @@ def main() -> int:
         _Handler.openapi_body = Path(args.openapi_file).read_bytes()
     server = HTTPServer(("127.0.0.1", args.port), _Handler)
     print(f"ready port={args.port}", flush=True)
-    stop = False
 
     def _stop(*_):
-        nonlocal stop
-        stop = True
-        server.shutdown()
+        # Not `server.shutdown()`: it waits for a `serve_forever` that never ran, so the signal ended nothing.
+        sys.exit(0)
 
     signal.signal(signal.SIGTERM, _stop)
     signal.signal(signal.SIGINT, _stop)
-    while not stop:
+    while True:
         server.handle_request()
-    return 0
 
 
 if __name__ == "__main__":

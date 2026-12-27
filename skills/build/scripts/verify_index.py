@@ -158,10 +158,8 @@ def why_not_replayed(row: dict, config: dict, ad) -> str:
         return "its command held a secret, which was not kept"
     if _HARNESS_COMMAND.search(cmd):
         return "it is a live probe: the command goes through the harness, against the run's own server"
-    if base in ("api", "mock") or any(slot in cmd for slot in ("{port}", "{inspector}", "{mock_port}")):
-        serves = getattr(ad, "serves", None)
-        if not serves or not serves(config, method):
-            return "the Verifier has no server of its own for it"
+    if (base in ("api", "mock") or core.server_slots(cmd)) and not ad.serves(config, method):
+        return "the Verifier has no server of its own for it"
     return ""
 
 

@@ -18,7 +18,7 @@ import core
 import probes
 import replay
 import verify_index
-from adapters import api
+from secret_text import redact_auth
 
 OPEN = "<!-- harness-proofs "
 BLOCK = re.compile(r"[ \t]*<!-- harness-proofs (.*?)-->[ \t]*\r?\n?", re.S)
@@ -62,7 +62,7 @@ def _known_secrets(main: Path, config: dict) -> set[str]:
 
 def withheld(run: core.Run, config: dict, cmd: str, known: set[str]) -> bool:
     """Whether the command stays out of the PR: it may hold a secret, or reads one that CI does not have."""
-    return bool(any(shape.search(cmd) for shape in _SHAPES) or api.redact_auth(cmd) != cmd
+    return bool(any(shape.search(cmd) for shape in _SHAPES) or redact_auth(cmd) != cmd
                 or any(value in cmd for value in known)
                 or any(SECRET_NAME.search(name) for name in _VARIABLES.findall(cmd))
                 or probes.pasted_problems(run, cmd, "the command"))

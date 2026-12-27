@@ -13,7 +13,7 @@ import subprocess
 
 import core
 import diagnosis
-from adapters import api
+from secret_text import redact_auth, root_secret_files
 
 SLOT = "{query}"
 HEADER = "# harness probe"
@@ -41,10 +41,10 @@ _ENV_NAME = re.compile(rf"(?i){_SECRET_NAME}|_KEY$|_DSN$|DATABASE_URL")
 def known_values(r) -> list[str]:
     """Secrets the harness can name: secret-looking env vars and the values in the repo's secret files."""
     values = [v for name, v in os.environ.items() if _ENV_NAME.search(name)]
-    values += api.secret_values(r)
+    values += [value for ad in core.all_adapters() for value in ad.secret_values(r)]
     copied = [c for c in r.config["worktree"]["copy"]
               if core.is_secret(c, r.config["secrets"]["patterns"]) and (r.main / c).is_file()]
-    for name in {*api.root_secret_files(r.main), *copied}:
+    for name in {*root_secret_files(r.main), *copied}:
         for line in (r.main / name).read_text(errors="replace").splitlines():
             _, sep, value = line.partition("=")
             if sep and not line.lstrip().startswith("#"):
@@ -56,7 +56,7 @@ def known_values(r) -> list[str]:
 def scrub(r, text: str) -> str:
     for value in known_values(r):
         text = text.replace(value, "***")
-    text = api.redact_auth(text)
+    text = redact_auth(text)
     for pattern, repl in _PATTERNS:
         text = pattern.sub(repl, text)
     return text

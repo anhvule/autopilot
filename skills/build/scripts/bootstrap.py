@@ -5,16 +5,13 @@ Registered into harness.py's CLI by `register(sub)`.
 from __future__ import annotations
 
 import datetime as dt
-import fnmatch
 import hashlib
-import importlib
 import importlib.util
 import json
 import os
 import re
 import shlex
 import shutil
-import subprocess
 import sys
 from pathlib import Path
 
@@ -36,7 +33,6 @@ def _hook_launch():
     return mod
 
 MONEY_WORDS = r"(?i)\b(payment|wallet|transfer|withdraw|deposit|checkout|purchase|StoreKit|SKPayment|Stripe|balance|sign(ing)?Transaction)\b"
-IOS_MARKERS = ("*.xcodeproj", "*.xcworkspace", "Package.swift")
 GUIDES = ("CLAUDE.md", "AGENTS.md", "README.md", "CONTRIBUTING.md")
 # Shell reads the settings rules can name. Checked against Claude Code's permission docs
 # (https://code.claude.com/docs/en/permissions): Bash `*` matches any text, including spaces,
@@ -213,11 +209,7 @@ def merge_secret_deny(existing: list[str], generated: list[str], previous: list[
 def cmd_inspect(a) -> int:
     main = core.main_root()
     files = tracked_files(main)
-    generic = importlib.import_module("adapters.generic")
-    found = generic.detect(main)
-    ios = sorted({"/".join(f.split("/")[:i + 1]) for f in files for i, part in enumerate(f.split("/"))
-                  if any(fnmatch.fnmatch(part, m) for m in IOS_MARKERS)})
-    api_markers = importlib.import_module("adapters.api").api_markers(main)
+    found = core.load_adapter(core.DEFAULT_CONFIG["adapter"]["name"]).detect(main)
     authors = core.git_run(main, "shortlog", "-sne", "HEAD")
     remote = core.git_run(main, "remote", "get-url", "origin")
     head_ref = core.git_run(main, "symbolic-ref", "--short", "refs/remotes/origin/HEAD")
@@ -235,7 +227,7 @@ def cmd_inspect(a) -> int:
     facts = {
         "main": str(main), "base": base or "main", "remote": remote.stdout.strip(),
         "authors": len([l for l in authors.stdout.splitlines() if l.strip()]),
-        "detected": found, "ios_markers": ios, "api_markers": api_markers,
+        "detected": found, **{f"{ad.name}_markers": ad.markers(main, files) for ad in core.all_adapters() if ad.markers},
         "money_files": money[:15], "money_count": len(money),
         "guides": [g for g in GUIDES if (main / g).exists()],
         "ci": [f for f in files if f.startswith(".github/workflows/")],
@@ -262,17 +254,12 @@ def cmd_bootstrap(a) -> int:
     else:
         copy = list(cfg.get("worktree", {}).get("copy", []))
         # Adapter may wire stack-specific defaults (e.g. API secrets → worktree.copy).
-        if not copy and ad:
-            wire = getattr(ad, "bootstrap_worktree_copy", None)
-            if wire:
-                wired = list(wire(main) or [])
-                if wired:
-                    copy = wired
-                    print(f"WIRED worktree.copy from secret files: {', '.join(copy)}")
+        if not copy:
+            copy = list(ad.bootstrap_worktree_copy(main))
+            if copy:
+                print(f"WIRED worktree.copy from secret files: {', '.join(copy)}")
     cfg.setdefault("worktree", {})["copy"] = copy
-    seal = getattr(ad, "seal_secret_excludes", None) if ad else None
-    if seal:
-        seal(main)
+    ad.seal_secret_excludes(main)
     for kv in a.set or []:
         if "=" not in kv or "." not in kv.split("=", 1)[0]:
             raise core.Usage(f"--set expects section.key=value, got {kv}")
@@ -367,53 +354,6 @@ def add_exclude(main: Path, entry: str) -> None:
             f.write(f"{entry}\n")
 
 
-def _adapter_count(cfg: dict):
-    """The adapter's own counter. iOS summary-or-case counting is not the generic one."""
-    ad = core.load_adapter(core.adapter_name(cfg))
-    counter = getattr(ad, "count_tests", None)
-    if callable(counter):
-        return counter
-    return importlib.import_module("adapters.generic").count_tests
-
-
-def _doctor_simulator(cfg: dict, main: Path) -> tuple[str, str]:
-    """Create and boot a simulator from the pin. Returns (udid, error)."""
-    ios = importlib.import_module("adapters.ios")
-    problem = ios.pin_problem(cfg, main)
-    if problem:
-        return "", problem
-    try:
-        runtime, devtype, _name = ios.claimed_device(cfg, main)
-    except RuntimeError as e:
-        return "", str(e)
-    created = subprocess.run([*ios.simctl(), "create", "harness-doctor", devtype, runtime],
-                             capture_output=True, text=True)
-    if created.returncode:
-        detail = created.stderr.strip() or created.stdout.strip() or f"exit {created.returncode}"
-        return "", f"simulator for the pin could not be created: {detail}"
-    lines = [line.strip() for line in created.stdout.splitlines() if line.strip()]
-    udid = lines[-1] if lines else ""
-    # The id is pasted into a shell command. A UUID cannot break out of it.
-    if not re.fullmatch(r"[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}", udid):
-        if udid:
-            subprocess.run([*ios.simctl(), "delete", udid], capture_output=True)
-        return "", "simulator for the pin could not be created: simctl create did not print a simulator id"
-    booted = subprocess.run([*ios.simctl(), "boot", udid], capture_output=True, text=True)
-    if booted.returncode:
-        subprocess.run([*ios.simctl(), "delete", udid], capture_output=True)
-        detail = booted.stderr.strip() or booted.stdout.strip() or f"exit {booted.returncode}"
-        return "", f"simulator {udid} did not boot: {detail}"
-    return udid, ""
-
-
-def _release_doctor_simulator(udid: str) -> None:
-    if not udid:
-        return
-    ios = importlib.import_module("adapters.ios")
-    subprocess.run([*ios.simctl(), "shutdown", udid], capture_output=True)
-    subprocess.run([*ios.simctl(), "delete", udid], capture_output=True)
-
-
 # ---------------------------------------------------------------- doctor
 
 def cmd_doctor(a) -> int:
@@ -477,7 +417,7 @@ def cmd_doctor(a) -> int:
     def excludes():
         exclude = Path(core.git(main, "rev-parse", "--path-format=absolute", "--git-path", "info/exclude"))
         lines = exclude.read_text().splitlines() if exclude.exists() else []
-        want = list(core.EXCLUDES) + ([".harness/"] if cfg["repo"].get("policy") == "team" else [])
+        want = core.excludes() + ([".harness/"] if cfg["repo"].get("policy") == "team" else [])
         miss = [w for w in want if w not in lines]
         return f"missing from .git/info/exclude: {', '.join(miss)}" if miss else ""
 
@@ -530,7 +470,6 @@ def cmd_doctor(a) -> int:
             core.git(main, "worktree", "remove", "--force", str(root))
         test_cmd = str(cfg["commands"].get("test") or "")
         typecheck = str(cfg["commands"].get("typecheck") or "")
-        udid = ""
 
         def open_worktree() -> list[str]:
             log.parent.mkdir(parents=True, exist_ok=True)
@@ -540,24 +479,13 @@ def cmd_doctor(a) -> int:
             core.git(main, "worktree", "add", "--quiet", "--detach", str(root), start)
             return core.prepare_worktree(main, cfg, root, log)
 
-        try:
-            # Every iOS test command contains {sim}, so skipping it let a regex
-            # that counts nothing report PASS. The pin names the device to create.
-            ios = str((cfg.get("adapter") or {}).get("name") or "") == "ios"
-            if ios and ("{sim}" in test_cmd or "{sim}" in typecheck):
-                udid, problem = _doctor_simulator(cfg, main)
-                if problem:
-                    return problem
-                test_cmd = test_cmd.replace("{sim}", udid)
-                typecheck = typecheck.replace("{sim}", udid)
-            if "{sim}" in test_cmd or "{mock_port}" in test_cmd:
-                notes = open_worktree()
-                bad = [n for n in notes if n.startswith("WARN")]
-                left = [token for token in ("{sim}", "{mock_port}") if token in test_cmd]
-                bad.append(f"test command still contains {' and '.join(left)}; the round trip did not run")
-                return "; ".join(bad)
+        def run_on_base(ad, test_cmd: str, typecheck: str) -> str:
             notes = open_worktree()
             bad = [n for n in notes if n.startswith("WARN")]
+            left = [slot.token for slot in core.slots() if slot.trial and slot.token in test_cmd]
+            if left:
+                bad.append(f"test command still contains {' and '.join(left)}; the round trip did not run")
+                return "; ".join(bad)
             # iOS tests are `xcodebuild test-without-building`. The count is only
             # real after typecheck, the same order `checks` and base_test_count use.
             build = typecheck.replace("{root}", str(root)).strip()
@@ -569,7 +497,7 @@ def cmd_doctor(a) -> int:
                     bad.append(f"typecheck failed on base ({why}) → {build_log}")
                     return "; ".join(bad)
             regex = str(cfg["commands"].get("tests_ran_regex") or "")
-            res = core.run_command(test_cmd.replace("{root}", str(root)), root, log, regex, _adapter_count(cfg))
+            res = core.run_command(test_cmd.replace("{root}", str(root)), root, log, regex, ad.count_tests)
             text = log.read_text() if log.exists() else ""
             n = res.get("tests_ran")
             if res.get("raw_exit"):
@@ -585,8 +513,14 @@ def cmd_doctor(a) -> int:
             elif isinstance(n, int) and n > 0:
                 round_note[0] = f" — {n} test" if n == 1 else f" — {n} tests"
             return "; ".join(bad)
+
+        try:
+            ad = core.load_adapter(core.adapter_name(cfg))
+            with ad.trial(cfg, main, f"{test_cmd}\n{typecheck}") as values:
+                for token, value in values.items():
+                    test_cmd, typecheck = test_cmd.replace(token, value), typecheck.replace(token, value)
+                return run_on_base(ad, test_cmd, typecheck)
         finally:
-            _release_doctor_simulator(udid)
             if root.exists():
                 core.git(main, "worktree", "remove", "--force", str(root), check=False)
                 core.git(main, "worktree", "prune", check=False)
@@ -605,8 +539,7 @@ def cmd_doctor(a) -> int:
         check("probe scripts", probes)
     check("worktree round trip: setup + tests on base" + ("" if a.full else " (skipped; --full)"), round_trip)
     hub_warn = hub_remote()
-    ad = None if bad_adapter else core.load_adapter(core.adapter_name(cfg))
-    for name, fn in getattr(ad, "doctor_checks", lambda *_: [])(main, cfg):
+    for name, fn in [] if bad_adapter else core.load_adapter(core.adapter_name(cfg)).doctor_checks(main, cfg):
         check(name, fn)
 
     failed = False
@@ -831,7 +764,7 @@ def register(sub) -> None:
     s = sub.add_parser("bootstrap", help="write .harness/ config, excludes and secret deny rules")
     s.add_argument("--policy", required=True, choices=["team", "solo"],
                    help="team: harness files git-excluded and backed up; solo: committed")
-    s.add_argument("--adapter", default="generic", choices=["generic", "ios", "api"])
+    s.add_argument("--adapter", default=core.DEFAULT_CONFIG["adapter"]["name"], choices=[ad.name for ad in core.all_adapters()])
     s.add_argument("--money", choices=["yes", "no"], default="no", help="does the app move money or value")
     s.add_argument("--base")
     s.add_argument("--copy", nargs="*", help="untracked files copied into each worktree (e.g. .env)")

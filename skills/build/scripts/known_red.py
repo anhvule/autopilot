@@ -42,5 +42,5 @@ def failure_signature(text: str, root: Path, find=flaky.failed_tests) -> str:
 
 
 def test_namer(ad):
-    """The adapter's `failed_tests(output)` hook, or the shared runner patterns."""
-    return getattr(ad, "failed_tests", flaky.failed_tests)
+    """The adapter's `failed_tests`, or the shared runner patterns."""
+    return ad.failed_tests or flaky.failed_tests

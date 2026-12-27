@@ -20,7 +20,9 @@ import time
 from pathlib import Path
 
 import core
-from adapters.generic import count_tests as _count_tests, failure_class, selected_tests  # noqa: F401  (core calls these hooks)
+from adapters.generic import count_tests as _count_tests, failure_class
+from adapters.protocol import Adapter, Gate, Slot
+from adapters.selectors import selected_tests
 
 # XCTest prints "Executed N tests". A Swift Testing summary is "Test run with N tests".
 # Both are summed, so the "Executed 0 tests" line xcodebuild still prints for a
@@ -1025,11 +1027,11 @@ def tx_gate(r) -> list[str]:
 
 
 GATES = (
-    core.Gate("claimed simulator", sim_gate,
+    Gate("claimed simulator", sim_gate,
               stays="it is the simulator this run claimed on this machine; the Verifier's checks fail by themselves there"),
-    core.Gate("design review", design_gate, attest=design_attested),
-    core.Gate("UI screenshot", media_gate, again=media_again),
-    core.Gate("tx disarmed", tx_gate,
+    Gate("design review", design_gate, attest=design_attested),
+    Gate("UI screenshot", media_gate, again=media_again),
+    Gate("tx disarmed", tx_gate,
               stays="an armed tx lets this run's session tap once and expires by itself; it says nothing about the PR"),
 )
 
@@ -1153,3 +1155,88 @@ def register(sub) -> None:
     s.add_argument("key")
     s.add_argument("files", nargs="+")
     s.set_defaults(fn=cmd_media)
+
+
+# ---------------------------------------------------------------- Bootstrap and doctor
+
+MARKERS = ("*.xcodeproj", "*.xcworkspace", "Package.swift")
+
+
+def markers(main: Path, files: list[str]) -> list[str]:
+    """Adapter hook: the Xcode projects, workspaces and Swift packages among the tracked files."""
+    return sorted({"/".join(f.split("/")[:i + 1]) for f in files for i, part in enumerate(f.split("/"))
+                   if any(fnmatch.fnmatch(part, m) for m in MARKERS)})
+
+
+def _boot_trial_simulator(cfg: dict, main: Path) -> str:
+    """Create and boot a simulator from the pin. Its id."""
+    problem = pin_problem(cfg, main)
+    if problem:
+        raise core.Fail(problem)
+    try:
+        runtime, devtype, _name = claimed_device(cfg, main)
+    except RuntimeError as e:
+        raise core.Fail(str(e))
+    created = subprocess.run([*simctl(), "create", "harness-doctor", devtype, runtime],
+                             capture_output=True, text=True)
+    if created.returncode:
+        detail = created.stderr.strip() or created.stdout.strip() or f"exit {created.returncode}"
+        raise core.Fail(f"simulator for the pin could not be created: {detail}")
+    lines = [line.strip() for line in created.stdout.splitlines() if line.strip()]
+    udid = lines[-1] if lines else ""
+    # The id is pasted into a shell command. A UUID cannot break out of it.
+    if not re.fullmatch(r"[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}", udid):
+        if udid:
+            subprocess.run([*simctl(), "delete", udid], capture_output=True)
+        raise core.Fail("simulator for the pin could not be created: simctl create did not print a simulator id")
+    booted = subprocess.run([*simctl(), "boot", udid], capture_output=True, text=True)
+    if booted.returncode:
+        subprocess.run([*simctl(), "delete", udid], capture_output=True)
+        detail = booted.stderr.strip() or booted.stdout.strip() or f"exit {booted.returncode}"
+        raise core.Fail(f"simulator {udid} did not boot: {detail}")
+    return udid
+
+
+@contextlib.contextmanager
+def trial(cfg: dict, main: Path, commands: str):
+    """Adapter hook: a simulator from the pin for doctor's round trip.
+
+    Every iOS test command contains {sim}. Skipping it let a regex that counts nothing report PASS.
+    """
+    if "{sim}" not in commands:
+        yield {}
+        return
+    udid = _boot_trial_simulator(cfg, main)
+    try:
+        yield {"{sim}": udid}
+    finally:
+        subprocess.run([*simctl(), "shutdown", udid], capture_output=True)
+        subprocess.run([*simctl(), "delete", udid], capture_output=True)
+
+
+ADAPTER = Adapter(
+    name="ios",
+    detect=detect,
+    count_tests=count_tests,
+    markers=markers,
+    probe_suggestion=PROBE_SUGGESTION,
+    doctor_checks=doctor_checks,
+    trial=trial,
+    ci_runner="macos-latest",
+    excludes=(PIN_REL,),
+    register=register,
+    owned_keys=((("tx_*",), "harness ios tx arm|disarm <T>"),),
+    slots=(Slot("{sim}", "sim_udid", "harness.py ios sim <T> claim", port=False),
+           Slot("{mock_port}", "mock_port", "harness.py ios mock <T> start <scenario>")),
+    init_notes=init_notes,
+    cleanup=cleanup,
+    fingerprint_extra=fingerprint_extra,
+    failure_class=failure_class,
+    selected_tests=selected_tests,
+    test_notes=test_notes,
+    claimed_sim_problem=claimed_sim_problem,
+    gates=GATES,
+    serves=serves,
+    server=server,
+    check_method=check_method,
+)

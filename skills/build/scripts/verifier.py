@@ -189,7 +189,7 @@ def check_head(claimed: core.Run | None, c: Candidate, head: str, base_sha: str,
     if recheck.countable(c.config):
         again.append("test")
     base = {}
-    if again or any(gate.look for gate in core.adapter_gates(ad)):
+    if again or any(gate.look for gate in ad.gates):
         with core.worktree_at(c, fork, "verify-base") as root:
             c.at(root)
             with replay.Servers(c, ad, "the base") as servers:

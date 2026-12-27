@@ -31,16 +31,16 @@ import socket
 import subprocess
 import tempfile
 import time
-import urllib.error
 import urllib.parse
-import urllib.request
 from contextlib import contextmanager
 from pathlib import Path
 
 import core
 import flaky
-from adapters.generic import count_tests, failure_class  # noqa: F401  (core calls these hooks)
+from adapters import generic
+from adapters.protocol import Adapter, Gate, Slot
 from adapters.selectors import selected_tests as _selected_tests
+from secret_text import redact_auth, root_secret_files, secret_patterns
 
 # The suite gives each test file a range of its own, so two files at once never take each other's port.
 BASE_PORT = int(os.environ.get("HARNESS_API_BASE_PORT") or 8800)
@@ -53,14 +53,6 @@ OPENAPI_REPO_FILES = ("openapi.json", "swagger.json")
 API_MARKERS = (
     "openapi.yaml", "openapi.yml", "openapi.json",
     "swagger.yaml", "swagger.yml", "swagger.json",
-)
-# Scrub auth material from verify logs/evidence before it hits disk. `Bearer $TOKEN` names a variable and
-# holds no secret, so it stays: a Proof's command has to run again on the PR head.
-_VARIABLE = r"\$(?:\w+|\{\w+\})(?=[\s'\"\\]|$)"
-_AUTH_PATTERNS = (
-    (re.compile(rf"(?i)(Authorization:\s*Bearer\s+)(?!{_VARIABLE})\S+"), r"\1***"),
-    (re.compile(rf"(?i)(Authorization:\s+)(?!(?:Bearer\s+)?{_VARIABLE})\S+"), r"\1***"),
-    (re.compile(rf"(?i)\b(Bearer\s+)(?!{_VARIABLE})[^\s'\"\\]+"), r"\1***"),
 )
 _FLAKE_PASS_RE = re.compile(r"\(retry\s*x?\d+\)", re.I)
 
@@ -78,36 +70,6 @@ def api_cfg(cfg: dict) -> dict:
         "contract_base": "",
         **cfg.get("api", {}),
     }
-
-
-def _pattern_list(value) -> list[str]:
-    if not value:
-        return []
-    if isinstance(value, str):
-        return [value]
-    return [str(v) for v in value]
-
-
-def _secret_patterns(main: Path) -> list[str]:
-    """Same extra globs the guard passes to is_secret."""
-    return _pattern_list(core.load_config(main).get("secrets", {}).get("patterns"))
-
-
-def _tracked_root(main: Path) -> set[str]:
-    p = core.git_run(main, "ls-files")
-    if p.returncode != 0:
-        return set()
-    return {line.strip() for line in p.stdout.splitlines() if line.strip() and "/" not in line}
-
-
-def root_secret_files(main: Path) -> list[str]:
-    """Untracked root secret filenames, including [secrets] patterns (for worktree.copy / doctor)."""
-    extra = _secret_patterns(main)
-    tracked = _tracked_root(main)
-    return sorted(
-        f for f in os.listdir(main)
-        if (main / f).is_file() and f not in tracked and core.is_secret(f, extra)
-    )
 
 
 def bootstrap_worktree_copy(main: Path) -> list[str]:
@@ -172,16 +134,6 @@ def secret_values(r) -> list[str]:
     return [v for name in names if (v := os.environ.get(str(name), ""))]
 
 
-def redact_auth(text: str, secrets: list[str] | tuple[str, ...] = ()) -> str:
-    """Replace bearer/Authorization material and configured secret values with ***."""
-    for pat, repl in _AUTH_PATTERNS:
-        text = pat.sub(repl, text)
-    for secret in secrets:
-        if len(secret) >= 4 and secret in text:
-            text = text.replace(secret, "***")
-    return text
-
-
 def redact(text: str, r=None) -> str:
     """Adapter hook: scrub auth from prove/checks command text and captured output."""
     return redact_auth(text, secret_values(r) if r is not None else ())
@@ -189,7 +141,7 @@ def redact(text: str, r=None) -> str:
 
 # ---------------------------------------------------------------- detect
 
-def api_markers(root: Path) -> list[str]:
+def api_markers(root: Path, files: list[str] | tuple[str, ...] = ()) -> list[str]:
     """Concrete cues that suggest adapter = "api" (empty → not an HTTP-backend guess)."""
     found: list[str] = [name for name in API_MARKERS if (root / name).exists()]
     pkg = root / "package.json"
@@ -218,7 +170,6 @@ PROBE_SUGGESTION = {"logs": "scripts/probe-logs.sh {query}"}
 
 
 def detect(root: Path) -> dict:
-    from adapters import generic
     found = generic.detect(root)
     if api_markers(root):
         found = {**found, "stack": "api"}
@@ -376,6 +327,8 @@ def bearer_headers(r) -> dict[str, str]:
 
 def probe_openapi(port: int | str, path: str, headers: dict[str, str] | None = None) -> bool:
     """True when GET openapi returns 2xx (readiness only — not a schema parse)."""
+    import urllib.error  # here, because the guard loads this module on every call and never reaches a server
+    import urllib.request
     req = urllib.request.Request(
         openapi_url(port, path),
         headers=headers or {"Accept": "application/json"},
@@ -521,7 +474,7 @@ def secrets_drift_warnings(r) -> list[str]:
     names = list(r.config.get("worktree", {}).get("copy", []) or [])
     if not names:
         return []
-    extra = _secret_patterns(r.main)
+    extra = secret_patterns(r.main)
     lines: list[str] = []
     for name in names:
         rel = str(name).strip()
@@ -1873,6 +1826,8 @@ def _parse_spec_text(text: str, label: str) -> dict:
 
 def load_openapi_source(source: str, *, main: Path | None = None) -> dict:
     """Load an OpenAPI doc from a local path or http(s) URL."""
+    import urllib.error
+    import urllib.request
     if source.startswith(("http://", "https://")):
         req = urllib.request.Request(source, headers={"Accept": "application/json"})
         try:
@@ -1895,6 +1850,8 @@ def load_openapi_source(source: str, *, main: Path | None = None) -> dict:
 
 def fetch_run_openapi(r) -> dict:
     """GET the run's OpenAPI document from its ledger-assigned localhost server."""
+    import urllib.error
+    import urllib.request
     s = r.state()
     port = s.get("api_port") or ""
     if not port:
@@ -2225,18 +2182,18 @@ def _probe_bearer(r, bearer_var: str = "") -> tuple[str, str]:
     return "", ""
 
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    """Never follow redirects — Authorization would otherwise hop to a new host."""
+def _probe_opener():
+    """The default handlers, without following redirects: Authorization would hop to a new host."""
+    import urllib.error
+    import urllib.request
 
-    def http_error_302(self, req, fp, code, msg, headers):
-        raise urllib.error.HTTPError(req.full_url, code, msg, headers, fp)
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def http_error_302(self, req, fp, code, msg, headers):
+            raise urllib.error.HTTPError(req.full_url, code, msg, headers, fp)
 
-    http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
+        http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
 
-
-def _probe_opener() -> urllib.request.OpenerDirector:
-    # Default handlers minus redirect-following; keep https/http handlers.
-    return urllib.request.build_opener(_NoRedirect)
+    return urllib.request.build_opener(NoRedirect)
 
 
 def run_probe(
@@ -2254,6 +2211,8 @@ def run_probe(
     request entity (validation negatives). ``expect_statuses`` fails when the status is
     outside the set (after the call artifact is written).
     """
+    import urllib.error
+    import urllib.request
     # Load schema before the HTTP call so a bad path never leaves partial call artifacts.
     schema = load_probe_schema(r, schema_path) if schema_path else None
     url = resolve_probe_url(r, target)
@@ -2287,7 +2246,7 @@ def run_probe(
             except UnicodeDecodeError:
                 resp_body = raw.decode("utf-8", errors="replace")
     except urllib.error.HTTPError as e:
-        # 3xx from _NoRedirect: do not save a partial call that "succeeded" via hop.
+        # 3xx from _probe_opener: do not save a partial call that "succeeded" via hop.
         if 300 <= int(e.code) < 400:
             loc = e.headers.get("Location", "") if e.headers else ""
             try:
@@ -2656,7 +2615,7 @@ def contract_again(c, ev) -> list[str] | None:
     return undeclared
 
 
-GATES = (core.Gate("contract diff", contract_gate, again=contract_again, look=contract_look),)
+GATES = (Gate("contract diff", contract_gate, again=contract_again, look=contract_look),)
 
 
 def check_method(r) -> str:
@@ -2865,3 +2824,38 @@ def register(sub) -> None:
         "(prod-only drift → notes.txt)",
     )
     c.set_defaults(fn=cmd_contract_diff)
+
+
+def end_session(main: Path, session: str) -> list[str]:
+    """Adapter hook: stop the servers this Claude session started."""
+    session = session or owner_session()
+    if not session:
+        return []
+    os.chdir(main)  # shutdown and gc find the repo from the working folder
+    return shutdown_session(main, session)
+
+
+_START = "harness.py api server <T> start"
+ADAPTER = Adapter(
+    name="api",
+    detect=detect,
+    count_tests=generic.count_tests,
+    markers=api_markers,
+    probe_suggestion=PROBE_SUGGESTION,
+    bootstrap_worktree_copy=bootstrap_worktree_copy,
+    seal_secret_excludes=seal_secret_excludes,
+    doctor_checks=doctor_checks,
+    excludes=(".harness-dev.log", ".harness-port"),
+    register=register,
+    slots=(Slot("{port}", "api_port", _START, trial=False), Slot("{inspector}", "api_inspector", _START, trial=False)),
+    cleanup=cleanup,
+    session_end=end_session,
+    failure_class=generic.failure_class,
+    selected_tests=selected_tests,
+    redact=redact,
+    secret_values=secret_values,
+    gates=GATES,
+    serves=serves,
+    server=server,
+    check_method=check_method,
+)
