@@ -9,7 +9,7 @@ import urllib.request
 from pathlib import Path
 from unittest.mock import patch
 
-from support import CONFIG, FAKE_CLAUDE, HARNESS, Repo
+from support import AGENT_ENVS, CONFIG, FAKE_CLAUDE, HARNESS, Repo
 from test_harness import PASSING_TEST, LifecycleBase
 
 sys.path.insert(0, str(HARNESS.parent))
@@ -18,8 +18,6 @@ import keychain  # noqa: E402
 import verification  # noqa: E402
 from adapters import api  # noqa: E402
 
-AGENT_ENVS = ("CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CLAUDE_SESSION_ID", "HARNESS_SESSION", "HARNESS_API_SESSION",
-              "CLAUDE_PID")
 # Fails when the tree holds a file named `broken`; the failing test is named, so a Known-red can be compared.
 CHECK = ("python3 -c \"import os,sys; bad=os.path.exists('broken'); print('Ran 3 tests'); "
          "print('FAILED test_x.py::test_a - boom') if bad else None; sys.exit(bad)\"")
@@ -33,13 +31,10 @@ class Claimed(LifecycleBase):
         self.r = Repo(test_cmd=CHECK, files=self.files)
         self.addCleanup(self.r.close)
         base = Path(self.r.tmp.name).resolve()
-        self.home, fake, self.plan = base / "home", base / "bin", base / "reviewers.json"
-        fake.mkdir()
-        (fake / "security").write_text("#!/bin/sh\nexit 44\n")  # a Mac's real Keychain is never touched
-        (fake / "security").chmod(0o755)
+        self.home, self.plan = Path(self.r.env["HARNESS_HOME"]), base / "reviewers.json"
         for name in AGENT_ENVS:
             self.r.env.pop(name, None)
-        self.r.env.update(HARNESS_HOME=str(self.home), HARNESS_CLAUDE=str(FAKE_CLAUDE), FAKE_CLAUDE=str(self.plan), PATH=f"{fake}{os.pathsep}{self.r.env['PATH']}")
+        self.r.env.update(HARNESS_CLAUDE=str(FAKE_CLAUDE), FAKE_CLAUDE=str(self.plan))
         env = patch.dict(os.environ, {"HARNESS_HOME": str(self.home), "PATH": self.r.env["PATH"]})
         env.start()
         self.addCleanup(env.stop)

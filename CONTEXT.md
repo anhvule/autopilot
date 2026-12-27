@@ -119,7 +119,7 @@ A breaking change to an API's contract that the ticket contract lists in advance
 _Avoid_: allowed break, accepted breaking change
 
 **Lane**:
-The depth of a run, quick or full, chosen by a scripted consequence test rather than by the run's judgment. It is decided before any review, and within a run it only rises: quick can become full, full never becomes quick.
+The depth of a run, quick or full, chosen by a scripted consequence test rather than by the run's judgment. It is decided before any review, and within a run it only rises: quick can become full, full becomes quick only on an Owner token, and only when the test agrees.
 _Avoid_: mode, track
 
 **Review depth**:
@@ -158,6 +158,10 @@ _Avoid_: verdict (that is a Diagnosis's conclusion), attestation
 A passed Proof the Verifier could not replay on the PR head, so only the run vouches for it: a device, tx or simulator result, a live probe, or one with no command that can run again. The Verification and the PR's `## Proof` both say so. One on a Risk area raises Review depth. It is not a failure, and not the same as not verified.
 _Avoid_: unverified, trusted
 
+**Owner token**:
+What an owner verb must carry to be accepted: one verb on one ticket, with everything the owner said, used once within 15 minutes. The owner mints it with `harness owner-token` from a terminal that is not the run's, or by a tap in Tower; the run may then apply the verb, but only as the token says. It covers go, redirect, stop, another-round, fix, a device result, a Waiver, an accepted retry-pass, ending an owner wait, lowering a Lane and dismissing a Verifier's finding.
+_Avoid_: approval code, permission
+
 **Unattended**:
 A run that never opens a dialog: it parks questions in the clarify file and records its waiting state on disk.
 _Avoid_: headless, background
@@ -184,7 +188,7 @@ _Avoid_: test result, evidence trail
 One of transactions, auth, persistence, money or security, declared in a run's intent. Each declared area needs an item tagged for it with a non-static proof; transactions needs a tx proof.
 
 **Waiver**:
-The owner's quoted words under `## Waivers` in a ticket contract, letting one risk item stay not verified. It is reported as WAIVED, never PASS.
+The owner's words letting one risk item stay not verified: quoted under `## Waivers` in a contract on the base or an Approved contract, or recorded with an Owner token. A line only the run's copy has does not count. It is reported as WAIVED, never PASS.
 
 **Upgrade proof**:
 The proof that existing data survives a migration: a `unit` or `e2e` test on the item tagged `migration`. A run that touches migration needs it, or that item not verified with a written reason.
@@ -200,7 +204,7 @@ The per-machine, git-ignored file naming the simulator device and runtime an iOS
 An automated proof (for iOS, an XCUITest run as `e2e`) recorded on a `device` item, separate from its device result. It proves in the simulator what it can before the owner's device result. `done` refuses a device item that is not verified until this proof passes, unless the plan review recorded why no simulator test can drive it.
 
 **Device result**:
-The owner's pass or fail on a `device` item, recorded after the PR with `harness owner … device-result`. A fail is also a change-request.
+The owner's pass or fail on a `device` item, recorded after the PR with `harness owner … device-result` and an Owner token. A fail is also a change-request.
 
 **Flaky test**:
 A test that failed and then passed on a retry of the same build, or of one whose changes cannot explain the pass. It is listed in the handoff and PR, and blocks `done` when the run added or changed it, or when nothing names the test.
@@ -256,7 +260,7 @@ The loop that picks up tickets the owner has made ready, starts one run per tick
 _Avoid_: mc-autopilot, scheduler, dispatcher
 
 **Tower**:
-The owner's phone channel. It carries Needs-you items, clarify questions and PR-ready notices to the owner, and it spots new work in chat and trackers. It starts nothing without the owner's tap. The only outward write is a drafted Slack reply posted after an explicit Send tap (see `docs/adr/0003-tower-first-outward-slack-write.md`); Don't send drops the draft.
+The owner's phone channel. It carries Needs-you items, clarify questions and PR-ready notices to the owner, and it spots new work in chat and trackers. It starts nothing without the owner's tap. A blocked notice may carry one button, to allow one more Review round or to clear the wait; the tap mints an Owner token and applies it at once. The only outward write is a drafted Slack reply posted after an explicit Send tap (see `docs/adr/0003-tower-first-outward-slack-write.md`); Don't send drops the draft.
 _Avoid_: bot, inbox, Major Tom
 
 **Tower rule**:

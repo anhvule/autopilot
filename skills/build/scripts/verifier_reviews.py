@@ -277,8 +277,8 @@ def cost(main: Path, ticket: str) -> dict:
             "unpriced": len(rows) - len(priced)}
 
 
-def dismiss(main: Path, ticket: str, finding: str, words: str) -> dict:
-    """The owner's answer to one finding: it no longer blocks, here or on a later head."""
+def open_finding(main: Path, ticket: str, finding: str) -> tuple[dict, dict]:
+    """(Verification, finding) for one that still blocks or may block."""
     history = verification.history(main, ticket)
     for kind in AGENTS:
         for record in reversed(history):
@@ -287,8 +287,14 @@ def dismiss(main: Path, ticket: str, finding: str, words: str) -> dict:
                 continue
             for f in row["findings"]:
                 if f["id"] == finding and f["status"] == "open":
-                    f.update(status="dismissed", resolution=words, dismissed=core.now())
-                    verification.save(main, record)
-                    return f
+                    return record, f
             break  # only a reviewer's last row counts
     raise core.Usage(f"no open finding {finding} in the last Verification of {ticket}")
+
+
+def dismiss(main: Path, ticket: str, finding: str, words: str) -> dict:
+    """The owner's answer to one finding: it no longer blocks, here or on a later head."""
+    record, found = open_finding(main, ticket, finding)
+    found.update(status="dismissed", resolution=words, dismissed=core.now())
+    verification.save(main, record)
+    return found

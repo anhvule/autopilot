@@ -69,7 +69,7 @@ Skill: [`/harness:build`](../skills/build/SKILL.md). `harness` means `python3 �
 8. **Verify** — `harness checks`, per-item `harness prove`, `harness verify-index`. Known-red on base must be disclosed.
 9. **Deliver** — draft PR via `harness pr`, `handoff.md`, then `harness done` until exit 0. That is a claim: `harness verify`, started outside the run, checks the PR head, replays each Proof there, decides the test count and the other done gates again, dispatches its own reviewers and decides delivery. A failure sends the run back, as a Review round.
 
-After merge: `/harness:build-cleanup <T>`. Owner feedback and post-PR fixes: `harness owner <T> …` (see learning commands below) and the `/harness:build --fix` path in the build skill.
+After merge: `/harness:build-cleanup <T>`. Owner feedback and post-PR fixes: `harness owner <T> …`, with an Owner token for a verb that opens a gate (see learning commands below) and the `/harness:build --fix` path in the build skill.
 
 ### 4.1 `harness.py` commands (single entrypoint)
 

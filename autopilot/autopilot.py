@@ -411,6 +411,10 @@ class Pass:
         elif s.get("returned") and rec.get("returned") != s["returned"]:
             self.hand_back(tid, rec, s, term)
         elif rec["status"] != "running":
+            if rec["status"] == "blocked" and term == "idle":  # answered from Tower: nobody has told the run
+                if self.dry:
+                    return print(f"would tell {tid} to go on")
+                self.d.terminal.send(tid, f"/harness:build {tid} --unattended --answered")
             self.set_status(tid, rec, "running", f"{tid} running")
 
     def hand_back(self, tid: str, rec: dict, s: dict, term: str) -> None:

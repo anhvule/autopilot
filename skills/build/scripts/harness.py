@@ -38,6 +38,7 @@ try:
     import forward_port
     import hotfix
     import known_red
+    import owner_token
     import probes
     import replay
     import pull_request
@@ -500,9 +501,14 @@ def cmd_wait(a) -> int:
     r = core.Run(a.key).require()
     s = r.state()
     if a.who == "clear":  # the owner's answer to a Retry cap too: its class may run again
-        caps = capped_classes(s)
+        caps, words = capped_classes(s), ""
+        if owner_token.owner_asked(s):
+            with owner_token.use(r, owner_token.CLEAR, {"words": a.reason},
+                                 {"question": owner_token.question(s, owner_token.CLEAR)}) as said:
+                words = said.get("words", "")
         r.set(waiting="", waiting_reason="", waiting_since="", waiting_cap="")
-        r.journal("resumed", "waiting cleared" + (f"; {', '.join(caps)} may run again" if caps else ""))
+        r.journal("resumed", "waiting cleared" + (f"; {', '.join(caps)} may run again" if caps else "")
+                  + (f". Owner: {words}" if words else ""))
         _drop_cap_needs(r, caps)
         print(f"RESUMED {a.key}")
         return 0
@@ -528,7 +534,11 @@ def settle_lane(r: core.Run, lane: str, reason: str, touched: dict) -> int:
     state = r.state()
     had, why = state.get("lane", ""), state.get("lane_reason", "")
     if had == "full" and lane == "quick":
-        raise core.Fail(f"the Lane is full ({why}) and only rises within a run: it stays full")
+        try:
+            with owner_token.use(r, owner_token.LANE, {"lane": lane}) as said:
+                reason, why, had = f"lowered by the owner: {said['words']}", "", ""
+        except core.Fail as e:
+            raise core.Fail(f"the Lane is full ({why}) and only rises within a run: it stays full. {e}")
     if lane_rank(lane, reason) < lane_rank(had, why):
         reason = why  # still full: the escalation stays on record
     raised = f", raised from {had}" if had and had != lane else ""
@@ -795,7 +805,7 @@ def retry_cap_refusal(r: core.Run, steps: list[str]) -> str:
     if not hit:
         return ""
     return (f"WAITING-OWNER {r.key} Retry cap for {', '.join(hit)}: nothing ran. "
-            f"When the owner has answered, run `harness wait {r.key} clear`")
+            f"The owner answers with `{owner_token.command(r.key, owner_token.CLEAR)}`; then run `harness wait {r.key} clear`")
 
 
 def _drop_cap_needs(r: core.Run, klasses: list[str]) -> None:
@@ -1542,6 +1552,8 @@ def handoff_problems(r: core.Run) -> list[str]:
         pass
     problems += [f"flaky test missing from handoff: {t}"
                  for t in flaky.unnamed(text, flaky.names(r.dir))]
+    problems += [f"the retry-pass the owner accepted is missing from the handoff: {cmd}"
+                 for cmd in flaky.unnamed_commands(text, flaky.accepted(r.dir))]
     problems += failure_history_problems(r, text)
     needs = sec.get("needs you", "")
     for finding in review_rounds.pre_existing_of(core.load_reviews(r), ("P1", "P2")):
@@ -1651,12 +1663,17 @@ def test_count_problems(r: core.Run) -> list[str]:
 
 def unapproved_declarations(r: core.Run) -> list[str]:
     """What this run's contract says it removes or breaks, and no contract the Verifier trusts does."""
-    s, own = r.state(), (r.contract() or {}).get("text") or ""
-    remote = f"{r.config['repo']['remote']}/{s.get('base', '')}"
-    trusted = recheck.contracts(r.main, r.key, remote)
+    own = (r.contract() or {}).get("text") or ""
+    trusted = recheck.owner_contracts(r)
     return [line for section in (suite_count.SECTION, "breaking changes")
             for line in core.contract_section_lines(own, section)
             if all(line not in core.contract_section_lines(text, section) for text in trusted)]
+
+
+def accept_line(r: core.Run, row: dict) -> str:
+    """The two commands that accept this retry-pass: the owner's, then the run's."""
+    which = f"{owner_token.ACCEPT} {shlex.quote(row.get('cmd', ''))} --build {row['build'][:12]}"
+    return f"`harness owner-token {r.key} {which} --note \"<their words>\"`, then `harness owner {r.key} {which}`"
 
 
 def flaky_problems(r: core.Run) -> list[str]:
@@ -1666,7 +1683,7 @@ def flaky_problems(r: core.Run) -> list[str]:
     """
     tests = flaky.names(r.dir)
     out = [f"{row['where']}: `{row.get('cmd', '')}` failed, then passed on the same build, and its output named no "
-           "test. Nobody can say what is flaky, so only the owner can accept it (`harness wait`)"
+           f"test. Nobody can say what is flaky, so only the owner can accept it: {accept_line(r, row)}"
            for row in flaky.nameless(r.dir)]
     out += [f"{', '.join(entry['tests'])} failed in {entry['where']} under `{entry['cmd']}`, and that command has not "
             "passed since: run it again" for entry in flaky.unsettled(r)]
@@ -1821,10 +1838,10 @@ def cmd_done(a) -> int:
               f"approved with `harness approve-contract {r.key}`")
     if not verified:
         print(f"CLAIM only: `harness verify {r.key}`, started outside this session, decides whether it is delivered")
-    owed = learn.device_owed(r.dir)
+    owed = learn.device_owed(r, r.dir)
     if owed:
         print(f"OWED device result from the owner: {', '.join(owed)} "
-              f"(harness owner {r.key} device-result <item> pass|fail --note \"…\")")
+              f"({owner_token.command(r.key, 'device-result')}, then harness owner {r.key} device-result <item> pass|fail)")
     due = learn.retro_due_line(r.main)
     if due:
         print(due)
@@ -1914,7 +1931,8 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("kind", choices=["found", "decided", "blocked", "fixed", "shipped"])
     s.add_argument("text", nargs="+")
 
-    s = keyed("wait", cmd_wait, "record a stop for the owner or the hub (exit 3), or clear it")
+    s = keyed("wait", cmd_wait, "record a stop for the owner or the hub (exit 3), or clear it "
+                                 "(an owner's wait needs an Owner token)")
     s.add_argument("who", choices=["owner", "clarify", "clear"])
     s.add_argument("reason", nargs="?")
 
@@ -2004,6 +2022,7 @@ def parser() -> argparse.ArgumentParser:
     probes.register(sub)
     verifier.register(sub)
     approval.register(sub)
+    owner_token.register(sub)
     review_eval.register(sub)
     risk.register(sub)
 

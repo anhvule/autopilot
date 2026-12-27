@@ -17,6 +17,10 @@ SESSION_END = HOOKS / "api_session_end.py"
 FAKE_GH = Path(__file__).resolve().parent / "fake_gh.py"
 FAKE_CLAUDE = Path(__file__).resolve().parent / "fake_claude.py"
 
+# What an agent session sets; the owner's own terminal has none of it.
+AGENT_ENVS = ("CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CLAUDE_SESSION_ID", "HARNESS_SESSION", "HARNESS_API_SESSION",
+              "CLAUDE_PID")
+
 GIT_ENV = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com",
            "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com",
            "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"}
@@ -62,6 +66,11 @@ class Repo:
         self.env = {**os.environ, **GIT_ENV, "FAKE_GH_STATE": str(self.gh_state),
                     "HARNESS_GH": f"{shlex.quote(sys.executable)} {shlex.quote(str(FAKE_GH))}",
                     "HARNESS_TRANSCRIPTS": str(base / "transcripts")}
+        fake = base / "bin"
+        fake.mkdir()
+        (fake / "security").write_text("#!/bin/sh\nexit 44\n")  # a Mac's real Keychain is never touched
+        (fake / "security").chmod(0o755)
+        self.env.update(HARNESS_HOME=str(base / "home"), PATH=f"{fake}{os.pathsep}{self.env['PATH']}")
         self.sh("git", "init", "-q", "--bare", "-b", "main", str(self.origin), cwd=base)
         self.sh("git", "clone", "-q", str(self.origin), str(self.main), cwd=base)
         (self.main / "README.md").write_text("demo\n")
@@ -94,6 +103,30 @@ class Repo:
         p = subprocess.run([sys.executable, str(HARNESS), *args], cwd=cwd or self.main,
                            env=self.env, capture_output=True, text=True)
         return p.returncode, p.stdout + p.stderr
+
+    def token(self, verb, *args, key="ABC-1"):
+        """Mint an Owner token as the owner does: from a terminal that no run holds and no agent started."""
+        lock, aside = self.main / "task" / key / ".lock", self.main / "task" / key / ".lock-aside"
+        env = {k: v for k, v in self.env.items() if k not in AGENT_ENVS}
+        if lock.exists():
+            lock.rename(aside)
+        try:
+            p = subprocess.run([sys.executable, str(HARNESS), "owner-token", key, verb, *args], cwd=self.main, env=env,
+                               capture_output=True, text=True)
+        finally:
+            if aside.exists():
+                aside.rename(lock)
+        return p.returncode, p.stdout + p.stderr
+
+    def owner(self, verb, *args, key="ABC-1"):
+        """The owner's answer: mint a token, then apply the verb with nothing but what it is about."""
+        code, out = self.token(verb, *args, key=key)
+        if code:
+            return code, out
+        if verb == "clear":
+            return self.h("wait", key, "clear")
+        about = {"device-result": args[:2], "waive": args[:1], "accept-retry-pass": args[:3]}.get(verb, ())
+        return self.h("owner", key, verb, *about)
 
     def _add_risk(self, key, body: Path, cwd):
         body = body if body.is_absolute() else Path(cwd) / body

@@ -121,6 +121,53 @@ class Flaky(unittest.TestCase):
             r.write("fix.py", "x = 1\n")
             self.assertEqual(r.h("checks", "ABC-1")[0], 0)
 
+    NAMELESS = {"runner.py": RUNNER.replace("FAIL: test_hi (test_greet.Greet.test_hi)", "it broke")}
+    CMD = "python3 runner.py"
+
+    def test_done_names_the_commands_that_accept_a_nameless_retry_pass(self):
+        r = self.open(self.NAMELESS)
+        self.fail_then_pass(r)
+        which = f"accept-retry-pass '{self.CMD}' --build {self.rows(r)[0]['build'][:12]}"
+        out = self.done(r)
+        self.assertIn(f'`harness owner-token ABC-1 {which} --note "<their words>"`, then `harness owner ABC-1 {which}`', out)
+
+    def test_the_owner_accepts_one_nameless_retry_pass_and_a_later_one_still_blocks(self):
+        r = self.open(self.NAMELESS)
+        self.fail_then_pass(r)
+        build = self.rows(r)[0]["build"][:12]
+        code, out = r.owner("accept-retry-pass", self.CMD, "--build", build, "--note", "the network was down")
+        self.assertEqual(code, 0, out)
+        [row] = self.rows(r)
+        self.assertEqual((row["cmd"], row["test"], row["accepted"]), (self.CMD, "", "the network was down"))
+        self.assertTrue(row["accepted_at"])
+        self.assertIn("PASS no flaky test from this run", self.done(r))
+        for command, name in ((("handoff-check", "ABC-1"), "handoff.md"),
+                              (("pr", "ABC-1", "--title", "t", "--body-file", str(r.run_dir / "body.md")), "body.md")):
+            path = r.run_dir / name
+            path.write_text("## Needs you\nNothing needs you. Good to ship.\n\n## Decided for you\n- x\n\n## Proof\n")
+            self.assertIn("the retry-pass the owner accepted", " ".join(r.h(*command)[1].split()))
+            path.write_text(path.read_text() + f"\n`{self.CMD}` failed once, and the owner accepted it.\n")
+            self.assertNotIn("the retry-pass the owner accepted", " ".join(r.h(*command)[1].split()))
+        # The same command on the same build does it again: a row of its own, and the old answer does not cover it.
+        (r.run_dir / "ran-once").unlink()
+        self.fail_then_pass(r)
+        self.assertEqual([bool(row.get("accepted")) for row in self.rows(r)], [True, False])
+        self.assertIn("FAIL no flaky test from this run", self.done(r))
+        code, out = r.h("owner", "ABC-1", "accept-retry-pass", self.CMD, "--build", build)
+        self.assertEqual(code, 1, out)
+        self.assertIn("needs an Owner token", out)
+
+    def test_a_retry_pass_that_names_a_test_cannot_be_accepted(self):
+        r = self.open()
+        self.fail_then_pass(r)
+        [row] = self.rows(r)
+        for cmd in ("checks test", NAME):
+            for call in (r.token, lambda *args: r.h("owner", "ABC-1", *args)):
+                code, out = call("accept-retry-pass", cmd, "--build", row["build"][:12], "--note", "fine")
+                self.assertEqual(code, 2, out)
+                self.assertIn(f"names a test, {NAME}", out)
+        self.assertEqual(self.rows(r), [row])
+
     def test_an_environment_failure_that_names_no_test_is_not_a_flaky_test(self):
         r = self.open({"runner.py": RUNNER.replace("FAIL: test_hi (test_greet.Greet.test_hi)",
                                                    "failure-class: ENV_FLAKY")})

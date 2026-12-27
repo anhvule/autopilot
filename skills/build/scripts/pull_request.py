@@ -68,6 +68,8 @@ def pr_body_problems(r: core.Run, body: str, forward: bool = False) -> list[str]
         if finding["id"] not in notes:
             problems.append(f"`## Notes` must name pre-existing {finding['id']}")
     problems += [f"PR body does not name flaky test {t}" for t in flaky.unnamed(body, flaky.names(r.dir))]
+    problems += [f"PR body does not name the retry-pass the owner accepted: {cmd}"
+                 for cmd in flaky.unnamed_commands(body, flaky.accepted(r.dir))]
     if re.search(r"(generated with|co-authored-by)", body, re.I):
         problems.append("PR body carries tool attribution; registry convention is none")
     return problems

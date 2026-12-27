@@ -10,7 +10,8 @@ Read this, then `spec.md`, then only the tickets in your batch. Work a small bat
 | 24 | done, five commits (the gates, two for the port lock, the port ranges in the suite, a handoff note) |
 | 23 | done, one commit and two handoff notes |
 | 20 | done, three commits (siblings with generic and iOS, then API, then the contract step) |
-| 11–17, 21, 22 | not started |
+| 11 | done, one commit and a handoff note |
+| 12–17, 21, 22 | not started |
 
 18 and 19 came first because neither is blocked and both help the rest: a faster suite, and a core module for new code to import.
 
@@ -18,7 +19,9 @@ Milestone M1 is finished, and M2 is under way. 08 (PR #95), 09 (PR #96), 10 (PR 
 
 Tickets 23 (a Team repo's config) and 24 (the done gates nobody rechecks) were added on 2026-12-26, for two gaps 08 left.
 
-**Next batch:** 11, 12 and 13, all open now. Also open now, in any order: 14, 15, 16, 17, 21 (then 22).
+11 is on `gate-integrity/11-owner-token`, in a draft PR into the same branch.
+
+**Next batch:** 12 and 13, both open now. Also open now, in any order: 14, 15, 16, 17, 21 (then 22).
 
 ## What the next session can rely on
 
@@ -28,17 +31,17 @@ Tickets 23 (a Team repo's config) and 24 (the done gates nobody rechecks) were a
 - **`core.git_run(cwd, *args)`** returns the finished process, for a caller that reads the exit code. `core.git(cwd, *args)` returns the text and raises. A `["git", "-C", …]` list anywhere else fails a test.
 - **`verify_index.py`** holds `verify_problems`, `proofs_on_build`, the coverage rules and the waivers. **`pull_request.py`** holds `pr_body_problems`, `index_states` and `harness pr`. Both came out of `harness.py`, because `learn` and `forward_port` reached them through the handle. 08 and 09 can import them.
 - **`tracker.Linear`** and **`keychain.secret(service)`** are shared by Autopilot and Tower, which subclass the client for their own queries. `keychain.store(service, value)` adds a password over stdin and never replaces one; the Verifier's key is the only thing written.
-- **`core.SCRIPT_OWNED`** is the one list of script-owned keys, with the command that owns each. Add a key there when a command starts writing one. `state --set` refuses the whole call when any key is owned. When 11 lands, check the command each owner key names.
+- **`core.SCRIPT_OWNED`** is the one list of script-owned keys, with the command that owns each. Add a key there when a command starts writing one. `state --set` refuses the whole call when any key is owned. 11 checked the command each owner key names: they are still the right ones, and each now asks for a token itself.
 - **`--retry-blocked`** on `checks` and `prove` is new. Before 02, the documented way to retry an `ENV_BLOCKED` step was to clear its key by hand, which `--set` now refuses.
 - **`core.load_adapter(name)`** and `core.adapter_problem(name)` read `adapters.NAMES`. Ticket 21's registry replaces that tuple.
 - **`Repo.force_state(key=…)`** in `tests/support.py` writes `state.yaml` directly, for a test that needs a state no command reaches.
 
 Added by 08:
 
-- **`verification.py`** is the store: `save(main, record)`, `load(main, ticket, head)` and `passing(…)`. A record is `~/.harness/verifications/<folder name>-<path hash>/<T>/<head>.json`, and `$HARNESS_HOME` moves it. It imports only `keychain`, so Autopilot and Tower can read it. 11's tokens can live beside it and use the same key.
+- **`verification.py`** is the store: `save(main, record)`, `load(main, ticket, head)` and `passing(…)`. A record is `~/.harness/verifications/<folder name>-<path hash>/<T>/<head>.json`, and `$HARNESS_HOME` moves it. It imports only `keychain`, so Autopilot and Tower can read it. 11's tokens and Waivers live beside it and use the same key.
 - **`verifier.py`** is `harness verify`. `check_head()` returns the results and the problems; `check_claim()` puts every problem in one list before `verification.save`. `Candidate` is a `core.Run` on the PR head with no run files behind it, for an adapter hook that wants a run.
 - **`base_config(main, local)`** gives the config committed on the base, starting at the remote's default branch.
-- **`session.inside_run(r)`** says why a command counts as started by the run, or `''`. 11's `owner-token` needs the same refusal. The process-identity helpers moved there from `harness.py`.
+- **`session.inside_run(r)`** says why a command counts as started by the run, or `''`. `owner-token` refuses by it. The process-identity helpers moved there from `harness.py`.
 - **`known_red.failure_signature`** and `test_namer` moved out of `harness.py` too.
 - **`core.CLAIMED`** and **`core.FINISHED_STATUSES`**: test for these, not for `"delivered"`, when the question is whether a run is over. `learn.finished_at(record)` reads the time from a state or a scorecard, old ones included.
 - **`replay.py`** replays the Proofs, in the same worktree as the checks. `replay_all()` returns a row for each Proof and the problems; `body_problems()` says what the PR fails to tell the owner. The Verification keeps the rows as `proofs`, and the ids as `run_attested`. 12 can run `check_head()` in CI, but it needs the run's rows, which are only on the owner's machine.
@@ -53,7 +56,7 @@ Added by 10:
 - **`review_rounds.read_findings()`** is the one check of a reviewer's findings. `review record` refuses a finding that breaks a rule; the Verifier takes the severity or origin that blocks. `open_cap()` and `lift_cap()` moved there from `harness.py`, and `core.insert_needs()` too.
 - **State keys**: `review_returns` counts the claims sent back, `review_returned` is the head, `review_returned_at` tells one return from the next, and `review_cap_by` says the Verifier opened the cap. `state --json` shows `returned` while the run has the claim back; Autopilot tells the run once for each.
 - **`core.worktree_at(…, prepare=False)`** gives the committed files alone: no copied secrets and no setup.
-- **`harness verify <T> --dismiss <id> --note "…"`** is the owner's answer to a finding. 11 has to put it behind a token.
+- **`harness verify <T> --dismiss <id> --note "…"`** is the owner's answer to a finding. It needs an Owner token since 11.
 - **In tests**, `tests/fake_claude.py` stands in for the reviewer program and reads what to say from `$FAKE_CLAUDE`. `Claimed.reclaim()` makes a sent-back run claim again.
 - **In tests**, a run is held by the test process, so `harness verify` refuses there. `Claimed` in `tests/test_verifier.py` hands the run to another process, drops the agent variables and puts a fake `security` on `PATH`. `fake_gh.py` now reports the pushed branch's head, not the caller's `HEAD`.
 
@@ -71,8 +74,16 @@ Added by 23:
 - **`approval.py`** is `harness approve-config`, and what the Verifier, `bootstrap` and `doctor` ask about the approval: `approved(main)`, `missing(main)`, `differs(main)`, `warning(main, cfg)`. `changes()` prints a diff safely for the owner; `approve-contract` uses it too.
 - **`verification.approve_config()`** and `approved_config()` keep the signed copy at `_config.json` in the repo's folder of the store.
 - **`base_config()`** returns a `Trusted` tuple. Its `differs` goes into the Verification as `config_differs`.
-- **`session.inside_any_run(main)`** is `inside_run` for a command about the whole repo. 11 can use it, and has to decide whether `approve-config` and `approve-contract` need an Owner token as well.
+- **`session.inside_any_run(main)`** is `inside_run` for a command about the whole repo. The owner decided in 11 that `approve-config` and `approve-contract` need no Owner token.
 - **For 12**: CI has no Verification store, so a Team repo has no approved config there. 12 has to say what CI does then.
+
+Added by 11:
+
+- **`owner_token.py`** is `harness owner-token` and what every owner verb asks. A verb runs inside `with owner_token.use(r, verb, given, now) as said:`. `given` is what the caller typed, and must match the token. `now` is what must not have changed since. A `core.Fail` or `core.Usage` in the block leaves the token unused. `owner_token.VERBS` is the list 13's guard needs.
+- **Tokens** are in `_tokens/<T>/` of the repo's folder in the Verification store, signed. A `.used` file marks one spent, so a copied-back token is spent too.
+- **`owner_token.question(state, verb)`** marks what the run asks now. A token for `clear` or `another-round`, and a Tower button, answer only that question.
+- **`verify_index.run_waivers(r, items)`** is the one list of Waivers that count. `recheck.owner_contracts(r)` gives the contracts a live run cannot change.
+- **In tests**, `Repo.owner(verb, …)` mints and applies; `Repo.token(verb, …)` only mints. Every `Repo` now has its own `$HARNESS_HOME` and a fake `security`.
 
 ## Choices made that the tickets left open
 
@@ -94,7 +105,7 @@ Choices made in 03–05 that the tickets left open:
 - 04: a round also ends when every required reviewer has covered the same number of commits, so the cap fires when reviewers never meet on one commit. In the extra round each reviewer gets one more commit. A refused `checks` or `prove` exits 3, like the cap itself. An answered Retry cap allows one try, and the count goes on.
 - 05, signature: passed, skipped and total counts are normalised as well as the three the ticket names. Otherwise adding one test would break every Known-red. Failed counts stay.
 - 05, tree change: a pending failure survives any change except one to the failing test's own file, and then needs the same command to pass. That pass is recorded as flaky only on the same build, or when the changes are prose that no other file names. After any other code change it counts as a fix, because nothing can tell a real fix from an unrelated edit. So an unrelated code edit can still turn a flake into a fix.
-- 05, no way out: a nameless retry-pass blocks `done` for good, as a flaky test the run changed already did. Only the owner can accept it, by deleting its row in `verify/flaky.jsonl`. Ticket 11 now adds an owner verb for it.
+- 05, no way out: a nameless retry-pass blocks `done` for good, as a flaky test the run changed already did. Since 11, the owner can accept one with `accept-retry-pass`.
 
 Added by 06 and 07:
 
@@ -137,7 +148,7 @@ Choices made in 09 that the ticket left open:
 - **`api` on the generic adapter is Run-attested**, because the Verifier has no server to call there.
 - **`replay` in a Proof row** is the command with placeholders. `cmd` has the run's port and path written in. Both are put through `template()` again before a replay, so an older row works too.
 - **`Bearer $TOKEN` is no longer scrubbed**: it is a variable's name. A secret's value still is, and such a command is Run-attested. The variable has to be set where the Verifier runs; the failure says when it is not.
-- **A device result** from `harness owner … device-result` is Run-attested as well, until 11 shows that the owner typed it.
+- **A device result** from `harness owner … device-result` is Run-attested as well. Since 11 it needs an Owner token, but the result is kept in the run's folder, so the Verifier still cannot vouch for it.
 - **Not verified** items are listed and do not fail. The Verifier does not check a Waiver.
 - **A Reproduction** is replayed on the PR head only. That it failed on the deployed ref is still the run's word.
 - **Server start runs `[api] migrate`**, as a run's own start does, on whatever local database the copied config names.
@@ -183,7 +194,20 @@ Choices made in 23 that the ticket left open:
 - **A changed main checkout config** does not fail Verification. It is printed as `DIFFERS` and kept as `config_differs`.
 - **`doctor` warns and does not fail**, because the agent that runs `harness-init` cannot approve. It stays silent for the solo policy and for a config git tracks.
 - **Any edit counts as a difference**, a comment included: the text is compared, not the values.
-- **Known limits.** A run that hides its environment and its parent process can still approve, as with `approve-contract` (11). The remote's URL is in `.git/config`, which a run can edit, and it decides what "the base" is, for Solo repos too. The files a config names in the main checkout (`[worktree] copy`, iOS mock packs, learned review checks) are not part of the approved copy.
+- **Known limits.** A run that hides its environment and its parent process can still approve, as with `approve-contract`. The remote's URL is in `.git/config`, which a run can edit, and it decides what "the base" is, for Solo repos too. The files a config names in the main checkout (`[worktree] copy`, iOS mock packs, learned review checks) are not part of the approved copy.
+
+Decided by the owner for 11: see the ticket (no token for the two approvals; the owner mints and the run applies; `redirect`, `stop` and `device-result` too; two Tower buttons).
+
+Choices made in 11 that the ticket left open:
+
+- **A Waiver in a contract** counts only from a contract on the base or the approved copy. Autopilot approves a ticket's text at pickup, so a Waiver written in the ticket still works. One recorded with a token ends when the item's text changes.
+- **`go` is for one text**: a Diagnosis or contract edited after the token was minted needs a new one. Minting a `stop` takes back an unused `go`.
+- **`lane quick`** lets the consequence test lower the Lane; it does not overrule the test. A call that still says full keeps the token.
+- **A wait on the hub** (`wait clarify`) is not the owner's, so clearing it needs no token.
+- **Autopilot tells the run** after a tap, with `--answered`, but only when its window is idle. Without that, a tap would leave the run parked and shown as running.
+- **A tap on an answer** counts only from a sender whose id is `chat_id`, so not in a group chat. 14 checks the sender for every tap.
+- **`accept-retry-pass`** takes the oldest open row of that command and build.
+- **Known limits.** A run that hides its environment and its parent can still mint, as with the approvals (ADR 0007). A run can also edit its own state file or `verify/flaky.jsonl` by hand; 13 has the guard for that. The Verifier does not check a Waiver or an accepted retry-pass. A Forward-port conflict wait still ends when the run resolves it, with no token. A question Tower asked before is not sent again if its text is the same.
 
 Choices made in 20 that the ticket left open:
 

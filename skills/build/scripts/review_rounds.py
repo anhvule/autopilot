@@ -291,7 +291,7 @@ def cap_problem(state: dict) -> str:
         return (f"round cap (round {number}): the round the owner allowed has not ended. It ends when every "
                 "required reviewer covers HEAD, and lifts the cap when no P1/P2 is open")
     return (f"round cap (round {number}) is open: only the owner's answer lifts it "
-            f"(`harness owner {key} another-round \"<their words>\"`)")
+            f"(`harness owner-token {key} another-round \"<their words>\"`, then `harness owner {key} another-round`)")
 
 
 def end_cap_wait(r, **values) -> None:

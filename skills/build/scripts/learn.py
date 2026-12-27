@@ -14,9 +14,13 @@ from pathlib import Path
 
 import core
 import diagnosis
+import flaky
+import owner_token
 import review_rounds
 import risk
+import verification
 import verifier_reviews
+import verify_index
 
 GRADES = "ABCD"
 RETRO_EVERY = 5
@@ -63,19 +67,19 @@ def device_results(d: Path) -> dict[str, dict]:
     return {row["item"]: row for row in rows}
 
 
-def device_owed(d: Path) -> list[str]:
+def device_owed(r: core.Run, d: Path) -> list[str]:
     """Device items the owner still owes a result on: not passed on the device, not waived, no result recorded."""
     intent = d / "intent.md"
     if not intent.exists():
         return []
-    path = core.read_flat(d / "state.yaml").get("contract")
-    waivers = core.contract_waivers(Path(path).read_text()) if path and Path(path).exists() else {}
+    items = core.parse_intent_items(intent.read_text())
+    waivers = verify_index.run_waivers(r, items)
     proofs_path = d / "verify" / "proofs.jsonl"
     rows = [json.loads(l) for l in proofs_path.read_text().splitlines() if l.strip()] if proofs_path.exists() else []
     latest = {p["item"]: p for p in rows if not p.get("companion")}
     done = device_results(d)
     owed = []
-    for it in core.parse_intent_items(intent.read_text()):
+    for it in items:
         if it["method"].split(":")[0] != "device" or it["id"] in done:
             continue
         proof = latest.get(it["id"])
@@ -113,9 +117,10 @@ def with_device_line(body: str, item: dict, row: dict) -> str:
 
 def cmd_device_result(a) -> int:
     r, d = run_dir(a.key)
-    if len(a.text) != 2 or a.text[1] not in ("pass", "fail"):
-        raise core.Usage("usage: harness owner <T> device-result <item> pass|fail --note \"…\"")
-    item_id, result = a.text
+    given = owner_token.said(a.kind, a.text, a.note, layer=a.layer)
+    if given.get("result") not in ("pass", "fail"):
+        raise core.Usage("usage: harness owner <T> device-result <item> pass|fail")
+    item_id, result = given["item"], given["result"]
     if a.layer and result != "fail":
         raise core.Usage("--layer goes with a failed device result")
     items = {i["id"]: i for i in core.parse_intent(d / "intent.md")}
@@ -124,9 +129,8 @@ def cmd_device_result(a) -> int:
     item = items[item_id]
     if item["method"].split(":")[0] != "device":
         raise core.Usage(f"{item_id} is planned as [{item['method']}]; a device result is only for a device item")
-    note = (a.note or "").strip()
-    if result == "fail" and not note:
-        raise core.Usage("a failed device result needs --note: what the owner saw")
+    with owner_token.use(r, a.kind, given) as said:
+        note, layer = said.get("words", ""), said.get("layer", "")
     row = {"item": item_id, "result": result, "note": note, "at": core.now()}
     with (d / DEVICE_RESULTS).open("a") as f:
         f.write(json.dumps(row) + "\n")
@@ -135,7 +139,7 @@ def cmd_device_result(a) -> int:
     if result == "fail":
         text = f"{item_id} failed on the device: {note}"
         with (d / "owner-events.jsonl").open("a") as f:
-            f.write(json.dumps({"kind": "change-request", "text": text, "layer": a.layer or "", "at": row["at"]}) + "\n")
+            f.write(json.dumps({"kind": "change-request", "text": text, "layer": layer, "at": row["at"]}) + "\n")
     card = write_scorecard(r, d)
     print(f"RECORDED device result {item_id} {result} · grade now {card['grade']}")
     state = core.read_flat(d / "state.yaml")
@@ -154,46 +158,97 @@ def cmd_device_result(a) -> int:
     return pull_request.cmd_pr(argparse.Namespace(key=a.key, title="", body_file=str(body_file), forward_port=False))
 
 
+def cmd_waive(a) -> int:
+    """Record the owner's Waiver of one risk item, where the run cannot write (ADR 0007)."""
+    r = core.Run(a.key).require()
+    given = owner_token.said(a.kind, a.text, a.note)
+    item = given.get("item", "")
+    what = owner_token.waivable(r, item)
+    with owner_token.use(r, a.kind, given, {"what": what}) as said:
+        verification.waive(r.main, r.key, item, what, said["words"])
+    r.journal("decided", f"owner waived {item}: {said['words']}")
+    print(f"WAIVED {item}: \"{said['words']}\"")
+    return 0
+
+
+def cmd_accept_retry_pass(a) -> int:
+    """Record that the owner accepts one retry-pass whose output named no test."""
+    r = core.Run(a.key).require()
+    given = owner_token.said(a.kind, a.text, a.note, build=a.build)
+    if not given.get("cmd") or not given.get("build"):
+        raise core.Usage('usage: harness owner <T> accept-retry-pass "<the command>" --build <build>')
+    row = flaky.nameless_row(r.dir, given["cmd"], given["build"])
+    with owner_token.use(r, a.kind, given, {"row": str(row)}) as said:
+        flaky.accept(r, row, given["cmd"], given["build"], said["words"], core.now())
+    r.journal("decided", f"owner accepted the retry-pass of `{given['cmd']}` on {given['build']}: {said['words']}")
+    print(f"ACCEPTED the retry-pass of `{given['cmd']}`: name the command in the PR body and the handoff")
+    return 0
+
+
 def cmd_owner(a) -> int:
-    """Record what the owner did after delivery. `fix` and `correction` are escapes: a layer missed them."""
-    if a.kind == "device-result":
-        return cmd_device_result(a)
+    """Record what the owner did. A verb that opens a gate takes an Owner token, and what the token says is recorded.
+
+    `fix` and `correction` are escapes: a layer missed them.
+    """
+    if a.build and a.kind != owner_token.ACCEPT:
+        raise core.Usage("--build is for accept-retry-pass")
+    own = {"device-result": cmd_device_result, owner_token.WAIVE: cmd_waive, owner_token.ACCEPT: cmd_accept_retry_pass}
+    if a.kind in own:
+        return own[a.kind](a)
     if a.note:
-        raise core.Usage("--note is for device-result")
+        raise core.Usage("--note is for device-result and accept-retry-pass")
     if a.base and a.kind != "go":
         raise core.Usage("--base goes with a `go` that builds")
-    blocked = ""
-    r, d = run_dir(a.key)
-    if a.kind in ("fix", "correction") and not a.layer:
+    given = owner_token.said(a.kind, a.text, layer=a.layer, base=a.base)
+    if a.kind in owner_token.VERBS:
+        return with_token(a, given)
+    if not given.get("words"):
+        raise core.Usage(f"{a.kind} needs the owner's words")
+    if a.kind == "correction" and not a.layer:
         raise core.Usage(f"a {a.kind} is an escape: --layer names what should have caught it ({', '.join(LAYERS)})")
+    return record_event(a.key, a.kind, given)
+
+
+def with_token(a, given: dict) -> int:
+    """`go`, `redirect`, `stop`, `another-round` and `fix`."""
+    r, _ = run_dir(a.key)
+    now = {}
     if a.kind == "another-round":
-        words = " ".join(a.text).strip()
-        if not words:
-            raise core.Usage("another-round needs the owner's words")
-        if not r.exists() or not (core.read_flat(r.state_path).get("review_cap_head") or ""):
+        now = {"question": owner_token.question(r.state(), a.kind)}
+        if not now["question"]:
             raise core.Usage("no review round is waiting on the owner")
-        review_rounds.allow_round(r)
-    ev = {"kind": a.kind, "text": " ".join(a.text), "layer": a.layer or "", "at": core.now()}
     if a.kind in diagnosis.ANSWERS:
-        r = core.Run(a.key).require()  # a gate is only answered on a live run
-        d = r.dir
-        blocked = diagnosis.answer(r, a.kind, ev["text"], a.base or "")  # a refused `go` records nothing
+        diagnosis.answerable(r.require(), a.kind)  # a gate is only answered on a live run
+    if a.kind == "go":
+        now = {"read": diagnosis.fingerprint(r)}
+    with owner_token.use(r, a.kind, given, now) as said:
+        blocked = ""
+        if a.kind in diagnosis.ANSWERS:
+            blocked = diagnosis.answer(r, a.kind, said["words"], said.get("base", ""))  # a refused `go` records nothing
+        if a.kind == "another-round":
+            review_rounds.allow_round(r)
+    return record_event(a.key, a.kind, said, blocked)
+
+
+def record_event(key: str, kind: str, said: dict, blocked: str = "") -> int:
+    r, d = run_dir(key)
+    ev = {"kind": kind, "text": said["words"], "layer": said.get("layer", ""), "at": core.now()}
     with (d / "owner-events.jsonl").open("a") as f:
         f.write(json.dumps(ev) + "\n")
-    if a.kind not in diagnosis.ANSWERS:  # the gate has already journaled its answer
+    if kind not in diagnosis.ANSWERS:  # the gate has already journaled its answer
         with (d / "journal.md").open("a") as f:
-            f.write(f"- {ev['at']} **found** owner {a.kind}: {ev['text']} (missed by {ev['layer'] or '-'})\n")
+            f.write(f"- {ev['at']} **found** owner {kind}: {ev['text']} (missed by {ev['layer'] or '-'})\n")
     state = core.read_flat(d / "state.yaml")
-    if a.kind == "fix" and state.get("status") in core.FINISHED_STATUSES:
+    if kind == "fix" and state.get("status") in core.FINISHED_STATUSES:
         # A fix round makes the run active again, so the main-checkout guard and `done` apply to it.
         state["status"] = "work"
         core.write_flat(d / "state.yaml", state)
-    if a.kind == "fix" and r.exists():
+    if kind == "fix" and r.exists():
         path = d / "reports" / "reviews.json"
         count = len(json.loads(path.read_text())) if path.is_file() else 0
         review_rounds.reset_cap(r, count)
     card = write_scorecard(r, d)
-    print(f"RECORDED owner {a.kind} · grade now {card['grade']}")
+    print(f"RECORDED owner {kind} · grade now {card['grade']}")
     if blocked:
         print(f"BLOCKED by {blocked}")
         return 3
@@ -206,7 +261,7 @@ def owed_lines(main: Path) -> list[str]:
         state = core.read_flat(d / "state.yaml")
         if state.get("status") not in {*core.FINISHED_STATUSES, "cleaned"}:
             continue
-        owed = device_owed(d)
+        owed = device_owed(core.Run(state.get("ticket") or d.name, main), d)
         if owed:
             out.append(f"{state.get('ticket') or d.name} {state.get('pr') or '(no PR)'} "
                        f"owes a device result: {', '.join(owed)}")
@@ -703,11 +758,15 @@ def cmd_retro(a) -> int:
 
 def register(sub) -> None:
     s = sub.add_parser("owner", help="record an owner event on a run (active or archived): fix, correction, …; "
-                                     "go, redirect or stop answer a diagnosis gate")
+                                     "go, redirect or stop answer a diagnosis gate. "
+                                     "A verb that opens a gate needs an Owner token (`harness owner-token`)")
     s.add_argument("key")
-    s.add_argument("kind", choices=(*EVENT_KINDS, "another-round", "device-result", *diagnosis.ANSWERS))
-    s.add_argument("text", nargs="+", help="what happened; for device-result: <item> pass|fail")
-    s.add_argument("--note", help="for device-result: what the owner saw")
+    s.add_argument("kind", choices=(*EVENT_KINDS, "another-round", "device-result", owner_token.WAIVE, owner_token.ACCEPT,
+                                    *diagnosis.ANSWERS))
+    s.add_argument("text", nargs="*", help="what happened; for device-result: <item> pass|fail; for waive: <item>; for "
+                                           "accept-retry-pass: the command. With a token, the words come from it")
+    s.add_argument("--note", help="for device-result and accept-retry-pass: the owner's words (default: the token's)")
+    s.add_argument("--build", help="for accept-retry-pass: the build `done` names")
     s.add_argument("--base", choices=diagnosis.hotfix.BASES,
                    help="for go: build the fix on this base instead of the one the Diagnosis proposes")
     s.add_argument("--layer", choices=LAYERS, help="the layer that should have caught it; `review` on a change request drafts a review check")

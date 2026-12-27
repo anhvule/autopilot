@@ -131,7 +131,7 @@ class Investigation(unittest.TestCase):
         self.assertEqual(code, 0, out)
 
     def owner(self, kind, words="yes, go"):
-        return self.r.h("owner", "ABC-1", kind, words)
+        return self.r.owner(kind, words)
 
     def to_gate(self):
         self.start()
@@ -540,7 +540,7 @@ class EndWithoutPR(NonFix):
         self.answered("not-code")
         self.finish("not-code")
         self.assertEqual(self.done()[0], 0)
-        self.assertEqual(self.r.h("owner", "ABC-1", "fix", "still broken", "--layer", "plan")[0], 0)
+        self.assertEqual(self.r.owner("fix", "still broken", "--layer", "plan")[0], 0)
         self.assertNotIn("verdict", json.loads(self.r.h("state", "ABC-1", "--json")[1]))
 
 
