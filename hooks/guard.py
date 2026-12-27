@@ -30,12 +30,14 @@
 - Tower Slack Send (M4): Slack write tools stay refused unless `.tower-slack-send` (or HARNESS_TOWER_SLACK_SEND=1) is armed by an owner Send tap.
 - stale plugin: when this checkout is not on main or is behind the last-fetched origin/main, warn once per session. Exit stays 0. The warning is a JSON systemMessage plus additionalContext, because stderr from an exit-0 hook is not shown. A blocked call carries the same line on stderr instead.
 
+Outside a harness repo most calls have nothing to check. `fast_path.py` answers those before any of the above loads.
+
 Any failure of this guard, imports included, refuses the call (exit 2). Never exit 1. ADR 0004.
 """
 from __future__ import annotations
 
 
-def _run() -> None:
+def _run(raw: bytes = b"") -> None:
     import fcntl
     import fnmatch
     import json
@@ -1971,7 +1973,7 @@ def _run() -> None:
 
     def main() -> None:
         try:
-            event = json.load(sys.stdin)
+            event = json.loads(raw.decode("utf-8"))
         except ValueError:  # bad JSON, or bytes that are not UTF-8
             block("the hook event is not JSON, so this call cannot be checked and is refused.")
         if (not isinstance(event, dict) or not isinstance(event.get("tool_name"), str) or not event["tool_name"]
@@ -2077,12 +2079,26 @@ def _run() -> None:
     main()
 
 
+def _nothing_to_check(raw: bytes) -> bool:
+    """True when the fast path is sure of it. Any doubt or failure there means the full guard answers."""
+    import os
+    import sys
+    try:
+        sys.path.append(os.path.dirname(os.path.realpath(__file__)))
+        import fast_path
+        return fast_path.nothing_to_check(raw)
+    except Exception:
+        return False
+
+
 if __name__ == "__main__":
     try:
-        _run()
+        import sys
+        raw = sys.stdin.buffer.read()
+        if not _nothing_to_check(raw):
+            _run(raw)
     except SystemExit:
         raise
     except Exception as e:  # a broken guard must refuse, never look like a pass
-        import sys
         print(f"harness guard error: {e}", file=sys.stderr)
         sys.exit(2)

@@ -157,16 +157,15 @@ def session_warning(session_id: str, root: Path | None = None) -> str:
     """The warning line once per session id, or empty. Does not print and does not exit.
 
     An empty session id is not a session, so the line is returned on every call.
-    The marker is checked before git runs, and claimed only when there is something to say.
+    The check runs once per session, whatever it finds: the marker is read before git runs, and claimed
+    when there is nothing to say too. `hooks/fast_path.py` reads the same marker.
     """
     root = (root or plugin_root()).resolve()
     marker = _session_marker(session_id, root) if session_id else None
     if marker is not None and marker.exists():
         return ""
     detail = plugin_warning(root)
-    if not detail:
-        return ""
-    line = f"WARN plugin — {detail}"
+    line = f"WARN plugin — {detail}" if detail else ""
     if marker is None:
         return line
     try:

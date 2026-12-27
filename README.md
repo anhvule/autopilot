@@ -34,7 +34,7 @@ git worktree add ~/projects/autopilot-main main
 claude --plugin-dir ~/projects/autopilot-main
 ```
 
-An install directory is a copy of that `main` tree that you do not develop in. `doctor` prints a warning (it does not fail the run) when the loaded plugin is a git checkout off `main` or behind its last-fetched `origin/main`. The guard prints the same warning once per session.
+An install directory is a copy of that `main` tree that you do not develop in. `doctor` prints a warning (it does not fail the run) when the loaded plugin is a git checkout off `main` or behind its last-fetched `origin/main`. The guard checks once per session, on its first tool call, and prints the same warning then. A plugin that falls behind later is reported in the next session.
 
 ## Try it in a repo
 

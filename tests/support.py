@@ -17,6 +17,10 @@ SESSION_END = HOOKS / "api_session_end.py"
 FAKE_GH = Path(__file__).resolve().parent / "fake_gh.py"
 FAKE_CLAUDE = Path(__file__).resolve().parent / "fake_claude.py"
 
+# Runs a script as a Python that says it is 3.9, so a test needs no old one installed.
+AS_OLD_PYTHON = ("-I", "-c", "import runpy, sys; sys.version_info = (3, 9, 6, 'final', 0); sys.argv = sys.argv[1:]; "
+                 "runpy.run_path(sys.argv[0], run_name='__main__')")
+
 # What an agent session sets; the owner's own terminal has none of it.
 AGENT_ENVS = ("CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CLAUDE_SESSION_ID", "HARNESS_SESSION", "HARNESS_API_SESSION",
               "CLAUDE_PID")
@@ -172,14 +176,14 @@ class Repo:
         p.write_text(json.dumps(body))
         return str(p)
 
-    def guard(self, tool, tool_input, cwd=None, env=None, event_extra=None):
-        """Run the PreToolUse hook the way hooks.json does: through launch.py."""
+    def guard(self, tool, tool_input, cwd=None, env=None, event_extra=None, old=False):
+        """Run the PreToolUse hook the way hooks.json does: through launch.py. `old` starts it on a Python 3.9."""
         event = {"tool_name": tool, "tool_input": tool_input, "cwd": str(cwd or self.main)}
         if event_extra:
             event.update(event_extra)
         run_env = {**self.env, **(env or {})}
         p = subprocess.run(
-            [sys.executable, "-I", str(LAUNCH), str(GUARD)],
+            [sys.executable, *(AS_OLD_PYTHON if old else ("-I",)), str(LAUNCH), str(GUARD)],
             input=json.dumps(event),
             env=run_env,
             capture_output=True,
@@ -187,12 +191,12 @@ class Repo:
         )
         return p.returncode, p.stderr
 
-    def session_end(self, event=None, env=None):
+    def session_end(self, event=None, env=None, old=False):
         """Run the SessionEnd hook through launch.py (--session-end)."""
         payload = json.dumps(event or {"cwd": str(self.main)})
         run_env = {**self.env, **(env or {})}
         p = subprocess.run(
-            [sys.executable, "-I", str(LAUNCH), "--session-end", str(SESSION_END)],
+            [sys.executable, *(AS_OLD_PYTHON if old else ("-I",)), str(LAUNCH), "--session-end", str(SESSION_END)],
             input=payload,
             env=run_env,
             capture_output=True,

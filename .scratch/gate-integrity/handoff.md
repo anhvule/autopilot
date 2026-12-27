@@ -15,18 +15,21 @@ Read this, then `spec.md`, then only the tickets in your batch. Work a small bat
 | 12 | done, one commit and a handoff note |
 | 14 | done, one commit and a handoff note |
 | 15 | done, one commit and a handoff note |
-| 16 | code done, on its own branch; the baseline scores are the owner's step (see below) |
-| 17, 21, 22 | not started |
+| 16 | code done and merged; the baseline scores are the owner's step (see below) |
+| 17 | done, one commit and a handoff note |
+| 21, 22 | not started |
 
 18 and 19 came first because neither is blocked and both help the rest: a faster suite, and a core module for new code to import.
 
-Milestones M1 and M2 are finished, and M3 is under way. 08 (PR #95), 09 (PR #96), 10 (PR #98), 24 (PR #99), 23 (PR #100), 11 (PR #101), 13 (PR #102), 12 (PR #103), 14 (PR #104) and 15 (PR #105) are merged into `setup/matt-pocock-skills`.
+Milestones M1 and M2 are finished. M3 waits only for 16's scores, and M4 is under way. 08 (PR #95), 09 (PR #96), 10 (PR #98), 24 (PR #99), 23 (PR #100), 11 (PR #101), 13 (PR #102), 12 (PR #103), 14 (PR #104), 15 (PR #105) and 16 (PR #106) are merged into `setup/matt-pocock-skills`.
 
 Tickets 23 (a Team repo's config) and 24 (the done gates nobody rechecks) were added on 2026-12-26, for two gaps 08 left.
 
-16 is on `gate-integrity/16-reviewer-scores`, in draft PR #106 into the same branch. It waits for the owner to run the scoring and commit `evals/scores.json` to that branch. After that, tick the ticket's last box and set it to done.
+**16 has one box open.** PR #106 was merged without `evals/scores.json`: on 2026-12-27 the file was not on `setup/matt-pocock-skills`. `eval check` therefore fails when run by hand, and CI lets the missing file through until it exists. The owner runs the scoring and commits the file. Then run `eval check`, tick the ticket's last box and set it to done.
 
-The three scoring commands, run one after another from a checkout of that branch (14 reviewer runs each, 42 in all):
+17 is on `gate-integrity/17-guard-fast-path`, in a draft PR into the same branch.
+
+The three scoring commands, run one after another from a checkout of `setup/matt-pocock-skills` (14 reviewer runs each, 42 in all):
 
 ```bash
 python3 skills/build/scripts/harness.py eval --reviewer code-reviewer
@@ -34,7 +37,7 @@ python3 skills/build/scripts/harness.py eval --reviewer fresh-eyes-reviewer
 python3 skills/build/scripts/harness.py eval --reviewer security-reviewer
 ```
 
-**Next batch:** open now, in any order: 17, 21 (then 22). A ticket that edits one of the three reviewers' agent files, `run-files.md` or an eval case makes scores out of date, and scoring again is the owner's step. 22 may well do that.
+**Next batch:** 21, then 22. A ticket that edits one of the three reviewers' agent files, `run-files.md` or an eval case makes scores out of date, and scoring again is the owner's step. 22 may well do that.
 
 ## What the next session can rely on
 
@@ -138,6 +141,15 @@ Added by 16:
 - **`review_eval.SCORED`** is the list of reviewers that need a saved score. `eval check` reads it, and a test keeps it equal to the reviewers the Verifier starts.
 - **`review_eval.limits()`**, `failed_inside()`, `GIT_READS`, `READ_ONLY` and `WRITE_OUT` moved there from `verifier_reviews.py`: both start a headless reviewer the same way. A reviewer gets a folder of its own, with a copy of everything it has to read.
 - **In tests**, `test_eval.py` copies `evals/` without `scores.json`, so the committed scores change no test. `answer()` runs the command at a pseudo-terminal.
+
+Added by 17:
+
+- **`hooks/launch.py`** runs the hook script in its own process when `python3` is 3.11+, through the import system, so Python keeps the compiled guard. Before, all 2,000 lines of `guard.py` were compiled on every call.
+- **`hooks/fast_path.py`** answers first. `nothing_to_check(raw)` is True only when the full guard would let the call through in silence; any doubt or error leaves it to `_run(raw)`. **A new guard rule that applies outside harness repos needs a test there too.** 21, which moves rules into adapters, only touches rules inside harness repos.
+- **`SECRET_HINTS`** there has to cover `core.SECRET_GLOBS`; a test fails when a new glob has no hint.
+- **`py311.cached()`** and `remember()` are the interpreter cache. `launch.hooks_python()` is what `doctor` prints.
+- **The stale-plugin check** claims its session marker when there is nothing to say, too. Before, an up-to-date checkout ran five `git` commands on every call.
+- **In tests**, `Repo.guard(…, old=True)` starts the hook on a Python that says it is 3.9. `Hook.traced()` in `tests/test_fast_path.py` gives the modules a call loaded and the programs it started. `selftest.py --jobs` shows a passing file's `HOOK TIME` lines.
 
 ## Choices made that the tickets left open
 
@@ -329,10 +341,21 @@ Choices made in 16 that the ticket left open:
 - **Known limits.** One case that fails throws away the finished cases of that command. The commands share one file, so they must not run at the same time. An eval reviewer has no time limit.
 - **Not exercised live.** The scoring run was tested with a fake reviewer only.
 
+Decided by the owner for 17: see the ticket (modules fail CI and time does not; the cache in `~/.harness`, checked against PATH; `python3` first; one stale-plugin check per session everywhere).
+
+Choices made in 17 that the ticket left open:
+
+- **A Grep of a folder** starts one `git` on the fast path, to see whether the folder holds a secret file. Outside a git repo it goes to the full guard.
+- **Doubt goes to the full guard**: a harness repo anywhere above the folder, a `GIT_…DIR` variable, a Tower session, a call with no session id, or a word such as `my.keyboard` that contains a secret's ending.
+- **A `python3` that is a wrapper** (pyenv) can change version without its file changing. When the cached one turns out too old, the launcher looks again.
+- **A harness repo** still loads the harness, the API and the iOS modules on every call. That is most of its time, and 21 could load only the repo's own adapter.
+- **Known limits.** A run that can write to a folder on PATH, or to the plugin, can still replace the guard, as before. A secret name split by a backslash and a new line (`source .e\⏎nv`) passes the full guard; it did before 17 as well, and no ticket has it.
+- **Not exercised live.** No real Claude Code session ran with the new hook, nor a Mac.
+
 Choices made in 20 that the ticket left open:
 
 - `hub.py` is an entry script too, and `spec.py` took it as an argument. The parts they share are now `hub_tasks.py`.
-- The guard and the session-end hook import `core`, not `harness.py`. A broken `harness.py` therefore no longer makes the guard refuse every call; a broken `core`, `probes` or adapter of that repo still does. The session-end hook still exits 2 when any adapter cannot load (ADR 0004). It saves almost no time (172 modules loaded against 180), because `probes` still brings in most siblings, so ticket 17 is as open as before.
+- The guard and the session-end hook import `core`, not `harness.py`. A broken `harness.py` therefore no longer makes the guard refuse every call; a broken `core`, `probes` or adapter of that repo still does. The session-end hook still exits 2 when any adapter cannot load (ADR 0004). It saves almost no time (172 modules loaded against 180), because `probes` still brings in most siblings. 17 made the calls outside a harness repo fast.
 - With no `security` tool (Linux, CI), Autopilot's Linear client now has an empty key and Linear refuses the call. Before, it crashed on the missing program. Tower's Slack lookup already behaved this way.
 - `risk.py` still runs its own `git` for the empty git folder, and `hub.py` its `git init`: neither is a `git -C` call.
 

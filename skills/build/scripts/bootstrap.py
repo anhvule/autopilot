@@ -28,7 +28,7 @@ _HOOK_LAUNCH = Path(__file__).resolve().parents[3] / "hooks" / "launch.py"
 
 
 def _hook_launch():
-    """Load hooks/launch.py (same resolver doctor and the launcher share)."""
+    """Load hooks/launch.py (doctor names the interpreter it would use)."""
     spec = importlib.util.spec_from_file_location("harness_hook_launch", _HOOK_LAUNCH)
     mod = importlib.util.module_from_spec(spec)
     assert spec.loader is not None
@@ -441,10 +441,9 @@ def cmd_doctor(a) -> int:
 
     def hooks_interpreter():
         nonlocal hooks_py
-        launch = _hook_launch()
-        path = launch.resolve()
+        path, missing = _hook_launch().hooks_python()
         if not path:
-            return launch.INSTALL_MSG
+            return missing
         hooks_py = path
         return ""
 
