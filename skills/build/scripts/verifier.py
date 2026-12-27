@@ -1,7 +1,8 @@
 """The Verifier: a process the run did not start, which decides whether the run is delivered (ADR 0007).
 
 A run's `done` is a claim. `harness verify <T>` reads that claim from the run folder and nothing else. The
-tree is the PR head, in a fresh worktree. The check commands come from the config committed on the base.
+tree is the PR head, in a fresh worktree. The check commands come from the config committed on the base, or from
+the copy the owner approved when the base has none (`approval.py`).
 The Proofs are the run's commands, run again here (`replay.py`). The reviewers are started here, whatever the
 run's own reviews say (`verifier_reviews.py`).
 What it finds is a Verification, stored where Autopilot looks for it (`verification.py`).
@@ -9,12 +10,13 @@ What it finds is a Verification, stored where Autopilot looks for it (`verificat
 from __future__ import annotations
 
 import contextlib
-import difflib
 import fcntl
 import json
 import re
 from pathlib import Path
+from typing import NamedTuple
 
+import approval
 import core
 import recheck
 import replay
@@ -61,32 +63,46 @@ def fetch(main: Path, remote: str, branch: str) -> str:
     return core.git(main, "rev-parse", ref)
 
 
-def base_config(main: Path, local: dict) -> tuple[dict, str, str, str]:
-    """(config, base branch, base commit, where the config was read).
+class Trusted(NamedTuple):
+    """The config the Verifier checks with, and where it came from."""
+    config: dict
+    base: str
+    base_sha: str
+    where: str
+    differs: list[str] = []  # how the main checkout's config differs from an approved copy that was used
 
-    It starts at the remote's default branch, because the main checkout's own config is a file the run can
-    edit. A Team repo commits no config: then that file is all there is, and the record says so.
+
+def base_config(main: Path, local: dict) -> Trusted:
+    """The config committed on the base, or the copy the owner approved when the base has none (a Team repo).
+
+    The main checkout's own config is a file the run can edit. All it gives here is the remote's name, and only
+    while nothing is approved. A branch that only it calls the base is not looked at: a run can push one.
     """
-    remote = local["repo"]["remote"]
+    approved = approval.approved(main)
+    repo = (approved or local)["repo"]
+    remote = repo["remote"]
     listed = core.git_run(main, "ls-remote", "--symref", remote, "HEAD").stdout
     default = re.search(r"(?m)^ref: refs/heads/(\S+)\s+HEAD$", listed)
-    for branch in dict.fromkeys(filter(None, (default.group(1) if default else "", local["repo"]["base"]))):
+    if not default and not approved:
+        raise core.Usage(f"cannot read the default branch of {remote}")
+    for branch in dict.fromkeys(filter(None, (default.group(1) if default else "", repo["base"] if approved else ""))):
         config, where, seen = None, "", set()
         while branch not in seen:  # a config may name another branch as the base: that one's config decides
             seen.add(branch)
-            sha = fetch(main, remote, branch)
-            text = core.git_run(main, "show", f"{sha}:{core.CONFIG_PATH}") if sha else None
-            if text is None or text.returncode:
+            sha = tip(main, remote, branch)  # a branch that cannot be fetched is not one without a config
+            text = core.git_run(main, "show", f"{sha}:{core.CONFIG_PATH}")
+            if text.returncode:
                 break
             where = f"{remote}/{branch}"
             config = core.parse_config(text.stdout, f"{core.CONFIG_PATH} on {where}")
             branch = config["repo"]["base"]
         if config:
-            return config, branch, tip(main, remote, branch), where
-    if not (main / core.CONFIG_PATH).exists():
-        raise core.Usage(f"no {core.CONFIG_PATH} on the base or in the main checkout: nothing says what to check")
-    branch = local["repo"]["base"]
-    return local, branch, tip(main, remote, branch), "the main checkout (the base has none committed)"
+            return Trusted(config, branch, tip(main, remote, branch), where)
+    if not approved:
+        raise core.Fail(f"{remote}/{default.group(1)} has no {core.CONFIG_PATH}, and {approval.missing(main)}. Read the "
+                        f"main checkout's, run `{approval.COMMAND}` from your own terminal, then verify again")
+    return Trusted(approved, repo["base"], tip(main, remote, repo["base"]),
+                   f"{approval.WHERE} (the base has none committed)", approval.differs(main))
 
 
 def tip(main: Path, remote: str, branch: str) -> str:
@@ -282,11 +298,6 @@ def print_gates(record: dict) -> None:
         print(f"{row['result']} {row['gate']}" + (f": {row['why']}" if row["why"] else ""))
 
 
-def shown(line: str) -> str:
-    """The line with control characters spelled out: a run could write some that hide text on the owner's screen."""
-    return "".join(ch if ch.isprintable() or ch == "\t" else ascii(ch)[1:-1] for ch in line)
-
-
 def cmd_approve_contract(a) -> int:
     """The owner's yes to a contract, kept where the Verifier reads it. A run edits every other copy (ADR 0007)."""
     r = core.Run(a.key.upper() if re.fullmatch(r"[A-Za-z][A-Za-z0-9]*-[0-9]+", a.key) else a.key)
@@ -307,9 +318,7 @@ def cmd_approve_contract(a) -> int:
     if text == before:
         print(f"APPROVED already: {path} is the copy the Verifier uses for {r.key}")
         return 0
-    changes = difflib.unified_diff(before.splitlines(), text.splitlines(),
-                                   "approved before" if before else "nothing approved yet", str(path), lineterm="")
-    print("\n".join(map(shown, changes)))
+    print("\n".join(approval.changes(before, text, str(path))))
     stored = verification.approve_contract(r.main, r.key, text, "owner")
     print(f"APPROVED the contract of {r.key} as it is above → {stored}")
     return 0
@@ -340,7 +349,7 @@ def check_claim(r: core.Run, store: Path, dismissed: bool) -> int:
             print(f"{r.key} has not claimed done: its next claim is checked with this answer")
             return 0
         raise core.Fail(f"{r.key} has not claimed done (status {status or '-'}): there is no claim to verify")
-    config, base, base_sha, source = base_config(r.main, r.config)
+    config, base, base_sha, source, differs = base_config(r.main, r.config)
     pr = view_pr(r)
     head = pr["headRefOid"]
     if status == "work" and head != returned:
@@ -350,6 +359,9 @@ def check_claim(r: core.Run, store: Path, dismissed: bool) -> int:
         raise core.Fail(f"{r.key} has not claimed done again since the Verifier sent it back at {returned[:12]}")
     refused, own, errors, found, reviews = pr_problems(r.key, pr, config, base), [], [], {}, []
     print(f"VERIFY {r.key} {pr['url']} at {head[:12]} · checks from {source}")
+    if differs:
+        print(f"DIFFERS the main checkout's {core.CONFIG_PATH} is not that copy, and is not used. If the change is yours, "
+              f"run `{approval.COMMAND}`:\n" + "\n".join(f"     {line}" for line in differs))
     if not refused:
         remote = config["repo"]["remote"]
         pushed = fetch(r.main, remote, pr["headRefName"])
@@ -367,6 +379,7 @@ def check_claim(r: core.Run, store: Path, dismissed: bool) -> int:
     problems, said = refused + own + errors, claimed_checks(r)
     record = {
         "ticket": r.key, "head": head, "pr": pr["url"], "base": base, "base_sha": base_sha, "config": source,
+        "config_differs": differs,
         "claim": {"status": status, "checks": said}, "checks": results, "proofs": proofs,
         "test_count": found.get("test_count", {}), "extra": found.get("extra", []), "gates": gates,
         "run_attested": [row.get("item") or row["gate"] for row in proofs + gates if row["result"] == replay.ATTESTED],

@@ -18,6 +18,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import approval
 import core
 import plugin_freshness
 import risk
@@ -311,6 +312,9 @@ def cmd_bootstrap(a) -> int:
     except DenyManifestError as e:
         raise core.Fail(str(e)) from e
     print(f"MERGED {added} secret deny rule(s) into {settings.relative_to(main)}")
+    unapproved = approval.warning(main, cfg)
+    if unapproved:
+        print(f"UNAPPROVED {unapproved}. No run here is verified until then")
     return 0
 
 
@@ -619,6 +623,9 @@ def cmd_doctor(a) -> int:
         failed |= bool(problem)
     if hub_warn:
         print(f"WARN hub remote — {hub_warn}")
+    unapproved = approval.warning(main, cfg)
+    if unapproved:
+        print(f"WARN approved config — {unapproved}")
     missing_globs = risk.unmatched_globs(tracked_files(main), cfg)
     if missing_globs:
         print(f"WARN sensitive — glob matches no file: {', '.join(missing_globs)}")

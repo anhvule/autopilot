@@ -124,15 +124,31 @@ def inside_run(r: core.Run) -> str:
     It stops a fallible run. A run that hides its environment and its parent gets past it, and gains
     nothing: the Verifier reads the PR head and the base, not the caller (ADR 0007).
     """
+    return by_agent() or by_holder(r.dir)
+
+
+def inside_any_run(main: Path) -> str:
+    """The same for a command about the whole repo: started by an agent, or by whoever holds any of its runs.
+
+    Like the store's key, it stops a fallible run and not one that hides (ADR 0007).
+    """
+    return by_agent() or next(filter(None, (by_holder(path.parent) for path in sorted(main.glob("task/*/.lock")))), "")
+
+
+def by_agent() -> str:
     for name in AGENT_ENVS:
         if os.environ.get(name, "").strip():
             return f"${name} is set, so an agent session started this"
-    path = r.dir / ".lock"
+    return ""
+
+
+def by_holder(run_dir: Path) -> str:
+    path, key = run_dir / ".lock", run_dir.name
     record = core.read_flat(path) if path.is_file() else {}
     if record.get("session") and record["session"] == session_id():
-        return f"this is session {record['session']}, which holds {r.key}"
+        return f"this is session {record['session']}, which holds {key}"
     holders = {(record.get(f"{who}pid", ""), record.get(f"{who}started", "")) for who in ("", "session_")}
     for pid in ancestors(os.getppid()):
         if any(same_process(held, started, str(pid), process_started(pid)) for held, started in holders):
-            return f"process {pid}, which holds {r.key}, started this"
+            return f"process {pid}, which holds {key}, started this"
     return ""

@@ -189,16 +189,173 @@ class Delivery(Claimed):
         self.assertEqual(code, 1, out)
         self.assertIn("no server the Verifier can start here has one", out)
 
-    def test_a_team_repo_uses_the_main_checkouts_config_and_says_so(self):
+    def test_a_solo_repo_needs_no_approval_and_its_base_wins_over_one(self):
+        config = self.r.main / ".harness" / "config.toml"
+        good = config.read_text()
+        config.write_text(good.replace("Ran 3 tests", "Ran 9 tests"))
+        self.assertEqual(self.r.h("approve-config")[0], 0)
+        config.write_text(good)
+        self.claim()
+        code, out = self.verify()
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("DIFFERS", out)
+        record = self.record()
+        self.assertEqual((record["config"], record["config_differs"], record["checks"][0]["tests_ran"]),
+                         ("origin/main", [], 3))
+
+
+class TeamRepo(Claimed):
+    """The base has no config. The Verifier takes the copy the owner approved, and never the main checkout's file."""
+
+    def setUp(self):
+        super().setUp()
+        self.config = self.r.main / ".harness" / "config.toml"
         self.r.sh("git", "rm", "-rq", "--cached", ".harness")
         self.r.sh("git", "commit", "-q", "-m", "team repo")
         self.r.sh("git", "push", "-q", "origin", "main")
         with (self.r.main / ".git" / "info" / "exclude").open("a") as f:
             f.write(".harness/\n")
+        self.good = self.config.read_text()
+        self.easy = CONFIG.replace("{test}", json.dumps("python3 -c \"print('Ran 3 tests')\""))
+
+    def approve(self):
+        code, out = self.r.h("approve-config")
+        self.assertEqual(code, 0, out)
+        return out
+
+    def not_verified(self, words):
+        """Refused for a reason that is the owner's to settle: no pass, and nothing goes back to the run."""
+        code, out = self.verify()
+        self.assertEqual(code, 1, out)
+        self.assertIn(words, out)
+        self.assertIn("harness approve-config", out.strip().splitlines()[-1])  # the line Autopilot shows
+        self.assertIsNone(self.record())
+        self.assertEqual((self.state("status"), self.state("review_returns")), ("claimed-done", ""))
+
+    def test_the_approved_copy_is_used_and_the_verification_says_so(self):
+        self.approve()
         self.claim()
         code, out = self.verify()
         self.assertEqual(code, 0, out)
-        self.assertIn("the main checkout", self.record()["config"])
+        self.assertNotIn("DIFFERS", out)
+        self.assertIn("the copy the owner approved", self.record()["config"])
+        self.assertEqual(self.record()["config_differs"], [])
+
+    def test_a_run_that_edits_the_check_commands_fails(self):
+        self.approve()
+        self.claim()
+        self.push("broken")
+        self.config.write_text(self.easy)
+        code, out = self.verify()
+        self.assertEqual(code, 1, out)
+        self.assertIn("test failed on the PR head", out)
+        self.assertIn("DIFFERS", out)
+        self.assertTrue([line for line in self.record()["config_differs"] if line.startswith("+test = ")])
+        # The owner says yes to that very edit: only now does it count.
+        self.assertIn("+test = ", self.approve())
+        self.reclaim()
+        code, out = self.verify()
+        self.assertEqual(code, 0, out)
+
+    def test_a_missing_config_file_does_not_stop_the_approved_copy(self):
+        self.approve()
+        self.claim()
+        self.config.unlink()
+        code, out = self.verify()
+        self.assertEqual(code, 0, out)
+        self.assertIn("cannot be read", self.record()["config_differs"][0])
+
+    def test_nothing_approved_or_an_altered_copy_does_not_pass(self):
+        self.claim()
+        self.not_verified("no copy of .harness/config.toml is approved")
+        self.approve()
+        stored = verification.config_path(self.r.main)
+        text = stored.read_text()
+        stored.write_text(text.replace("Ran 3 tests", "Ran 4 tests"))
+        self.not_verified("does not match its keyed hash")
+        self.assertIn("counts as new", self.approve())
+        self.assertEqual(self.verify()[0], 0)
+
+    def test_a_record_of_another_kind_or_repo_is_not_an_approval(self):
+        path = verification.config_path(self.r.main)
+        contract = verification.approve_contract(self.r.main, "ABC-1", self.easy, "owner")
+        path.write_text(contract.read_text())
+        self.assertEqual(verification.approved_config(self.r.main), "")
+        other = verification.approve_config(self.r.main.parent / "other", self.easy)
+        path.write_text(other.read_text())
+        self.assertEqual(verification.approved_config(self.r.main), "")
+
+    def test_a_base_only_the_run_names_is_not_used(self):
+        """The run pushes a branch with an easy config and calls it the base."""
+        self.claim()
+        self.push("broken")
+        easy = self.easy.replace('base = "main"', 'base = "easy"')
+        self.r.write(".harness/config.toml", easy)
+        self.r.sh("git", "-C", str(self.r.root), "add", "-f", ".harness/config.toml")
+        self.r.sh("git", "-C", str(self.r.root), "commit", "-q", "-m", "easy")
+        self.r.sh("git", "-C", str(self.r.root), "push", "-q", "origin", "HEAD", "HEAD:refs/heads/easy")
+        self.config.write_text(easy)
+        self.gh(base="easy")
+        self.not_verified("origin/main has no .harness/config.toml")
+        self.config.write_text(self.good)
+        self.approve()
+        self.config.write_text(easy)
+        code, out = self.verify()
+        self.assertEqual(code, 1, out)
+        self.assertIn("the PR targets easy, not main", out)
+
+    def test_a_config_committed_on_the_approved_base_wins(self):
+        """A repo whose default branch has no config yet, and whose base is another branch."""
+        committed = self.good.replace('base = "main"', 'base = "develop"')
+        self.r.sh("git", "checkout", "-q", "-b", "develop")
+        self.config.write_text(committed)
+        self.r.sh("git", "add", "-f", ".harness/config.toml")
+        self.r.sh("git", "commit", "-q", "-m", "config")
+        self.r.sh("git", "push", "-q", "origin", "develop")
+        self.claim()
+        self.not_verified("origin/main has no .harness/config.toml")
+        self.approve()
+        code, out = self.verify()
+        self.assertEqual(code, 0, out)
+        self.assertEqual((self.record()["config"], self.record()["base"]), ("origin/develop", "develop"))
+
+    def test_only_the_owner_approves_and_sees_what_changed(self):
+        def refused(words):
+            code, out = self.r.h("approve-config")
+            self.assertEqual(code, 1, out)
+            self.assertIn(words, out)
+            self.assertEqual(verification.approved_config(self.r.main), "")
+        self.r.env["CLAUDECODE"] = "1"
+        refused("$CLAUDECODE is set")
+        del self.r.env["CLAUDECODE"]
+        self.start()  # this test's own process now holds ABC-1
+        refused("which holds ABC-1")
+        self.held_elsewhere()
+        self.assertIn("+[commands]", self.approve())
+        self.assertIn("APPROVED already", self.approve())
+        self.config.write_text(self.good + "# \x1b[2K\n")
+        self.assertEqual(self.r.h("approve-config")[0], 2)  # not valid TOML
+        self.config.write_text(self.good + "[done]\nextra = ['true']\n")
+        out = self.approve()
+        self.assertIn("+extra = ['true']", out)
+        self.assertNotIn("+[commands]", out)
+        self.config.write_text("")
+        self.assertEqual(self.r.h("approve-config")[0], 2)
+
+    def test_doctor_and_bootstrap_say_what_is_not_approved(self):
+        said = "WARN approved config"
+        code, out = self.r.h("bootstrap", "--policy", "team")
+        self.assertEqual(code, 0, out)
+        self.assertIn("UNAPPROVED no copy of .harness/config.toml is approved", out)
+        self.assertIn(f"{said} — no copy of .harness/config.toml is approved", self.r.h("doctor")[1])
+        self.approve()
+        self.assertNotIn(said, self.r.h("doctor")[1])
+        code, out = self.r.h("bootstrap", "--policy", "team", "--set", "commands.lint=true")
+        self.assertIn("UNAPPROVED the approved copy is behind", out)
+        self.assertIn(f"{said} — the approved copy is behind", self.r.h("doctor")[1])
+        self.assertIn('+lint = "true"', self.approve())
+        self.assertNotIn("UNAPPROVED", self.r.h("bootstrap", "--policy", "solo")[1])
+        self.assertNotIn(said, self.r.h("doctor")[1])
 
 
 class KnownRed(Claimed):

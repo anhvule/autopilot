@@ -32,6 +32,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # adapters/ package
 try:
+    import approval
     import diagnosis
     import flaky
     import forward_port
@@ -2002,6 +2003,7 @@ def parser() -> argparse.ArgumentParser:
     forward_port.register(sub)
     probes.register(sub)
     verifier.register(sub)
+    approval.register(sub)
     review_eval.register(sub)
     risk.register(sub)
 
