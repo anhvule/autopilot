@@ -109,6 +109,10 @@ Risk areas: auth
 - Severity scale: P1 wrong or unsafe behavior a user would hit · P2 a defect or missing case that should block the merge · P3 polish. Any path where a user following the UI saves or shows a wrong amount, date or record is at least P2. `review record` refuses that finding below P2.
 - Resolving a finding: `harness review <T> resolve <id> --how fixed`, or `--how rejected --reason wrong|intentional|not-worth-it --note "<why>"`. The note is still required. A rejection saved before reasons existed counts as `unknown` on the scorecard, not as zero and not as one of the three. The scoreboard adds those totals per reviewer, within one harness version.
 
+## `reports/verification.json`
+
+The Verifier writes this when a claim fails, and removes it after a pass: `head`, `problems` (one line each), and `findings`, the open ones its own reviewers filed, in the schema above with an id such as `V3-F1`. It is a copy for the run to read. Editing it changes nothing.
+
 ## `pr-body.md`
 
 ```markdown

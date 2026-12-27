@@ -12,6 +12,7 @@ import json
 import os
 import re
 import secrets
+import time
 from pathlib import Path
 
 import keychain
@@ -83,7 +84,7 @@ def _mac(record: dict, key: str) -> str:
 
 def save(main: Path, record: dict) -> Path:
     """Write one record, signed. A later Verification of the same head replaces it."""
-    record = {**record, "repo": repo_id(main)}
+    record = {**record, "repo": repo_id(main), "saved_ns": time.time_ns()}
     record["mac"] = _mac(record, stored_key() or _make_key())
     path = record_path(main, record["ticket"], record["head"])
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -105,6 +106,13 @@ def load(main: Path, ticket: str, head: str) -> dict | None:
         return None
     about = (record.get("repo"), record.get("ticket"), record.get("head"))
     return record if about == (repo_id(main), ticket, head) else None
+
+
+def history(main: Path, ticket: str) -> list[dict]:
+    """Every record of this ticket that can be trusted, the last one saved at the end."""
+    heads = [path.stem for path in folder(main, ticket).glob("*.json")]
+    found = [record for record in (load(main, ticket, head) for head in heads) if record]
+    return sorted(found, key=lambda record: record.get("saved_ns", 0))
 
 
 def passing(main: Path, ticket: str, head: str) -> dict | None:

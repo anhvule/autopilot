@@ -133,10 +133,11 @@ def caught(findings: list, expect: dict) -> bool:
     return False
 
 
-def run_reviewer(program: str, model: str, effort: str, prompt: str, cwd: Path) -> subprocess.CompletedProcess[str]:
+def run_reviewer(program: str, model: str, effort: str, prompt: str, cwd: Path, *flags: str,
+                 timeout: float | None = None) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        [program, "-p", prompt, "--model", model, "--effort", effort],
-        cwd=cwd, capture_output=True, text=True,
+        [program, "-p", prompt, "--model", model, "--effort", effort, *flags],
+        cwd=cwd, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=timeout,
     )
 
 
