@@ -11,18 +11,19 @@ Read this, then `spec.md`, then only the tickets in your batch. Work a small bat
 | 23 | done, one commit and two handoff notes |
 | 20 | done, three commits (siblings with generic and iOS, then API, then the contract step) |
 | 11 | done, two commits and two handoff notes |
-| 13 | done, on its own branch (see below) |
-| 12, 14–17, 21, 22 | not started |
+| 13 | done, one commit and a handoff note |
+| 12 | done, on its own branch (see below) |
+| 14–17, 21, 22 | not started |
 
 18 and 19 came first because neither is blocked and both help the rest: a faster suite, and a core module for new code to import.
 
-Milestone M1 is finished, and M2 is under way. 08 (PR #95), 09 (PR #96), 10 (PR #98), 24 (PR #99), 23 (PR #100) and 11 (PR #101) are merged into `setup/matt-pocock-skills`.
+Milestone M1 is finished, and M2 is under way. 08 (PR #95), 09 (PR #96), 10 (PR #98), 24 (PR #99), 23 (PR #100), 11 (PR #101) and 13 (PR #102) are merged into `setup/matt-pocock-skills`.
 
 Tickets 23 (a Team repo's config) and 24 (the done gates nobody rechecks) were added on 2026-12-26, for two gaps 08 left.
 
-13 is on `gate-integrity/13-guard-gate-files`, in draft PR #102 into the same branch.
+12 is on `gate-integrity/12-ci-verifier`, in draft PR #103 into the same branch. With it, every M2 ticket is done.
 
-**Next batch:** 12, open now. Also open now, in any order: 14, 15, 16, 17, 21 (then 22).
+**Next batch:** open now, in any order: 14, 15, 16, 17, 21 (then 22).
 
 ## What the next session can rely on
 
@@ -45,7 +46,7 @@ Added by 08:
 - **`session.inside_run(r)`** says why a command counts as started by the run, or `''`. `owner-token` refuses by it. The process-identity helpers moved there from `harness.py`.
 - **`known_red.failure_signature`** and `test_namer` moved out of `harness.py` too.
 - **`core.CLAIMED`** and **`core.FINISHED_STATUSES`**: test for these, not for `"delivered"`, when the question is whether a run is over. `learn.finished_at(record)` reads the time from a state or a scorecard, old ones included.
-- **`replay.py`** replays the Proofs, in the same worktree as the checks. `replay_all()` returns a row for each Proof and the problems; `body_problems()` says what the PR fails to tell the owner. The Verification keeps the rows as `proofs`, and the ids as `run_attested`. 12 can run `check_head()` in CI, but it needs the run's rows, which are only on the owner's machine.
+- **`replay.py`** replays the Proofs, in the same worktree as the checks. `replay_all()` returns a row for each Proof and the problems; `body_problems()` says what the PR fails to tell the owner. The Verification keeps the rows as `proofs`, and the ids as `run_attested`.
 - **`core.REPLAYS`** declares each Proof method. `verify_index.why_not_replayed(row, config, ad)` gives the reason a passed row is Run-attested, and `prove`, the index, the PR check, Review depth and the Verifier all ask it.
 - **Two adapter hooks**, for 21's protocol: `serves(config, method)` and the context manager `server(r, method)`. The API adapter starts `[api] server` under the ledger key `<T>-verify`, so the run's own server is not touched. The iOS adapter starts the scenario pack's mock.
 - **`Candidate.set()`** keeps values in memory, so adapter code that writes run state works on it.
@@ -76,7 +77,6 @@ Added by 23:
 - **`verification.approve_config()`** and `approved_config()` keep the signed copy at `_config.json` in the repo's folder of the store.
 - **`base_config()`** returns a `Trusted` tuple. Its `differs` goes into the Verification as `config_differs`.
 - **`session.inside_any_run(main)`** is `inside_run` for a command about the whole repo. The owner decided in 11 that `approve-config` and `approve-contract` need no Owner token.
-- **For 12**: CI has no Verification store, so a Team repo has no approved config there. 12 has to say what CI does then.
 
 Added by 11:
 
@@ -92,6 +92,16 @@ Added by 13:
 - **`GATE_FILES`** maps each gate file of a run to what writes it. Add a file there when a gate starts reading one. An adapter's own files are not in it (`verify/` stamps of the API contract diff, `reports/design.json`): 21's protocol could let an adapter name them.
 - **For 17**: `gate_guard` imports only `core` at the top. It loads `owner_token` when a line runs an owner verb, and `recheck` when a run edits its own config.
 - **In tests**, `GuardCase` in `tests/test_gate_guard.py` has `no(cmd, *says)` and `yes(cmd)`, which go through the real hook.
+
+Added by 12:
+
+- **`ci.py`** is `harness ci`, what the workflow runs. It has no run folder: it calls `verifier.check_head()` with `claimed=None` and the Proofs from the PR body. It prints results only, and ends a pass with one `HARNESS-CI {…}` line.
+- **`ci_pass.py`** decides whether a CI pass counts. `find()` returns the pass, or why none does; `''` means the base has no workflow. The Verification keeps the answer as `ci`: `url` and `harness`, or `why`. A row or check taken from CI has `ci: true` and no log.
+- **`ci_proofs.py`** makes the hidden block. `rows()` is made twice, by `harness pr` and by the Verifier; a Proof counts as replayed only when both agree. Any gate that reads a PR body reads `strip(body)`.
+- **`ci_workflow.py`** writes `.github/workflows/harness-verify.yml` from `templates/`, for `bootstrap --ci`. `on_base(r)` says whether the base has it; without it a PR body gets no block.
+- **`replay.read_claims(run)`** reads a run's Proofs, and `replay_all(claims, …, done)` replays them. They were one function.
+- **`verifier.committed_config()`** is the part of `base_config()` that needs no network.
+- **In tests**, `WithCI` in `tests/test_ci.py` runs `harness ci` in a clone, as a runner does, and `fake_gh.py` answers `gh api` from `api` in its state: a part of the path → the answer.
 
 ## Choices made that the tickets left open
 
@@ -229,6 +239,23 @@ Choices made in 13 that the ticket left open:
 - **A path it cannot read** (`$X/verify/checks.json`) is refused when its end is a gate file's name.
 - **Known limits.** A script or `python3 -c` that opens a gate file is not seen, nor is `find -delete` or `git checkout -- <config>`. `bootstrap --set` still changes the main checkout's config during a run, because it is one of the harness's own commands. `lane quick` on a full Lane is left to the CLI, which asks for the token itself. The Verifier trusts none of these files.
 
+Decided by the owner for 12: see the ticket (no workflow for a Team repo; the rows in a hidden block of the PR body; a pass counts only with the base's own workflow).
+
+Choices made in 12 that the ticket left open:
+
+- **The Verifier waits** up to 30 minutes for a CI run that is going (`$HARNESS_CI_WAIT`, in seconds), because Autopilot starts it right after the PR is opened. It waits a minute for one to start.
+- **Red CI fails nothing by itself.** The Verifier then runs everything, and its answer counts. CI has no copied files, no approved contract and no secrets, so it can be red where the Verifier passes.
+- **Only the newest run on the head counts.** A newer one that failed, was cancelled or goes on hides an older pass.
+- **Another base ends it**: a PR whose base was ever changed, or a second PR from the same branch onto another base, never gets a CI pass. GitHub's `pull_requests` on a run is empty once the PR is closed, so it cannot say which base a run used.
+- **A static Proof is always read again by the Verifier.** The block names the lines, and not what the run read there. It costs no command.
+- **Only GitHub-hosted runners count**, because anyone with admin rights in the repo can add another runner.
+- **Which PRs run it**: branches with the run prefix or `hotfix/`, not a Forward-port. A Hotfix onto a release branch gets the check, and its pass does not count, since that PR does not target the base.
+- **A failed step's output is not shown**, nor most reasons. A failure in CI has to be repeated on a machine.
+- **The pin moves by hand**: `bootstrap --ci` again, then a commit to the base. `doctor` does not say when it is behind.
+- **iOS** is offered only without `{sim}` in the check commands.
+- **Known limits.** The PR's code runs in the CI job and could tamper with it, as it can on the owner's machine (ADR 0007). The secret filter goes by shape, by names and by the values it knows, so a short secret under an ordinary name can get through. Commands in the block are public on a public repo.
+- **Not exercised live.** No repo has the workflow yet. The calls to GitHub were checked by hand against a real run of this repo's own CI.
+
 Choices made in 20 that the ticket left open:
 
 - `hub.py` is an entry script too, and `spec.py` took it as an argument. The parts they share are now `hub_tasks.py`.
@@ -239,7 +266,7 @@ Choices made in 20 that the ticket left open:
 ## Tests
 
 - `python3 selftest.py --jobs 3` takes about 13 minutes on two cores. `python3 selftest.py test_guard` runs one file.
-- Last run (2026-12-27, with 13): 1139 tests, and every one passes except **`test_gc_reaps_gone_root_and_stops_orphan`** in `test_api`. It fails the same way in the cloud workspace on the code before this work, and passes in CI. The cause is the workspace: the server is stopped, but process 1 there takes a second or more to clear a dead process, so `_pid_alive` still finds it (state `Z`). The harness is not at fault.
+- Last run (2026-12-27, with 12): 1177 tests, and every one passes except **`test_gc_reaps_gone_root_and_stops_orphan`** in `test_api`. It fails the same way in the cloud workspace on the code before this work, and passes in CI. The cause is the workspace: the server is stopped, but process 1 there takes a second or more to clear a dead process, so `_pid_alive` still finds it (state `Z`). The harness is not at fault.
 - A full run can leave a `fake_api_server.py` behind (one on port 20000 with 13, on 8800 before). It is not from that test, which leaves none when run alone. The next run may then fail about 80 API tests. Before rerunning: `pgrep -af fake_api_server`, then `kill -9` those pids.
 - `test_entry_launcher` needs a Python older than 3.11. `uv python install 3.10` puts one in `~/.local/bin`; add that folder to `PATH`.
 - `test_scenario_pack_serves_logs_and_stops` in `test_ios` was flaky until 08: the iOS mock answered before it wrote its log line. It now logs first.

@@ -21,6 +21,12 @@ A run has a shell under the owner's user account. No guard rule and no key on di
 - A Proof the Verifier cannot replay (a device result, a tx proof on a test account, a live probe) is listed as "run-attested" in the PR, and Review depth is raised for it.
 - The run folder stops being evidence. Scorecards and Retro read the Verification.
 
+## CI (2026-12-27)
+
+A CI pass stands in for the Verifier's checks and replay only when nothing the run controls chose what ran: the workflow file is the same on the PR and on the base, it names the harness by commit, and the check commands come from the base's config. The PR must have had no other base, because GitHub takes the workflow from the merge of the head and the PR's base at that moment. The Verifier compares the PR head, the commit where it left the base, the config and each Proof with its own. In every other case it does the work itself.
+
+The PR's own code still runs in the CI job, under the same user as the harness, and could tamper with the result. That is the same exposure as on the owner's machine, where a Verification already runs the PR's code. `pull_request_target` would not change it, and would give that code a more trusted context, so it is not used.
+
 ## Considered options
 
 - **Sign gate files with a key the model cannot read.** Rejected as the boundary: the run's shell runs as the owner, so it can read any key the harness scripts can, Keychain included. Kept only as tamper evidence inside the Verification store.

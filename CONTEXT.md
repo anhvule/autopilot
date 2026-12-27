@@ -158,6 +158,10 @@ _Avoid_: auditor, second run
 The Verifier's record for one PR head: what the checks did there, what each replayed Proof did, how many tests ran there and on the base, what each adapter gate said, which items and gates are Run-attested, what the Verifier's own reviewers found, and pass or fail. The run's own reviews and its rejections do not count in it: only the owner dismisses a finding. It is kept under the owner's home, never in the repo. One that is missing, altered or about another head is never a pass.
 _Avoid_: verdict (that is a Diagnosis's conclusion), attestation
 
+**CI pass**:
+A run of the harness workflow in GitHub Actions that did the Verifier's checks and Proof replay on the PR head, with no model, key or secret. It stands in for the Verifier's own only when the workflow that ran is the base's, and the PR head, the base's config and the Proof are the ones the Verifier would use. Otherwise the Verifier does that work itself, so a red or missing one fails nothing. The reviewers always run in the Verifier.
+_Avoid_: CI verification (a Verification is the Verifier's record)
+
 **Run-attested**:
 A passed Proof the Verifier could not replay on the PR head, so only the run vouches for it: a device, tx or simulator result, a live probe, or one with no command that can run again. The Verification and the PR's `## Proof` both say so. One on a Risk area raises Review depth. It is not a failure, and not the same as not verified.
 _Avoid_: unverified, trusted

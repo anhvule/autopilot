@@ -1,0 +1,44 @@
+# The part of the harness Verifier that needs no model, on each PR a harness run opens (ADR 0007).
+# It runs the checks from the base's .harness/config.toml on the PR head, and each Proof's command again.
+# It uses no secret. It prints results only: what a command printed could hold one.
+#
+# `harness verify` accepts a pass from here only while this file is the same on the PR and on the base.
+name: harness-verify
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]  # `edited`: the Proofs are in the PR's body
+permissions:
+  contents: read
+concurrency:
+  group: harness-verify-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  harness-verify:
+    if: >-
+      (startsWith(github.head_ref, '__PREFIX__') || startsWith(github.head_ref, 'hotfix/'))
+      && !endsWith(github.head_ref, '-forward-port')
+    runs-on: __RUNNER__
+    timeout-minutes: 60
+    steps:
+      - name: Get the base, with every branch
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.base_ref }}
+          fetch-depth: 0
+          path: repo
+          persist-credentials: false
+      - name: Get the harness, at the commit the owner chose
+        uses: actions/checkout@v5
+        with:
+          repository: __HARNESS__  # the harness
+          ref: __COMMIT__
+          path: harness
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      # Add the steps that install this repo's tools here (Node, pnpm, uv, ...), as in its own CI.
+      # `[commands] setup` installs the dependencies. Never add a secret: the PR's code runs in this job.
+      - name: Check the PR head and replay its Proofs
+        working-directory: repo
+        run: python3 ../harness/skills/build/scripts/harness.py ci

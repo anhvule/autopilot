@@ -33,6 +33,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # adapters/ package
 try:
     import approval
+    import ci
     import diagnosis
     import flaky
     import forward_port
@@ -2022,6 +2023,7 @@ def parser() -> argparse.ArgumentParser:
     probes.register(sub)
     verifier.register(sub)
     approval.register(sub)
+    ci.register(sub)
     owner_token.register(sub)
     review_eval.register(sub)
     risk.register(sub)

@@ -17,6 +17,8 @@ from pathlib import Path
 from typing import NamedTuple
 
 import approval
+import ci_pass
+import ci_proofs
 import core
 import owner_token
 import recheck
@@ -73,6 +75,20 @@ class Trusted(NamedTuple):
     differs: list[str] = []  # how the main checkout's config differs from an approved copy that was used
 
 
+def committed_config(main: Path, remote: str, start: str, tip) -> Trusted | None:
+    """The config committed on `start`, or on the branch it names as the base. None when `start` has none."""
+    config, where, branch, seen = None, "", start, set()
+    while branch not in seen:  # a config may name another branch as the base: that one's config decides
+        seen.add(branch)
+        text = core.git_run(main, "show", f"{tip(branch)}:{core.CONFIG_PATH}")
+        if text.returncode:
+            break
+        where = f"{remote}/{branch}"
+        config = core.parse_config(text.stdout, f"{core.CONFIG_PATH} on {where}")
+        branch = config["repo"]["base"]
+    return Trusted(config, branch, tip(branch), where) if config else None
+
+
 def base_config(main: Path, local: dict) -> Trusted:
     """The config committed on the base, or the copy the owner approved when the base has none (a Team repo).
 
@@ -87,18 +103,10 @@ def base_config(main: Path, local: dict) -> Trusted:
     if not default and not approved:
         raise core.Usage(f"cannot read the default branch of {remote}")
     for branch in dict.fromkeys(filter(None, (default.group(1) if default else "", repo["base"] if approved else ""))):
-        config, where, seen = None, "", set()
-        while branch not in seen:  # a config may name another branch as the base: that one's config decides
-            seen.add(branch)
-            sha = tip(main, remote, branch)  # a branch that cannot be fetched is not one without a config
-            text = core.git_run(main, "show", f"{sha}:{core.CONFIG_PATH}")
-            if text.returncode:
-                break
-            where = f"{remote}/{branch}"
-            config = core.parse_config(text.stdout, f"{core.CONFIG_PATH} on {where}")
-            branch = config["repo"]["base"]
-        if config:
-            return Trusted(config, branch, tip(main, remote, branch), where)
+        # `tip` raises for a branch that cannot be fetched: that is not one without a config.
+        found = committed_config(main, remote, branch, lambda name: tip(main, remote, name))
+        if found:
+            return found
     if not approved:
         raise core.Fail(f"{remote}/{default.group(1)} has no {core.CONFIG_PATH}, and {approval.missing(main)}. Read the "
                         f"main checkout's, run `{approval.COMMAND}` from your own terminal, then verify again")
@@ -152,10 +160,12 @@ def settle_check(c: Candidate, name: str, ran: dict, base: dict, log: Path) -> d
     return {**res, "why": f"exit {ran['raw_exit']}"}
 
 
-def check_head(claimed: core.Run, c: Candidate, head: str, base_sha: str, body: str) -> tuple[dict, list[str]]:
+def check_head(claimed: core.Run | None, c: Candidate, head: str, base_sha: str, body: str,
+               claims: replay.Claims, settled: dict[str, dict] | None = None) -> tuple[dict, list[str]]:
     """Decide everything that needs no model, on fresh worktrees of the PR head and of where it left the base.
 
-    Returns (the Verification's `checks`, `proofs`, `test_count`, `extra` and `gates`, problems).
+    CI calls it with no run folder (`claimed` None) and with the Proofs the PR lists (`ci.py`); `settled` are those
+    with nothing to replay there. Returns (the Verification's `checks`, `proofs`, `test_count`, `extra` and `gates`, problems).
     """
     found = {"checks": [], "proofs": [], "test_count": {}, "extra": [], "gates": []}
     names = [name for name in CHECKS if (c.config["commands"].get(name) or "").strip()]
@@ -164,7 +174,7 @@ def check_head(claimed: core.Run, c: Candidate, head: str, base_sha: str, body: 
     fork, ad = core.git(c.main, "merge-base", head, base_sha), core.adapter(c)
     c.set(base_sha=fork)  # what an adapter hook measures the change from
     ev = recheck.Evidence(c.key, head, fork, body, recheck.contracts(c.main, c.key, base_sha),
-                          recheck.claimed_contract(claimed))
+                          recheck.claimed_contract(claimed) if claimed else "")
     logs = {name: c.dir / "logs" / f"{name}.log" for name in names}
     with core.worktree_at(c, head, "verify") as root:
         if core.git(root, "rev-parse", "HEAD") != head:
@@ -173,7 +183,7 @@ def check_head(claimed: core.Run, c: Candidate, head: str, base_sha: str, body: 
         with replay.Servers(c, ad) as servers:
             ran = {name: recheck.run(c, ad, name, root, servers, logs[name]) for name in names}
             recheck.look(c, ad, ev, "head", servers)
-        found["proofs"], unproven = replay.replay_all(claimed, c, root)
+        found["proofs"], unproven = replay.replay_all(claims, c, root, settled)
         found["extra"], broken = recheck.extra(c, ad, root)
     again = [name for name in names if ran[name].get("exit") and not ran[name].get("why")]
     if recheck.countable(c.config):
@@ -190,6 +200,21 @@ def check_head(claimed: core.Run, c: Candidate, head: str, base_sha: str, body: 
     found["test_count"], fewer = recheck.count(c.config, ev, ran.get("test", {}), base.get("test", {}))
     found["gates"], refused = recheck.adapter_gates(claimed, c, ad, ev)
     return found, failed + fewer + unproven + broken + refused
+
+
+def finish_head(claimed: core.Run, c: Candidate, head: str, base_sha: str, body: str, claims: replay.Claims,
+                passed: ci_pass.Pass) -> tuple[dict, list[str]]:
+    """The same answer as `check_head`, when a CI run has decided most of it: only what CI could not do is done here."""
+    fork, ad = core.git(c.main, "merge-base", head, base_sha), core.adapter(c)
+    c.set(base_sha=fork)
+    ev = recheck.Evidence(c.key, head, fork, body, recheck.contracts(c.main, c.key, base_sha),
+                          recheck.claimed_contract(claimed))
+    done = passed.proofs(claimed, c, claims)
+    left = [row for (item, companion), row in claims.rows.items() if replay.row_name(item, companion) not in done]
+    with core.worktree_at(c, head, "verify", prepare=any(row.get("replay") for row in left)) as root:
+        rows, unproven = replay.replay_all(claims, c, root, done)
+    gates, refused = recheck.adapter_gates(claimed, c, ad, ev, again=False)
+    return {**passed.found(c.config), "proofs": rows, "gates": passed.gates() + gates}, unproven + refused
 
 
 # ---------------------------------------------------------------- the command
@@ -344,6 +369,24 @@ def cmd_verify(a) -> int:
         return check_claim(r, store, bool(a.dismiss))
 
 
+def decide_head(r: core.Run, c: Candidate, pr: dict, base: str, base_sha: str, body: str) -> tuple[dict, list[str], dict]:
+    """The checks and the replay, from a CI run whose pass counts, or done here. The last part says which it was."""
+    head, problems = pr["headRefOid"], []
+    try:
+        claims = replay.read_claims(r)
+    except core.Fail as e:
+        claims, problems = replay.Claims([], {}), [str(e)]
+    passed, why = ci_pass.find(c.main, c.config, pr, base, base_sha)
+    if passed:
+        print(f"CI passed on {head[:12]}, so its checks and replay count: {passed.url}")
+        found, wrong = finish_head(r, c, head, base_sha, body, claims, passed)
+        return found, problems + wrong, {"url": passed.url, "harness": passed.record["harness"]}
+    if why:
+        print(f"CI does not count: {why}. The checks and the replay run here")
+    found, wrong = check_head(r, c, head, base_sha, body, claims)
+    return found, problems + wrong, {"why": why} if why else {}
+
+
 def check_claim(r: core.Run, store: Path, dismissed: bool) -> int:
     status, returned = r.state().get("status", ""), r.state().get("review_returned", "")
     # A claim the Verifier sent back can be checked again by hand, while the PR is still at that head.
@@ -361,6 +404,7 @@ def check_claim(r: core.Run, store: Path, dismissed: bool) -> int:
             return 0
         raise core.Fail(f"{r.key} has not claimed done again since the Verifier sent it back at {returned[:12]}")
     refused, own, errors, found, reviews = pr_problems(r.key, pr, config, base), [], [], {}, []
+    body, ci = ci_proofs.strip(pr.get("body") or ""), {}
     print(f"VERIFY {r.key} {pr['url']} at {head[:12]} · checks from {source}")
     if differs:
         print(f"DIFFERS the main checkout's {core.CONFIG_PATH} is not that copy, and is not used. If the change is yours, "
@@ -374,15 +418,15 @@ def check_claim(r: core.Run, store: Path, dismissed: bool) -> int:
         if core.git_run(r.main, "cat-file", "-e", f"{head}^{{commit}}").returncode:
             raise core.Usage(f"cannot fetch the PR head {head[:12]}")
         c = Candidate(r, config, store)
-        found, own = check_head(r, c, head, base_sha, pr.get("body") or "")
-        own += replay.body_problems(pr.get("body") or "", found["proofs"])
+        found, own, ci = decide_head(r, c, pr, base, base_sha, body)
+        own += replay.body_problems(body, found["proofs"])
         reviews, filed, errors = verifier_reviews.review_head(r, c, head, base_sha)
         own += filed
     results, proofs, gates = found.get("checks", []), found.get("proofs", []), found.get("gates", [])
     problems, said = refused + own + errors, claimed_checks(r)
     record = {
         "ticket": r.key, "head": head, "pr": pr["url"], "base": base, "base_sha": base_sha, "config": source,
-        "config_differs": differs,
+        "config_differs": differs, "ci": ci,
         "claim": {"status": status, "checks": said}, "checks": results, "proofs": proofs,
         "test_count": found.get("test_count", {}), "extra": found.get("extra", []), "gates": gates,
         "run_attested": [row.get("item") or row["gate"] for row in proofs + gates if row["result"] == replay.ATTESTED],

@@ -151,11 +151,15 @@ def look(c: core.Run, ad, ev: Evidence, tree: str, servers: replay.Servers) -> N
                 ev.seen.setdefault(gate.name, {})[tree] = e
 
 
-def adapter_gates(claimed: core.Run, c: core.Run, ad, ev: Evidence) -> tuple[list[dict], list[str]]:
-    """A row for each adapter gate that applies to this PR, and the problems."""
+def adapter_gates(claimed: core.Run | None, c: core.Run, ad, ev: Evidence, again: bool = True) -> tuple[list[dict], list[str]]:
+    """A row for each adapter gate that applies to this PR, and the problems.
+
+    CI has no run folder (`claimed` None), so it leaves out a gate about the run's own record. The Verifier decides
+    only those (`again` False) when it takes the others from CI.
+    """
     rows, problems = [], []
     for gate in core.adapter_gates(ad):
-        if gate.stays:
+        if gate.stays or (gate.attest and claimed is None) or (gate.again and not again):
             continue
         try:
             for seen in ev.seen.get(gate.name, {}).values():

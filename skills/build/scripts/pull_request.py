@@ -4,6 +4,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+import ci_proofs
 import core
 import diagnosis
 import flaky
@@ -41,6 +42,7 @@ def forward_states(r: core.Run) -> dict[str, str]:
 
 def pr_body_problems(r: core.Run, body: str, forward: bool = False) -> list[str]:
     """What a draft PR body of this run lacks. `forward`: the Forward-port's body."""
+    body = ci_proofs.strip(body)
     items = forward_port.body_items(r) if forward else core.parse_intent(r.dir / "intent.md")
     sec = core.sections(body)
     problems = [f"PR body missing `## {s}`" for s in ("What", "Proof", "Notes") if s.lower() not in sec]
@@ -98,6 +100,11 @@ def cmd_pr(a) -> int:
             print(f"PR REFUSED:\nBLOCKED by {blocked}")
             return 3
         s = r.state()
+    full = ci_proofs.with_block(r, body)
+    if full != body:  # the caller's file stays as it was written
+        body_file = r.dir / "logs" / "pr-body-sent.md"
+        body_file.parent.mkdir(exist_ok=True)
+        body_file.write_text(full)
     remote = r.config["repo"]["remote"]
     core.git(r.root, "push", "--quiet", "-u", remote, s["branch"])
     if s.get("pr"):
