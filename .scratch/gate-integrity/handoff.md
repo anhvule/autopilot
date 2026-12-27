@@ -28,7 +28,7 @@ Tickets 23 (a Team repo's config) and 24 (the done gates nobody rechecks) were a
 
 **16 has one box open.** PR #106 was merged without `evals/scores.json`: on 2026-12-27 the file was not on `setup/matt-pocock-skills`, and it was still missing after #107. `eval check` therefore fails when run by hand, and CI lets the missing file through until it exists. The owner runs the scoring and commits the file. Then run `eval check`, tick the ticket's last box and set it to done.
 
-21 is two pull requests, as the owner decided. The first is on `gate-integrity/21-adapter-protocol`, in draft PR #108 into the same branch: the protocol, the registry, and everything outside the guard's rules. The second is on `gate-integrity/21-guard-rules-in-adapters`, in draft PR #@PR2@ into the same branch, and holds the first one's commits: the guard is a plain module, with its iOS and API rules in their adapters. Merge #108 first.
+21 is two pull requests, as the owner decided. The first is on `gate-integrity/21-adapter-protocol`, in draft PR #108 into the same branch: the protocol, the registry, and everything outside the guard's rules. The second is on `gate-integrity/21-guard-rules-in-adapters`, in draft PR #109 into the same branch, and holds the first one's commits: the guard is a plain module, with its iOS and API rules in their adapters. Merge #108 first.
 
 25 (adapters name their gate files) was added on 2026-12-27. The owner kept it out of 21, which had to leave every answer of the guard as it was.
 
