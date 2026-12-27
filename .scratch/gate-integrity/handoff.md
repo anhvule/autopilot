@@ -27,7 +27,7 @@ Tickets 23 (a Team repo's config) and 24 (the done gates nobody rechecks) were a
 
 **16 has one box open.** PR #106 was merged without `evals/scores.json`: on 2026-12-27 the file was not on `setup/matt-pocock-skills`. `eval check` therefore fails when run by hand, and CI lets the missing file through until it exists. The owner runs the scoring and commits the file. Then run `eval check`, tick the ticket's last box and set it to done.
 
-17 is on `gate-integrity/17-guard-fast-path`, in a draft PR into the same branch.
+17 is on `gate-integrity/17-guard-fast-path`, in draft PR #107 into the same branch.
 
 The three scoring commands, run one after another from a checkout of `setup/matt-pocock-skills` (14 reviewer runs each, 42 in all):
 
@@ -362,8 +362,9 @@ Choices made in 20 that the ticket left open:
 ## Tests
 
 - `python3 selftest.py --jobs 3` takes 9 to 13 minutes on two cores. `python3 selftest.py test_guard` runs one file.
-- Last run (2026-12-27, with 16): 1224 tests, and every one passes except **`test_gc_reaps_gone_root_and_stops_orphan`** in `test_api`. It fails the same way in the cloud workspace on the code before this work, and passes in CI. The cause is the workspace: the server is stopped, but process 1 there takes a second or more to clear a dead process, so `_pid_alive` still finds it (state `Z`). The harness is not at fault.
-- A full run can leave a `fake_api_server.py` behind (one on port 20000 with 13, 15 and 16, on 8800 before). It is not from that test, which leaves none when run alone. The next run may then fail about 80 API tests. Before rerunning: `pgrep -af fake_api_server`, then `kill -9` those pids.
+- Last run (2026-12-27, with 17): 1250 tests, all green in CI. In the cloud workspace every one passes except **`test_gc_reaps_gone_root_and_stops_orphan`** in `test_api`. It fails the same way there on the code before this work. The cause is the workspace: the server is stopped, but process 1 there takes a second or more to clear a dead process, so `_pid_alive` still finds it (state `Z`). The harness is not at fault.
+- A full run can leave a `fake_api_server.py` behind (one on port 20000 with 13, 15, 16 and 17, on 8800 before). It is not from that test, which leaves none when run alone. The next run may then fail about 80 API tests. Before rerunning: `pgrep -af fake_api_server`, then `kill -9` those pids.
+- Median hook time with 17, before and after: 163 → 28 ms outside a harness repo and 165 → 95 ms in one, on a quiet cloud workspace with `python3` 3.13. With `python3` 3.10 and the cache: 158 → 39 and 159 → 106. CI printed 28.9 and 88.7 ms, beside three other test files; nothing measured CI before 17.
 - `test_entry_launcher` needs a Python older than 3.11. `uv python install 3.10` puts one in `~/.local/bin`; add that folder to `PATH`.
 - `test_scenario_pack_serves_logs_and_stops` in `test_ios` was flaky until 08: the iOS mock answered before it wrote its log line. It now logs first.
 - `test_verifier` failed once in CI with `did not come up on port 8801`: two test files ran at once, and both repos' ledgers picked the same free port. A start that loses a port it had just picked now takes the next one (0.7.55). That still let a start take another repo's server for its own, when that server answered first; 24's tests showed it. A start now holds a lock on its port, in `/tmp/harness-ports-<uid>`, until its server is healthy (0.7.56). The suite also gives each test file a port range of its own (`job_env` in `selftest.py`), because a test that stops its server on purpose could lose the port to another file. A port the run already had is still reported as a failure.
