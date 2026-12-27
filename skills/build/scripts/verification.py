@@ -82,11 +82,9 @@ def _mac(record: dict, key: str) -> str:
 
 # ---------------------------------------------------------------- reading and writing
 
-def save(main: Path, record: dict) -> Path:
-    """Write one record, signed. A later Verification of the same head replaces it."""
+def _write(main: Path, path: Path, record: dict) -> Path:
     record = {**record, "repo": repo_id(main), "saved_ns": time.time_ns()}
     record["mac"] = _mac(record, stored_key() or _make_key())
-    path = record_path(main, record["ticket"], record["head"])
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(record, indent=2, sort_keys=True))
@@ -94,18 +92,32 @@ def save(main: Path, record: dict) -> Path:
     return path
 
 
-def load(main: Path, ticket: str, head: str) -> dict | None:
-    """The record for this head, or None when there is none that can be trusted."""
+def _read(path: Path) -> dict | None:
+    """The record in this file, or None when its keyed hash does not match."""
     try:
-        record = json.loads(record_path(main, ticket, head).read_text())
+        record = json.loads(path.read_text())
     except (OSError, ValueError):
         return None
     key = stored_key()
     if not key or not isinstance(record, dict) or not hmac.compare_digest(str(record.get("mac", "")).encode(),
                                                                           _mac(record, key).encode()):
         return None
-    about = (record.get("repo"), record.get("ticket"), record.get("head"))
-    return record if about == (repo_id(main), ticket, head) else None
+    return record
+
+
+def save(main: Path, record: dict) -> Path:
+    """Write one record, signed. A later Verification of the same head replaces it."""
+    return _write(main, record_path(main, record["ticket"], record["head"]), record)
+
+
+def load(main: Path, ticket: str, head: str) -> dict | None:
+    """The record for this head, or None when there is none that can be trusted."""
+    try:
+        record = _read(record_path(main, ticket, head))
+    except ValueError:
+        return None
+    about = (repo_id(main), ticket, head)
+    return record if record and (record.get("repo"), record.get("ticket"), record.get("head")) == about else None
 
 
 def history(main: Path, ticket: str) -> list[dict]:
@@ -118,3 +130,30 @@ def history(main: Path, ticket: str) -> list[dict]:
 def passing(main: Path, ticket: str, head: str) -> dict | None:
     record = load(main, ticket, head)
     return record if record and record.get("result") == PASS else None
+
+
+# ---------------------------------------------------------------- the approved contract
+
+CONTRACT = "contract"
+
+
+def contract_path(main: Path, ticket: str) -> Path:
+    store = folder(main, ticket)
+    return store.parent / "_contracts" / f"{store.name}.json"  # no run key holds `_`, so no ticket's folder is this one
+
+
+def approve_contract(main: Path, ticket: str, text: str, by: str) -> Path:
+    """Keep this text as the contract the owner approved for the ticket. It replaces an earlier one."""
+    return _write(main, contract_path(main, ticket), {"kind": CONTRACT, "ticket": ticket, "text": text, "by": by})
+
+
+def approved_contract(main: Path, ticket: str) -> str:
+    """The approved contract's text. '' when there is none that can be trusted."""
+    try:
+        record = _read(contract_path(main, ticket))
+    except ValueError:
+        return ""
+    about = (repo_id(main), ticket, CONTRACT)
+    if not record or (record.get("repo"), record.get("ticket"), record.get("kind")) != about:
+        return ""
+    return str(record.get("text") or "")

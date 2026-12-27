@@ -1,6 +1,6 @@
 """iOS stack adapter: Xcode detection, one simulator per run, mock backend, tx arming, design, PR-media and seed or OTP typing.
 
-Core hooks: detect · count_tests · done_gates · doctor_checks · cleanup · fingerprint_extra · register
+Core hooks: detect · count_tests · GATES (done gates) · check_method · doctor_checks · cleanup · fingerprint_extra · register
 (the `harness.py ios …` commands).
 """
 from __future__ import annotations
@@ -87,7 +87,7 @@ def simctl() -> list[str]:
 
 def ios_cfg(cfg: dict) -> dict:
     return {"device_type": "", "ui_globs": DEFAULT_UI_GLOBS, "value_words": DEFAULT_VALUE_WORDS,
-            "pr_media": "branch", "mock_launch_args": "", "scheme": "", **cfg.get("ios", {})}
+            "pr_media": "branch", "mock_launch_args": "", "check_mock": "", "scheme": "", **cfg.get("ios", {})}
 
 
 _XCODE_VERSION: str | None = None
@@ -965,36 +965,91 @@ def cmd_media(a) -> int:
 
 # ---------------------------------------------------------------- core hooks
 
-def ui_changed(r) -> list[str]:
-    files = core.git(r.root, "diff", "--name-only", f"{r.state()['base_sha']}..HEAD").splitlines()
+def ui_changed(r, head: str = "HEAD") -> list[str]:
+    files = core.git(r.root if head == "HEAD" else r.main, "diff", "--name-only",
+                     f"{r.state()['base_sha']}..{head}").splitlines()
     globs = ios_cfg(r.config)["ui_globs"]
     return [f for f in files if any(fnmatch.fnmatch(f, g) or fnmatch.fnmatch(Path(f).name, g) for g in globs)]
 
 
-def done_gates(r) -> list[str]:
-    problems = []
+def sim_gate(r) -> list[str]:
     conflict = claimed_sim_problem(r)
-    if conflict:
-        problems.append(conflict)
-    c = r.contract()
-    design = (c or {}).get("sections", {}).get("design", "").strip()
-    if design and design.lower() not in ("none", "n/a"):
-        p = r.dir / "reports" / "design.json"
-        if not p.exists():
-            problems.append("contract has ## Design: record a design review (`harness.py ios design`)")
-        else:
-            d = json.loads(p.read_text())
-            if d.get("head") != r.head():
-                problems.append("design review does not cover HEAD")
-            elif d.get("verdict") != "MATCH":
-                problems.append(f"design review says {d.get('verdict')}")
-    if ios_cfg(r.config)["pr_media"] != "off" and ui_changed(r):
-        body = (core.pr_view(r) or {}).get("body", "")
-        if not re.search(r"!\[[^\]]*\]\(|<img\s", body):
-            problems.append("UI files changed but the PR body has no screenshot (`harness.py ios media`)")
-    if r.state().get("tx_armed"):
-        problems.append("tx is still armed: `harness.py ios tx <T> disarm`")
-    return problems
+    return [conflict] if conflict else []
+
+
+def has_design(text: str) -> bool:
+    return core.sections(text).get("design", "").strip().lower() not in ("", "none", "n/a")
+
+
+def design_problems(r, head: str) -> list[str]:
+    p = r.dir / "reports" / "design.json"
+    if not p.exists():
+        return ["contract has ## Design: record a design review (`harness.py ios design`)"]
+    d = json.loads(p.read_text())
+    if d.get("head") != head:
+        return ["design review does not cover HEAD"]
+    return [] if d.get("verdict") == "MATCH" else [f"design review says {d.get('verdict')}"]
+
+
+def design_gate(r) -> list[str]:
+    return design_problems(r, r.head()) if has_design((r.contract() or {}).get("text") or "") else []
+
+
+def design_attested(claimed, ev) -> list[str] | None:
+    """The run's own record of its design review. Any contract that asks for one is enough, the run's copy included."""
+    if not any(has_design(text) for text in (*ev.contracts, ev.claimed_contract)):
+        return None
+    return design_problems(claimed, ev.head)
+
+
+def media_problems(body: str) -> list[str]:
+    if re.search(r"!\[[^\]]*\]\(|<img\s", body):
+        return []
+    return ["UI files changed but the PR body has no screenshot (`harness.py ios media`)"]
+
+
+def media_gate(r) -> list[str]:
+    if ios_cfg(r.config)["pr_media"] == "off" or not ui_changed(r):
+        return []
+    return media_problems((core.pr_view(r) or {}).get("body", ""))
+
+
+def media_again(c, ev) -> list[str] | None:
+    if ios_cfg(c.config)["pr_media"] == "off" or not ui_changed(c, ev.head):
+        return None
+    return media_problems(ev.body)
+
+
+def tx_gate(r) -> list[str]:
+    return ["tx is still armed: `harness.py ios tx <T> disarm`"] if r.state().get("tx_armed") else []
+
+
+GATES = (
+    core.Gate("claimed simulator", sim_gate,
+              stays="it is the simulator this run claimed on this machine; the Verifier's checks fail by themselves there"),
+    core.Gate("design review", design_gate, attest=design_attested),
+    core.Gate("UI screenshot", media_gate, again=media_again),
+    core.Gate("tx disarmed", tx_gate,
+              stays="an armed tx lets this run's session tap once and expires by itself; it says nothing about the PR"),
+)
+
+
+def check_method(r) -> str:
+    """Adapter hook: the mock a `{mock_port}` check command calls, as a Proof method.
+
+    `[ios] check_mock` names the scenario. With one pack on the base, it is that one.
+    """
+    named = ios_cfg(r.config)["check_mock"]
+    if named:
+        return f"mock:{named}"
+    listed = core.git_run(r.main, "ls-tree", "-d", "--name-only", f"{r.state()['base_sha']}:.harness/mock")
+    packs = listed.stdout.splitlines()
+    if listed.returncode and (r.main / ".harness" / "mock").is_dir():  # a Team repo keeps its packs out of git
+        packs = sorted(p.parent.name for p in (r.main / ".harness" / "mock").glob("*/routes.json"))
+    if len(packs) != 1:
+        raise core.Fail(f"it needs {{mock_port}}, and the base has {len(packs)} scenario packs: name one in "
+                        "`[ios] check_mock`")
+    return f"mock:{packs[0]}"
 
 
 def cleanup(r) -> list[str]:

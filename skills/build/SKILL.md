@@ -24,7 +24,7 @@ argument-hint: <TICKET> [--hub <slug>] [--unattended] [--fix] [--returned] [--in
 9. **Remote belongs to CI and humans.** No deploys, no remote migrations, and no writes to trackers or chat.
 10. **A ticket id comes from the owner, either typed or by an Owner's edit.** Without one, the run is `--adhoc <slug>`.
 11. **Unattended runs never open a dialog.** Questions go to `harness clarify`, and owner stops go to `harness wait`.
-12. **Never weaken, skip or delete a test to get green (I6).** `harness done` fails when the final build ran fewer tests than the base commit, unless `## Removed tests` declares that drop with a reason (a bare integer covers that many, a name covers one) and the handoff quotes each line.
+12. **Never weaken, skip or delete a test to get green (I6).** `harness done` fails when the final build ran fewer tests than the base commit, unless `## Removed tests` declares that drop with a reason (a bare integer covers that many, a name covers one) and the handoff quotes each line. The Verifier counts again, and takes the declaration only from a contract the owner approved: when `done` prints `UNAPPROVED`, name that line under Needs you as an `[approval]`, with `harness approve-contract <T>`. Never run that command yourself.
 13. **Never fabricate a result, proof or output (I7).** A missing input means stop or ask. Do not invent a count, a proof, or a command's output.
 
 ## Investigate (`--investigate`): phase 0

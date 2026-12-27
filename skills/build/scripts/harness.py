@@ -44,7 +44,9 @@ try:
     import core
     import same_command
     import session
+    import suite_count
     import reality
+    import recheck
     import review_eval
     import review_rounds
     import risk
@@ -87,24 +89,6 @@ def harness_version() -> str:
     manifest = core.PLUGIN_ROOT / ".claude-plugin" / "plugin.json"
     version = json.loads(manifest.read_text()).get("version", "0") if manifest.exists() else "0"
     return f"{version}+{h.hexdigest()[:10]}"
-
-
-def removal_has_reason(line: str) -> bool:
-    """A `## Removed tests` line is `<count or name>: <reason>`, both sides set."""
-    subject, sep, reason = line.partition(":")
-    return bool(sep) and bool(subject.strip()) and bool(reason.strip())
-
-
-def removal_covers(line: str) -> int:
-    """How many removed tests one declaration line accounts for.
-
-    A bare integer is that many. Any other subject is one name, or several
-    names separated by commas.
-    """
-    subject = line.split(":", 1)[0].strip()
-    if subject.isdigit():
-        return int(subject)
-    return len([name for name in subject.split(",") if name.strip()])
 
 
 def count_problems(r: core.Run, n: int) -> list[str]:
@@ -1588,12 +1572,6 @@ def cmd_handoff_check(a) -> int:
 
 # ---------------------------------------------------------------- done
 
-def _usable_count(value) -> int | None:
-    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-        return None
-    return value
-
-
 def final_test_count(r: core.Run) -> tuple[int | None, str]:
     """Count recorded by `checks` on this fingerprint, or a problem string."""
     path = r.dir / "verify" / "checks.json"
@@ -1605,11 +1583,11 @@ def final_test_count(r: core.Run) -> tuple[int | None, str]:
     for res in data.get("results", []):
         if res.get("name") != "test":
             continue
-        count = _usable_count(res.get("tests_ran"))
+        count = suite_count.usable(res.get("tests_ran"))
         if count is None:
-            return None, "adapter cannot count tests"
+            return None, suite_count.UNCOUNTED
         return count, ""
-    return None, "adapter cannot count tests"
+    return None, suite_count.UNCOUNTED
 
 
 def base_test_count(r: core.Run) -> tuple[int | None, str]:
@@ -1624,7 +1602,7 @@ def base_test_count(r: core.Run) -> tuple[int | None, str]:
     ad = core.adapter(r)
     counter = getattr(ad, "count_tests", None)
     if not cmd or not regex or not callable(counter):
-        return None, "adapter cannot count tests"
+        return None, suite_count.UNCOUNTED
     with core.worktree_at(r, r.state()["base_sha"], "count-base") as base_root:
         scrub = core.adapter_redact(ad, r)
         typecheck = (cmds.get("typecheck") or "").strip()
@@ -1635,16 +1613,8 @@ def base_test_count(r: core.Run) -> tuple[int | None, str]:
         log = r.dir / "logs" / "check-test-base.log"
         res = core.run_command(
             core._expand_at(cmd, r, base_root), base_root, log, regex, counter, redact=scrub)
-        logged = log.read_text()
-    count = _usable_count(res.get("tests_ran"))
-    # A crash, or a zero printed by a command that already failed, is not a real
-    # zero: a fake base of zero would let every head pass. A clean exit that
-    # prints zero is an empty suite. A positive count is trusted even if the
-    # command failed, because those tests did run.
-    matched = bool(re.findall(regex, logged))
-    if count is None or (count == 0 and (not matched or res.get("raw_exit", 0) != 0)):
-        return None, "adapter cannot count tests"
-    return count, ""
+        count = suite_count.on_base(res, regex, log.read_text())
+    return (None, suite_count.UNCOUNTED) if count is None else (count, "")
 
 
 def test_count_problems(r: core.Run) -> list[str]:
@@ -1655,12 +1625,8 @@ def test_count_problems(r: core.Run) -> list[str]:
     a name covers one. An adapter that cannot count does not pass.
     """
     text = (r.contract() or {}).get("text") or ""
-    declared = core.contract_section_lines(text, "removed tests")
-    problems = [
-        f"removed tests declared without a reason: {line}"
-        for line in declared if not removal_has_reason(line)
-    ]
-    valid = [line for line in declared if removal_has_reason(line)]
+    valid, unreasoned = suite_count.declared(text)
+    problems = [f"removed tests declared without a reason: {line}" for line in unreasoned]
     handoff_path = r.dir / "handoff.md"
     handoff = handoff_path.read_text() if handoff_path.is_file() else ""
     problems += [
@@ -1673,16 +1639,23 @@ def test_count_problems(r: core.Run) -> list[str]:
     base, problem = base_test_count(r)
     if problem:
         return problems + [problem]
-    if head < base:
-        drop = base - head
-        covered = sum(removal_covers(line) for line in valid)
-        if covered < drop:
-            detail = f"; declared removal covers {covered}" if valid else ""
-            problems.append(f"test count {head} is below base {base}{detail}")
-    else:
+    drop = suite_count.drop_problem(head, base, valid)
+    if drop:
+        problems.append(drop)
+    elif head >= base:
         for line in valid:
             print(f"WARN declared test removal but count did not drop: {line}")
     return problems
+
+
+def unapproved_declarations(r: core.Run) -> list[str]:
+    """What this run's contract says it removes or breaks, and no contract the Verifier trusts does."""
+    s, own = r.state(), (r.contract() or {}).get("text") or ""
+    remote = f"{r.config['repo']['remote']}/{s.get('base', '')}"
+    trusted = recheck.contracts(r.main, r.key, remote)
+    return [line for section in (suite_count.SECTION, "breaking changes")
+            for line in core.contract_section_lines(own, section)
+            if all(line not in core.contract_section_lines(text, section) for text in trusted)]
 
 
 def flaky_problems(r: core.Run) -> list[str]:
@@ -1820,9 +1793,9 @@ def cmd_done(a) -> int:
     gate("no blocking question open", questions)
     gate("no owner wait open", lambda: owner_wait_problems(r))
     gate("adapter done gates", extra)
-    gate_fn = getattr(core.adapter(r), "done_gates", None)
-    if gate_fn:
-        gate(f"{r.config['adapter']['name']} adapter gates", lambda: gate_fn(r))
+    adapter_gates = core.adapter_gates(core.adapter(r))
+    if adapter_gates:
+        gate(f"{r.config['adapter']['name']} adapter gates", lambda: [p for g in adapter_gates for p in g.done(r)])
     gate("draft PR with ## Proof", pr)
     if forward_port.owed(r.state()):
         gate("Forward-port", lambda: forward_port.done_problems(r))
@@ -1842,6 +1815,9 @@ def cmd_done(a) -> int:
     verified = verification.passing(r.main, r.key, r.head())
     card = close_run(r, "done checker passed: claimed done", "delivered" if verified else core.CLAIMED)
     print(f"DONE {r.key} {r.state().get('pr')} · scorecard grade {card['grade']}")
+    for line in unapproved_declarations(r):
+        print(f"UNAPPROVED {line}: the Verifier counts it only from a contract on the base, or from a copy the owner "
+              f"approved with `harness approve-contract {r.key}`")
     if not verified:
         print(f"CLAIM only: `harness verify {r.key}`, started outside this session, decides whether it is delivered")
     owed = learn.device_owed(r.dir)

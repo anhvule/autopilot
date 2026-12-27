@@ -9,13 +9,14 @@ What it finds is a Verification, stored where Autopilot looks for it (`verificat
 from __future__ import annotations
 
 import contextlib
+import difflib
 import fcntl
 import json
 import re
 from pathlib import Path
 
 import core
-import known_red
+import recheck
 import replay
 import review_rounds
 import session
@@ -23,8 +24,6 @@ import verification
 import verifier_reviews
 
 CHECKS = ("typecheck", "lint", "test")
-# A run starts these for its own tree. The Verifier has none of its own yet, and the run's would answer for the run.
-RUN_SERVERS = ("{port}", "{inspector}", "{mock_port}")
 PR_FIELDS = "url,state,headRefOid,headRefName,baseRefName,body"
 
 
@@ -122,52 +121,58 @@ def pr_problems(key: str, pr: dict, config: dict, base: str) -> list[str]:
 
 # ---------------------------------------------------------------- the checks
 
-def run_check(c: Candidate, name: str, root: Path, base_sha: str) -> dict:
-    """One check command on the PR head. A failure that is the same on the base is known-red."""
-    raw, ad = c.config["commands"][name].strip().replace("{files}", ""), core.adapter(c)
-    res = {"name": name, "cmd": raw, "result": "FAIL", "why": "", "log": ""}
-    needs = [slot for slot in RUN_SERVERS if slot in raw]
-    if needs:
-        return {**res, "why": f"it needs {', '.join(needs)}, and the Verifier starts no server"}
-    c.at(root)
-    scrub, find = core.adapter_redact(ad, c), known_red.test_namer(ad)
-    log = c.dir / "logs" / f"{name}.log"
-    regex = c.config["commands"].get("tests_ran_regex", "") if name == "test" else ""
-    ran = core.run_command(core.expand(raw, c), root, log, regex, ad.count_tests, redact=scrub)
-    res.update(cmd=scrub(raw) if scrub else raw, log=str(log), exit=ran["exit"], why=ran.get("why", ""))
-    if "tests_ran" in ran:
-        res["tests_ran"] = ran["tests_ran"]
-    if ran["exit"] == 0:
+def settle_check(c: Candidate, name: str, ran: dict, base: dict, log: Path) -> dict:
+    """What the Verification keeps about one check. A failure that is the same on the base is known-red."""
+    raw, scrub = c.config["commands"][name].strip().replace("{files}", ""), core.adapter_redact(core.adapter(c), c)
+    res = {"name": name, "cmd": scrub(raw) if scrub else raw, "result": "FAIL", "why": ran.get("why", ""),
+           "log": str(log) if "exit" in ran else "", **{k: ran[k] for k in ("exit", "tests_ran") if k in ran}}
+    if ran.get("exit") == 0:
         return {**res, "result": "PASS"}
-    if res["why"]:  # 0 tests ran: nothing to compare
+    if res["why"]:  # it could not run, or 0 tests ran: nothing to compare
         return res
-    with core.worktree_at(c, base_sha, "verify-base") as base_root:
-        c.at(base_root)
-        base_log = log.with_name(f"{name}-base.log")
-        base = core.run_command(core.expand(raw, c), base_root, base_log, redact=scrub)
-        same = known_red.failure_signature(log.read_text(), root, find) == known_red.failure_signature(
-            base_log.read_text(), base_root, find)
-    if base["exit"] != 0 and same:
+    if base.get("raw_exit") and ran["signature"] == base["signature"]:
         return {**res, "result": "KNOWN-RED"}
     return {**res, "why": f"exit {ran['raw_exit']}"}
 
 
-def check_head(claimed: core.Run, c: Candidate, head: str, base_sha: str) -> tuple[list[dict], list[dict], list[str]]:
-    """Run the base's check commands and the run's Proofs on a fresh worktree of the PR head.
+def check_head(claimed: core.Run, c: Candidate, head: str, base_sha: str, body: str) -> tuple[dict, list[str]]:
+    """Decide everything that needs no model, on fresh worktrees of the PR head and of where it left the base.
 
-    Returns (check results, Proof rows, problems).
+    Returns (the Verification's `checks`, `proofs`, `test_count`, `extra` and `gates`, problems).
     """
+    found = {"checks": [], "proofs": [], "test_count": {}, "extra": [], "gates": []}
     names = [name for name in CHECKS if (c.config["commands"].get(name) or "").strip()]
     if not names:
-        return [], [], ["no check commands are configured on the base"]
-    fork = core.git(c.main, "merge-base", head, base_sha)
+        return found, ["no check commands are configured on the base"]
+    fork, ad = core.git(c.main, "merge-base", head, base_sha), core.adapter(c)
+    c.set(base_sha=fork)  # what an adapter hook measures the change from
+    ev = recheck.Evidence(c.key, head, fork, body, recheck.contracts(c.main, c.key, base_sha),
+                          recheck.claimed_contract(claimed))
+    logs = {name: c.dir / "logs" / f"{name}.log" for name in names}
     with core.worktree_at(c, head, "verify") as root:
         if core.git(root, "rev-parse", "HEAD") != head:
             raise core.Usage(f"the worktree {root} is not at the PR head {head[:12]}")
-        results = [run_check(c, name, root, fork) for name in names]
-        proofs, unproven = replay.replay_all(claimed, c, root)
-    failed = [f"{res['name']} failed on the PR head: {res['why']}" for res in results if res["result"] == "FAIL"]
-    return results, proofs, failed + unproven
+        c.at(root)
+        with replay.Servers(c, ad) as servers:
+            ran = {name: recheck.run(c, ad, name, root, servers, logs[name]) for name in names}
+            recheck.look(c, ad, ev, "head", servers)
+        found["proofs"], unproven = replay.replay_all(claimed, c, root)
+        found["extra"], broken = recheck.extra(c, ad, root)
+    again = [name for name in names if ran[name].get("exit") and not ran[name].get("why")]
+    if recheck.countable(c.config):
+        again.append("test")
+    base = {}
+    if again or any(gate.look for gate in core.adapter_gates(ad)):
+        with core.worktree_at(c, fork, "verify-base") as root:
+            c.at(root)
+            with replay.Servers(c, ad, "the base") as servers:
+                base = recheck.base_checks(c, ad, again, root, servers)
+                recheck.look(c, ad, ev, "base", servers)
+    found["checks"] = [settle_check(c, name, ran[name], base.get(name, {}), logs[name]) for name in names]
+    failed = [f"{res['name']} failed on the PR head: {res['why']}" for res in found["checks"] if res["result"] == "FAIL"]
+    found["test_count"], fewer = recheck.count(c.config, ev, ran.get("test", {}), base.get("test", {}))
+    found["gates"], refused = recheck.adapter_gates(claimed, c, ad, ev)
+    return found, failed + fewer + unproven + broken + refused
 
 
 # ---------------------------------------------------------------- the command
@@ -266,6 +271,50 @@ def print_reviews(rows: list[dict]) -> None:
                       f"{f.get('file') or '-'}:{f.get('line') or 0} {f['summary']}")
 
 
+def print_gates(record: dict) -> None:
+    counted = record["test_count"]
+    if counted:
+        print(f"TESTS {counted['head'] if counted['head'] is not None else '?'} on the PR head, "
+              f"{counted['base'] if counted['base'] is not None else '?'} on the base")
+    for row in record["extra"]:
+        print(f"{row['result']} [done] extra `{row['cmd']}`" + (f"  → tail -50 {row['log']}" if row["exit"] else ""))
+    for row in record["gates"]:
+        print(f"{row['result']} {row['gate']}" + (f": {row['why']}" if row["why"] else ""))
+
+
+def shown(line: str) -> str:
+    """The line with control characters spelled out: a run could write some that hide text on the owner's screen."""
+    return "".join(ch if ch.isprintable() or ch == "\t" else ascii(ch)[1:-1] for ch in line)
+
+
+def cmd_approve_contract(a) -> int:
+    """The owner's yes to a contract, kept where the Verifier reads it. A run edits every other copy (ADR 0007)."""
+    r = core.Run(a.key.upper() if re.fullmatch(r"[A-Za-z][A-Za-z0-9]*-[0-9]+", a.key) else a.key)
+    if not re.fullmatch(r"[A-Za-z0-9-]+", r.key):
+        raise core.Usage(f"not a run key: {r.key}")
+    inside = session.inside_run(r)
+    if inside:
+        raise core.Fail(f"the run cannot approve its own contract: {inside}. Run `harness approve-contract {r.key}` "
+                        "from your own terminal")
+    path = Path(a.file or r.state().get("contract") or r.main / "tickets" / f"{r.key}.md").expanduser()
+    try:
+        text = path.read_text()
+    except (OSError, ValueError) as e:
+        raise core.Usage(f"cannot read the contract {path}: {e}")
+    if not text.strip():
+        raise core.Usage(f"the contract {path} is empty")
+    before = verification.approved_contract(r.main, r.key)
+    if text == before:
+        print(f"APPROVED already: {path} is the copy the Verifier uses for {r.key}")
+        return 0
+    changes = difflib.unified_diff(before.splitlines(), text.splitlines(),
+                                   "approved before" if before else "nothing approved yet", str(path), lineterm="")
+    print("\n".join(map(shown, changes)))
+    stored = verification.approve_contract(r.main, r.key, text, "owner")
+    print(f"APPROVED the contract of {r.key} as it is above → {stored}")
+    return 0
+
+
 def cmd_verify(a) -> int:
     r = core.Run(a.key).require()
     inside = session.inside_run(r)
@@ -299,7 +348,7 @@ def check_claim(r: core.Run, store: Path, dismissed: bool) -> int:
             print(f"The PR has moved on from {returned[:12]}: {r.key}'s next claim is checked with this answer")
             return 0
         raise core.Fail(f"{r.key} has not claimed done again since the Verifier sent it back at {returned[:12]}")
-    refused, own, errors, results, proofs, reviews = pr_problems(r.key, pr, config, base), [], [], [], [], []
+    refused, own, errors, found, reviews = pr_problems(r.key, pr, config, base), [], [], {}, []
     print(f"VERIFY {r.key} {pr['url']} at {head[:12]} · checks from {source}")
     if not refused:
         remote = config["repo"]["remote"]
@@ -310,15 +359,17 @@ def check_claim(r: core.Run, store: Path, dismissed: bool) -> int:
         if core.git_run(r.main, "cat-file", "-e", f"{head}^{{commit}}").returncode:
             raise core.Usage(f"cannot fetch the PR head {head[:12]}")
         c = Candidate(r, config, store)
-        results, proofs, own = check_head(r, c, head, base_sha)
-        own += replay.body_problems(pr.get("body") or "", proofs)
-        reviews, found, errors = verifier_reviews.review_head(r, c, head, base_sha)
-        own += found
+        found, own = check_head(r, c, head, base_sha, pr.get("body") or "")
+        own += replay.body_problems(pr.get("body") or "", found["proofs"])
+        reviews, filed, errors = verifier_reviews.review_head(r, c, head, base_sha)
+        own += filed
+    results, proofs, gates = found.get("checks", []), found.get("proofs", []), found.get("gates", [])
     problems, said = refused + own + errors, claimed_checks(r)
     record = {
         "ticket": r.key, "head": head, "pr": pr["url"], "base": base, "base_sha": base_sha, "config": source,
         "claim": {"status": status, "checks": said}, "checks": results, "proofs": proofs,
-        "run_attested": [row["item"] for row in proofs if row["result"] == replay.ATTESTED],
+        "test_count": found.get("test_count", {}), "extra": found.get("extra", []), "gates": gates,
+        "run_attested": [row.get("item") or row["gate"] for row in proofs + gates if row["result"] == replay.ATTESTED],
         "reviews": reviews, "spent": verifier_reviews.bill(verification.history(r.main, r.key), head, reviews),
         "problems": problems, "result": verification.FAIL if problems else verification.PASS, "at": core.now()}
     path = verification.save(r.main, record)
@@ -329,6 +380,7 @@ def check_claim(r: core.Run, store: Path, dismissed: bool) -> int:
         why = f": {row['why']}" if row["why"] else ""
         print(f"{row['result']} {row['item']}{' companion' if row.get('companion') else ''} [{row['method']}]{why}"
               + (f"  → tail -50 {row['log']}" if row["result"] == "FAIL" and row["log"] else ""))
+    print_gates(record)
     print_reviews(reviews)
     for problem in problems:
         print(f"     - {problem}")
@@ -351,3 +403,8 @@ def register(sub) -> None:
                                                    "blocks. The PR is then checked again")
     s.add_argument("--note", help="why you dismiss it")
     s.set_defaults(fn=cmd_verify)
+    s = sub.add_parser("approve-contract", help="outside the run: approve the ticket contract the Verifier reads removed "
+                                                "tests and breaking changes from")
+    s.add_argument("key", help="run key: the ticket id, or adhoc-<slug>. The run need not exist yet")
+    s.add_argument("--file", help="the contract (default: the run's own, or tickets/<T>.md in the main checkout)")
+    s.set_defaults(fn=cmd_approve_contract)
