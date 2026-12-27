@@ -11,7 +11,6 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import shlex
-from pathlib import Path
 
 import approval
 import core
