@@ -397,6 +397,40 @@ http.server.HTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
 """
 
 
+# The first start finds its port taken: another process binds it, as another repo's run can between check and bind.
+TAKEN = """\
+import pathlib, socket, subprocess, sys, time
+flag = pathlib.Path(__file__).with_name("taken.txt")
+port = int(sys.argv[1])
+if not flag.exists():
+    flag.write_text(str(port))
+    subprocess.Popen([sys.executable, "-m", "http.server", str(port), "--bind", "127.0.0.1"], start_new_session=True,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    while socket.socket().connect_ex(("127.0.0.1", port)):
+        time.sleep(0.05)
+exec(open("serve.py").read())
+"""
+
+
+class PortRace(unittest.TestCase):
+    def test_a_port_another_process_took_first_is_not_waited_for(self):
+        r = Repo(files={"serve.py": SERVER, "taken.py": TAKEN, "said.txt": "hi\n"})
+        self.addCleanup(r.close)
+        config = r.main / ".harness" / "config.toml"
+        config.write_text(f'[adapter]\nname = "api"\n\n[api]\nserver = "{sys.executable} taken.py {{port}}"\n'
+                          + config.read_text())
+        r.sh("git", "commit", "-q", "-am", "api")
+        r.sh("git", "push", "-q", "origin", "main")
+        self.assertEqual(r.h("init", "ABC-1")[0], 0)
+        self.addCleanup(lambda: subprocess.run(["pkill", "-f", f"http.server {(r.root / 'taken.txt').read_text()} "]))
+        self.addCleanup(lambda: r.h("api", "server", "stop", "ABC-1"))
+        code, out = r.h("api", "server", "start", "ABC-1")
+        self.assertEqual(code, 0, out)
+        taken = (r.root / "taken.txt").read_text()
+        self.assertIn(f"PORT {taken} was taken by another process", out)
+        self.assertNotEqual(r.h("state", "ABC-1", "--get", "api_port")[1].strip(), taken)
+
+
 class ServerProofs(Claimed):
     """An `api` Proof is replayed against a server the Verifier starts on the PR head."""
     files = {"serve.py": SERVER, "said.txt": "hi\n"}
