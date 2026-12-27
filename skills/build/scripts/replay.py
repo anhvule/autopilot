@@ -36,9 +36,10 @@ def template(r: core.Run, cmd: str) -> str:
 
 
 class Servers:
-    """The adapter's server on the PR head, one at a time, started when a Proof first needs it."""
+    """The adapter's server on one tree, one at a time, started when a Proof or a check first needs it."""
 
-    def __init__(self, c: core.Run, ad):
+    def __init__(self, c: core.Run, ad, where: str = "the PR head"):
+        self.where = where
         self.run, self.ad = copy.copy(c), ad  # the copy shares `c`'s state, so a command sees the ports
         self.run.key = f"{c.key}-verify"  # the port ledger holds the run's own server under the run's key
         self.up, self.stack = "", contextlib.ExitStack()
@@ -63,7 +64,7 @@ class Servers:
                 self.stack.enter_context(self.ad.server(self.run, method))
                 self.up, self.broken[kind] = kind, ""
             except (core.Fail, core.Usage) as e:
-                self.broken[kind] = f"its server did not start on the PR head: {e}"
+                self.broken[kind] = f"its server did not start on {self.where}: {e}"
         elif not self.broken[kind]:  # it ran before and made room for another
             del self.broken[kind]
             return self.problem(config, method)

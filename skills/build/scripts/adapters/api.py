@@ -3,7 +3,7 @@
 Core hooks: detect · count_tests · cleanup · register · redact (prove/checks logs)
 · doctor_checks · bootstrap_worktree_copy (script-copied secrets, never Read)
 · contract-diff (OpenAPI vs base / generated)
-· done_gates (OpenAPI contract diff required on the final build; declared breaks)
+· GATES (done gates: OpenAPI contract diff required on the final build; declared breaks)
 · server shutdown/gc (SessionEnd multi-server GC)
 · server+inspector port pairs (`.harness-port` marker)
 · local DB migrate (`[api] migrate` before boot)
@@ -2523,7 +2523,7 @@ def _breaking_lines(path: Path) -> list[str]:
     return [line.strip() for line in path.read_text().splitlines() if line.strip()]
 
 
-def done_gates(r) -> list[str]:
+def contract_gate(r) -> list[str]:
     """Require a contract diff for the final build when OpenAPI is configured.
 
     Breaking lines must match ``## Breaking changes`` exactly and appear in the
@@ -2565,6 +2565,71 @@ def done_gates(r) -> list[str]:
         if line not in breaking_set:
             print(f"WARN declared break not in diff: {line}")
     return problems
+
+
+def _marker_at(main: Path, ref: str) -> bool:
+    return bool(core.git_run(main, "ls-tree", "--name-only", ref, "--", *API_MARKERS).stdout.strip())
+
+
+def contract_look(c, start) -> dict | None:
+    """The OpenAPI document this tree's own server gives. None when neither it nor the base has a contract.
+
+    The base's markers count on the PR head too: deleting the document must not switch the gate off.
+    """
+    if not openapi_configured(c) and not _marker_at(c.main, c.state()["base_sha"]):
+        return None
+    if not api_cfg(c.config)["server"]:
+        raise core.Fail("OpenAPI is configured and the base's config has no `[api] server` to take it from")
+    start("api")
+    return fetch_run_openapi(c)
+
+
+def released_spec(c) -> dict | None:
+    """The document at `[api] contract_base`, or None when a run could have written what is there.
+
+    A path is read as it is on the base. A file outside the repo and a local address are not used.
+    """
+    source = str(api_cfg(c.config)["contract_base"] or "")
+    try:
+        if source.startswith(("http://", "https://")):
+            host = (urllib.parse.urlparse(source).hostname or "").lower()
+            return None if host in _LOCAL_HOSTS else load_openapi_source(source)
+        if not source or Path(source).is_absolute():
+            return None
+        where = f"{c.state()['base_sha']}:{os.path.normpath(source)}"
+        shown = core.git_run(c.main, "show", where)
+        return None if shown.returncode else _parse_spec_text(shown.stdout, where)
+    except (core.Fail, OSError, ValueError):
+        return None
+
+
+def contract_again(c, ev) -> list[str] | None:
+    """The contract diff, from a server on the PR head and one where it left the base.
+
+    With `[api] contract_base`, only what also breaks the released API counts, as in `--attribute`: nobody uses what
+    was never released. Without a released document to read, every break counts.
+    """
+    seen = ev.seen.get("contract diff", {})
+    head, base = seen.get("head"), seen.get("base")
+    if head is None:
+        return None
+    result = diff_openapi(base, head) if base is not None else {"breaking": []}  # the PR brings the first contract
+    released = released_spec(c) if result["breaking"] else None
+    if released is not None:
+        result = attribute_diffs(diff_openapi(released, head), result)
+    declared = ev.declared("breaking changes")
+    undeclared = [f"undeclared breaking change: {line}" for line in result["breaking"] if line not in declared]
+    if undeclared:
+        undeclared[-1] += ev.hint("breaking changes")
+    return undeclared
+
+
+GATES = (core.Gate("contract diff", contract_gate, again=contract_again, look=contract_look),)
+
+
+def check_method(r) -> str:
+    """Adapter hook: what a `{port}` or `{inspector}` check command calls, as a Proof method."""
+    return "api"
 
 
 def doctor_checks(main: Path, cfg: dict) -> list:

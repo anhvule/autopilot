@@ -18,7 +18,9 @@ import shutil
 import subprocess
 import tempfile
 import tomllib
+from collections.abc import Callable
 from pathlib import Path
+from typing import NamedTuple
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[3]
 # Each Proof method, and whether the Verifier can replay it on the PR head. The rest need a screen someone drove,
@@ -157,6 +159,23 @@ def load_adapter(name: str):
         return importlib.import_module(f"adapters.{name}")
     except Exception as e:
         raise Usage(f"adapter {name} failed to load: {type(e).__name__}: {e}")
+
+
+class Gate(NamedTuple):
+    """One of an adapter's done gates. The run's own `done` asks every one; `again`, `attest` and `stays` say what
+    the Verifier does with it, and a gate sets exactly one of them (ADR 0007).
+    """
+    name: str
+    done: Callable  # (run) -> problems
+    again: Callable | None = None   # (candidate, evidence) -> problems, or None when it does not apply to this PR
+    look: Callable | None = None    # (candidate, start) -> what `again` needs from a running tree, the head's and the base's
+    attest: Callable | None = None  # (claimed run, evidence) -> the same as `again`, for a record only the run has
+    stays: str = ""                 # why it is about the run's own machine, so it means nothing once the run is over
+
+
+def adapter_gates(ad) -> tuple[Gate, ...]:
+    """The adapter's optional `GATES`."""
+    return getattr(ad, "GATES", ())
 
 
 # ---------------------------------------------------------------- run folder and state

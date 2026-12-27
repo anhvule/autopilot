@@ -24,6 +24,10 @@ _Avoid_: issue, story
 The file that defines a ticket's goal, acceptance items, backend reality, verify methods and scope, complete enough that a run needs to ask nobody.
 _Avoid_: spec, ticket description
 
+**Approved contract**:
+The copy of a ticket contract the Verifier reads removed tests and declared breaks from: signed into the Verification store by Autopilot at pickup, or by the owner with `harness approve-contract`. A contract committed on the base counts as well. The run's own copy never does.
+_Avoid_: signed ticket, contract snapshot
+
 **Wave**:
 A group of tickets that can run in parallel on disjoint files. A ticket depends only on tickets in earlier waves.
 
@@ -139,11 +143,11 @@ The checker that decides when a run is finished; a goal-first run ends only when
 _Avoid_: definition of done (as prose)
 
 **Verifier**:
-The harness process, not started by the run, that decides whether a run is delivered. Autopilot starts it when a run claims done; the owner starts it with `harness verify`. It takes the tree from the PR head and the check commands from the base, runs each Proof's command again there, dispatches the reviewers the Lane requires itself, and reads the run folder only for the claim it is checking.
+The harness process, not started by the run, that decides whether a run is delivered. Autopilot starts it when a run claims done; the owner starts it with `harness verify`. It takes the tree from the PR head and the check commands from the base, runs each Proof's command again there, decides the test count, `[done] extra` and the adapter's done gates again, dispatches the reviewers the Lane requires itself, and reads the run folder only for the claim it is checking.
 _Avoid_: auditor, second run
 
 **Verification**:
-The Verifier's record for one PR head: what the checks did there, what each replayed Proof did, which items are Run-attested, what the Verifier's own reviewers found, and pass or fail. The run's own reviews and its rejections do not count in it: only the owner dismisses a finding. It is kept under the owner's home, never in the repo. One that is missing, altered or about another head is never a pass.
+The Verifier's record for one PR head: what the checks did there, what each replayed Proof did, how many tests ran there and on the base, what each adapter gate said, which items and gates are Run-attested, what the Verifier's own reviewers found, and pass or fail. The run's own reviews and its rejections do not count in it: only the owner dismisses a finding. It is kept under the owner's home, never in the repo. One that is missing, altered or about another head is never a pass.
 _Avoid_: verdict (that is a Diagnosis's conclusion), attestation
 
 **Run-attested**:

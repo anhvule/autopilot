@@ -186,7 +186,7 @@ class Delivery(Claimed):
         self.r.sh("git", "push", "-q", "origin", "main")
         code, out = self.verify()
         self.assertEqual(code, 1, out)
-        self.assertIn("the Verifier starts no server", out)
+        self.assertIn("no server the Verifier can start here has one", out)
 
     def test_a_team_repo_uses_the_main_checkouts_config_and_says_so(self):
         self.r.sh("git", "rm", "-rq", "--cached", ".harness")

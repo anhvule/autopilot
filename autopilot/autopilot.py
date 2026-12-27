@@ -204,6 +204,10 @@ class Real:
     def verification(self, repo_path: str, ticket: str, head: str) -> dict | None:
         return verification.load(Path(repo_path), ticket, head)
 
+    def approve_contract(self, repo_path: str, ticket: str, text: str) -> None:
+        """The owner made the last edit to this text and marked it ready: that is the approval."""
+        verification.approve_contract(Path(repo_path), ticket, text, "autopilot")
+
     def verify(self, repo_path: str, ticket: str) -> str:
         """Run the Verifier. The result is the Verification it stores; this returns its last line, for an error."""
         try:
@@ -313,6 +317,8 @@ class Pass:
             contract = home() / "contracts" / f"{tid}.md"
             contract.parent.mkdir(parents=True, exist_ok=True)
             contract.write_text(contract_text(t))
+            # Signed before the run exists: a run can edit the file, and the Verifier does not read it.
+            self.d.approve_contract(rcfg["path"], tid, contract_text(t))
             self.ledger.tickets[tid] = {"status": "claimed", "repo": repo, "ai": rcfg["ai"],
                                         "title": t.get("title", ""), "claimed_at": self.d.now(),
                                         "hub": notes.get("mc", ""), "contract": str(contract)}

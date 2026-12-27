@@ -38,6 +38,7 @@ class Fake:
         self.archived, self.notes, self.t = set(), [], 1000.0
         self.heads, self.found, self.verified = {}, {}, []  # PR heads, stored Verifications, Verifier runs
         self.verdict = {"result": "pass", "problems": []}   # what the next Verifier run stores; None stores nothing
+        self.approved = {}  # contracts signed at pickup: (repo, text, what terminals had been sent by then)
         self.sends_back = {}  # what a failing Verifier run writes into the run's own state
 
     def candidates(self): return self.tickets
@@ -46,6 +47,8 @@ class Fake:
     def pr_state(self, path, pr): return self.prs.get(pr, "OPEN")
     def pr_head(self, path, pr): return self.heads.get(pr, "a" * 40)
     def verification(self, path, t, head): return self.found.get((t, head))
+
+    def approve_contract(self, path, t, text): self.approved[t] = (path, text, list(self.terminal.sent))
 
     def verify(self, path, t):
         head = self.pr_head(path, self.states[t]["pr"])
@@ -103,6 +106,8 @@ class Loop(unittest.TestCase):
                          [("IOS-1", f"/harness:build IOS-1 --unattended --contract {contract}")])
         self.assertEqual(contract.read_text(),
                          "# IOS-1 \u2014 Add a greeting screen now\n\n" + READY_BODY)
+        # The same text is approved for the Verifier before anything is typed to the run.
+        self.assertEqual(self.d.approved, {"IOS-1": ("/r/ios", contract.read_text(), [])})
         self.go()
         self.assertEqual(self.d.linear.started, ["IOS-1"])
         self.assertEqual(len(self.d.terminal.sent), 1)
@@ -116,7 +121,7 @@ class Loop(unittest.TestCase):
         self.d.tickets = [ticket(1)]
         self.go(dry=True)
         self.assertFalse(self.path.exists())
-        self.assertEqual(self.d.terminal.windows, {})
+        self.assertEqual((self.d.terminal.windows, self.d.approved), ({}, {}))
 
     def test_dispatch_failure_marks_failed_and_notifies(self):
         self.d.terminal.fail_start = True
