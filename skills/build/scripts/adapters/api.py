@@ -19,6 +19,7 @@ Core hooks: detect · count_tests · cleanup · register · redact (prove/checks
 """
 from __future__ import annotations
 
+import fcntl
 import filecmp
 import fnmatch
 import json
@@ -412,6 +413,20 @@ def _port_listening(port: int) -> bool:
             return True
     except OSError:
         return False
+
+
+@contextmanager
+def _booting(port: int):
+    """Hold this port on this machine while a server boots on it.
+
+    Every repo has its own ledger. Without this, two of them can boot on one port at once, and the one that
+    loses sees the winner answer and takes that server for its own.
+    """
+    folder = Path(tempfile.gettempdir()) / f"harness-ports-{os.getuid()}"
+    folder.mkdir(mode=0o700, exist_ok=True)
+    with (folder / str(port)).open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
 
 
 def owner_session(explicit: str = "") -> str:
@@ -1201,11 +1216,64 @@ def cmd_server(a) -> int:
     return 0
 
 
-def start_server(r, session: str = "", tries: int = 3) -> list[str]:
+def _boot(r, server: str, port: int, may_move: bool) -> subprocess.Popen | None:
+    """Boot this tree's server and wait until it is healthy. None when another process took the port first."""
+    cmd = core.expand(server, r)
+    # Operators look next to `.harness-port`; keep the log at the worktree root.
+    log_path = Path(r.root) / ".harness-dev.log"
+    log = open(log_path, "a")
+    log.write(f"$ {cmd}\n")
+    log.flush()
+    # Prefer argv form so a broken shell line fails loudly; fall back to shell for redirects.
+    try:
+        argv = shlex.split(cmd)
+    except ValueError:
+        argv = None
+    if argv:
+        proc = subprocess.Popen(argv, cwd=str(r.root), stdout=log, stderr=log, start_new_session=True)
+    else:
+        proc = subprocess.Popen(cmd, shell=True, cwd=str(r.root), stdout=log, stderr=log, start_new_session=True)
+    for _ in range(50):
+        if proc.poll() is not None:
+            break
+        if _port_listening(port):
+            break
+        time.sleep(0.1)
+
+    def lost_port() -> bool:
+        """Our server ended and the port still answers: another process has it."""
+        return may_move and proc.poll() is not None and _port_listening(port)
+
+    # Require *this* process to still be alive — another occupant of the port is not ours.
+    if proc.poll() is not None or not _port_listening(port):
+        if proc.poll() is None:
+            _kill_pid(str(proc.pid))
+        clear_harness_port(r.root)
+        if lost_port():
+            return None
+        raise core.Fail(f"api server did not come up on port {port} → {log_path}")
+    try:
+        wait_openapi_health(r, port, proc=proc)
+    except core.Fail:
+        lost = lost_port()  # it answered before our server had tried to bind it
+        if proc.poll() is None:
+            _kill_pid(str(proc.pid))
+        clear_harness_port(r.root)
+        if lost:
+            return None
+        raise core.Fail(
+            f"api OpenAPI health check failed on {openapi_url(port, openapi_path(r.config))} "
+            f"→ {log_path}"
+        )
+    return proc
+
+
+def start_server(r, session: str = "", tries: int = 10) -> list[str]:
     """Ensure the run's localhost server is up. Prints status / warn lines as they happen.
 
-    Each repo has its own ledger, so two of them can pick the same free port at once. The one that binds it
-    second picks another, up to `tries` ports. A port the run already had is kept: a failure there is reported.
+    Each repo has its own ledger, so two of them can pick the same free port at once. They boot one after the
+    other, and the second picks another port, up to `tries` of them. A port the run already had is kept: a failure
+    there is reported.
 
     Printing immediately keeps migrate / secrets-cmp visible if a later Fail aborts boot.
     """
@@ -1251,57 +1319,13 @@ def start_server(r, session: str = "", tries: int = 3) -> list[str]:
     # Local DB migrations (optional) after the pair is reserved, before boot.
     for line in run_migrate(r):
         note(line)
-    cmd = core.expand(server, r)
-    # Operators look next to `.harness-port`; keep the log at the worktree root.
-    log_path = Path(r.root) / ".harness-dev.log"
-    log = open(log_path, "a")
-    log.write(f"$ {cmd}\n")
-    log.flush()
-    # Prefer argv form so a broken shell line fails loudly; fall back to shell for redirects.
-    try:
-        argv = shlex.split(cmd)
-    except ValueError:
-        argv = None
-    if argv:
-        proc = subprocess.Popen(argv, cwd=str(r.root), stdout=log, stderr=log, start_new_session=True)
-    else:
-        proc = subprocess.Popen(cmd, shell=True, cwd=str(r.root), stdout=log, stderr=log, start_new_session=True)
-    for _ in range(50):
-        if proc.poll() is not None:
-            break
-        if _port_listening(port):
-            break
-        time.sleep(0.1)
-
-    def lost_port() -> bool:
-        """Our server ended and the port still answers: another process has it. Give this pair up."""
-        if not (fresh and tries > 1 and proc.poll() is not None and _port_listening(port)):
-            return False
+    with _booting(port):
+        taken = fresh and tries > 1 and _port_listening(port)  # bound while this start waited its turn
+        proc = None if taken else _boot(r, server, port, fresh and tries > 1)
+    if proc is None:
         release_port(r.main, r.key)
         note(f"PORT {port} was taken by another process: trying the next one")
-        return True
-
-    # Require *this* process to still be alive — another occupant of the port is not ours.
-    if proc.poll() is not None or not _port_listening(port):
-        if proc.poll() is None:
-            _kill_pid(str(proc.pid))
-        clear_harness_port(r.root)
-        if lost_port():
-            return lines + start_server(r, session=session, tries=tries - 1)
-        raise core.Fail(f"api server did not come up on port {port} → {log_path}")
-    try:
-        wait_openapi_health(r, port, proc=proc)
-    except core.Fail:
-        lost = lost_port()  # it answered before our server had tried to bind it
-        if proc.poll() is None:
-            _kill_pid(str(proc.pid))
-        clear_harness_port(r.root)
-        if lost:
-            return lines + start_server(r, session=session, tries=tries - 1)
-        raise core.Fail(
-            f"api OpenAPI health check failed on {openapi_url(port, openapi_path(r.config))} "
-            f"→ {log_path}"
-        )
+        return lines + start_server(r, session=session, tries=tries - 1)
     r.set(api_pid=str(proc.pid), api_port=str(port), api_inspector=str(inspector))
     update_ledger_pid(r.main, r.key, str(proc.pid), session=session)
     write_harness_port(r.root, port, inspector, proc.pid)

@@ -5,6 +5,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import urllib.request
 from pathlib import Path
 from unittest.mock import patch
 
@@ -429,6 +430,31 @@ class PortRace(unittest.TestCase):
         taken = (r.root / "taken.txt").read_text()
         self.assertIn(f"PORT {taken} was taken by another process", out)
         self.assertNotEqual(r.h("state", "ABC-1", "--get", "api_port")[1].strip(), taken)
+
+
+    def test_two_repos_that_start_at_once_each_get_their_own_server(self):
+        slow = "import time; time.sleep(0.5)\n" + SERVER  # it binds late, so the port looks free to both
+        repos = []
+        for said in ("one", "two", "three"):
+            r = Repo(files={"serve.py": slow, "said.txt": said})
+            self.addCleanup(r.close)
+            config = r.main / ".harness" / "config.toml"
+            config.write_text(f'[adapter]\nname = "api"\n\n[api]\nserver = "{sys.executable} serve.py {{port}}"\n'
+                              + config.read_text())
+            r.sh("git", "commit", "-q", "-am", "api")
+            r.sh("git", "push", "-q", "origin", "main")
+            self.assertEqual(r.h("init", "ABC-1")[0], 0)
+            self.addCleanup(r.h, "api", "server", "stop", "ABC-1")
+            repos.append((said, r))
+        starts = [subprocess.Popen([sys.executable, str(HARNESS), "api", "server", "start", "ABC-1"], cwd=r.main, env=r.env,
+                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) for _, r in repos]
+        for start in starts:
+            out = start.communicate()[0]
+            self.assertEqual(start.returncode, 0, out)
+        for said, r in repos:
+            port = r.h("state", "ABC-1", "--get", "api_port")[1].strip()
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/") as answer:
+                self.assertEqual(answer.read().decode(), said)
 
 
 class ServerProofs(Claimed):
