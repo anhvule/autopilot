@@ -1,0 +1,226 @@
+"""The Owner token: what an owner verb must carry to be accepted (ADR 0007).
+
+The owner mints one with `harness owner-token`, from a terminal that is not the run's, or by a tap in Tower. It
+holds one verb on one ticket and everything the owner said with it: the words, the item, the base. The run may
+then apply the verb, and only as the token says. It works once, for 15 minutes.
+
+It stops a fallible run. A process that runs as the owner can still read the key and sign one (ADR 0007).
+"""
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import shlex
+
+import approval
+import core
+import diagnosis
+import flaky
+import review_rounds
+import session
+import verification
+import verifier_reviews
+
+GATE = diagnosis.ANSWERS
+WAIVE, ACCEPT, CLEAR, LANE, DISMISS = "waive", "accept-retry-pass", "clear", "lane", "dismiss"
+VERBS = (*GATE, "another-round", "fix", "device-result", WAIVE, ACCEPT, CLEAR, LANE, DISMISS)
+# How each verb is applied once its token exists.
+APPLY = {CLEAR: "harness wait {key} clear", LANE: "harness lane {key} --touches <categories>",
+         DISMISS: "harness verify {key} --dismiss {finding}"}
+USAGE = {
+    "fix": '"<the report>" --layer <layer>', "device-result": '<item> pass|fail --note "<what you saw>"',
+    WAIVE: '<item> "<their words>"', ACCEPT: '"<the command>" --build <build> --note "<their words>"',
+    CLEAR: '["<their words>"]', LANE: 'quick "<their words>"', DISMISS: '<finding> --note "<why>"',
+}
+# A second token for the same one of these replaces the first.
+SUBJECT = ("item", "finding", "row")
+
+
+def squash(text) -> str:
+    return " ".join(str(text or "").split())
+
+
+def command(key: str, verb: str, usage: str = "") -> str:
+    """The line the owner types to mint this token."""
+    return f"harness owner-token {key} {verb} {usage or USAGE.get(verb, chr(34) + '<their words>' + chr(34))}"
+
+
+def said(verb: str, text, note: str | None = "", **options) -> dict:
+    """What a command line says about a verb. The same shape for the token and for the command that applies it."""
+    text = list(text or [])
+    out = {name: squash(value) for name, value in options.items()}
+    if verb in ("device-result", WAIVE, DISMISS):
+        out["finding" if verb == DISMISS else "item"] = text.pop(0) if text else ""
+    if verb in ("device-result", LANE):
+        out["result" if verb == "device-result" else "lane"] = text.pop(0) if text else ""
+    if verb == ACCEPT:
+        out["cmd"], text = squash(" ".join(text)), []
+    if verb in ("device-result", ACCEPT, DISMISS):
+        if text:
+            raise core.Usage(f"unexpected {' '.join(text)!r}: the words go in --note")
+        text = [note or ""]
+    elif note:
+        raise core.Usage("--note is for device-result and accept-retry-pass")
+    out["words"] = squash(" ".join(text))
+    return {name: value for name, value in out.items() if value}
+
+
+# ---------------------------------------------------------------- the question a token answers
+
+def question(state: dict, verb: str) -> str:
+    """A mark for what the run asks now, so that an answer never settles a later question. '' when nothing is asked."""
+    if verb == "another-round":
+        asked = [state.get(k, "") for k in ("review_cap_head", "review_cap_round", "review_extra")]
+        return hashlib.sha256("\0".join(asked).encode()).hexdigest()[:12] if asked[0] else ""
+    asked = [state.get(k, "") for k in ("waiting_reason", "waiting_since", "waiting_cap")]
+    return hashlib.sha256("\0".join(asked).encode()).hexdigest()[:12] if owner_asked(state) else ""
+
+
+def owner_asked(state: dict) -> bool:
+    """Whether clearing this run's wait would answer for the owner."""
+    return state.get("waiting") == "owner" or bool(state.get("waiting_cap"))
+
+
+def tappable(state: dict) -> tuple[str, str]:
+    """(verb, button) when one tap can answer what the run waits for, or ('', '')."""
+    if state.get("waiting") != "owner":
+        return "", ""
+    if state.get("waiting_reason", "").startswith(review_rounds.CAP_REASON):
+        open_cap = state.get("review_cap_head") and state.get("review_extra") != "1"
+        return ("another-round", "Allow one more round") if open_cap else ("", "")
+    if state.get("kind") == diagnosis.KIND and state.get("gate") not in ("go", "stop"):
+        return "", ""  # the diagnosis gate takes go, redirect or stop, in the owner's words
+    return CLEAR, "Allow one more try" if state.get("waiting_cap") else "Clear the wait"
+
+
+# ---------------------------------------------------------------- minting
+
+def mint(r: core.Run, verb: str, details: dict, by: str) -> dict:
+    """Store a token after checking that it says all the verb needs. It replaces an unused one about the same thing."""
+    details = {**details, **_bound(r, verb, details)}
+    replaced = GATE if verb in GATE else (verb,)  # a `stop` takes back an unused `go`
+    for old in [token for name in replaced for token in verification.live_tokens(r.main, r.key, name)]:
+        if all(old["details"].get(k) == details.get(k) for k in SUBJECT):
+            verification.spend(r.main, old)
+    return verification.add_token(r.main, r.key, verb, details, by)
+
+
+def _bound(r: core.Run, verb: str, d: dict) -> dict:
+    """What else the token fixes, read from the run now. Refuses a token that could not be used."""
+    state, words = r.state(), d.get("words", "")
+    if verb != CLEAR and not words and not (verb == "device-result" and d.get("result") == "pass"):
+        raise core.Usage(f"{verb} needs the owner's words: {command(r.key, verb)}")
+    if verb == "go":
+        text, verdict, _ = diagnosis.read(r)
+        builds = diagnosis.builds(verdict, verb)
+        if d.get("base") and not builds:
+            raise core.Usage("--base goes with a `go` that builds")
+        return {"read": diagnosis.fingerprint(r), **({"base": d.get("base") or diagnosis.proposed_base(text)} if builds else {})}
+    if d.get("base"):
+        raise core.Usage("--base goes with a `go` that builds")
+    if verb == "fix" and not d.get("layer"):
+        raise core.Usage(f"a fix is an escape: {command(r.key, verb)}")
+    if verb in ("another-round", CLEAR):
+        asked = question(state, verb)
+        if not asked:
+            raise core.Usage("no review round is waiting on the owner" if verb == "another-round" else
+                             f"{r.key} is not waiting on the owner")
+        return {"question": asked}
+    if verb == "device-result" and d.get("result") not in ("pass", "fail"):
+        raise core.Usage(command(r.key, verb))
+    if verb == LANE:
+        if d.get("lane") != "quick" or state.get("lane") != "full":
+            raise core.Usage(f"a token lowers a full Lane to quick: {command(r.key, verb)}. "
+                             f"The Lane is {state.get('lane') or 'not decided'}")
+        return {}
+    if verb == DISMISS:
+        verifier_reviews.open_finding(r.main, r.key, d.get("finding", ""))
+    if verb == WAIVE:
+        return {"what": waivable(r, d.get("item", ""))}
+    if verb == ACCEPT:
+        return {"row": str(flaky.nameless_row(r.dir, d.get("cmd", ""), d.get("build", "")))}
+    return {}
+
+
+def waivable(r: core.Run, item: str) -> str:
+    """The text of an item the owner may waive."""
+    found = next((it for it in core.parse_intent(r.dir / "intent.md") if it["id"] == item), None)
+    if not found:
+        raise core.Usage(f"{item or 'a Waiver without an item'} is not an acceptance item of {r.key}")
+    if not found["risk"]:
+        raise core.Usage(f"{item} is not a risk item, so it needs no Waiver")
+    return squash(found["text"])
+
+
+# ---------------------------------------------------------------- using one
+
+@contextlib.contextmanager
+def use(r: core.Run, verb: str, given: dict | None = None, now: dict | None = None):
+    """Run one owner verb on the owner's token, and give what the token says.
+
+    `given` is what the caller typed: anything the token does not say is refused. `now` is what must not have
+    changed since the token was minted. A verb that is refused leaves the token unused.
+    """
+    given, why = {k: squash(v) for k, v in (given or {}).items() if squash(v)}, ""
+    for token in verification.live_tokens(r.main, r.key, verb):
+        details = token["details"]
+        wrong = [k for k, v in given.items() if details.get(k) != v]
+        stale = [k for k, v in (now or {}).items() if details.get(k) != v]
+        if not wrong and not stale and verification.spend(r.main, token):
+            break
+        why = why or (f"the token says {_shown(wrong[0], details)}, not {_shown(wrong[0], given)}. Leave it out, and "
+                      "the token's own is used" if wrong else
+                      "what the owner answered has changed since the token was minted" if stale else "")
+    else:
+        why = why or "it comes from the owner's own terminal or a tap in Tower"
+        raise core.Fail(f"`{verb}` on {r.key} needs an Owner token: {why}. The owner runs `{command(r.key, verb)}`")
+    try:
+        yield details
+    except (core.Fail, core.Usage):
+        verification.unspend(r.main, token)
+        raise
+
+
+def _shown(name: str, details: dict) -> str:
+    return f"{name} {details[name]!r}" if details.get(name) else f"no {name}"
+
+
+def cmd_owner_token(a) -> int:
+    import learn  # it reads this module
+    r = learn.run_dir(a.key)[0]
+    inside = session.inside_run(r)
+    if inside:
+        raise core.Fail(f"the run cannot answer for the owner: {inside}. The owner runs `harness owner-token {r.key} "
+                        f"{a.verb} …` from their own terminal")
+    token = mint(r, a.verb, said(a.verb, a.text, a.note, base=a.base, layer=a.layer, build=a.build), "owner")
+    details = token["details"]
+    if a.verb == CLEAR:
+        print(f"ASKED {approval.shown(r.state().get('waiting_reason', ''))}")
+    print(f"OWNER TOKEN {r.key} {a.verb}, once, for 15 minutes:")
+    for name, value in details.items():
+        if name not in ("read", "question", "row"):
+            print(f"  {name}: {approval.shown(value)}")
+    apply = APPLY.get(a.verb, "harness owner {key} {verb} {subject}").format(
+        key=r.key, verb=a.verb, finding=details.get("finding", ""), subject=_subject(a.verb, details)).strip()
+    print(f"Tell the run to go on, or apply it yourself: {approval.shown(apply)}" if a.verb != DISMISS else
+          f"Now run: {apply}")
+    return 0
+
+
+def _subject(verb: str, d: dict) -> str:
+    if verb == ACCEPT:
+        return f"{shlex.quote(d['cmd'])} --build {d['build']}"
+    return " ".join(d[k] for k in ("item", "result") if d.get(k))
+
+
+def register(sub) -> None:
+    import learn  # it reads this module
+    s = sub.add_parser("owner-token", help="outside the run: let one owner verb be applied once, with your words")
+    s.add_argument("key", help="run key: the ticket id, or adhoc-<slug>")
+    s.add_argument("verb", choices=VERBS)
+    s.add_argument("text", nargs="*", help="your words, after the item, finding or command where the verb has one")
+    s.add_argument("--note", help="your words, for device-result, accept-retry-pass and dismiss")
+    s.add_argument("--base", choices=diagnosis.hotfix.BASES, help="for go: the base, when not the one the Diagnosis proposes")
+    s.add_argument("--layer", choices=learn.LAYERS, help="for fix and a failed device-result: what should have caught it")
+    s.add_argument("--build", help="for accept-retry-pass: the build `done` names")
+    s.set_defaults(fn=cmd_owner_token)

@@ -3,6 +3,9 @@
 
   tower.py run [--once] [--shadow] | check | cost | rules [list | add <kind> <value> | remove <id>]
 
+A blocked notice carries one button when a tap can answer it: one more Review round, or clear the wait. The tap
+mints an Owner token and applies the verb at once (ADR 0007).
+
 State lives in ~/.harness/tower/ ($HARNESS_HOME): config.toml · rules.toml (append-only) · seen.log ·
 shadow.log · cost.log · slack_pulled_at · run_asks/ · drafts/. It reads the Autopilot's ledger and never
 writes it, and starts nothing without a tap. Slack my_work notices carry a drafted reply with Send /
@@ -44,15 +47,18 @@ from pathlib import Path
 PLUGIN = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(PLUGIN / "skills" / "build" / "scripts"))
-import core  # noqa: E402  (reads only: Tower never writes a run folder)
+import core  # noqa: E402  (reads only: Tower writes a run folder only through `harness`, on a tap)
 import keychain  # noqa: E402
+import owner_token  # noqa: E402
 import tracker  # noqa: E402
+import verification  # noqa: E402
 from markers import (  # noqa: E402
     TOWER_READONLY_TOOLS,
     TOWER_SESSION_MARKER,
     TOWER_SLACK_SEND_MARKER,
 )
 
+HARNESS = PLUGIN / "skills" / "build" / "scripts" / "harness.py"
 HUB = PLUGIN / "skills" / "hub" / "scripts" / "hub.py"
 TOWER_AGENT = PLUGIN / "agents" / "tower-answer.md"
 RULE_KINDS = {"mute_repo", "mute_channel", "mute_keyword"}
@@ -169,9 +175,31 @@ def ledger_events(ledger_path: Path, repos: dict | None = None) -> list[dict]:
                         "source": "ledger", "urgent": rec["status"] == "blocked", "ticket": tid, "status": rec["status"], "repo": rec.get("repo", ""),
                         "text": text,
                         # a needs-you notice never carries a mute button; the quieter kinds propose one
-                        "buttons": [] if rec["status"] == "blocked" or not rec.get("repo") else
+                        "buttons": answer_buttons(tid, rec, repos) if rec["status"] == "blocked" else
+                                   [] if not rec.get("repo") else
                                    [(f"Mute {rec['repo']}", f"rule|add|mute_repo|{rec['repo']}")]})
     return out
+
+
+def waiting_run(tid: str, rec: dict, repos: dict) -> core.Run | None:
+    """The run behind a ledger ticket, when its repo and run folder can be read."""
+    path = Path((repos.get(rec.get("repo", "")) or {}).get("path") or "").expanduser()
+    if not SAFE.match(tid) or not path.is_absolute() or not (path / "task" / tid / "state.yaml").exists():
+        return None
+    try:
+        return core.Run(tid, path)
+    except (core.Fail, core.Usage):
+        return None
+
+
+def answer_buttons(tid: str, rec: dict, repos: dict) -> list[tuple[str, str]]:
+    """The one answer a tap can give to what the run waits for. The mark ties the button to that question."""
+    run = waiting_run(tid, rec, repos)
+    state = run.state() if run else {}
+    if not state.get("waiting_reason") or state["waiting_reason"] not in rec.get("detail", ""):
+        return []  # the run asks something newer than this notice says
+    verb, label = owner_token.tappable(state)
+    return [(label, f"own|{verb}|{tid}|{owner_token.question(state, verb)}")] if verb else []
 
 
 def split_options(options: str) -> list[str]:
@@ -897,6 +925,31 @@ def handle_run_tap(parts: list[str], cfg: dict, run=subprocess.run) -> str | Non
     return f"hub task failed: {err}"
 
 
+def handle_answer_tap(parts: list[str], update: dict, cfg: dict, run=subprocess.run) -> str | None:
+    """Mint an Owner token and apply its verb at once. The tap must come from the owner and answer an open question."""
+    if len(parts) != 3 or not all(SAFE.match(x) for x in parts):
+        return None
+    verb, tid, asked = parts
+    if ((update.get("callback_query") or {}).get("from") or {}).get("id") != cfg["chat_id"]:
+        return "not done: only the owner, in a private chat with Tower, can answer for the owner"
+    ledger = home() / "autopilot" / "ledger.json"
+    rec = json.loads(ledger.read_text()).get("tickets", {}).get(tid, {}) if ledger.exists() else {}
+    r = waiting_run(tid, rec, autopilot_repos())
+    state = r.state() if r else {}
+    if owner_token.tappable(state)[0] != verb or owner_token.question(state, verb) != asked:
+        return f"{tid}: already answered or no longer open"
+    try:
+        token = owner_token.mint(r, verb, {"words": "tapped in Tower"}, "tower")
+    except (core.Fail, core.Usage) as e:
+        return f"{tid}: failed: {e}"
+    command = ["wait", tid, "clear"] if verb == owner_token.CLEAR else ["owner", tid, verb]
+    p = run([sys.executable, str(HARNESS), *command], cwd=r.main, capture_output=True, text=True)
+    if p.returncode:
+        verification.spend(r.main, token)  # the tap is over, so nothing may use its token later
+        return f"{tid}: failed: {(p.stdout or p.stderr or '').strip()}"
+    return f"{tid}: {'one more round allowed' if verb == 'another-round' else 'wait cleared'}"
+
+
 def handle_send_tap(parts: list[str], slack) -> str | None:
     """Post the drafted Slack reply. The only path that may write outward to Slack."""
     if slack is None or len(parts) != 1 or not SAFE.match(parts[0]):
@@ -933,7 +986,7 @@ def handle_nosend_tap(parts: list[str]) -> str | None:
 
 
 def handle_update(update: dict, cfg: dict, run=subprocess.run, ask=None, slack=None) -> str | None:
-    """Button taps write clarify answers, Send/Don't send drafts, or start hub tasks;
+    """Button taps write clarify answers, answer a run's wait, Send/Don't send drafts, or start hub tasks;
     free-text goes to a read-only Sonnet agent.
     Returns a reply, or None when the update is not the owner's or not something we handle."""
     if not from_owner(update, cfg["chat_id"]):
@@ -947,6 +1000,8 @@ def handle_update(update: dict, cfg: dict, run=subprocess.run, ask=None, slack=N
             return handle_run_tap(parts, cfg, run)
         if kind == "send":
             return handle_send_tap(parts, slack)
+        if kind == "own":
+            return handle_answer_tap(parts, update, cfg, run)
         if kind == "nosend":
             return handle_nosend_tap(parts)
         if kind != "ans" or len(parts) != 4 or not all(SAFE.match(x) for x in parts):

@@ -47,6 +47,11 @@ def contracts(main: Path, key: str, base_sha: str) -> list[str]:
     return [text for text in (verification.approved_contract(main, key), "" if shown.returncode else shown.stdout) if text]
 
 
+def owner_contracts(r: core.Run) -> list[str]:
+    """The same for a live run, before there is a PR head: the base is the remote's branch."""
+    return contracts(r.main, r.key, f"{r.config['repo']['remote']}/{r.state().get('base', '')}")
+
+
 def claimed_contract(claimed: core.Run) -> str:
     try:
         return Path(claimed.state().get("contract") or claimed.dir / "contract.md").read_text()

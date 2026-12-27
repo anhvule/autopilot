@@ -18,6 +18,7 @@ from typing import NamedTuple
 
 import approval
 import core
+import owner_token
 import recheck
 import replay
 import review_rounds
@@ -330,13 +331,15 @@ def cmd_verify(a) -> int:
     if inside:
         raise core.Fail(f"the run cannot verify itself: {inside}. Run `harness verify {r.key}` from your own terminal, "
                         f"or leave it to Autopilot")
-    if bool(a.dismiss) != bool((a.note or "").strip()):
-        raise core.Usage("--dismiss needs --note with your reason, and --note goes with --dismiss")
+    if a.note and not a.dismiss:
+        raise core.Usage("--note goes with --dismiss")
     store = verification.folder(r.main, r.key)
     with only_one(store, r.key):
         if a.dismiss:
-            found = verifier_reviews.dismiss(r.main, r.key, a.dismiss, a.note.strip())
-            r.journal("decided", f"owner dismissed {a.dismiss}: {' '.join(a.note.split())}")
+            given = {"finding": a.dismiss, "words": a.note}
+            with owner_token.use(r, owner_token.DISMISS, given) as said:
+                found = verifier_reviews.dismiss(r.main, r.key, a.dismiss, said["words"])
+            r.journal("decided", f"owner dismissed {a.dismiss}: {said['words']}")
             print(f"DISMISSED {a.dismiss} {found['severity']} {found['summary']}")
         return check_claim(r, store, bool(a.dismiss))
 
@@ -405,7 +408,8 @@ def check_claim(r: core.Run, store: Path, dismissed: bool) -> int:
     if back:
         print(f"SENT BACK {r.key} is running again: {r.dir / 'reports' / REPORT} says what to fix")
     if any(review_rounds.open_blocking([row]) for row in reviews):
-        print(f"A finding that is wrong is yours to dismiss: harness verify {r.key} --dismiss <id> --note \"<why>\"")
+        print(f"A finding that is wrong is yours to dismiss: `{owner_token.command(r.key, owner_token.DISMISS)}`, then "
+              f"`harness verify {r.key} --dismiss <finding>`")
     return 1 if problems else 0
 
 
@@ -413,8 +417,8 @@ def register(sub) -> None:
     s = sub.add_parser("verify", help="outside the run: check the PR head and decide whether the run is delivered")
     s.add_argument("key", help="run key: the ticket id, or adhoc-<slug>")
     s.add_argument("--dismiss", metavar="ID", help="your answer to a finding of the Verifier's reviewers: it no longer "
-                                                   "blocks. The PR is then checked again")
-    s.add_argument("--note", help="why you dismiss it")
+                                                   "blocks. Needs an Owner token. The PR is then checked again")
+    s.add_argument("--note", help="why you dismiss it (default: the token's words)")
     s.set_defaults(fn=cmd_verify)
     s = sub.add_parser("approve-contract", help="outside the run: approve the ticket contract the Verifier reads removed "
                                                 "tests and breaking changes from")

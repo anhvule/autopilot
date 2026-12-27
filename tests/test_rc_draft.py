@@ -98,7 +98,7 @@ class RcDraft(unittest.TestCase):
 
     def test_a_failed_device_result_with_the_review_layer_drafts(self):
         self.deliver()
-        self.h("owner", "ABC-1", "device-result", "A2", "fail", "--note", "total stays 0", "--layer", "review")
+        self.r.owner("device-result", "A2", "fail", "--note", "total stays 0", "--layer", "review")
         self.h("done", "ABC-1")
         self.assertIn("total stays 0", self.draft.read_text())
 

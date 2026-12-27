@@ -6,9 +6,14 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import tower as tw  # noqa: E402
+import verification  # noqa: E402
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
+from support import Repo  # noqa: E402
 
 GUARD = Path(__file__).resolve().parents[1] / "hooks" / "guard.py"
 
@@ -1037,6 +1042,98 @@ def _eng_api(method, fields):
         return {"ok": True, "messages": [{"ts": "100.1", "text": "please look"}]}
     return {"ok": False, "error": "unexpected"}
 
+
+class AnswerTap(unittest.TestCase):
+    """A tap mints an Owner token and applies its verb, on a real run (gate integrity 11)."""
+
+    def setUp(self):
+        self.r = Repo()
+        self.addCleanup(self.r.close)
+        env = patch.dict(os.environ, self.r.env)
+        env.start()
+        self.addCleanup(env.stop)
+        self.assertEqual(self.r.h("init", "ABC-1")[0], 0)
+        home = Path(self.r.env["HARNESS_HOME"]) / "autopilot"
+        home.mkdir(parents=True)
+        (home / "config.toml").write_text(f'[repos.ios]\npath = "{self.r.main}"\n')
+        self.ledger, self.cfg = home / "ledger.json", {"chat_id": 42}
+
+    def wait(self, reason="pick a colour"):
+        self.r.h("wait", "ABC-1", "owner", reason)
+
+    def buttons(self, detail=""):
+        """What the notice for the blocked ticket carries."""
+        reason = self.state("waiting_reason")
+        self.ledger.write_text(json.dumps({"tickets": {"ABC-1": {
+            "status": "blocked", "repo": "ios", "detail": detail or f"ABC-1 needs you: {reason}"}}}))
+        [event] = tw.ledger_events(self.ledger)
+        return event["buttons"]
+
+    def tap(self, data, sender=42):
+        return tw.handle_update({"update_id": 1, "callback_query": {
+            "data": data, "from": {"id": sender}, "message": {"chat": {"id": 42}}}}, self.cfg)
+
+    def state(self, key):
+        return self.r.h("state", "ABC-1", "--get", key)[1].strip()
+
+    def spent(self):
+        return not any(verification.live_tokens(self.r.main, "ABC-1", verb) for verb in ("clear", "another-round"))
+
+    def test_one_tap_clears_the_wait_and_a_second_does_nothing(self):
+        self.wait()
+        [(label, data)] = self.buttons()
+        self.assertEqual(label, "Clear the wait")
+        self.assertLessEqual(len(data.encode()), 64)  # Telegram's limit
+        self.assertEqual(self.tap(data), "ABC-1: wait cleared")
+        self.assertEqual(self.state("waiting"), "")
+        self.assertIn("tapped in Tower", (self.r.run_dir / "journal.md").read_text())
+        self.assertTrue(self.spent())
+        self.assertIn("already answered", self.tap(data))
+
+    def test_an_old_button_does_not_answer_a_new_question(self):
+        self.wait()
+        [(_, data)] = self.buttons()
+        self.wait("may I drop the table?")
+        self.assertIn("no longer open", self.tap(data))
+        self.assertEqual(self.state("waiting"), "owner")
+        self.assertEqual(self.buttons(detail="ABC-1 needs you: pick a colour"), [])  # the notice is about the old one
+
+    def test_only_the_owner_as_sender_can_tap(self):
+        self.wait()
+        [(_, data)] = self.buttons()
+        self.assertIn("only the owner", self.tap(data, sender=7))
+        self.assertEqual(self.state("waiting"), "owner")
+        self.assertTrue(self.spent())
+
+    def test_a_round_cap_offers_one_more_round_and_never_a_plain_clear(self):
+        self.wait("Review round 3 ended with 1 open")
+        self.r.force_state(review_cap_head="abc", review_cap_round="3")
+        [(label, data)] = self.buttons()
+        self.assertEqual(label, "Allow one more round")
+        self.assertIn("no longer open", self.tap(data.replace("another-round", "clear")))
+        self.assertEqual(self.tap(data), "ABC-1: one more round allowed")
+        self.assertEqual((self.state("review_extra"), self.state("waiting")), ("1", ""))
+
+    def test_a_retry_cap_offers_one_more_try(self):
+        self.wait("TEST_FAIL 3 in a row")
+        self.r.force_state(waiting_cap="TEST_FAIL")
+        [(label, data)] = self.buttons()
+        self.assertEqual(label, "Allow one more try")
+        self.assertEqual(self.tap(data), "ABC-1: wait cleared")
+        self.assertEqual(self.state("waiting_cap"), "")
+
+    def test_the_diagnosis_gate_has_no_button(self):
+        self.wait("diagnosis")
+        self.r.force_state(kind="investigate")
+        self.assertEqual(self.buttons(), [])
+
+    def test_a_tap_whose_verb_fails_leaves_no_token(self):
+        self.wait()
+        [(_, data)] = self.buttons()
+        with patch.object(tw, "HARNESS", Path("/nowhere/harness.py")):
+            self.assertIn("failed", self.tap(data))
+        self.assertEqual(self.state("waiting"), "owner")
+        self.assertTrue(self.spent())
 
 if __name__ == "__main__":
     unittest.main()

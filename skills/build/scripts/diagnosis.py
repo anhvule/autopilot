@@ -85,7 +85,7 @@ def set_deployed(r, flag: str) -> None:
         r.set(deployed_ref=ref)  # [release] branch_template is filled from the name
         return
     if old and s.get("gate") == "go":
-        raise core.Usage(f"the owner said go on deployed {old[:12]}: record `harness owner {r.key} redirect` first")
+        raise core.Usage(f"the owner said go on deployed {old[:12]}: the owner answers `redirect` first (`harness owner-token {r.key} redirect`)")
     r.set(deployed_sha=sha, deployed_ref=ref)
     r.journal("decided", f"deployed ref {flag} = {sha}")
 
@@ -287,7 +287,8 @@ def build_problems(r) -> list[str]:
     if not investigates(s):
         return []
     if s.get("gate") != "go":
-        return [f"diagnosis gate: the owner has not said go (`harness owner {r.key} go \"<their words>\"`)"]
+        return [f"diagnosis gate: the owner has not said go (`harness owner-token {r.key} go \"<their words>\"`, "
+                f"then `harness owner {r.key} go`)"]
     if not builds(s.get("verdict", ""), "go"):
         return [f"diagnosis gate: Verdict {s.get('verdict')} ends without a build"]
     return []
@@ -308,7 +309,7 @@ def answer_problems(r) -> list[str]:
     out = problems(r)
     if s.get("gate") not in ("go", "stop"):
         out.append(f"diagnosis gate: the owner has not answered go or stop "
-                   f"(`harness owner {r.key} go|stop \"<their words>\"`)")
+                   f"(`harness owner-token {r.key} go|stop \"<their words>\"`, then `harness owner {r.key} go|stop`)")
     elif (r.dir / "diagnosis.md").exists() and s.get("gate_read") != fingerprint(r):
         out.append("diagnosis.md or contract.md changed after the owner answered: pass the gate again")
     return out
@@ -467,16 +468,22 @@ def disclosure_problems(r, handoff: str) -> list[str]:
     return ["the handoff must disclose it, on one line: the Reproduction is not-verified"]
 
 
-def answer(r, kind: str, words: str, base: str = "") -> str:
-    """Apply the owner's answer at the gate. `go` is refused until the Diagnosis is checked and read cold.
-
-    `base` overrides the Diagnosis's proposal. Returns what the run is now blocked on, or ''.
-    """
+def answerable(r, kind: str) -> None:
+    """Refuse an answer to a gate this run does not have."""
     s = r.state()
     if not investigates(s):
         raise core.Usage(f"{r.key} is not an investigate run: `{kind}` answers a diagnosis gate")
     if s.get("status") in core.FINISHED_STATUSES:
         raise core.Usage(f"{r.key} is {s['status']}; report a problem with `harness owner {r.key} fix`")
+
+
+def answer(r, kind: str, words: str, base: str = "") -> str:
+    """Apply the owner's answer at the gate. `go` is refused until the Diagnosis is checked and read cold.
+
+    `base` overrides the Diagnosis's proposal. Returns what the run is now blocked on, or ''.
+    """
+    answerable(r, kind)
+    s = r.state()
     if kind == "go":
         refused = problems(r) + cold_read_problems(r)
         if read(r)[1] == "cannot-reproduce":

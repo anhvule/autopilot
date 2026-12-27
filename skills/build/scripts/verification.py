@@ -179,3 +179,74 @@ def approved_config(main: Path) -> str:
     if not record or (record.get("repo"), record.get("kind")) != (repo_id(main), CONFIG):
         return ""
     return str(record.get("text") or "")
+
+
+# ---------------------------------------------------------------- the owner's Waivers
+
+WAIVERS = "waivers"
+
+
+def _waivers_path(main: Path, ticket: str) -> Path:
+    store = folder(main, ticket)
+    return store.parent / "_waivers" / f"{store.name}.json"
+
+
+def waive(main: Path, ticket: str, item: str, what: str, words: str) -> Path:
+    """Keep the owner's Waiver of one item. `what` is the item as it read then."""
+    items = {**waived(main, ticket), item: {"what": what, "words": words}}
+    return _write(main, _waivers_path(main, ticket), {"kind": WAIVERS, "ticket": ticket, "items": items})
+
+
+def waived(main: Path, ticket: str) -> dict[str, dict]:
+    """Item id → `what` and `words` of each Waiver the owner recorded. Empty when the file cannot be trusted."""
+    try:
+        record = _read(_waivers_path(main, ticket))
+    except ValueError:
+        return {}
+    about = (repo_id(main), ticket, WAIVERS)
+    return record["items"] if record and (record.get("repo"), record.get("ticket"), record.get("kind")) == about else {}
+
+
+# ---------------------------------------------------------------- Owner tokens
+
+TOKEN = "owner-token"
+TOKEN_NS = 15 * 60 * 10 ** 9
+
+
+def _tokens(main: Path, ticket: str) -> Path:
+    store = folder(main, ticket)
+    return store.parent / "_tokens" / store.name
+
+
+def add_token(main: Path, ticket: str, verb: str, details: dict, by: str) -> dict:
+    """Keep a new token: one verb on one ticket, with what the owner said."""
+    token = {"kind": TOKEN, "ticket": ticket, "id": secrets.token_hex(8), "verb": verb, "details": details, "by": by}
+    _write(main, _tokens(main, ticket) / f"{token['id']}.json", token)
+    return token
+
+
+def live_tokens(main: Path, ticket: str, verb: str) -> list[dict]:
+    """The tokens for this verb that are signed, not used and under 15 minutes old. The newest comes first."""
+    store, found = _tokens(main, ticket), []
+    for path in store.glob("*.json"):
+        token = _read(path) or {}
+        about = (repo_id(main), TOKEN, ticket, verb, path.stem)
+        if tuple(token.get(k) for k in ("repo", "kind", "ticket", "verb", "id")) != about:
+            continue
+        if 0 <= time.time_ns() - token["saved_ns"] < TOKEN_NS and not (store / f"{path.stem}.used").exists():
+            found.append(token)
+    return sorted(found, key=lambda token: token["saved_ns"], reverse=True)
+
+
+def spend(main: Path, token: dict) -> bool:
+    """Use the token up. False when another command was first. The mark stays, so a copied-back token is spent too."""
+    try:
+        os.close(os.open(_tokens(main, token["ticket"]) / f"{token['id']}.used", os.O_CREAT | os.O_EXCL, 0o600))
+    except FileExistsError:
+        return False
+    return True
+
+
+def unspend(main: Path, token: dict) -> None:
+    """The verb was refused and changed nothing, so the owner's yes still stands."""
+    (_tokens(main, token["ticket"]) / f"{token['id']}.used").unlink(missing_ok=True)

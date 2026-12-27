@@ -257,6 +257,21 @@ class Loop(unittest.TestCase):
         self.go()
         self.assertEqual(sum("needs you" in n for n in self.d.notes), 2)
 
+    def test_a_run_answered_from_tower_is_told_once_to_go_on(self):
+        self.d.tickets = [ticket(1)]
+        self.go()
+        for answered, told in (("idle", 1), ("busy", 0)):  # a busy one was told in its own window
+            with self.subTest(answered):
+                self.d.terminal.sent.clear()
+                self.d.states["IOS-1"] = self.state(waiting="owner", waiting_reason="pick a colour")
+                self.go()
+                self.d.states["IOS-1"] = self.state()
+                self.d.terminal.windows["IOS-1"]["status"] = answered
+                self.go()
+                self.go()
+                self.assertEqual(self.d.terminal.sent, [("IOS-1", "/harness:build IOS-1 --unattended --answered")] * told)
+                self.assertEqual(self.status("IOS-1"), "running")
+
     def test_no_state_after_grace_notifies_once(self):
         self.d.tickets = [ticket(1)]
         self.go()

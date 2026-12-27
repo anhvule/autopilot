@@ -33,7 +33,7 @@ class Release(Investigation):
         self.cold_read()
 
     def go(self, *extra):
-        return self.r.h("owner", "ABC-1", "go", "yes, go", *extra)
+        return self.r.owner("go", "yes, go", *extra)
 
     def wt(self, *args):
         return self.r.sh("git", "-C", str(self.r.root), *args)
@@ -98,7 +98,7 @@ class Gate(Release):
         self.assertEqual(code, 0, out)
         self.assertEqual(self.state("base_kind"), "hotfix")
         self.assertEqual(self.wt("rev-parse", "HEAD"), self.sha)
-        self.assertEqual(self.r.h("owner", "ABC-1", "redirect", "use main")[0], 0)
+        self.assertEqual(self.r.owner("redirect", "use main")[0], 0)
         code, out = self.go("--base", "main")
         self.assertEqual(code, 0, out)
         self.assertEqual(self.state("branch"), "harness/abc-1")
@@ -107,7 +107,7 @@ class Gate(Release):
 
     def test_base_is_refused_outside_a_building_go(self):
         self.to_gate()
-        self.assertEqual(self.r.h("owner", "ABC-1", "stop", "no", "--base", "main")[0], 2)
+        self.assertEqual(self.r.owner("stop", "no", "--base", "main")[0], 2)
         self.assertEqual(self.state("gate"), "")
 
     def test_an_unknown_or_double_base_line_fails_the_check(self):

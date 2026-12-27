@@ -176,7 +176,7 @@ class RoundCap(LifecycleBase):
         code, out, head = self.advance(head, [P2], n=3)
         self.assertEqual(code, 3, out)
         before = json.loads(self.r.h("scorecard", "ABC-1")[1])
-        code, out = self.r.h("owner", "ABC-1", "another-round", "try a smaller split")
+        code, out = self.r.owner("another-round", "try a smaller split")
         self.assertEqual(code, 0, out)
         self.assertIn("try a smaller split", (self.r.run_dir / "journal.md").read_text())
         card = json.loads(self.r.h("scorecard", "ABC-1")[1])
@@ -193,7 +193,7 @@ class RoundCap(LifecycleBase):
         code, _, head = self.advance(None, [P2], n=1)
         code, _, head = self.advance(head, n=2)
         self.assertEqual(self.advance(head, [P2], n=3)[0], 3)
-        self.assertEqual(self.r.h("wait", "ABC-1", "clear")[0], 0)
+        self.assertEqual(self.r.owner("clear")[0], 0)
         self.assertEqual(json.loads(self.r.h("state", "ABC-1", "--json")[1])["waiting"], "")
         code, out, _ = self.advance(self.r.sh("git", "-C", str(self.r.root), "rev-parse", "HEAD"), [P2], n=4)
         self.assertEqual(code, 1, out)
@@ -216,7 +216,7 @@ class RoundCap(LifecycleBase):
         r = self.r
         head = self.cap()
         self.reject("R1-F1", "R3-F1")
-        self.assertEqual(r.h("wait", "ABC-1", "clear")[0], 0)
+        self.assertEqual(r.owner("clear")[0], 0)
         self.assertTrue(r.h("state", "ABC-1", "--get", "review_cap_head")[1].strip())
         code, out = r.h("review", "ABC-1", "status")
         self.assertEqual(code, 1, out)
@@ -230,7 +230,7 @@ class RoundCap(LifecycleBase):
         self.assertIn("PASS review covers HEAD, no open P1/P2", out)
         self.assertEqual(out.count("FAIL"), 1, out)
         # The owner's answer, then a round that ends clean, lifts it.
-        self.assertEqual(r.h("owner", "ABC-1", "another-round", "fine as it is")[0], 0)
+        self.assertEqual(r.owner("another-round", "fine as it is")[0], 0)
         self.assertIn("has not ended", r.h("done", "ABC-1")[1])
         self.assertEqual(r.h("review", "ABC-1", "record", "--file", r.review("fresh", head, n=5, start=head))[0], 0)
         code, out = r.h("done", "ABC-1")
@@ -249,7 +249,7 @@ class RoundCap(LifecycleBase):
         self.assertEqual(code, 1, out)
         self.assertIn("waiting on the owner: pick a colour", out)
         self.assertEqual(json.loads(r.h("state", "ABC-1", "--json")[1])["waiting"], "owner")
-        r.h("wait", "ABC-1", "clear")
+        r.owner("clear")
         code, out = r.h("done", "ABC-1")
         self.assertEqual(code, 0, out)
 
@@ -285,7 +285,7 @@ class RoundCap(LifecycleBase):
             for kind in ("fresh", "code"):
                 code, out = r.h("review", "ABC-1", "record", "--file", r.review(kind, head, [P2], n=n, start=start))
         self.assertEqual(code, 3, out)
-        r.h("owner", "ABC-1", "another-round", "one more")
+        r.owner("another-round", "one more")
         for n, expected in ((4, 0), (5, 1)):
             r.write("greet.py", f'def greet():\n    return "hi{n}"\n')
             start, head = head, r.commit("greet.py", msg=f"round {n}")
@@ -297,7 +297,7 @@ class RoundCap(LifecycleBase):
         code, _, head = self.advance(None, [P2], n=1)
         code, _, head = self.advance(head, n=2)
         self.assertEqual(self.advance(head, [P2], n=3)[0], 3)
-        self.assertEqual(self.r.h("owner", "ABC-1", "fix", "the greeting was wrong", "--layer", "review")[0], 0)
+        self.assertEqual(self.r.owner("fix", "the greeting was wrong", "--layer", "review")[0], 0)
         code, out, _ = self.advance(
             self.r.sh("git", "-C", str(self.r.root), "rev-parse", "HEAD"), [P2], n=4)
         self.assertEqual(code, 0, out)

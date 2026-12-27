@@ -251,7 +251,7 @@ class Rounds(Claimed):
 
     def test_another_round_allows_one_more_claim_and_a_second_failure_asks_again(self):
         self.capped()
-        self.assertEqual(self.r.h("owner", "ABC-1", "another-round", "go on")[0], 0)
+        self.assertEqual(self.r.owner("another-round", "go on")[0], 0)
         self.assertEqual((self.state("waiting"), self.state("review_returns")), ("", "2"))
         code, out = self.r.h("done", "ABC-1")
         self.assertEqual(code, 0, out)
@@ -260,7 +260,7 @@ class Rounds(Claimed):
 
     def test_an_owner_fix_starts_the_count_over(self):
         self.capped()
-        self.assertEqual(self.r.h("owner", "ABC-1", "fix", "x", "--layer", "review")[0], 0)
+        self.assertEqual(self.r.owner("fix", "x", "--layer", "review")[0], 0)
         self.assertEqual((self.state("waiting"), self.state("review_returns"), self.state("review_returned")), ("", "", ""))
         code, out = self.verify()
         self.assertEqual(code, 1, out)
@@ -306,7 +306,8 @@ class OwnerAnswer(Claimed):
         self.fails("V1-F1")
 
     def test_a_dismissed_finding_no_longer_blocks_this_head(self):
-        out = self.passes("--dismiss", "V1-F1", "--note", "greet is right")
+        self.assertEqual(self.r.token("dismiss", "V1-F1", "--note", "greet is right")[0], 0)
+        out = self.passes("--dismiss", "V1-F1")
         self.assertIn("DISMISSED V1-F1", out)
         self.assertEqual((self.state("status"), len(self.calls())), ("delivered", 1))
         [found] = self.review_of("fresh")["findings"]
@@ -315,7 +316,8 @@ class OwnerAnswer(Claimed):
 
     def test_it_stays_dismissed_on_a_later_head_and_the_reviewer_is_told(self):
         self.push("next.py")
-        out = self.passes("--dismiss", "V1-F1", "--note", "no")
+        self.assertEqual(self.r.token("dismiss", "V1-F1", "--note", "no")[0], 0)
+        out = self.passes("--dismiss", "V1-F1")
         self.assertIn("next claim is checked with this answer", out)
         self.assertEqual((self.state("status"), len(self.calls())), ("work", 1))
         self.says()
@@ -324,9 +326,16 @@ class OwnerAnswer(Claimed):
         self.assertEqual([f["id"] for f in self.calls()[-1]["earlier"]["dismissed"]], ["V1-F1"])
 
     def test_it_needs_a_reason_an_open_finding_and_the_owner(self):
-        self.assertEqual(self.verify("--dismiss", "V1-F1")[0], 2)
+        self.assertEqual(self.r.token("dismiss", "V1-F1")[0], 2)
         self.assertEqual(self.verify("--note", "x")[0], 2)
-        self.assertIn("no open finding V9-F9", self.verify("--dismiss", "V9-F9", "--note", "x")[1])
+        self.assertIn("no open finding V9-F9", self.r.token("dismiss", "V9-F9", "--note", "x")[1])
+        # Outside an agent session is not enough: a run that hides where it is still has no token.
+        for note in ((), ("--note", "x")):
+            code, out = self.verify("--dismiss", "V1-F1", *note)
+            self.assertEqual(code, 1, out)
+            self.assertIn("needs an Owner token", out)
+        self.assertEqual(self.review_of("fresh")["findings"][0]["status"], "open")
+        self.assertEqual(self.r.token("dismiss", "V1-F1", "--note", "x")[0], 0)
         self.r.env["CLAUDECODE"] = "1"
         code, out = self.verify("--dismiss", "V1-F1", "--note", "x")
         self.assertEqual(code, 1, out)
