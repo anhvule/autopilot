@@ -14,18 +14,27 @@ Read this, then `spec.md`, then only the tickets in your batch. Work a small bat
 | 13 | done, one commit and a handoff note |
 | 12 | done, one commit and a handoff note |
 | 14 | done, one commit and a handoff note |
-| 15 | done, on its own branch (see below) |
-| 16, 17, 21, 22 | not started |
+| 15 | done, one commit and a handoff note |
+| 16 | code done, on its own branch; the baseline scores are the owner's step (see below) |
+| 17, 21, 22 | not started |
 
 18 and 19 came first because neither is blocked and both help the rest: a faster suite, and a core module for new code to import.
 
-Milestones M1 and M2 are finished, and M3 is under way. 08 (PR #95), 09 (PR #96), 10 (PR #98), 24 (PR #99), 23 (PR #100), 11 (PR #101), 13 (PR #102), 12 (PR #103) and 14 (PR #104) are merged into `setup/matt-pocock-skills`.
+Milestones M1 and M2 are finished, and M3 is under way. 08 (PR #95), 09 (PR #96), 10 (PR #98), 24 (PR #99), 23 (PR #100), 11 (PR #101), 13 (PR #102), 12 (PR #103), 14 (PR #104) and 15 (PR #105) are merged into `setup/matt-pocock-skills`.
 
 Tickets 23 (a Team repo's config) and 24 (the done gates nobody rechecks) were added on 2026-12-26, for two gaps 08 left.
 
-15 is on `gate-integrity/15-autopilot-recovers`, in draft PR #105 into the same branch.
+16 is on `gate-integrity/16-reviewer-scores`, in draft PR #106 into the same branch. It waits for the owner to run the scoring and commit `evals/scores.json` to that branch. After that, tick the ticket's last box and set it to done.
 
-**Next batch:** open now, in any order: 16, 17, 21 (then 22).
+The three scoring commands, run one after another from a checkout of that branch (14 reviewer runs each, 42 in all):
+
+```bash
+python3 skills/build/scripts/harness.py eval --reviewer code-reviewer
+python3 skills/build/scripts/harness.py eval --reviewer fresh-eyes-reviewer
+python3 skills/build/scripts/harness.py eval --reviewer security-reviewer
+```
+
+**Next batch:** open now, in any order: 17, 21 (then 22). A ticket that edits one of the three reviewers' agent files, `run-files.md` or an eval case makes scores out of date, and scoring again is the owner's step. 22 may well do that.
 
 ## What the next session can rely on
 
@@ -123,6 +132,12 @@ Added by 15:
 - **`Real.run_used_at()`** is the time of the run's `.lock`, which `init` and the heartbeat write. It tells a run that went on from one whose folder is only old.
 - **`Linear.history_nodes()`** reads pages back to the last description edit. `descriptionUpdatedBy` is a list.
 - **In tests**, `Killed` and `FakeTerminal.die_at` end a pass at the prompt, before a send or after it. `STATUSES` in `autopilot/selftest.py` is read from the source: a new Run status has to go into `CONTEXT.md`.
+
+Added by 16:
+
+- **`review_eval.SCORED`** is the list of reviewers that need a saved score. `eval check` reads it, and a test keeps it equal to the reviewers the Verifier starts.
+- **`review_eval.limits()`**, `failed_inside()`, `GIT_READS`, `READ_ONLY` and `WRITE_OUT` moved there from `verifier_reviews.py`: both start a headless reviewer the same way. A reviewer gets a folder of its own, with a copy of everything it has to read.
+- **In tests**, `test_eval.py` copies `evals/` without `scores.json`, so the committed scores change no test. `answer()` runs the command at a pseudo-terminal.
 
 ## Choices made that the tickets left open
 
@@ -303,6 +318,17 @@ Choices made in 15 that the ticket left open:
 - **Known limits.** A claim whose repo is no longer in `config.toml` stays claimed. A claim sent back to a window that is gone is still blocked, and `reset` adopts it. A ticket that `reset` turned into adopted before 0.7.62 stays adopted. `candidates()` reads one page of 50 assigned issues, so a longer list is cut; no ticket has that yet. An error from Linear in a pickup still ends the loop.
 - **Not exercised live.** The new queries were checked against Linear's published schema, not against Linear.
 
+Decided by the owner for 16: see the ticket (the PR waits for the scores; CI asks for them once the file exists; no terminal means refuse; the permission flags are fixed here).
+
+Choices made in 16 that the ticket left open:
+
+- **Every scoring run asks**, one with `--case` included. No answer counts as no.
+- **`eval --reviewer`** takes only the three scored reviewers. Another name used to end in a crash or a score that nothing reads.
+- **A failed reviewer's error names its log**, `reviewer.log` in its temp folder.
+- **Some scores but not all** is red in CI, so commit the file after the third command.
+- **Known limits.** One case that fails throws away the finished cases of that command. The commands share one file, so they must not run at the same time. An eval reviewer has no time limit.
+- **Not exercised live.** The scoring run was tested with a fake reviewer only.
+
 Choices made in 20 that the ticket left open:
 
 - `hub.py` is an entry script too, and `spec.py` took it as an argument. The parts they share are now `hub_tasks.py`.
@@ -312,9 +338,9 @@ Choices made in 20 that the ticket left open:
 
 ## Tests
 
-- `python3 selftest.py --jobs 3` takes about 13 minutes on two cores. `python3 selftest.py test_guard` runs one file.
-- Last run (2026-12-27, with 15): 1215 tests, and every one passes except **`test_gc_reaps_gone_root_and_stops_orphan`** in `test_api`. It fails the same way in the cloud workspace on the code before this work, and passes in CI. The cause is the workspace: the server is stopped, but process 1 there takes a second or more to clear a dead process, so `_pid_alive` still finds it (state `Z`). The harness is not at fault.
-- A full run can leave a `fake_api_server.py` behind (one on port 20000 with 13 and 15, on 8800 before). It is not from that test, which leaves none when run alone. The next run may then fail about 80 API tests. Before rerunning: `pgrep -af fake_api_server`, then `kill -9` those pids.
+- `python3 selftest.py --jobs 3` takes 9 to 13 minutes on two cores. `python3 selftest.py test_guard` runs one file.
+- Last run (2026-12-27, with 16): 1224 tests, and every one passes except **`test_gc_reaps_gone_root_and_stops_orphan`** in `test_api`. It fails the same way in the cloud workspace on the code before this work, and passes in CI. The cause is the workspace: the server is stopped, but process 1 there takes a second or more to clear a dead process, so `_pid_alive` still finds it (state `Z`). The harness is not at fault.
+- A full run can leave a `fake_api_server.py` behind (one on port 20000 with 13, 15 and 16, on 8800 before). It is not from that test, which leaves none when run alone. The next run may then fail about 80 API tests. Before rerunning: `pgrep -af fake_api_server`, then `kill -9` those pids.
 - `test_entry_launcher` needs a Python older than 3.11. `uv python install 3.10` puts one in `~/.local/bin`; add that folder to `PATH`.
 - `test_scenario_pack_serves_logs_and_stops` in `test_ios` was flaky until 08: the iOS mock answered before it wrote its log line. It now logs first.
 - `test_verifier` failed once in CI with `did not come up on port 8801`: two test files ran at once, and both repos' ledgers picked the same free port. A start that loses a port it had just picked now takes the next one (0.7.55). That still let a start take another repo's server for its own, when that server answered first; 24's tests showed it. A start now holds a lock on its port, in `/tmp/harness-ports-<uid>`, until its server is healthy (0.7.56). The suite also gives each test file a port range of its own (`job_env` in `selftest.py`), because a test that stops its server on purpose could lose the port to another file. A port the run already had is still reported as a failure.

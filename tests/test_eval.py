@@ -1,6 +1,7 @@
 """Seam 2: `harness eval` with the model program replaced by a script."""
 import json
 import os
+import pty
 import re
 import shutil
 import stat
@@ -12,11 +13,15 @@ from pathlib import Path
 
 PLUGIN = Path(__file__).resolve().parents[1]
 HARNESS = PLUGIN / "skills" / "build" / "scripts" / "harness.py"
+SCORED = ("code-reviewer", "fresh-eyes-reviewer", "security-reviewer")
+HUNDRED = [{"severity": "P2", "file": "Amount.swift", "line": 12, "summary": "100x"}]
 
 FAKE = """#!/usr/bin/env python3
 import json, os, sys
 from pathlib import Path
 Path(os.environ["EVAL_ARGV"]).write_text("\\n".join(sys.argv))
+Path(os.environ["EVAL_ARGV"] + ".json").write_text(json.dumps({"args": sys.argv[1:], "cwd": os.getcwd()}))
+print(os.environ.get("EVAL_STDOUT", ""))
 if os.environ.get("EVAL_EXIT"):
     raise SystemExit(int(os.environ["EVAL_EXIT"]))
 prompt = sys.argv[sys.argv.index("-p") + 1]
@@ -55,7 +60,8 @@ class Eval(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
         shutil.copytree(PLUGIN / "agents", self.root / "agents")
-        shutil.copytree(PLUGIN / "evals", self.root / "evals")
+        # Without the committed scores: each test starts with none, whatever this repo has saved.
+        shutil.copytree(PLUGIN / "evals", self.root / "evals", ignore=shutil.ignore_patterns("scores.json"))
         schema = self.root / "skills" / "build" / "references"
         schema.mkdir(parents=True)
         shutil.copy(PLUGIN / "skills" / "build" / "references" / "run-files.md", schema / "run-files.md")
@@ -67,13 +73,118 @@ class Eval(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def run_eval(self, *args, findings, extra=None):
+    def run_eval(self, *args, findings=(), extra=None, yes=True, stdin=subprocess.DEVNULL):
         env = {**os.environ, "HARNESS_PLUGIN_ROOT": str(self.root), "HARNESS_CLAUDE": str(self.fake),
-               "EVAL_ARGV": str(self.argv_log), "EVAL_FINDINGS": json.dumps(findings)}
+               "EVAL_ARGV": str(self.argv_log), "EVAL_FINDINGS": json.dumps(list(findings))}
         env.update(extra or {})
+        args = [*args, "--yes"] if yes and "check" not in args else args
         p = subprocess.run([sys.executable, str(HARNESS), "eval", *args],
-                           env=env, capture_output=True, text=True)
+                           env=env, capture_output=True, text=True, stdin=stdin)
         return p.returncode, p.stdout + p.stderr
+
+    def answer(self, typed, *args):
+        """Run it at a terminal where the owner types this."""
+        owner, terminal = pty.openpty()
+        try:
+            os.write(owner, typed.encode())
+            return self.run_eval(*args, findings=HUNDRED, yes=False, stdin=terminal)
+        finally:
+            os.close(terminal)
+            os.close(owner)
+
+    def score_all(self):
+        for reviewer in SCORED:
+            code, out = self.run_eval("--reviewer", reviewer, findings=HUNDRED)
+            self.assertEqual(code, 0, out)
+
+    def test_check_fails_for_each_reviewer_with_no_score_and_names_the_command(self):
+        code, out = self.run_eval("check")
+        self.assertEqual(code, 1, out)
+        for reviewer in SCORED:
+            self.assertIn(f"{reviewer} has no saved score: harness eval --reviewer {reviewer}", out)
+        self.score_all()
+        self.assertEqual(self.run_eval("check"), (0, ""))
+        path = self.root / "evals" / "scores.json"
+        scores = json.loads(path.read_text())
+        del scores["security-reviewer"]
+        path.write_text(json.dumps(scores))
+        code, out = self.run_eval("check")
+        self.assertEqual((code, out.strip()), (
+            1, "FAIL security-reviewer has no saved score: harness eval --reviewer security-reviewer"))
+
+    def test_the_scored_reviewers_are_the_ones_the_verifier_starts(self):
+        sys.path.insert(0, str(HARNESS.parent))
+        self.addCleanup(sys.path.remove, str(HARNESS.parent))
+        import review_eval
+        import verifier_reviews
+        self.assertEqual(sorted(review_eval.SCORED), sorted(verifier_reviews.AGENTS.values()))
+        self.assertEqual(review_eval.SCORED, SCORED)
+
+    def test_a_scoring_run_asks_first_and_starts_nothing_on_no(self):
+        for typed in ("n\n", "\n", "\x04"):
+            code, out = self.answer(typed, "--reviewer", "code-reviewer", "--repeat", "2")
+            self.assertEqual(code, 1, out)
+            self.assertIn("This starts 28 reviewer runs of code-reviewer on claude-opus-5-5, and spends tokens", out)
+            self.assertIn("no reviewer was started", out)
+            self.assertFalse(self.argv_log.exists())
+        self.assertFalse((self.root / "evals" / "scores.json").exists())
+
+    def test_a_scoring_run_goes_on_after_yes(self):
+        code, out = self.answer("y\n", "--reviewer", "fresh-eyes-reviewer", "--case", "amount-hint")
+        self.assertEqual(code, 0, out)
+        self.assertIn("This starts 1 reviewer run of fresh-eyes-reviewer", out)
+        self.assertIn("amount-hint: caught", out)
+
+    def test_yes_skips_the_question(self):
+        code, out = self.run_eval("--reviewer", "fresh-eyes-reviewer", "--case", "amount-hint", findings=HUNDRED)
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("Go on?", out)
+        self.assertTrue(self.argv_log.exists())
+
+    def test_with_no_terminal_and_no_yes_it_refuses(self):
+        code, out = self.run_eval("--reviewer", "security-reviewer", yes=False)
+        self.assertEqual(code, 1, out)
+        self.assertIn("14 reviewer runs of security-reviewer", out)
+        self.assertIn("Pass --yes", out)
+        self.assertFalse(self.argv_log.exists())
+
+    def test_a_reviewer_that_is_not_scored_is_refused_before_the_question(self):
+        code, out = self.run_eval("--reviewer", "plan-reviewer", yes=False)
+        self.assertEqual(code, 2, out)
+        self.assertIn("plan-reviewer is not scored", out)
+        self.assertFalse(self.argv_log.exists())
+
+    def test_a_reviewer_may_read_all_it_is_given_and_write_only_in_its_folder(self):
+        for reviewer in SCORED:
+            code, out = self.run_eval("--reviewer", reviewer, "--case", "amount-hint", findings=HUNDRED)
+            self.assertEqual(code, 0, out)
+            call = json.loads(Path(f"{self.argv_log}.json").read_text())
+            args, folder = call["args"], Path(call["cwd"])
+            given = dict(line.split(": ", 1) for line in args[1].splitlines()
+                         if line.startswith(("ROOT: ", "OUT: ", "RUN: ", "SCHEMA: ")))
+            root = given.pop("ROOT")
+            self.assertFalse(folder.is_relative_to(root) or Path(root).is_relative_to(folder))
+            for path in given.values():
+                self.assertTrue(Path(path).is_relative_to(folder), path)
+                self.assertTrue(Path(path).exists(), path)
+            self.assertEqual(args[args.index("--permission-mode") + 1], "dontAsk")
+            self.assertEqual(args[args.index("--add-dir") + 1], root)
+            allowed = args[args.index("--allowedTools") + 1:]
+            self.assertEqual(allowed[0], f"Edit(/{folder}/**)")
+            self.assertIn(f"Bash(git -C {root} diff:*)", allowed)
+            self.assertTrue(all(one.startswith(f"Bash(git -C {root} ") for one in allowed[1:]), allowed)
+
+    def test_a_reviewer_that_reports_an_error_or_cannot_start_is_an_error(self):
+        code, out = self.run_eval("--reviewer", "fresh-eyes-reviewer", "--case", "amount-hint", findings=HUNDRED,
+                                  extra={"EVAL_STDOUT": '{"is_error": true, "result": "out of credit"}'})
+        self.assertEqual(code, 1, out)
+        self.assertIn("error: reviewer ended with an error", out)
+        self.assertIn("out of credit", Path(out.strip().rsplit("read ", 1)[1]).read_text())
+        code, out = self.run_eval("--reviewer", "fresh-eyes-reviewer", "--case", "amount-hint",
+                                  extra={"HARNESS_CLAUDE": str(self.root / "gone")})
+        self.assertEqual(code, 1, out)
+        self.assertIn("error: reviewer could not start", out)
+        self.assertNotIn("Traceback", out)
 
     def test_a_finding_within_five_lines_at_the_severity_is_caught(self):
         code, out = self.run_eval("--reviewer", "fresh-eyes-reviewer", "--case", "amount-hint", findings=[{
@@ -123,7 +234,7 @@ class Eval(unittest.TestCase):
         self.assertNotIn("missed", out)
         self.assertFalse((self.root / "evals" / "scores.json").exists())
 
-    def test_a_full_run_saves_the_score_and_check_accepts_it(self):
+    def test_a_full_run_saves_the_score(self):
         code, out = self.run_eval("--reviewer", "fresh-eyes-reviewer", findings=[{
             "severity": "P2", "file": "Amount.swift", "line": 12,
             "summary": "Following the hint saves 1,234.56 as 123456.", "tags": ["data-integrity"],
@@ -139,8 +250,7 @@ class Eval(unittest.TestCase):
         self.assertEqual(row["false_alarms"], ["clean-comment"])
         self.assertRegex(row["date"], r"^\d{4}-\d{2}-\d{2}$")
         self.assertRegex(row["fingerprint"], r"^[0-9a-f]{64}$")
-        check, check_out = self.run_eval("check", findings=[])
-        self.assertEqual(check, 0, check_out)
+        self.assertIn(f"saved to {(self.root / 'evals' / 'scores.json').resolve()}", out)
 
     def test_one_case_does_not_replace_the_saved_score(self):
         self.run_eval("--reviewer", "fresh-eyes-reviewer", findings=[{
@@ -290,7 +400,12 @@ class RealTree(unittest.TestCase):
         self.assertEqual(len(cleans), 3)
 
     def test_saved_scores_match_the_reviewers(self):
+        """Until the owner commits the baseline, only a missing score is let through. That commit ends it."""
         env = {k: v for k, v in os.environ.items() if k != "HARNESS_PLUGIN_ROOT"}
         p = subprocess.run([sys.executable, str(HARNESS), "eval", "check"],
                            env=env, capture_output=True, text=True)
+        if not (PLUGIN / "evals" / "scores.json").exists():
+            self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+            self.assertEqual(p.stdout.count("has no saved score"), len(SCORED), p.stdout + p.stderr)
+            return
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
