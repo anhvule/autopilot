@@ -1,6 +1,6 @@
 # Run files
 
-Everything a run writes lives in `task/<T>/` in the main checkout. That folder is git-excluded, and code lives only in ROOT. The scripts own `state.yaml`, `journal.md`, `.lock`, `verify/` and `reports/reviews.json`. `.lock` records the one-shot shell's pid and start time, the session process (the shell's parent, or `CLAUDE_PID` when that is set) and its start time, a heartbeat, and a session id when the environment has one. You write the files below.
+Everything a run writes lives in `task/<T>/` in the main checkout. That folder is git-excluded, and code lives only in ROOT. The scripts own `state.yaml`, `journal.md`, `.lock`, `verify/` and `reports/reviews.json`. The guard refuses an Edit, a Write or a common shell write to the gate files among them (`GATE_FILES` in `gate_guard.py`), and names the command that writes each one. `.lock` records the one-shot shell's pid and start time, the session process (the shell's parent, or `CLAUDE_PID` when that is set) and its start time, a heartbeat, and a session id when the environment has one. You write the files below.
 
 **State keys.** `harness state <T> --set KEY=VALUE` is for the values no script owns, and today those are:
 

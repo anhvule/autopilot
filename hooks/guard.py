@@ -19,6 +19,11 @@
   secret and is refused. Any other shell use of axe or `idb ui` stays refused.
 - draft only: marking a PR ready, merging it or changing its base is the owner's, through `gh pr`, `gh api`,
   GraphQL, curl to GitHub, or a GitHub MCP tool. A write whose request the guard cannot read is refused.
+- gate files: the state file, review records, Proof rows, the checks result and the rest of `gate_guard.GATE_FILES`
+  are refused to Edit, Write and the common shell writes. So is the main checkout's config while a run is active, and
+  the run's own copy unless a contract the owner approved lists it. `gate_guard.py` holds this and the next two rules.
+- owner verbs: `owner-token` and the approvals are refused. A verb that needs an Owner token is refused until one waits.
+- base branch: while a run is active, a `git push` straight to its base is refused.
 - phase 0: while an investigate run has not had the owner's go, raw network and production clients, production
   MCP tools, WebFetch and the probe scripts themselves are refused. `harness probe` is the way out.
 - Tower free-text: when HARNESS_TOWER=1 or cwd has `.tower-session`, refuse every write and outbound action.
@@ -44,6 +49,7 @@ def _run() -> None:
     sys.path.insert(0, str(_PLUGIN / "skills" / "build" / "scripts"))
     sys.path.insert(0, str(_PLUGIN / "tower"))
     import core  # noqa: E402
+    import gate_guard  # noqa: E402
     import probes  # noqa: E402
     from adapters import ios  # noqa: E402
     from markers import TOWER_SESSION_MARKER, TOWER_SLACK_SEND_MARKER  # noqa: E402
@@ -2042,11 +2048,18 @@ def _run() -> None:
                     block(msg)
             check_pr_actions(cmd, cwd)
             check_force_push(cmd)
+            why = gate_guard.shell_problem(main_dir, cwd, cmd, simple_commands, _command_subs)
+            if why:
+                block(why)
         pr_tool_guard(tool, inp)
 
         if tool in ("Edit", "Write", "MultiEdit", "NotebookEdit") and paths:
             if any(Path(p).name == "ui-refs.json" for p in paths):
                 block(CACHE_MSG)
+            for p in paths:
+                why = gate_guard.file_problem(main_dir, Path(cwd) / p)
+                if why:
+                    block(why)
             target = Path(paths[0])
             if not target.is_absolute():
                 target = Path(cwd) / target

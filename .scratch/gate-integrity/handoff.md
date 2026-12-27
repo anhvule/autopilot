@@ -11,17 +11,18 @@ Read this, then `spec.md`, then only the tickets in your batch. Work a small bat
 | 23 | done, one commit and two handoff notes |
 | 20 | done, three commits (siblings with generic and iOS, then API, then the contract step) |
 | 11 | done, two commits and two handoff notes |
-| 12–17, 21, 22 | not started |
+| 13 | done, on its own branch (see below) |
+| 12, 14–17, 21, 22 | not started |
 
 18 and 19 came first because neither is blocked and both help the rest: a faster suite, and a core module for new code to import.
 
-Milestone M1 is finished, and M2 is under way. 08 (PR #95), 09 (PR #96), 10 (PR #98), 24 (PR #99) and 23 (PR #100) are merged into `setup/matt-pocock-skills`.
+Milestone M1 is finished, and M2 is under way. 08 (PR #95), 09 (PR #96), 10 (PR #98), 24 (PR #99), 23 (PR #100) and 11 (PR #101) are merged into `setup/matt-pocock-skills`.
 
 Tickets 23 (a Team repo's config) and 24 (the done gates nobody rechecks) were added on 2026-12-26, for two gaps 08 left.
 
-11 is on `gate-integrity/11-owner-token`, in draft PR #101 into the same branch.
+13 is on `gate-integrity/13-guard-gate-files`, in draft PR #102 into the same branch.
 
-**Next batch:** 12 and 13, both open now. Also open now, in any order: 14, 15, 16, 17, 21 (then 22).
+**Next batch:** 12, open now. Also open now, in any order: 14, 15, 16, 17, 21 (then 22).
 
 ## What the next session can rely on
 
@@ -85,6 +86,13 @@ Added by 11:
 - **`verify_index.run_waivers(r, items)`** is the one list of Waivers that count. `recheck.owner_contracts(r)` gives the contracts a live run cannot change.
 - **In tests**, `Repo.owner(verb, …)` mints and applies; `Repo.token(verb, …)` only mints. Every `Repo` now has its own `$HARNESS_HOME` and a fake `security`.
 
+Added by 13:
+
+- **`gate_guard.py`** holds three guard rules: gate files, owner verbs and pushes to the base. The guard calls `file_problem(main, path)` for an edit and `shell_problem(main, cwd, cmd, …)` for Bash, and lends it `simple_commands` and `_command_subs`. Each returns the refusal, or `''`.
+- **`GATE_FILES`** maps each gate file of a run to what writes it. Add a file there when a gate starts reading one. An adapter's own files are not in it (`verify/` stamps of the API contract diff, `reports/design.json`): 21's protocol could let an adapter name them.
+- **For 17**: `gate_guard` imports only `core` at the top. It loads `owner_token` when a line runs an owner verb, and `recheck` when a run edits its own config.
+- **In tests**, `GuardCase` in `tests/test_gate_guard.py` has `no(cmd, *says)` and `yes(cmd)`, which go through the real hook.
+
 ## Choices made that the tickets left open
 
 - The list also covers keys the spec does not name but a gate reads: the run's identity and `base_sha`, `contract`, `hub_slug` (it picks the clarify file), `pr`, `fail_*`, `known_red_*`, Size, undo and `tx_*`.
@@ -123,7 +131,7 @@ Choices made in 06 and 07 that the tickets left open:
 - 06, evidence: "written on this build" is judged by file times: newer than every file in the tree, than the folder of a deleted file, and than any proof row from another build. A copied or touched file gets a new time, so this catches a stale file and not a forged one. That is the Verifier's.
 - 06, PR body: only the word `PASS` is refused, as the handoff check already did. A FAIL item is covered too. A device item the owner has passed may say PASS.
 - 07, Size: a text file the run marks `binary` or `-diff` is counted as well, since git printed no lines for it. Any added `linguist-generated` rule makes the depth `read the diff`, even when it matches nothing.
-- 07, guard: it also covers curl to GitHub, GitHub MCP tools, `gh pr edit --base`, `gh alias`, moving a branch through the refs API, and the `ccr/ready_for_review` and `ccr/auto_merge` routes a cloud session has. A GitHub write whose body or address it cannot read is refused. `git push` straight to the base branch is not covered yet; ticket 13 has it.
+- 07, guard: it also covers curl to GitHub, GitHub MCP tools, `gh pr edit --base`, `gh alias`, moving a branch through the refs API, and the `ccr/ready_for_review` and `ccr/auto_merge` routes a cloud session has. A GitHub write whose body or address it cannot read is refused. 13 added `git push` straight to the base branch.
 
 Choices made in 08 that the ticket left open:
 
@@ -207,7 +215,19 @@ Choices made in 11 that the ticket left open:
 - **Autopilot tells the run** after a tap, with `--answered`, but only when its window is idle. Without that, a tap would leave the run parked and shown as running.
 - **A tap on an answer** counts only from a sender whose id is `chat_id`, so not in a group chat. 14 checks the sender for every tap.
 - **`accept-retry-pass`** takes the oldest open row of that command and build.
-- **Known limits.** A run that hides its environment and its parent can still mint, as with the approvals (ADR 0007). A run can also edit its own state file or `verify/flaky.jsonl` by hand; 13 has the guard for that. The Verifier does not check a Waiver or an accepted retry-pass. A Forward-port conflict wait still ends when the run resolves it, with no token. A question Tower asked before is not sent again if its text is the same.
+- **Known limits.** A run that hides its environment and its parent can still mint, as with the approvals (ADR 0007). A run can also edit its own state file or `verify/flaky.jsonl` by hand; the guard refuses the common ways since 13. The Verifier does not check a Waiver or an accepted retry-pass. A Forward-port conflict wait still ends when the run resolves it, with no token. A question Tower asked before is not sent again if its text is the same.
+
+Decided by the owner for 13: see the ticket (the config in the run's worktree, and only when an owner's contract lists it; an owner verb waits for its token).
+
+Choices made in 13 that the ticket left open:
+
+- **When**: gate files, owner verbs and approvals are refused at any time in a harness repo. The main checkout's config and a push to the base are refused only while a run is active, and then for every session in the repo, as main-tree edits already were.
+- **Any session**: the guard cannot tell the run's session from another agent's in the same repo. The owner's own editor and terminal are not affected.
+- **Which bases**: `[repo] base`, and the `base` and `release_branch` of each active run. A push in another repo, such as the hub, is left alone.
+- **A run's config edit changes nothing for that run**: `checks` and `done` read the main checkout's copy, and the Verifier reads the base's. The new config counts after the merge, so nothing has tried it before then.
+- **A heredoc** is read as text unless a shell runs it, so a handoff may spell out `harness owner-token …`.
+- **A path it cannot read** (`$X/verify/checks.json`) is refused when its end is a gate file's name.
+- **Known limits.** A script or `python3 -c` that opens a gate file is not seen, nor is `find -delete` or `git checkout -- <config>`. `bootstrap --set` still changes the main checkout's config during a run, because it is one of the harness's own commands. `lane quick` on a full Lane is left to the CLI, which asks for the token itself. The Verifier trusts none of these files.
 
 Choices made in 20 that the ticket left open:
 
@@ -219,8 +239,8 @@ Choices made in 20 that the ticket left open:
 ## Tests
 
 - `python3 selftest.py --jobs 3` takes about 13 minutes on two cores. `python3 selftest.py test_guard` runs one file.
-- Last run (2026-12-27, with 11): 1122 tests, and every one passes except **`test_gc_reaps_gone_root_and_stops_orphan`** in `test_api`. It fails the same way in the cloud workspace on the code before this work, and passes in CI.
-- That failure leaves a `fake_api_server.py` holding port 8800 which ignores SIGTERM, and the next run then fails about 80 API tests. Before rerunning: `pgrep -af fake_api_server`, then `kill -9` those pids.
+- Last run (2026-12-27, with 13): 1139 tests, and every one passes except **`test_gc_reaps_gone_root_and_stops_orphan`** in `test_api`. It fails the same way in the cloud workspace on the code before this work, and passes in CI. The cause is the workspace: the server is stopped, but process 1 there takes a second or more to clear a dead process, so `_pid_alive` still finds it (state `Z`). The harness is not at fault.
+- A full run can leave a `fake_api_server.py` behind (one on port 20000 with 13, on 8800 before). It is not from that test, which leaves none when run alone. The next run may then fail about 80 API tests. Before rerunning: `pgrep -af fake_api_server`, then `kill -9` those pids.
 - `test_entry_launcher` needs a Python older than 3.11. `uv python install 3.10` puts one in `~/.local/bin`; add that folder to `PATH`.
 - `test_scenario_pack_serves_logs_and_stops` in `test_ios` was flaky until 08: the iOS mock answered before it wrote its log line. It now logs first.
 - `test_verifier` failed once in CI with `did not come up on port 8801`: two test files ran at once, and both repos' ledgers picked the same free port. A start that loses a port it had just picked now takes the next one (0.7.55). That still let a start take another repo's server for its own, when that server answered first; 24's tests showed it. A start now holds a lock on its port, in `/tmp/harness-ports-<uid>`, until its server is healthy (0.7.56). The suite also gives each test file a port range of its own (`job_env` in `selftest.py`), because a test that stops its server on purpose could lose the port to another file. A port the run already had is still reported as a failure.

@@ -32,6 +32,10 @@ _Avoid_: signed ticket, contract snapshot
 The copy of a Team repo's harness config the Verifier checks with: signed into the Verification store by the owner with `harness approve-config`, outside any run. A config committed on the base wins over it, so a Solo repo needs none. The main checkout's own file is only compared with it, never used.
 _Avoid_: config backup, config snapshot
 
+**Gate file**:
+A file in the run folder that a gate reads and only a harness command writes: the state file, the review records, the Proof rows, the checks result, and the others in `gate_guard.GATE_FILES`. The guard refuses a hand edit of one. That stops a fallible run; the Verifier does not trust these files either way.
+_Avoid_: evidence file, protected file
+
 **Wave**:
 A group of tickets that can run in parallel on disjoint files. A ticket depends only on tickets in earlier waves.
 
