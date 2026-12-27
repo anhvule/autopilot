@@ -1,5 +1,6 @@
 """Loop logic on fakes: no Linear, no tmux, no gh. Run via `python3 selftest.py` at the plugin root."""
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -10,20 +11,40 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import autopilot as ap  # noqa: E402
 
 
+class Killed(BaseException):
+    """Ends a pass as a dead process would: nothing after it runs, and no `except Exception` sees it."""
+
+
 class FakeTerminal:
     def __init__(self):
         self.windows, self.sent, self.fail_start, self.cwd_override, self.ready = {}, [], False, None, True
+        self.started, self.closed, self.die_at = [], [], None  # die_at: the pass is killed before or after a send
 
     def start(self, ticket, label, cwd, cmd):
         if self.fail_start:
             raise RuntimeError("tmux down")
+        if ticket in self.windows:
+            raise RuntimeError(f"a window for {ticket} already exists")
+        self.started.append(ticket)
         self.windows[ticket] = {"cwd": self.cwd_override or cwd, "status": "idle"}
 
     def cwd(self, t): return self.windows[t]["cwd"] if t in self.windows else None
     def status(self, t): return self.windows[t]["status"] if t in self.windows else "missing"
-    def wait_ready(self, t, timeout=0): return self.ready
-    def send(self, t, text): self.sent.append((t, text))
-    def close(self, t): self.windows.pop(t, None)
+    def wait_ready(self, t, timeout=0):
+        if self.die_at == "prompt":
+            raise Killed
+        return self.ready
+
+    def send(self, t, text):
+        if self.die_at == "before send":
+            raise Killed
+        self.sent.append((t, text))
+        if self.die_at == "after send":
+            raise Killed
+
+    def close(self, t):
+        self.closed.append(t)
+        self.windows.pop(t, None)
 
 
 class FakeLinear:
@@ -39,11 +60,17 @@ class Fake:
         self.heads, self.found, self.verified = {}, {}, []  # PR heads, stored Verifications, Verifier runs
         self.verdict = {"result": "pass", "problems": []}   # what the next Verifier run stores; None stores nothing
         self.approved = {}  # contracts signed at pickup: (repo, text, what terminals had been sent by then)
+        self.used = {}  # when a session last held the run
         self.sends_back = {}  # what a failing Verifier run writes into the run's own state
 
     def candidates(self): return self.tickets
     def harness_state(self, path, t): return self.states.get(t)
-    def existing(self, path, t): return self.existing_map.get(t)
+    def run_used_at(self, path, t): return self.used.get(t, 0)
+    def existing(self, path, t, skip=frozenset()):
+        found = [self.existing_map.get(t), "run folder" if self.states.get(t) else None,
+                 "terminal window" if self.terminal.status(t) != "missing" else None]
+        return next((f for f in found if f and f not in skip), None)
+
     def pr_state(self, path, pr): return self.prs.get(pr, "OPEN")
     def pr_head(self, path, pr): return self.heads.get(pr, "a" * 40)
     def verification(self, path, t, head): return self.found.get((t, head))
@@ -62,6 +89,11 @@ class Fake:
     def notify(self, m): self.notes.append(m)
     def now(self): return self.t
 
+
+# Every status the code gives a ticket, read from the source, so a new one cannot stay private.
+STATUSES = set(re.findall(r'"status": "([a-z]+)"|\["status"\] = "([a-z]+)"|set_status\(tid, rec, "([a-z]+)"',
+                          Path(ap.__file__).read_text()))
+STATUSES = {s for found in STATUSES for s in found if s} | ap.LIVE
 
 READY_BODY = (
     "x\n\n## Repo reality\n| Assumes | Where |\n| --- | --- |\n"
@@ -82,7 +114,7 @@ class Loop(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         os.environ["HARNESS_HOME"] = tmp.name
-        self.addCleanup(os.environ.pop, "HARNESS_HOME")
+        self.addCleanup(os.environ.pop, "HARNESS_HOME", None)
         self.cfg = {"owner": "me", "global_cap": 3, "ai": {"claude": {"cmd": "claude"}},
                     "repos": {"ios": {"path": "/r/ios", "team": "IOS", "cap": 1, "ai": "claude"},
                               "api": {"path": "/r/api", "prefix": "API", "cap": 2, "ai": "claude"}}}
@@ -451,7 +483,7 @@ class Loop(unittest.TestCase):
     def test_creation_counts_as_the_first_description_edit(self):
         self.assertEqual(ap.description_history("t0", "me", []), [{"at": "t0", "editor": "me"}])
         h = ap.description_history("t0", "me", [{"createdAt": "t1", "updatedDescription": True,
-                                                 "descriptionUpdatedBy": {"id": "mate"}},
+                                                 "descriptionUpdatedBy": [{"id": "mate"}]},
                                                 {"createdAt": "t2", "updatedDescription": False,
                                                  "descriptionUpdatedBy": None}])
         self.assertEqual([e["editor"] for e in h], ["me", "mate"])
@@ -516,6 +548,301 @@ class Loop(unittest.TestCase):
                 self.assertEqual(ap.main(["adopt", "IOS-1"]), 1)
             finally:
                 ap.load_config = real_cfg
+
+    # a pass that died after the claim
+    BUILD = "/harness:build IOS-1 --unattended --contract "
+
+    def die(self, at):
+        self.d.tickets = [ticket(1)]
+        self.d.terminal.die_at = at
+        with self.assertRaises(Killed):
+            self.go()
+        self.d.terminal.die_at = None
+        self.assertEqual(self.status("IOS-1"), "claimed")
+
+    def builds(self): return [text for t, text in self.d.terminal.sent if text.startswith(self.BUILD)]
+
+    def test_a_claim_with_no_window_is_released_and_picked_up_once_in_the_same_pass(self):
+        self.die("prompt")
+        self.d.terminal.windows.clear()
+        self.assertEqual(self.go().tickets["IOS-1"]["status"], "dispatched")
+        self.go()
+        self.assertEqual((len(self.builds()), self.d.linear.started), (1, ["IOS-1"]))
+
+    def test_a_released_ticket_goes_through_the_ready_checks_and_frees_its_slot(self):
+        self.die("prompt")
+        self.d.terminal.windows.clear()
+        self.d.tickets = [ticket(1, description_history=[{"at": "x", "editor": "mate"}]), ticket(2)]
+        led = self.go()
+        self.assertEqual(list(led.tickets), ["IOS-2"])
+        self.assertIn("last-edit-not-owner", led.data["refusals"]["IOS-1"])
+
+    def test_a_released_ticket_waits_while_paused(self):
+        self.die("prompt")
+        (ap.home() / "PAUSE").write_text("")
+        self.assertEqual(self.go().tickets, {})
+        self.assertEqual((self.d.terminal.closed, self.builds()), (["IOS-1"], []))
+
+    def test_a_window_nothing_was_sent_to_is_closed_and_the_ticket_starts_over(self):
+        self.die("prompt")
+        self.go()
+        self.assertEqual((self.d.terminal.closed, self.d.terminal.started, len(self.builds())),
+                         (["IOS-1"], ["IOS-1"] * 2, 1))
+
+    def test_a_window_that_may_have_the_command_is_left_alone_and_the_owner_is_told_once(self):
+        for at in ("before send", "after send"):
+            with self.subTest(at):
+                self.setUp()
+                self.die(at)
+                sent = list(self.d.terminal.sent)
+                self.go()
+                self.assertEqual(self.status("IOS-1"), "claimed")
+                self.d.t += ap.GRACE_SECONDS + 1
+                self.go()
+                self.go()
+                self.assertEqual(self.status("IOS-1"), "blocked")
+                self.assertEqual((self.d.terminal.sent, self.d.terminal.closed), (sent, []))
+                self.assertEqual(len(self.d.notes), 1)
+                self.assertIn(self.BUILD, self.d.notes[0])
+                # The owner typed it, or it was only slow: the run is watched, and nothing is typed to it.
+                self.d.states["IOS-1"] = self.state()
+                self.go()
+                self.assertEqual((self.status("IOS-1"), self.d.terminal.sent), ("running", sent))
+                self.assertEqual(self.d.linear.started, ["IOS-1"])
+
+    def test_a_claim_from_before_the_note_existed_is_never_closed_or_sent_again(self):
+        self.die("prompt")
+        led = ap.Ledger(self.path)
+        led.tickets["IOS-1"].pop("typing")
+        led.save()
+        self.d.t += ap.GRACE_SECONDS + 1
+        self.go()
+        self.assertEqual((self.status("IOS-1"), self.d.terminal.closed, self.builds()), ("blocked", [], []))
+
+    def test_a_claim_whose_run_started_is_watched_and_never_started_again(self):
+        self.die("after send")
+        self.d.states["IOS-1"] = self.state()
+        self.go()
+        self.go()
+        self.assertEqual(self.status("IOS-1"), "running")
+        self.assertEqual((len(self.builds()), self.d.linear.started), (1, ["IOS-1"]))
+
+    def test_a_claim_whose_agent_died_after_the_command_is_lost(self):
+        self.die("after send")
+        self.d.terminal.windows["IOS-1"]["status"] = "dead"
+        self.go()
+        self.assertEqual((self.status("IOS-1"), self.d.terminal.closed), ("lost", []))
+
+    def test_a_run_the_owner_started_on_a_claim_that_sent_nothing_is_adopted(self):
+        self.die("prompt")
+        self.d.states["IOS-1"] = self.state()
+        self.go()
+        self.assertEqual((self.status("IOS-1"), self.d.terminal.closed), ("adopted", []))
+
+    # reset
+    def lose(self):
+        self.d.tickets = [ticket(1)]
+        self.go()
+        self.d.states["IOS-1"], self.d.used["IOS-1"] = self.state(), self.d.t + 60
+        self.d.terminal.windows["IOS-1"]["status"] = "dead"
+        self.d.t += 3600
+        self.go()
+        self.assertEqual(self.status("IOS-1"), "lost")
+
+    def test_failed_and_lost_are_never_retried_without_reset(self):
+        self.lose()
+        self.d.tickets = [ticket(1), ticket(2)]
+        self.d.terminal.ready = False
+        self.go()
+        self.d.terminal.ready = True
+        self.go()
+        self.assertEqual((self.status("IOS-1"), self.status("IOS-2"), len(self.d.terminal.sent)), ("lost", "failed", 1))
+
+    def test_reset_lets_a_lost_run_go_on_from_its_folder_with_its_own_contract(self):
+        self.lose()
+        self.d.approved.clear()
+        contract = ap.home() / "contracts" / "IOS-1.md"
+        before = contract.read_text()
+        self.d.tickets = [ticket(1, title="Another title")]
+        ap.main(["reset", "IOS-1"])
+        self.go()
+        self.assertEqual((self.status("IOS-1"), len(self.builds())), ("dispatched", 2))
+        self.assertEqual((self.d.approved, contract.read_text()), ({}, before))
+        self.go()
+        self.assertEqual((self.status("IOS-1"), len(self.builds())), ("running", 2))
+        self.assertEqual(ap.Ledger(self.path).restarts, {})
+
+    def test_reset_closes_the_unused_window_of_a_failed_ticket(self):
+        self.d.terminal.ready = False
+        self.d.tickets = [ticket(1)]
+        self.go()
+        self.d.terminal.ready = True
+        ap.main(["reset", "IOS-1"])
+        self.go(dry=True)
+        self.assertEqual(self.d.terminal.closed, [])
+        self.go()
+        self.assertEqual((self.status("IOS-1"), self.d.terminal.closed, len(self.builds())), ("dispatched", ["IOS-1"], 1))
+
+    def test_reset_never_takes_over_what_the_owner_is_using(self):
+        for name in ("busy window", "own run in the failed window", "window opened for the lost run", "finished run"):
+            with self.subTest(name):
+                self.setUp()
+                if name in ("busy window", "own run in the failed window"):
+                    self.d.terminal.ready = False
+                    self.d.tickets = [ticket(1)]
+                    self.go()
+                    self.d.terminal.ready = True
+                    if name == "busy window":
+                        self.d.terminal.windows["IOS-1"]["status"] = "busy"
+                    else:
+                        self.d.states["IOS-1"] = self.state()
+                else:
+                    self.lose()
+                    if name == "finished run":
+                        self.d.states["IOS-1"] = self.state(done=True)
+                    else:
+                        self.d.terminal.windows["IOS-1"]["status"] = "idle"
+                sent = list(self.d.terminal.sent)
+                ap.main(["reset", "IOS-1"])
+                self.go()
+                self.assertEqual((self.status("IOS-1"), self.d.terminal.closed, self.d.terminal.sent),
+                                 ("adopted", [], sent))
+
+    def test_a_restart_that_fails_or_dies_can_still_go_on_from_the_folder(self):
+        self.lose()
+        ap.main(["reset", "IOS-1"])
+        self.die("prompt")
+        self.d.terminal.ready = False
+        self.go()  # released, then failed at the prompt
+        self.assertEqual(self.status("IOS-1"), "failed")
+        self.d.terminal.ready = True
+        ap.main(["reset", "IOS-1"])
+        self.go()
+        self.assertEqual((self.status("IOS-1"), len(self.builds())), ("dispatched", 2))
+
+    def test_a_restart_that_died_at_the_send_does_not_take_the_old_folder_as_proof(self):
+        self.lose()
+        ap.main(["reset", "IOS-1"])
+        self.die("before send")
+        self.d.t += ap.GRACE_SECONDS + 1
+        self.go()
+        self.go()
+        self.assertEqual(self.status("IOS-1"), "blocked")
+        self.d.used["IOS-1"] = self.d.t
+        self.go()
+        self.assertEqual((self.status("IOS-1"), len(self.builds())), ("running", 1))
+
+    def test_an_unsure_restart_starts_again_once_the_owner_closed_its_window_and_reset(self):
+        self.lose()
+        ap.main(["reset", "IOS-1"])
+        self.die("before send")
+        self.d.t += ap.GRACE_SECONDS + 1
+        self.go()
+        self.assertEqual(self.status("IOS-1"), "blocked")
+        self.d.terminal.windows.clear()
+        ap.main(["reset", "IOS-1"])
+        self.go()
+        self.assertEqual((self.status("IOS-1"), len(self.builds())), ("dispatched", 2))
+
+    def test_a_dry_run_changes_nothing_in_any_state(self):
+        """Every Run status, with every window and run: no window, message, Ledger or Linear change."""
+        runs = {"none": None, "working": self.state(), "waiting": self.state(waiting="owner", waiting_reason="?"),
+                "returned": self.state(returned="t", pr="p"), "done": self.state(done=True, pr="p")}
+        for status in sorted(STATUSES):
+            for typing in (False, True):
+                for window in ("missing", "dead", "busy", "idle"):
+                    for run, state in runs.items():
+                        for merged in (False, True):
+                            with self.subTest(status=status, typing=typing, window=window, run=run, merged=merged):
+                                self.d = Fake()
+                                self.d.t = 1e6
+                                self.d.tickets = [ticket(1), ticket(2)]
+                                self.d.states["IOS-1"] = state
+                                self.d.prs["p"] = "MERGED" if merged else "OPEN"
+                                if run == "none":
+                                    self.d.archived.add("IOS-1")
+                                if window != "missing":
+                                    self.d.terminal.windows["IOS-1"] = {"cwd": "/r/ios", "status": window}
+                                led = ap.Ledger(self.path)
+                                led.data.update(restarts={}, refusals={}, tickets={"IOS-1": {
+                                    "status": status, "repo": "ios", "ai": "claude", "title": "x", "typing": typing,
+                                    "claimed_at": 0, "hub": "", "contract": "c"}})
+                                led.save()
+                                before = {p: p.read_bytes() for p in ap.home().rglob("*") if p.is_file()}
+                                windows = {t: dict(w) for t, w in self.d.terminal.windows.items()}
+                                self.go(dry=True)
+                                term = self.d.terminal
+                                self.assertEqual({p: p.read_bytes() for p in ap.home().rglob("*") if p.is_file()}, before)
+                                self.assertEqual((term.windows, term.sent, term.started, term.closed),
+                                                 (windows, [], [], []))
+                                self.assertEqual((self.d.linear.started, self.d.notes, self.d.verified, self.d.approved),
+                                                 ([], [], [], {}))
+
+    def test_every_run_status_is_in_the_glossary(self):
+        text = (ap.PLUGIN / "CONTEXT.md").read_text()
+        entry = text.split("**Run status**:")[1].split("_Avoid_")[0].lower()
+        line = entry.split("cleaned.")[0] + "cleaned"  # claimed → … → cleaned
+        self.assertEqual([s for s in sorted(STATUSES) if s not in line and f"{s} means" not in entry], [])
+
+    # Linear's history
+    def linear(self, pages):
+        """A client whose issue has these pages of history, newest first, as Linear gives them."""
+        def page(n):
+            return {"nodes": pages[n], "pageInfo": {"hasNextPage": n + 1 < len(pages), "endCursor": str(n + 1)}}
+
+        def q(query, variables):
+            self.asked.append(variables)
+            if "after" in query:
+                return {"issue": {"history": page(int(variables["a"]))}}
+            return {"issues": {"nodes": [{
+                "identifier": "IOS-1", "title": "t", "description": "d", "createdAt": "2026-01-01", "creator": {"id": "me"},
+                "state": {"type": "unstarted"}, "assignee": {"id": "me"}, "team": {"key": "IOS"}, "history": page(0),
+                "inverseRelations": {"nodes": []}}]}}
+        self.asked, client = [], ap.Linear(token="fake")
+        client.q = q
+        return client
+
+    MOVE = {"createdAt": "2026-03-01", "updatedDescription": None, "descriptionUpdatedBy": None}
+
+    def edit(self, at, *who): return {"createdAt": at, "updatedDescription": True, "descriptionUpdatedBy": [{"id": w} for w in who]}
+
+    def last_editor(self, *pages): return self.linear(pages).candidates("me")[0]["description_history"][-1]["editor"]
+
+    def test_an_edit_older_than_fifty_entries_is_still_the_last_edit(self):
+        self.assertEqual(self.last_editor([self.MOVE] * 50, [self.MOVE] * 50, [self.edit("2026-02-01", "mate")]), "mate")
+        self.assertEqual([v.get("a") for v in self.asked], [None, "1", "2"])
+
+    def test_history_is_read_only_as_far_as_the_newest_edit(self):
+        self.assertEqual(self.last_editor([self.edit("2026-02-02", "me"), self.edit("2026-02-01", "mate")], [self.MOVE]), "me")
+        self.assertEqual(len(self.asked), 1)
+
+    def test_no_edit_on_any_page_means_the_creator(self):
+        self.assertEqual(self.last_editor([self.MOVE] * 50, [self.MOVE]), "me")
+
+    def test_an_edit_by_several_people_or_nobody_named_is_not_the_owners(self):
+        self.assertNotEqual(self.last_editor([self.edit("2026-02-01", "me", "mate")]), "me")
+        self.assertNotEqual(self.last_editor([{**self.edit("2026-02-01"), "descriptionUpdatedBy": None}]), "me")
+
+    def test_run_used_at_reads_the_runs_lock_file(self):
+        with tempfile.TemporaryDirectory() as repo:
+            real = ap.Real.__new__(ap.Real)
+            self.assertEqual(real.run_used_at(repo, "IOS-1"), 0)
+            (Path(repo) / "task" / "IOS-1").mkdir(parents=True)
+            lock = Path(repo) / "task" / "IOS-1" / ".lock"
+            lock.write_text("")
+            os.utime(lock, (500, 500))
+            self.assertEqual(real.run_used_at(repo, "IOS-1"), 500)
+
+    def test_existing_skips_only_what_it_is_told_to(self):
+        with tempfile.TemporaryDirectory() as repo:
+            real = ap.Real.__new__(ap.Real)
+            real.terminal = self.d.terminal
+            (Path(repo) / "task" / "IOS-1").mkdir(parents=True)
+            (Path(repo) / "task" / "IOS-1" / "state.yaml").write_text("")
+            self.d.terminal.windows["IOS-1"] = {"cwd": repo, "status": "dead"}
+            self.assertEqual(real.existing(repo, "IOS-1"), "run folder")
+            self.assertEqual(real.existing(repo, "IOS-1", frozenset({"run folder"})), "terminal window")
+            self.assertIsNone(real.existing(repo, "IOS-1", frozenset({"run folder", "terminal window", "open PR"})))
 
     def test_status_board_lists_every_ticket(self):
         self.d.tickets = [ticket(1)]
