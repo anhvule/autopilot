@@ -3,6 +3,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import json
 import unittest
 from pathlib import Path
 
@@ -80,6 +81,21 @@ class ParallelSelftest(unittest.TestCase):
         code, out = self.run_it("test_gone")
         self.assertEqual(code, 2, out)
         self.assertIn("no test file test_gone", out)
+
+
+
+class Ports(unittest.TestCase):
+    def test_no_two_files_share_a_port_range(self):
+        code = ("import json, sys, tempfile, pathlib; sys.path.insert(0, sys.argv[1]); import selftest\n"
+                "tmp = pathlib.Path(tempfile.mkdtemp())\n"
+                "envs = [selftest.job_env(tmp / str(n), n) for n in range(3)]\n"
+                "print(json.dumps([[int(e['HARNESS_API_BASE_PORT']), int(e['HARNESS_API_BASE_INSPECTOR'])] for e in envs]))")
+        root = Path(__file__).resolve().parents[1]
+        p = subprocess.run([sys.executable, "-c", code, str(root)], capture_output=True, text=True)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        starts = [port for pair in json.loads(p.stdout) for port in pair]
+        self.assertEqual(starts, sorted(starts))
+        self.assertTrue(all(b - a >= 50 for a, b in zip(starts, starts[1:])), starts)
 
 
 if __name__ == "__main__":

@@ -42,8 +42,9 @@ import flaky
 from adapters.generic import count_tests, failure_class  # noqa: F401  (core calls these hooks)
 from adapters.selectors import selected_tests as _selected_tests
 
-BASE_PORT = 8800
-BASE_INSPECTOR = 9300
+# The suite gives each test file a range of its own, so two files at once never take each other's port.
+BASE_PORT = int(os.environ.get("HARNESS_API_BASE_PORT") or 8800)
+BASE_INSPECTOR = int(os.environ.get("HARNESS_API_BASE_INSPECTOR") or 9300)
 LOCK_TIMEOUT_S = 60
 HEALTH_TIMEOUT_S = 8
 HTTP_OPS = ("get", "put", "post", "delete", "options", "head", "patch", "trace")
