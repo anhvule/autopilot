@@ -14,7 +14,7 @@ Read this, then `spec.md`, then only the tickets in your batch. Work a small bat
 
 18 and 19 came first because neither is blocked and both help the rest: a faster suite, and a core module for new code to import.
 
-Milestone M1 is finished, and M2 is under way. 08 (PR #95), 09 (PR #96), 10 (PR #98) and 24 (PR #99) are merged into `setup/matt-pocock-skills`. 23 is on `gate-integrity/23-team-repo-config`, in PR #100 into the same branch.
+Milestone M1 is finished, and M2 is under way. 08 (PR #95), 09 (PR #96), 10 (PR #98), 24 (PR #99) and 23 (PR #100) are merged into `setup/matt-pocock-skills`.
 
 Tickets 23 (a Team repo's config) and 24 (the done gates nobody rechecks) were added on 2026-12-26, for two gaps 08 left.
 
