@@ -94,7 +94,7 @@ def cmd_pr(a) -> int:
     if problems:
         print("PR REFUSED:\n" + "\n".join(f"  - {p}" for p in problems))
         return 1
-    if hotfix.is_hotfix(s) and not s.get("pr"):
+    if hotfix.is_hotfix(s) and not s.pr:
         blocked = hotfix.settle(r)
         if blocked:
             print(f"PR REFUSED:\nBLOCKED by {blocked}")
@@ -106,14 +106,14 @@ def cmd_pr(a) -> int:
         body_file.parent.mkdir(exist_ok=True)
         body_file.write_text(full)
     remote = r.config["repo"]["remote"]
-    core.git(r.root, "push", "--quiet", "-u", remote, s["branch"])
-    if s.get("pr"):
-        p = core.gh("pr", "edit", s["pr"], "--body-file", str(body_file), cwd=r.root)
+    core.git(r.root, "push", "--quiet", "-u", remote, s.must(core.State.branch))
+    if s.pr:
+        p = core.gh("pr", "edit", s.pr, "--body-file", str(body_file), cwd=r.root)
         if p.returncode != 0:
             raise core.Usage(f"gh pr edit failed: {p.stderr.strip()}")
-        print(f"PR UPDATED {s['pr']}")
+        print(f"PR UPDATED {s.pr}")
         return 0
-    p = core.gh("pr", "create", "--draft", "--base", s["base"], "--head", s["branch"],
+    p = core.gh("pr", "create", "--draft", "--base", s.must(core.State.base), "--head", s.must(core.State.branch),
                 "--title", a.title, "--body-file", str(body_file), cwd=r.root)
     if p.returncode != 0:
         raise core.Usage(f"gh pr create failed: {p.stderr.strip()}")

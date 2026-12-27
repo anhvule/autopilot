@@ -62,11 +62,11 @@ def scrub(r, text: str) -> str:
     return text
 
 
-def in_phase0(state: dict) -> bool:
+def in_phase0(state: core.State) -> bool:
     """Investigating, and the owner's go has not started a build."""
     if not diagnosis.investigates(state):
         return False
-    return not (state.get("gate") == "go" and diagnosis.builds(state.get("verdict", ""), "go"))
+    return not (state.gate == "go" and diagnosis.builds(state.verdict, "go"))
 
 
 def command(r, name: str, query: str) -> list[str]:
@@ -83,10 +83,6 @@ def command(r, name: str, query: str) -> list[str]:
         raise core.Usage("a query may not start with `-`: the probe would read it as an option")
     # No shell: the query stays inside the argument that holds the slot.
     return [word.replace(SLOT, query) for word in words]
-
-
-def spent(state: dict, key: str) -> int:
-    return int(state.get(key) or 0)
 
 
 def limits(r) -> tuple[int, int]:
@@ -109,7 +105,7 @@ def end_phase0(r, reason: str) -> None:
         lines[at:at] = ["", verdict] if at else [verdict, ""]
         text = "\n".join(lines).rstrip() + "\n"
     else:
-        sha = r.state().get("deployed_sha", "")
+        sha = r.state().deployed_sha
         cites = [f"- Output of one probe call (evidence/{p.name})" for p in probe_files(r)]
         text = (f"# {r.key} diagnosis\n\n{verdict}\n" + (f"Deployed: {sha}\n" if sha else "")
                 + "\n## Evidence\n" + "\n".join(cites or ["- What the owner reported (inputs.md)"]) + "\n")
@@ -144,7 +140,7 @@ def pasted_problems(r, text: str, where: str) -> list[str]:
 
 
 def cap_disclosure_problems(r, handoff: str) -> list[str]:
-    if not r.state().get("probe_cap") or re.search(r"(?i)probe (cap|budget)", handoff):
+    if not r.state().probe_cap or re.search(r"(?i)probe (cap|budget)", handoff):
         return []
     return ["the handoff must say that the probe cap was hit"]
 
@@ -157,18 +153,18 @@ def next_number(r) -> int:
 def call(r, name: str, query: str) -> int:
     argv = command(r, name, query)
     s = r.state()
-    if not in_phase0(s) or s.get("status") not in core.ACTIVE_STATUSES:
+    if not in_phase0(s) or s.status not in core.ACTIVE_STATUSES:
         raise core.Fail(f"probes belong to phase 0 of an active investigate run; {r.key} is not in it")
     max_probes, budget = limits(r)
-    calls, tokens = spent(s, "probe_calls"), spent(s, "probe_tokens")
+    calls, tokens = s.probe_calls, s.probe_tokens
     shown = scrub(r, query)
-    reason = s.get("probe_cap", "")
+    reason = s.probe_cap
     if not reason and calls >= max_probes:
         reason = f"{calls} of {max_probes} probe calls used"
     elif not reason and tokens >= budget:
         reason = f"{tokens} of {budget} probe tokens used"
     if reason:
-        if not s.get("probe_cap"):
+        if not s.probe_cap:
             end_phase0(r, reason)
         r.journal("decided", f"probe {name} {shown!r} refused: probe cap")
         print(f"STOP probe cap hit: {reason}. Phase 0 ends with Verdict cannot-reproduce; "

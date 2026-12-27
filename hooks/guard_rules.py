@@ -310,7 +310,7 @@ PRODUCTION_SERVER = re.compile(
     r"|computer-use")
 
 
-def phase0_runs(main_dir: Path | None) -> list[dict]:
+def phase0_runs(main_dir: Path | None) -> list[core.State]:
     return [run for run in core.active_runs(main_dir) if probes.in_phase0(run)] if main_dir else []
 
 
@@ -759,6 +759,6 @@ def check_call(call: Call) -> None:
         if target.is_relative_to(main_dir) and not any(target.is_relative_to(a) for a in allowed):
             runs = core.active_runs(main_dir)
             if runs:
-                roots = ", ".join(f"{r.get('ticket')} → {r.get('worktree')}" for r in runs)
+                roots = ", ".join(f"{r.ticket} → {r.worktree}" for r in runs)
                 block(f"{target} is in the MAIN checkout while a run is active ({roots}). "
                       "Edit the same path under the run's worktree ROOT.")

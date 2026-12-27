@@ -42,8 +42,8 @@ def builds(verdict: str, gate: str) -> bool:
     return verdict == "fix" or (verdict == "cannot-reproduce" and gate == "go")
 
 
-def investigates(state: dict) -> bool:
-    return state.get("kind") == KIND
+def investigates(state: core.State) -> bool:
+    return state.kind == KIND
 
 
 def resolve_ref(r, ref: str) -> str:
@@ -80,11 +80,11 @@ def set_deployed(r, flag: str) -> None:
     """Apply `--deployed` to a run that already exists."""
     s = r.state()
     sha, _, ref = deployed_ref(r, flag)
-    old = s.get("deployed_sha", "")
+    old = s.deployed_sha
     if old == sha:
         r.set(deployed_ref=ref)  # [release] branch_template is filled from the name
         return
-    if old and s.get("gate") == "go":
+    if old and s.gate == "go":
         raise core.Usage(f"the owner said go on deployed {old[:12]}: the owner answers `redirect` first (`harness owner-token {r.key} redirect`)")
     r.set(deployed_sha=sha, deployed_ref=ref)
     r.journal("decided", f"deployed ref {flag} = {sha}")
@@ -212,7 +212,7 @@ def contract_problems(r, needed_by: str = "Verdict fix", base: str = "") -> list
     n = len(core.parse_contract(text)["acceptance"])
     out = [] if 2 <= n <= 6 else [core.count_problem("contract.md", n)]
     s = r.state()
-    if s.get("no_reality_check") != "true":
+    if not s.no_reality_check:
         # The contract has to be true on the tree the fix is built from.
         ref = hotfix.start_sha(s, base or proposed_base(read(r)[0]))
         out += reality.reality_problems(text, r.main, ref=ref)
@@ -233,11 +233,11 @@ def problems(r) -> list[str]:
         out.append(f"{len(verdicts)} Verdict lines: {wanted}")
     elif not verdict:
         out.append(f"unknown Verdict `{verdicts[0]}`: {wanted}")
-    if r.state().get("probe_cap") and verdict != "cannot-reproduce":
+    if r.state().probe_cap and verdict != "cannot-reproduce":
         out.append("the probe cap ended phase 0: the Verdict is cannot-reproduce until the owner says redirect")
     if verdict != "not-code" and not sha:
         out.append("needs one line `Deployed: <sha>`, the 7-40 hex characters of the deployed commit")
-    resolved = r.state().get("deployed_sha", "")
+    resolved = r.state().deployed_sha
     if verdict != "not-code" and not resolved:
         out.append(f"the deployed ref is not resolved: `harness init {r.key} --deployed <ref>`")
     elif sha and resolved and not resolved.startswith(sha):
@@ -286,11 +286,11 @@ def build_problems(r) -> list[str]:
     s = r.state()
     if not investigates(s):
         return []
-    if s.get("gate") != "go":
+    if s.gate != "go":
         return [f"diagnosis gate: the owner has not said go (`harness owner-token {r.key} go \"<their words>\"`, "
                 f"then `harness owner {r.key} go`)"]
-    if not builds(s.get("verdict", ""), "go"):
-        return [f"diagnosis gate: Verdict {s.get('verdict')} ends without a build"]
+    if not builds(s.verdict, "go"):
+        return [f"diagnosis gate: Verdict {s.verdict} ends without a build"]
     return []
 
 
@@ -299,18 +299,18 @@ def ending(r) -> str:
     s = r.state()
     if not investigates(s):
         return ""
-    verdict = s.get("verdict", "") if s.get("gate") else read(r)[1]
-    return "" if builds(verdict, s.get("gate", "")) else verdict
+    verdict = s.verdict if s.gate else read(r)[1]
+    return "" if builds(verdict, s.gate) else verdict
 
 
 def answer_problems(r) -> list[str]:
     """For a run ending without a PR: a checked Diagnosis, and the owner's answer to that very text."""
     s = r.state()
     out = problems(r)
-    if s.get("gate") not in ("go", "stop"):
+    if s.gate not in ("go", "stop"):
         out.append(f"diagnosis gate: the owner has not answered go or stop "
                    f"(`harness owner-token {r.key} go|stop \"<their words>\"`, then `harness owner {r.key} go|stop`)")
-    elif (r.dir / "diagnosis.md").exists() and s.get("gate_read") != fingerprint(r):
+    elif (r.dir / "diagnosis.md").exists() and s.gate_read != fingerprint(r):
         out.append("diagnosis.md or contract.md changed after the owner answered: pass the gate again")
     return out
 
@@ -319,10 +319,10 @@ def unchanged_problems(r) -> list[str]:
     """A run ending without a PR leaves this repo as it found it."""
     s = r.state()
     out = []
-    if r.root.exists() and r.head() != s["base_sha"]:
+    if r.root.exists() and r.head() != s.must(core.State.base_sha):
         out.append("this Verdict means no change in this repo, but the run's branch has commits")
-    if s.get("pr"):
-        out.append(f"this Verdict means no change in this repo, but the run has a PR: {s['pr']}")
+    if s.pr:
+        out.append(f"this Verdict means no change in this repo, but the run has a PR: {s.pr}")
     return out
 
 
@@ -356,7 +356,7 @@ def check_reproduction_args(r, a, method: str) -> None:
     if not investigates(r.state()):
         raise core.Usage(f"{r.key} is not an investigate run: only an Incident has a Reproduction")
     refused = build_problems(r)
-    if not r.state().get("deployed_sha"):
+    if not r.state().deployed_sha:
         refused.append(f"no deployed ref: `harness init {r.key} --deployed <ref>`")
     if refused:
         raise core.Fail("; ".join(refused))
@@ -376,7 +376,7 @@ def check_reproduction_args(r, a, method: str) -> None:
 
 def carry_tests(r, into, tree=None, since: str = "") -> list[str]:
     """Copy the test files `tree` added or changed since `since`, so an older tree can run the Reproduction."""
-    tree, since = tree or r.root, since or r.state()["base_sha"]
+    tree, since = tree or r.root, since or r.state().must(core.State.base_sha)
     listed = (core.git(tree, "diff", "--name-only", "--no-renames", "--diff-filter=d", "-z", since)
               + "\0" + core.git(tree, "ls-files", "-o", "--exclude-standard", "-z"))
     carried = []
@@ -392,7 +392,7 @@ def carry_tests(r, into, tree=None, since: str = "") -> list[str]:
 
 def run_on_deployed(r, a, log, regex: str, ad, step: str, redact) -> tuple[dict, str]:
     """Run the Reproduction on the deployed ref. Returns (what ran, why it showed no failure or '')."""
-    ran, why = run_on_ref(r, a, log, regex, ad, step, redact, sha=r.state()["deployed_sha"],
+    ran, why = run_on_ref(r, a, log, regex, ad, step, redact, sha=r.state().must(core.State.deployed_sha),
                           label="deployed", where="the deployed ref")
     ran.pop("passed")
     return ran, why
@@ -431,7 +431,7 @@ def run_on_ref(r, a, log, regex: str, ad, step: str, redact, *, sha: str, label:
 
 def reproductions(r) -> tuple[bool, list[dict]]:
     """Whether one was ever recorded against this deployed ref, and each item's latest on this build."""
-    sha = r.state().get("deployed_sha", "")
+    sha = r.state().deployed_sha
     ever = [p for p in core.proofs(r) if p.get("reproduction") and p.get("deployed", {}).get("sha", sha) == sha]
     if not ever:
         return False, []
@@ -441,7 +441,7 @@ def reproductions(r) -> tuple[bool, list[dict]]:
 
 def never_seen(r, ever: bool) -> bool:
     """Go on cannot-reproduce stands as not-verified until someone tries to prove it."""
-    return not ever and r.state().get("reproduction") == "not-verified"
+    return not ever and r.state().reproduction == "not-verified"
 
 
 def reproduction_problems(r) -> list[str]:
@@ -473,8 +473,8 @@ def answerable(r, kind: str) -> None:
     s = r.state()
     if not investigates(s):
         raise core.Usage(f"{r.key} is not an investigate run: `{kind}` answers a diagnosis gate")
-    if s.get("status") in core.FINISHED_STATUSES:
-        raise core.Usage(f"{r.key} is {s['status']}; report a problem with `harness owner {r.key} fix`")
+    if s.status in core.FINISHED_STATUSES:
+        raise core.Usage(f"{r.key} is {s.status}; report a problem with `harness owner {r.key} fix`")
 
 
 def answer(r, kind: str, words: str, base: str = "") -> str:
@@ -511,8 +511,8 @@ def answer(r, kind: str, words: str, base: str = "") -> str:
     if kind == "redirect":  # back to phase 0, with a fresh Probe budget
         values.update(probe_calls="", probe_tokens="", probe_cap="")
     if kind == "stop":
-        values.update(status="stopped", waiting_cap="")
-    elif s.get("status") == "stopped":
+        values.update(status="stopped", waiting_cap=[])
+    elif s.status == "stopped":
         values["status"] = "intake"
     r.set(**values)
     core.release_wait(r)  # a Retry cap is its own question, and this answer was not for it
@@ -530,14 +530,14 @@ def cmd_diagnosis(a) -> int:
     found = problems(r)
     verdict = read(r)[1]
     waiting = ""
-    if verdict and verdict != "not-code" and not r.state().get("deployed_sha"):
+    if verdict and verdict != "not-code" and not r.state().deployed_sha:
         waiting = ask_deployed(r)
     if found:
         print("DIAGNOSIS INVALID:\n" + "\n".join(f"  - {p}" for p in found))
         if waiting:
             print(f"BLOCKED by {waiting}")
         return 3 if waiting else 1
-    cap = r.state().get("probe_cap")
+    cap = r.state().probe_cap
     print(f"DIAGNOSIS OK · Verdict {verdict}" + (f" · probe cap hit: {cap}" if cap else ""))
     return 0
 

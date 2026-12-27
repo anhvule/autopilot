@@ -21,6 +21,9 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+import run_state
+from run_state import State
+
 if TYPE_CHECKING:
     from adapters.protocol import Adapter, Slot
 
@@ -215,17 +218,15 @@ class Run:
             raise Usage(f"no run folder for {self.key}: run `harness.py init {self.key}` first")
         return self
 
-    def state(self) -> dict:
-        return read_flat(self.state_path) if self.exists() else {}
+    def state(self) -> State:
+        return read_state(self.state_path) if self.exists() else State()
 
     def set(self, **values) -> None:
-        s = self.state()
-        s.update({k: ("" if v is None else str(v)) for k, v in values.items()})
-        write_flat(self.state_path, s)
+        write_state(self.state_path, self.state().update(**values))
 
     @property
     def root(self) -> Path:
-        wt = self.state().get("worktree")
+        wt = self.state().worktree
         if not wt:
             raise Usage(f"{self.key} has no worktree in state.yaml")
         return Path(wt)
@@ -296,7 +297,7 @@ class Run:
         return str(adapter(self).fingerprint_extra(self) or "")
 
     def contract(self) -> dict | None:
-        path = self.state().get("contract")
+        path = self.state().contract
         return parse_contract(Path(path).read_text()) if path and Path(path).exists() else None
 
     def journal(self, kind: str, text: str) -> None:
@@ -324,53 +325,40 @@ def write_flat(path: Path, values: dict) -> None:
     os.replace(tmp, path)
 
 
-# State keys only a harness command may change, with the command that owns each. A trailing `*` is a prefix.
-# An adapter adds its own as `owned_keys`. This stops a fallible run early. It is not a security boundary: a run can still write the file (ADR 0007).
-SCRIPT_OWNED = (
-    (("status", "claimed", "closed_verdict"), "harness done <T>"),
-    (("delivered",), "harness verify <T>"),
-    (("ticket", "kind", "started", "harness_version", "worktree", "branch", "contract", "hub_slug", "no_reality_check",
-      "base", "base_sha", "base_kind", "main_base_sha", "deployed_*", "release_branch"), "harness init <T>"),
-    (("lane", "lane_*"), "harness lane <T>"),
-    (("review_extra",), 'harness owner <T> another-round'),
-    (("review_return*",), "harness verify <T>"),
-    (("review_*",), "harness review <T> record"),
-    (("waiting", "waiting_*"), "harness wait <T> owner|clear"),
-    (("gate", "gate_read", "verdict", "reproduction"), 'harness owner <T> go|redirect|stop'),
-    (("probe_*",), "harness probe <T>"),
-    (("forward_port_*",), "harness forward-port <T>"),
-    (("pr",), "harness pr <T>"),
-    (("blocked_item_*",), "harness prove <T> <item> --cmd … --retry-blocked"),
-    (("blocked_*",), "harness checks <T> --retry-blocked"),
-    (("known_red_*",), "harness checks <T> --baseline"),
-    (("fail_*",), "harness checks <T>"),
-    (("size_*", "sensitive_paths", "undo"), "harness risk <T>"),
-    (("escape_run",), "harness owner <T> go"),
-)
+def read_state(path: Path) -> State:
+    return State(read_flat(path))
+
+
+def write_state(path: Path, state: State) -> None:
+    write_flat(path, state.text)
 
 
 def owning_command(key: str) -> str:
-    """The command that owns this state key, or '' when a run may set it with `state --set`."""
-    for patterns, command in (*SCRIPT_OWNED, *(own for ad in all_adapters() for own in ad.owned_keys)):
+    """The command that owns this state key, or '' when a run may set it with `state --set`.
+
+    `run_state.State` names the owner of each key, and an adapter adds its own as `owned_keys`. This stops a
+    fallible run early. It is not a security boundary: a run can still write the file (ADR 0007).
+    """
+    for patterns, command in (own for ad in all_adapters() for own in ad.owned_keys):
         if any(key == p or (p.endswith("*") and key.startswith(p[:-1])) for p in patterns):
             return command
-    return ""
+    return run_state.owner(key)
 
 
 def release_wait(r: "Run") -> None:
     """End the wait that was just answered. A Retry cap it did not answer becomes the wait again."""
-    caps = r.state().get("waiting_cap", "")
-    if caps:
-        r.set(waiting="owner", waiting_reason=f"Retry cap: {caps}", waiting_since=now())
+    state = r.state()
+    if state.waiting_cap:
+        r.set(waiting="owner", waiting_reason=f"Retry cap: {state.saved(State.waiting_cap)}", waiting_since=now())
     else:
         r.set(waiting="", waiting_reason="", waiting_since="")
 
 
-def active_runs(main: Path) -> list[dict]:
+def active_runs(main: Path) -> list[State]:
     runs = []
     for sp in sorted((main / "task").glob("*/state.yaml")):
-        s = read_flat(sp)
-        if s.get("status") in ACTIVE_STATUSES:
+        s = read_state(sp)
+        if s.status in ACTIVE_STATUSES:
             runs.append(s)
     return runs
 
@@ -615,8 +603,8 @@ def worktree_at(r: Run, ref: str, label: str, notes: list | None = None, prepare
 
 def clarify_path(r: Run) -> Path:
     s, tasks = r.state(), r.config["hub"].get("tasks_dir", "")
-    if s.get("hub_slug") and tasks:
-        return Path(tasks).expanduser() / s["hub_slug"] / "clarify" / f"{r.key}.md"
+    if s.hub_slug and tasks:
+        return Path(tasks).expanduser() / s.hub_slug / "clarify" / f"{r.key}.md"
     return r.dir / "clarify.md"
 
 
@@ -661,10 +649,10 @@ def expand(cmd: str, r: Run) -> str:
     s = r.state()
     for slot in slots():
         if slot.token in cmd:
-            if not s.get(slot.key):
+            if not s.saved(slot.key):
                 raise Usage(f"{slot.token} needs a value first: run `{slot.how}`")
-            cmd = cmd.replace(slot.token, s[slot.key])
-    return cmd.replace("{root}", shlex.quote(s.get("worktree", "")))
+            cmd = cmd.replace(slot.token, s.saved(slot.key))
+    return cmd.replace("{root}", shlex.quote(s.worktree))
 
 
 def adapter_redact(ad: Adapter, r: Run) -> Callable[[str], str] | None:
@@ -782,9 +770,9 @@ def known_checks(main: Path) -> set[str]:
 
 def pr_view(r: Run) -> dict | None:
     s = r.state()
-    if not s.get("pr"):
+    if not s.pr:
         return None
-    p = gh("pr", "view", s["pr"], "--json", "isDraft,body,state,url,headRefOid", cwd=r.root)
+    p = gh("pr", "view", s.pr, "--json", "isDraft,body,state,url,headRefOid", cwd=r.root)
     return json.loads(p.stdout) if p.returncode == 0 else None
 
 
@@ -804,6 +792,6 @@ def changed_files(r: Run) -> list[str]:
     people's files. With no merge base, from the recorded base sha.
     """
     s = r.state()
-    since = git(r.root, "merge-base", "HEAD", f"{r.config['repo']['remote']}/{s['base']}", check=False)
-    diff = git(r.root, "diff", "--name-only", "--no-renames", "-z", since or s["base_sha"], "HEAD")
+    since = git(r.root, "merge-base", "HEAD", f"{r.config['repo']['remote']}/{s.must(State.base)}", check=False)
+    diff = git(r.root, "diff", "--name-only", "--no-renames", "-z", since or s.must(State.base_sha), "HEAD")
     return [path for path in diff.split("\0") if path]

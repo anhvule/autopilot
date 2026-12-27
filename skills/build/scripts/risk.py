@@ -63,17 +63,17 @@ def areas(intent: Path) -> list[str]:
     return [name for name in names or [] if name != "none"]
 
 
-def depth(state: dict, named: list[str], sensitive: list[str] | None = None, attested: bool = False) -> str:
+def depth(state: core.State, named: list[str], sensitive: list[str] | None = None, attested: bool = False) -> str:
     """The first row that applies wins. Undo and Size can only raise it.
 
     Full, escalated or investigate reads the diff. A one-way change, or more than 1,000 counted
     lines, or a rule the run added that would lower the count, reads the diff. A Risk area, a Sensitive path or a
     Run-attested item on a Risk area reads the risky files. Otherwise skim.
     """
-    if state.get("lane") != "quick" or diagnosis.investigates(state):
+    if state.lane != "quick" or diagnosis.investigates(state):
         return DIFF
-    counted = int(state.get("size_counted") or 0)
-    if (state.get("undo") or "").startswith(ONE_WAY) or counted > LIMIT or size_rules(state):
+    counted = state.size_counted
+    if state.undo.startswith(ONE_WAY) or counted > LIMIT or size_rules(state):
         return DIFF
     return RISKY_FILES if named or sensitive or attested else SKIM
 
@@ -90,8 +90,8 @@ def clean_undo(text: str) -> str:
     return text
 
 
-def one_way(state: dict) -> bool:
-    return (state.get("undo") or "").startswith(ONE_WAY)
+def one_way(state: core.State) -> bool:
+    return state.undo.startswith(ONE_WAY)
 
 
 def extra_globs(cfg: dict) -> list[str]:
@@ -140,8 +140,8 @@ def unmatched_globs(tracked: list[str], cfg: dict) -> list[str]:
     return [pattern for pattern in extra_globs(cfg) if not any(glob_match(path, pattern) for path in tracked)]
 
 
-def saved_paths(state: dict) -> list[str]:
-    raw = (state.get("sensitive_paths") or "").strip()
+def saved_paths(state: core.State) -> list[str]:
+    raw = state.sensitive_paths.strip()
     if not raw:
         return []
     if raw.startswith("["):
@@ -181,8 +181,8 @@ def risky_files(named: list[str], changed: list[str]) -> list[str]:
 def merge_base(r) -> str:
     """Where the changed-file list starts: the merge base with the remote base, else the recorded base."""
     s = r.state()
-    since = core.git(r.root, "merge-base", "HEAD", f"{r.config['repo']['remote']}/{s['base']}", check=False)
-    return since or s["base_sha"]
+    since = core.git(r.root, "merge-base", "HEAD", f"{r.config['repo']['remote']}/{s.must(core.State.base)}", check=False)
+    return since or s.must(core.State.base_sha)
 
 
 @contextlib.contextmanager
@@ -278,24 +278,23 @@ def measure(r) -> tuple[int, int, int, int]:
     return added, removed, len(rows), counted
 
 
-def size_rules(state: dict) -> list[str]:
+def size_rules(state: core.State) -> list[str]:
     """What this run added that would have lowered its own count."""
     try:
-        return json.loads(state.get("size_rules") or "[]")
+        return json.loads(state.size_rules or "[]")
     except json.JSONDecodeError:
         return []
 
 
-def size_line(state: dict) -> str:
-    if "size_added" not in state:
+def size_line(state: core.State) -> str:
+    if core.State.size_added not in state:
         return ""
-    return format_size(int(state.get("size_added") or 0), int(state.get("size_removed") or 0),
-                       int(state.get("size_files") or 0))
+    return format_size(state.size_added, state.size_removed, state.size_files)
 
 
 def lines(r) -> list[str]:
     """The lines `## Risk` has to carry, in order."""
-    undo = (r.state().get("undo") or "").strip()
+    undo = r.state().undo.strip()
     if not undo:
         raise core.Usage('pass --undo "revert the PR", the steps, or "one-way — <why>"')
     named = areas(r.dir / "intent.md")
@@ -304,7 +303,7 @@ def lines(r) -> list[str]:
     state = r.state()
     vouched = {area for found in verify_index.run_attested(r).values() for area in found["areas"]}
     asked = depth(state, named, paths, bool(vouched))
-    out = [f"Lane: {state.get('lane') or 'unset'}", *(f"Risk area: {name}" for name in named),
+    out = [f"Lane: {state.lane or 'unset'}", *(f"Risk area: {name}" for name in named),
            f"Review depth: {asked}", f"Undo: {undo}", format_size(added, removed, files),
            *(f"Size rule not used: {rule}" for rule in size_rules(state)),
            *(f"Sensitive path: {path}" for path in paths)]
@@ -339,7 +338,7 @@ def cmd_risk(a) -> int:
     r = core.Run(a.key).require()
     if a.undo is not None:
         r.set(undo=clean_undo(a.undo))
-    elif not (r.state().get("undo") or "").strip():
+    elif not r.state().undo.strip():
         raise core.Usage('pass --undo "revert the PR", the steps, or "one-way — <why>"')
     print("\n".join(["## Risk", *lines(r)]))
     return 0

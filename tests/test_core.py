@@ -39,14 +39,18 @@ def strings(node) -> list:
 
 
 class CoreLibrary(unittest.TestCase):
-    def test_core_loads_no_sibling_and_no_adapter(self):
+    def test_core_loads_no_adapter_and_no_sibling_but_the_run_state(self):
+        """`run_state` declares the keys of the state file, and imports nothing itself."""
         p = subprocess.run([sys.executable, "-c", "import sys, json; import core; print(json.dumps(sorted(sys.modules)))"],
                            cwd=SCRIPTS, capture_output=True, text=True)
         self.assertEqual(p.returncode, 0, p.stderr)
         loaded = set(json.loads(p.stdout))
-        siblings = {f.stem for f in SCRIPTS.glob("*.py")} - {"core"}
+        siblings = {f.stem for f in SCRIPTS.glob("*.py")} - {"core", "run_state"}
         self.assertEqual(loaded & siblings, set())
         self.assertFalse([m for m in loaded if m.startswith("adapters")])
+        tree = ast.parse((SCRIPTS / "run_state.py").read_text())
+        self.assertEqual([ast.unparse(n) for n in ast.walk(tree) if isinstance(n, (ast.Import, ast.ImportFrom))],
+                         ["from __future__ import annotations"])
 
     def test_entry_scripts_share_one_interpreter_preamble(self):
         for path in ENTRY:

@@ -27,12 +27,12 @@ PASS, FAIL, ATTESTED, UNVERIFIED = "PASS", "FAIL", "RUN-ATTESTED", "NOT-VERIFIED
 def template(r: core.Run, cmd: str) -> str:
     """The command with this run's own worktree and ports as placeholders again, so another tree can run it."""
     s = r.state()
-    root = s.get("worktree", "")
+    root = s.worktree
     if root and shlex.quote(root) == root:
         cmd = re.sub(rf"{re.escape(root)}(?![\w.-])", "{root}", cmd)
     for slot in core.slots():
-        if slot.port and s.get(slot.key):
-            cmd = re.sub(rf"(?i)\b(localhost|127\.0\.0\.1):{s[slot.key]}(?!\d)", lambda m: f"{m[1]}:{slot.token}", cmd)
+        if slot.port and s.saved(slot.key):
+            cmd = re.sub(rf"(?i)\b(localhost|127\.0\.0\.1):{s.saved(slot.key)}(?!\d)", lambda m: f"{m[1]}:{slot.token}", cmd)
     return cmd
 
 
@@ -95,7 +95,7 @@ def run_command(c: core.Run, root: Path, row: dict, log: Path, servers: Servers,
     try:
         if base == "api":
             res, calls = api_calls.run(c, cmd, root, log, ad, redact)
-            if res["exit"] == 0 and not api_calls.reached(calls, c.state().get("api_port", "")):
+            if res["exit"] == 0 and not api_calls.reached(calls, c.state().api_port):
                 return "it got no answer from the server the Verifier started on the PR head"
         else:
             res = core.run_command(core.expand(cmd, c), root, log, regex, ad.count_tests, redact=redact)

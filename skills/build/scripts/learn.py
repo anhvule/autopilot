@@ -142,8 +142,8 @@ def cmd_device_result(a) -> int:
             f.write(json.dumps({"kind": "change-request", "text": text, "layer": layer, "at": row["at"]}) + "\n")
     card = write_scorecard(r, d)
     print(f"RECORDED device result {item_id} {result} · grade now {card['grade']}")
-    state = core.read_flat(d / "state.yaml")
-    if d != r.dir or not state.get("pr"):
+    state = core.read_state(d / "state.yaml")
+    if d != r.dir or not state.pr:
         print("PR body not updated: no live run with a PR")
         return 0
     v = core.pr_view(r)
@@ -239,11 +239,10 @@ def record_event(key: str, kind: str, said: dict, blocked: str = "") -> int:
     if kind not in diagnosis.ANSWERS:  # the gate has already journaled its answer
         with (d / "journal.md").open("a") as f:
             f.write(f"- {ev['at']} **found** owner {kind}: {ev['text']} (missed by {ev['layer'] or '-'})\n")
-    state = core.read_flat(d / "state.yaml")
-    if kind == "fix" and state.get("status") in core.FINISHED_STATUSES:
+    state = core.read_state(d / "state.yaml")
+    if kind == "fix" and state.status in core.FINISHED_STATUSES:
         # A fix round makes the run active again, so the main-checkout guard and `done` apply to it.
-        state["status"] = "work"
-        core.write_flat(d / "state.yaml", state)
+        core.write_state(d / "state.yaml", state.update(status="work"))
     if kind == "fix" and r.exists():
         path = d / "reports" / "reviews.json"
         count = len(json.loads(path.read_text())) if path.is_file() else 0
@@ -259,12 +258,12 @@ def record_event(key: str, kind: str, said: dict, blocked: str = "") -> int:
 def owed_lines(main: Path) -> list[str]:
     out = []
     for d in all_run_dirs(main):
-        state = core.read_flat(d / "state.yaml")
-        if state.get("status") not in {*core.FINISHED_STATUSES, "cleaned"}:
+        state = core.read_state(d / "state.yaml")
+        if state.status not in {*core.FINISHED_STATUSES, "cleaned"}:
             continue
-        owed = device_owed(core.Run(state.get("ticket") or d.name, main), d)
+        owed = device_owed(core.Run(state.ticket or d.name, main), d)
         if owed:
-            out.append(f"{state.get('ticket') or d.name} {state.get('pr') or '(no PR)'} "
+            out.append(f"{state.ticket or d.name} {state.pr or '(no PR)'} "
                        f"owes a device result: {', '.join(owed)}")
     return out
 
@@ -429,7 +428,7 @@ def write_scorecard(r, d: Path) -> dict:
         risk.lines(r)
     except (core.Usage, OSError):
         pass
-    s = core.read_flat(d / "state.yaml")
+    s = core.read_state(d / "state.yaml")
     reviews = json.loads((d / "reports" / "reviews.json").read_text()) if (d / "reports" / "reviews.json").exists() else []
     findings = [f for rv in reviews for f in rv["findings"]]
     proofs_path = d / "verify" / "proofs.jsonl"
@@ -442,24 +441,24 @@ def write_scorecard(r, d: Path) -> dict:
         latest[p["item"]] = p
     checks_path = d / "verify" / "checks.json"
     checks = json.loads(checks_path.read_text()) if checks_path.exists() else {}
-    clarify = core.parse_clarify(core.clarify_path(r)) if s.get("hub_slug") or (d / "clarify.md").exists() else []
+    clarify = core.parse_clarify(core.clarify_path(r)) if s.hub_slug or (d / "clarify.md").exists() else []
     ev = events(d)
     card = {
-        "ticket": s.get("ticket"), "version": s.get("harness_version", "unknown"),
-        "adapter": core.load_config(r.main)["adapter"].get("name", "generic"), "lane": s.get("lane") or "unknown",
-        "escalated": s.get("lane_reason", "").startswith("escalated"),
+        "ticket": s.saved(core.State.ticket, None), "version": s.saved(core.State.harness_version, "unknown"),
+        "adapter": core.load_config(r.main)["adapter"].get("name", "generic"), "lane": s.lane or "unknown",
+        "escalated": s.lane_reason.startswith("escalated"),
         "review_depth": risk.depth(s, risk.areas(d / "intent.md"), risk.snapshot(r)),
         "sensitive_paths": risk.snapshot(r),
         "size": risk.size_line(s) or "unknown",
         "one_way": risk.one_way(s),
-        "started": s.get("started"), "claimed": s.get("claimed") or "", "delivered": s.get("delivered") or "",
-        "pr": s.get("pr", ""),
-        "hours_to_pr": hours(s.get("started"), finished_at(s)) if finished_at(s) and not s.get("closed_verdict") else "unknown",
+        "started": s.saved(core.State.started, None), "claimed": s.claimed, "delivered": s.delivered,
+        "pr": s.pr,
+        "hours_to_pr": hours(s.started, finished_at(s.text)) if finished_at(s.text) and not s.closed_verdict else "unknown",
         # A run with no Lane has no required reviewers yet, so no round can be complete.
         "review_rounds": 0 if review_rounds.lane_problem(s) else review_rounds.round_count(
             review_rounds.since_reset(reviews, s),
-            review_rounds.required(s, security=bool(review_rounds.security_triggers(r)))) + review_rounds.returns(s),
-        "verifier_reviews": verifier_reviews.cost(r.main, s.get("ticket") or r.key),
+            review_rounds.required(s, security=bool(review_rounds.security_triggers(r)))) + s.review_returns,
+        "verifier_reviews": verifier_reviews.cost(r.main, s.ticket or r.key),
         "rejections": rejection_counts(reviews),
         "pre_existing": review_rounds.pre_existing_counts(reviews),
         "findings": {sev: sum(f["severity"] == sev for f in findings) for sev in ("P1", "P2", "P3")},
@@ -491,9 +490,9 @@ def transcript_dirs(main: Path) -> list[Path]:
     return [p for p in base.glob(f"{escaped}*") if p.is_dir()] if base.exists() else []
 
 
-def transcript_tokens(r, s: dict) -> dict | str:
+def transcript_tokens(r, s: core.State) -> dict | str:
     """Tokens of the sessions that ran this ticket (a user message names `/harness:build <T>`), deduped by message id."""
-    key = s.get("ticket", "")
+    key = s.ticket
     if not key:
         return "unknown"
     pattern = re.compile(rf"/(?:harness:)?build\s+(?:--investigate\s+)?{re.escape(key)}\b|harness\.py\"?\s+\w[\w-]*\s+{re.escape(key)}\b")

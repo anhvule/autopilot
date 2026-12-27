@@ -84,7 +84,7 @@ def checks_text(c: core.Run, base_sha: str) -> str:
 def copy_run_files(claimed: core.Run, folder: Path) -> None:
     """The intent and the contract, and nothing else from the run folder: the rest is the run speaking for itself."""
     folder.mkdir()
-    contract = claimed.state().get("contract") or ""
+    contract = claimed.state().contract
     for source, name in ((claimed.dir / "intent.md", "intent.md"), (Path(contract), "contract.md")):
         if source.is_file():
             shutil.copyfile(source, folder / name)
