@@ -439,7 +439,7 @@ Choices made in 20 that the ticket left open:
 ## Tests
 
 - `python3 selftest.py --jobs 3` takes 9 to 13 minutes on two cores. `python3 selftest.py test_guard` runs one file.
-- Last run (2026-12-27, with the second PR of 21): 1270 tests, all green in CI and in the cloud workspace.
+- Last run (2026-12-27, with the third PR of 22): 1292 tests, all green in CI.
 - **The fake API server no longer outlives the suite.** On a stop signal it called `server.shutdown()`, which waits for a loop it never runs, so only `kill -9` ended it. `test_resume_reclaims_same_port` left one running, and about 90 API tests of the next run then failed on its port. The server now exits, and that test stops it. The same fault made `test_gc_reaps_gone_root_and_stops_orphan` fail in the cloud workspace: the harness had to use `SIGKILL` and looked before process 1 had cleared the dead process.
 - If about 90 API tests fail at once with `did not come up on port 20000`, a server from an older checkout may still be there: `pgrep -af fake_api_server`, then `kill -9` those pids.
 - Median hook time with 17, before and after: 163 → 28 ms outside a harness repo and 165 → 95 ms in one, on a quiet cloud workspace with `python3` 3.13. With `python3` 3.10 and the cache: 158 → 39 and 159 → 106. CI printed 28.9 and 88.7 ms, beside three other test files; nothing measured CI before 17.
