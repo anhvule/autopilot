@@ -15,7 +15,7 @@ A Claude Code plugin that turns one ticket into one worktree and one proven draf
 | `/harness:hub`: optional planning repo for multi-repo projects (registry, answer, investigate, clarify) | `skills/hub/SKILL.md`, `skills/hub/scripts/hub.py` |
 | `/harness:hub` spec pipeline: feature → cold-read ticket contracts, gated by `spec-check` | [references/spec.md](skills/hub/references/spec.md), `skills/hub/scripts/spec.py` |
 | `/harness:retro`: scorecards → escapes → fix ladder (code → replay-gated review check → prose), no net prose growth; core changes only proposed | `skills/retro/SKILL.md`, `skills/build/scripts/learn.py` |
-| Agents: plan, code, security and design reviewers, repo-reader and critic (Opus); fresh-eyes reviewer, ui-probe, lookup, cold-reader, sweeper and figma-cataloger (Sonnet) | `agents/` |
+| Agents: plan, code, security and design reviewers, repo-reader and critic (Opus); fresh-eyes reviewer, ui-probe, lookup, cold-reader, sweeper, figma-cataloger and tower-answer (Sonnet) | `agents/` |
 | Guard hook: secrets, shell hygiene, draft-only, main-tree edits, gate files, owner verbs, pushes to the base, iOS tap guard | `hooks/` |
 | Generic adapter: detects typecheck/lint/test commands and test counts (node, python, go, rust, swift, make) | `skills/build/scripts/adapters/generic.py` |
 | API adapter: per-run port-ledgered local server (server+inspector pair; optional local `[api] migrate` / `seed`; coverage-map select/generate; vitest `e2e` runner; live `probe` calls with optional `--schema` / `--negatives`; secrets-cmp warn; OpenAPI health wait; `.harness-dev.log` cleared on stop/shutdown/cleanup; SessionEnd shutdown / gc) + OpenAPI contract-diff (`harness api …`; `done` requires the stamped diff when OpenAPI is configured); secrets copied by script, never read | `skills/build/scripts/adapters/api.py`, [references/api.md](skills/build/references/api.md) |
@@ -48,7 +48,7 @@ An install directory is a copy of that `main` tree that you do not develop in. `
 
 ## Autopilot and Tower
 
-Autopilot and Tower are present in-tree (not deferred). Verify local config with `python3 autopilot/autopilot.py check` and `python3 tower/tower.py check` before relying on live Linear, Telegram, or Slack.
+Autopilot and Tower are present in-tree (not deferred). Verify local config with `python3 autopilot/autopilot.py check` and `python3 tower/tower.py check` before relying on live Linear, Telegram, or Slack. Autopilot has already run against live Linear. What 0.7.62 changed, recovery after a crash and reading long or grouped description history, is tested on fakes only so far.
 
 **Autopilot** (`autopilot/autopilot.py`): `check` · `run` [`--once`] [`--dry-run`] · `status` · `adopt <T>` · `reset <T>`. State under `~/.harness/autopilot/`. Picks Owner's-edit tickets, claims them in the ledger, drives builds through tmux, and runs the Verifier on each run that claims done. Skill surface: [`/harness:autopilot`](skills/autopilot/SKILL.md).
 

@@ -13,18 +13,19 @@ Read this, then `spec.md`, then only the tickets in your batch. Work a small bat
 | 11 | done, two commits and two handoff notes |
 | 13 | done, one commit and a handoff note |
 | 12 | done, one commit and a handoff note |
-| 14 | done, on its own branch (see below) |
-| 15–17, 21, 22 | not started |
+| 14 | done, one commit and a handoff note |
+| 15 | done, on its own branch (see below) |
+| 16, 17, 21, 22 | not started |
 
 18 and 19 came first because neither is blocked and both help the rest: a faster suite, and a core module for new code to import.
 
-Milestones M1 and M2 are finished, and M3 is under way. 08 (PR #95), 09 (PR #96), 10 (PR #98), 24 (PR #99), 23 (PR #100), 11 (PR #101), 13 (PR #102) and 12 (PR #103) are merged into `setup/matt-pocock-skills`.
+Milestones M1 and M2 are finished, and M3 is under way. 08 (PR #95), 09 (PR #96), 10 (PR #98), 24 (PR #99), 23 (PR #100), 11 (PR #101), 13 (PR #102), 12 (PR #103) and 14 (PR #104) are merged into `setup/matt-pocock-skills`.
 
 Tickets 23 (a Team repo's config) and 24 (the done gates nobody rechecks) were added on 2026-12-26, for two gaps 08 left.
 
-14 is on `gate-integrity/14-one-tower-checked-taps`, in draft PR #104 into the same branch.
+15 is on `gate-integrity/15-autopilot-recovers`, in draft PR #105 into the same branch.
 
-**Next batch:** open now, in any order: 15, 16, 17, 21 (then 22).
+**Next batch:** open now, in any order: 16, 17, 21 (then 22).
 
 ## What the next session can rely on
 
@@ -111,8 +112,17 @@ Added by 14:
 - **`tower.Ask`** is a reply with buttons. A handler that needs another tap returns one.
 - **A draft file** keeps `sending`, `attempt`, `asked` and `posted`. `load_draft` hides a posted one. `slack.post` may only be called after the draft is saved with `sending`.
 - **`tower.surely_not_posted(error)`** says whether Slack plainly refused. Anything else is in doubt.
-- **For 15**: Autopilot already holds `autopilot.lock`, and a second one exits 1, not 2 as Tower does.
+- Autopilot holds `autopilot.lock` too, and a second one exits 1, not 2 as Tower does.
 - **In tests**, `FakeTelegram` in `tower/selftest.py` gives an update again until an offset confirms it, and `Killed` ends a call as a dead process would.
+
+Added by 15:
+
+- **`Pass.recover()`** settles a ticket still at claimed when a pass starts. `rec["typing"]` is saved as `False` with the claim and as `True` just before the build command is typed. No `typing` key means an older version made the claim, so nothing is known.
+- **`Ledger.restarts`** keeps what the next pickup may take over after a `reset`: `unused`, `resume`, `since`. `Ledger.forget()` writes it, and `Pass.leftovers()` reads it.
+- **`rec["unsure"]`** marks a ticket blocked because the command may not have arrived. When its run shows up, nothing is typed to it.
+- **`Real.run_used_at()`** is the time of the run's `.lock`, which `init` and the heartbeat write. It tells a run that went on from one whose folder is only old.
+- **`Linear.history_nodes()`** reads pages back to the last description edit. `descriptionUpdatedBy` is a list.
+- **In tests**, `Killed` and `FakeTerminal.die_at` end a pass at the prompt, before a send or after it. `STATUSES` in `autopilot/selftest.py` is read from the source: a new Run status has to go into `CONTEXT.md`.
 
 ## Choices made that the tickets left open
 
@@ -165,7 +175,7 @@ Choices made in 08 that the ticket left open:
 - **No PR**: an investigate run that ends without one is still set to delivered by `done`; the owner's answer at the gate closes it. Autopilot never calls such a ticket delivered.
 - **After a failure** 10 now decides what happens (below). The Verifier runs once per claim and head; the owner can run it again by hand.
 - **After delivery** a new PR head is verified again. A merged PR goes straight to cleanup, verified or not.
-- **Autopilot waits** for the Verifier, up to two hours, so one slow suite holds up the whole pass. 15 could change that.
+- **Autopilot waits** for the Verifier, up to two hours, so one slow suite holds up the whole pass. 15 left that as it is.
 - **Retro** counts finished runs, claimed or delivered. Otherwise a hand-started run that nobody verified would vanish from it.
 - **No Keychain** (Linux, CI): the key is `verifications/key`, mode 0600.
 
@@ -197,7 +207,7 @@ Choices made in 10 that the ticket left open:
 - **The reviewers run even when a check failed**, so the run gets everything in one return.
 - **The intent and the contract** are the run's copies, as the ticket says. The learned review checks come from the base. A Team repo commits none, so there they come from the main checkout, which the run can edit: the same gap its config had. 23 did not cover it: its ticket is about the config alone, so this is still open and no ticket has it.
 - **What a reviewer may do**: read the worktree, run a short list of git commands there, and write in its own folder. It starts outside the PR's tree, so nothing there configures it. The owner's own user settings do load. This limits an honest reviewer that is misled; it is not a sandbox.
-- **A run whose window is gone** stays blocked and is told when the window is back. Restarting it is not covered; 15 could.
+- **A run whose window is gone** stays blocked and is told when the window is back. Restarting it is not covered, by 15 either.
 - **Not exercised live.** The flags were checked against Claude Code 2.1.358 with no login. The first real Verification shows whether the permission rules let a reviewer do its work: read `reviews/<n>-<kind>/reviewer.log` in the Verification's folder.
 
 Decided by the owner for 24:
@@ -281,6 +291,18 @@ Choices made in 14 that the ticket left open:
 - **Known limits.** With `run --once` every tap is late, so Send never posts; it needs the running loop. The lock is per `$HARNESS_HOME`, so a Tower on another machine with the same bot is not seen. Another bot needs `updates.json` deleted. Two drafts for one Slack message (a crash between the draft and the notice can make them) are two Sends.
 - **Not exercised live.** No real Telegram or Slack was called.
 
+Decided by the owner for 15: see the ticket (release a claim that started nothing; tell the owner only when unsure; failed and lost wait for a `reset` that really restarts; Autopilot has run against live Linear).
+
+Choices made in 15 that the ticket left open:
+
+- **No age check** for a claim that surely started nothing. The pass holds the lock, so whoever made the claim is dead. Only the unsure case waits, 10 minutes from the claim.
+- **A dead window after the command was typed** is lost, not released, so its output stays for the owner.
+- **A lost run keeps its contract.** `init` does not read a new one on a resume, so the pickup neither writes nor approves one. An edit made since then needs `approve-contract`.
+- **`reset` still adopts** a ticket somebody works on: a busy window, an idle one that was typed into, a run used since the failed start, or a finished run.
+- **A grouped edit** by several people is refused, because Linear does not say who came last.
+- **Known limits.** A claim whose repo is no longer in `config.toml` stays claimed. A claim sent back to a window that is gone is still blocked, and `reset` adopts it. A ticket that `reset` turned into adopted before 0.7.62 stays adopted. `candidates()` reads one page of 50 assigned issues, so a longer list is cut; no ticket has that yet. An error from Linear in a pickup still ends the loop.
+- **Not exercised live.** The new queries were checked against Linear's published schema, not against Linear.
+
 Choices made in 20 that the ticket left open:
 
 - `hub.py` is an entry script too, and `spec.py` took it as an argument. The parts they share are now `hub_tasks.py`.
@@ -291,8 +313,8 @@ Choices made in 20 that the ticket left open:
 ## Tests
 
 - `python3 selftest.py --jobs 3` takes about 13 minutes on two cores. `python3 selftest.py test_guard` runs one file.
-- Last run (2026-12-27, with 14): 1191 tests, and every one passes except **`test_gc_reaps_gone_root_and_stops_orphan`** in `test_api`. It fails the same way in the cloud workspace on the code before this work, and passes in CI. The cause is the workspace: the server is stopped, but process 1 there takes a second or more to clear a dead process, so `_pid_alive` still finds it (state `Z`). The harness is not at fault.
-- A full run can leave a `fake_api_server.py` behind (one on port 20000 with 13, on 8800 before). It is not from that test, which leaves none when run alone. The next run may then fail about 80 API tests. Before rerunning: `pgrep -af fake_api_server`, then `kill -9` those pids.
+- Last run (2026-12-27, with 15): 1215 tests, and every one passes except **`test_gc_reaps_gone_root_and_stops_orphan`** in `test_api`. It fails the same way in the cloud workspace on the code before this work, and passes in CI. The cause is the workspace: the server is stopped, but process 1 there takes a second or more to clear a dead process, so `_pid_alive` still finds it (state `Z`). The harness is not at fault.
+- A full run can leave a `fake_api_server.py` behind (one on port 20000 with 13 and 15, on 8800 before). It is not from that test, which leaves none when run alone. The next run may then fail about 80 API tests. Before rerunning: `pgrep -af fake_api_server`, then `kill -9` those pids.
 - `test_entry_launcher` needs a Python older than 3.11. `uv python install 3.10` puts one in `~/.local/bin`; add that folder to `PATH`.
 - `test_scenario_pack_serves_logs_and_stops` in `test_ios` was flaky until 08: the iOS mock answered before it wrote its log line. It now logs first.
 - `test_verifier` failed once in CI with `did not come up on port 8801`: two test files ran at once, and both repos' ledgers picked the same free port. A start that loses a port it had just picked now takes the next one (0.7.55). That still let a start take another repo's server for its own, when that server answered first; 24's tests showed it. A start now holds a lock on its port, in `/tmp/harness-ports-<uid>`, until its server is healthy (0.7.56). The suite also gives each test file a port range of its own (`job_env` in `selftest.py`), because a test that stops its server on purpose could lose the port to another file. A port the run already had is still reported as a failure.

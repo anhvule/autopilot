@@ -9,7 +9,7 @@ import keychain
 
 
 class Linear:
-    """Minimal GraphQL client. NOT yet exercised against live Linear: check it on a scratch ticket first."""
+    """Minimal GraphQL client. Autopilot has run on it against live Linear; try a new query on a scratch ticket first."""
     URL = "https://api.linear.app/graphql"
 
     def __init__(self, token: str | None = None, service: str = "harness-linear"):
