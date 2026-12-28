@@ -4,13 +4,13 @@
 
 **Blocked by:** 01 (changed-files query and a PR-body checker that reads the Run)
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] `harness risk <T>` prints the lane line, one line per risk area and the `Review depth:` line; for "read the risky files" it lists the changed files attributed to those areas
-- [ ] `pr` refuses a body with no `## Risk`, a missing lane line, a missing risk area, or a softened or different Review depth, naming the missing or wrong line
-- [ ] `done` applies the same rules to the PR body it reads back, so an edit after `pr` cannot drop the section
-- [ ] Escalated and investigate runs always compute "read the diff"
-- [ ] The Scorecard records the computed Review depth
-- [ ] The PR-body format reference and the build skill describe the section
-- [ ] "Review depth" is added to CONTEXT.md
-- [ ] Selftests drive quick-no-area, quick-with-area and full runs through `pr` and `done`; `python3 selftest.py` passes; plugin version bumped
+- [x] `harness risk <T>` prints the lane line, one line per risk area and the `Review depth:` line; for "read the risky files" it lists the changed files attributed to those areas
+- [x] `pr` refuses a body with no `## Risk`, a missing lane line, a missing risk area, or a softened or different Review depth, naming the missing or wrong line
+- [x] `done` applies the same rules to the PR body it reads back, so an edit after `pr` cannot drop the section
+- [x] Escalated and investigate runs always compute "read the diff"
+- [x] The Scorecard records the computed Review depth
+- [x] The PR-body format reference and the build skill describe the section
+- [x] "Review depth" is added to CONTEXT.md
+- [x] Selftests drive quick-no-area, quick-with-area and full runs through `pr` and `done`; `python3 selftest.py` passes; plugin version bumped

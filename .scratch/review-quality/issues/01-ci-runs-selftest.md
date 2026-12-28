@@ -4,13 +4,13 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] A workflow runs `python3 selftest.py` on Python 3.11 for pull requests and pushes to `main`
-- [ ] It uses the `pull_request` trigger, `contents: read` permission and no secrets
-- [ ] The job needs no model, no API key and no network service beyond checkout and Python setup
-- [ ] No test is skipped, loosened or deleted to get it green; a real failure found on the way is fixed or reported to the owner
-- [ ] The run sets its own git identity if the tests need one
-- [ ] The README says that CI runs the selftest
-- [ ] The PR's own run is green, and its link is in the PR body
-- [ ] The PR tells the owner how to make the check required on `main`; changing that setting is the owner's step
+- [x] A workflow runs `python3 selftest.py` on Python 3.11 for pull requests and pushes to `main`
+- [x] It uses the `pull_request` trigger, `contents: read` permission and no secrets
+- [x] The job needs no model, no API key and no network service beyond checkout and Python setup
+- [x] No test is skipped, loosened or deleted to get it green; a real failure found on the way is fixed or reported to the owner
+- [x] The run sets its own git identity if the tests need one
+- [x] The README says that CI runs the selftest
+- [x] The PR's own run is green, and its link is in the PR body
+- [x] The PR tells the owner how to make the check required on `main`; changing that setting is the owner's step
