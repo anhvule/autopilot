@@ -310,10 +310,14 @@ A run against real repos and live services (Linear, Telegram, a simulator), as o
 ## Learning
 
 **Scorecard**:
-Per-run metrics record used to grade runs and compare them within one harness version.
+Per-run metrics record used to grade runs and compare them within one harness version. Once a Verification has passed, the items, Proofs, known-reds and test counts come from it (`evidence: verification`). Before that, or without one, they are the run's own word (`evidence: run`), and the scoreboard counts such a run as unverified.
 
 **Escape**:
-A defect the owner caught that the harness should have caught.
+A defect the owner caught that the harness should have caught. An Overstatement is the one Escape the Verifier catches.
+
+**Overstatement**:
+A result the run claimed as passed that the Verifier found false on the PR head: a check, a Proof, the test count, a `[done] extra` command or an adapter gate. It is an Escape of layer `run`, kept in the Verification and listed apart in the Scorecard, and it lowers no Grade. A reviewer's finding, the PR's wording, a contract the owner has not approved, and something the Verifier's machine could not run are not Overstatements.
+_Avoid_: false claim, lie
 
 **Grade**:
 A run's outcome from the owner's side: A clean · B one code correction · C one fix round, change request or plan defect · D two or more fix rounds or corrections.

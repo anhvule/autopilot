@@ -80,6 +80,17 @@ class Scoreboard(unittest.TestCase):
         self.assertIn("5 runs · grades AAAAC", out)
         self.assertIn("ESCAPE ABC-20 fix missed by review: double submit", out)
         self.assertIn("RC-1 fired in 1 of 5 runs", out)
+        self.assertIn("verified 0 · unverified 5 · overstated 0", out)  # none of them has the key
+
+    def test_the_board_counts_verified_runs_apart(self):
+        said = {"kind": "proof", "what": "A1", "why": "exit 1", "head": "a" * 40, "layer": "run", "at": "x"}
+        fake_run(self.main, "ABC-1", evidence="verification", overstated=[said])
+        fake_run(self.main, "ABC-2", evidence="run")
+        fake_run(self.main, "ABC-3", evidence="no PR")
+        out = self.r.h("scoreboard")[1]
+        self.assertIn("verified 1 · unverified 1 · no PR to verify 1 · overstated 1", out)
+        self.assertIn("OVERSTATED ABC-1 proof A1 at aaaaaaaaaaaa: exit 1", out)
+        self.assertIn("escapes 0", out)
 
     def test_an_older_scorecard_is_read_under_todays_keys(self):
         """0.7.66 and older wrote `lesson_floor_raises`. The file itself is left as it is."""

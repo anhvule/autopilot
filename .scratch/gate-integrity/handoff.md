@@ -20,7 +20,7 @@ Read this, then `spec.md`, then only the tickets in your batch. Work a small bat
 | 21 | done in two PRs, both merged |
 | 22 | done in three PRs; the last two reached the base through a fourth, #113 (see below) |
 | 25 | done in two PRs, both merged: #114 and #115 (see below) |
-| 26 | open, not needed for `main`: Scorecards read the Verification (stories 39 and 40, which no ticket had) |
+| 26 | done in one PR into `main`, from `gate-integrity/26-scorecards-read-the-verification` |
 
 18 and 19 came first because neither is blocked and both help the rest: a faster suite, and a core module for new code to import.
 
@@ -58,7 +58,7 @@ python3 skills/build/scripts/harness.py eval --reviewer security-reviewer
 
 **Merged into `main` on 2026-12-28** (#118, merge commit `5d2c15b`). It was not tried on a Mac first: the owner had no machine for it. What was never tested live is listed in the description of #118, and a real iOS design review comes first when there is a machine.
 
-**Next batch:** 26, from `main`. A ticket that edits one of the three reviewers' agent files, `run-files.md` or an eval case makes scores out of date, once there are any.
+**Next batch:** none. A ticket that edits one of the three reviewers' agent files, `run-files.md` or an eval case makes scores out of date, once there are any.
 
 ## What the next session can rely on
 
@@ -218,6 +218,13 @@ Added by 25:
 - **`gate_guard._placed()`** follows each `cd` to where it holds. The core's rule tries every folder a line visits, which is why the two are separate.
 - **The design reviewer** writes `reports/design-review.json`, and `harness ios design` records that into `reports/design.json`.
 - **`shell_words.take_balanced()`** lost its underscore.
+
+Added by 26:
+
+- **`verifier.overstated()`** lists what the run called passed and is false on the PR head. The Verification keeps it as `overstated`: `kind`, `what`, `why`.
+- **`replay.NotShown`** is for a Proof that does not hold here for a reason that does not make it false, such as a server that did not start. Raise it, and do not return the reason, when nobody can tell. A row that is false has `refuted`.
+- **`learn.verified()`** gives the Verification a run stands on now. A later failure, an owner `fix` or a new commit ends it.
+- **A Scorecard** has `evidence` (`verification`, `run` or `no PR`), `verified_head`, `run_attested`, `tests` and `overstated`. An older one has none of them, and counts as unverified.
 
 ## Choices made that the tickets left open
 
@@ -456,6 +463,15 @@ Choices made in 25 that the ticket left open:
 - **Known limits.** A run can still write a false MATCH to another file and record it with `harness ios design`: the owner accepted that, and the Verifier lists a design review as Run-attested. As for the core's files, a script that opens the file is not seen, nor is a copied folder that brings one along (`cp -r x task/ABC-1/verify`), nor a name that is only in a loop variable. A write after `cd x ||`, for when that `cd` fails, is read as being in `x`.
 - **`run-files.md`** still names only `GATE_FILES`. It was left alone because the reviewer scores cover it.
 - **Not exercised live.** No real design reviewer, simulator, Mac or Claude Code session ran with it.
+
+Choices made in 26 that the ticket left open:
+
+- **A head somebody else pushed** is never an Overstatement: the run's worktree is at another commit, so it claimed nothing about that one.
+- **What may be the machine's fault is left out**: a server that did not start, a variable that is not set, or a log that says `ENV_BLOCKED`, `ENV_FLAKY` or `UNVERIFIABLE`.
+- **A second Verification of the same head replaces the first**, its Overstatements too. One on an earlier head stays.
+- **An Overstatement does not bring a run back into the next retro**, as an owner's escape does.
+- **Known limits.** A check that is flaky, or that the owner added to the base after the run's `done`, counts as an Overstatement when it fails. The reviews, rejections and round count in a Scorecard are still the run's.
+- **Not exercised live.**
 
 Choices made in 20 that the ticket left open:
 

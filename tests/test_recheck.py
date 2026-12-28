@@ -91,12 +91,14 @@ class TestCount(Base):
         out = self.fails("test count 3 is below base 5")
         self.assertNotIn("approve-contract", out)
         self.assertEqual(self.record()["test_count"], {"head": 3, "base": 5})
+        self.assertEqual(self.overstated(), [("tests", "test count")])
         # Every copy a run can write: the main checkout's ticket, the run's contract, and one in the PR.
         text = CONTRACT + f"\n## Removed tests\n- {REMOVAL}\n"
         (self.r.main / "tickets" / "ABC-1.md").write_text(text)
         (self.r.run_dir / "contract.md").write_text(text)
         self.push("tickets/ABC-1.md", text)
         self.assertIn("harness approve-contract ABC-1", self.fails("test count 3 is below base 5"))
+        self.assertEqual(self.overstated(), [])  # the run said so, and the owner has not agreed yet
 
     def test_an_approved_contract_covers_a_drop_and_no_more(self):
         self.push("suite.txt", "Ran 3 tests\n")
@@ -150,6 +152,7 @@ class UncountedBase(Base):
 
     def test_a_base_that_cannot_be_counted_is_not_zero(self):
         self.fails("the tests cannot be counted on the base (")
+        self.assertEqual(self.overstated(), [])
         self.assertEqual(self.record()["test_count"], {"head": 3, "base": None})
 
 
@@ -165,6 +168,7 @@ class DoneExtra(Base):
         easy = self.r.main / ".harness" / "config.toml"
         easy.write_text(easy.read_text().replace("test ! -e broken", "true"))
         self.fails("[done] extra `test ! -e broken` exited 1 on the PR head")
+        self.assertEqual(self.overstated(), [("extra", "test ! -e broken")])
 
 
 class ApproveContract(Base):
@@ -252,9 +256,11 @@ class Api(UncountedBase):
         self.forge_diff()
         out = self.fails("contract diff: undeclared breaking change: removed POST /items")
         self.assertIn("FAIL contract diff", out)
+        self.assertEqual(self.overstated(), [("gate", "contract diff")])
         breaks = CONTRACT + "\n## Breaking changes\n- removed POST /items\n"
         (self.r.main / "tickets" / "ABC-1.md").write_text(breaks)
         self.assertIn("approve-contract", self.fails("undeclared breaking change: removed POST /items"))
+        self.assertEqual(self.overstated(), [])
         self.approve(breaks)
         self.passes()
 
@@ -262,6 +268,7 @@ class Api(UncountedBase):
         self.push("serve.py", "raise SystemExit('gone')\n")
         out = self.fails("its server did not start on the PR head")
         self.assertIn("FAIL contract diff", out)
+        self.assertEqual(self.overstated(), [])
 
     def test_only_what_breaks_the_released_api_counts(self):
         config = self.r.main / ".harness" / "config.toml"
