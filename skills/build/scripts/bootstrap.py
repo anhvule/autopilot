@@ -356,217 +356,250 @@ def add_exclude(main: Path, entry: str) -> None:
 
 # ---------------------------------------------------------------- doctor
 
-def cmd_doctor(a) -> int:
-    results: list[tuple[str, str]] = []
+class Checkup:
+    """What the doctor's checks read, and what two of them add to their own PASS line."""
 
-    def check(name, fn):
+    def __init__(self, main: Path, full: bool):
+        self.main, self.full = main, full
+        self.cfg = core.load_config(main, check_adapter=False)
+        self.bad_adapter = core.adapter_problem(core.adapter_name(self.cfg))
+        self.hooks_python = ""  # the Python the hooks run on
+        self.tests_ran = ""     # how many tests the round trip ran
+
+
+# Each check returns its problem, or '' when it passes.
+
+def check_single_root(c: Checkup) -> str:
+    top = core.git(Path.cwd(), "rev-parse", "--show-toplevel")
+    return "" if Path(top).resolve() == c.main.resolve() else f"run from the main checkout, not {top}"
+
+
+def check_python(c: Checkup) -> str:
+    return "" if sys.version_info >= (3, 11) else f"python {sys.version.split()[0]} < 3.11"
+
+
+def check_hooks_interpreter(c: Checkup) -> str:
+    path, missing = _hook_launch().hooks_python()
+    if not path:
+        return missing
+    c.hooks_python = path
+    return ""
+
+
+def check_config(c: Checkup) -> str:
+    if not (c.main / ".harness" / "config.toml").exists():
+        return "no .harness/config.toml (run /harness:harness-init)"
+    if c.bad_adapter:
+        return c.bad_adapter
+    return "" if (c.cfg["commands"].get("test") or "").strip() else "no [commands] test configured"
+
+
+def check_base(c: Checkup) -> str:
+    remote, b = c.cfg["repo"]["remote"], c.cfg["repo"]["base"]
+    if core.git_run(c.main, "remote", "get-url", remote).returncode:
+        return f"no remote {remote}"
+    p = core.git_run(c.main, "ls-remote", "--exit-code", "--heads", remote, b)
+    return "" if p.returncode == 0 else f"base branch {b} not found on {remote}"
+
+
+def check_gh(c: Checkup) -> str:
+    p = core.gh("auth", "status", cwd=c.main)
+    return "" if p.returncode == 0 else "gh is not authenticated (`gh auth login`)"
+
+
+def check_tools(c: Checkup) -> str:
+    missing = []
+    for name in ("setup", "typecheck", "lint", "test"):
+        cmd = (c.cfg["commands"].get(name) or "").strip()
+        words = [w for w in cmd.split() if "=" not in w]
+        if words and not shutil.which(words[0]):
+            missing.append(f"{name}: `{words[0]}` not on PATH")
+    return "; ".join(missing)
+
+
+def check_excludes(c: Checkup) -> str:
+    exclude = Path(core.git(c.main, "rev-parse", "--path-format=absolute", "--git-path", "info/exclude"))
+    lines = exclude.read_text().splitlines() if exclude.exists() else []
+    want = core.excludes() + ([".harness/"] if c.cfg["repo"].get("policy") == "team" else [])
+    miss = [w for w in want if w not in lines]
+    return f"missing from .git/info/exclude: {', '.join(miss)}" if miss else ""
+
+
+def check_secret_deny(c: Checkup) -> str:
+    rules = []
+    for name in ("settings.json", "settings.local.json"):
+        p = c.main / ".claude" / name
+        if p.exists():
+            rules += json.loads(p.read_text()).get("permissions", {}).get("deny", [])
+    want = secret_deny_rules(secret_patterns(core.SECRET_GLOBS, c.cfg.get("secrets", {}).get("patterns")))
+    miss = [d for d in want if d not in set(rules)]
+    if not miss:
+        return ""
+    return f"{len(miss)} secret deny rule(s) missing, including {miss[0]} (re-run bootstrap)"
+
+
+def check_tracked_secrets(c: Checkup) -> str:
+    tracked = [f for f in tracked_files(c.main) if core.is_secret(f, c.cfg["secrets"].get("patterns", []))]
+    return f"secret-looking files are tracked by git: {', '.join(tracked[:5])}" if tracked else ""
+
+
+def check_probes(c: Checkup) -> str:
+    found = []
+    for name, command in c.cfg["probes"].items():
         try:
-            problem = fn()
-        except Exception as e:  # doctor reports, never crashes
+            problem = probe_problem(c.main, str(command))
+        except ValueError as e:
             problem = str(e)
-        results.append((name, problem or ""))
+        if problem:
+            found.append(f"{name}: {problem}")
+    return "; ".join(found)
 
-    main = core.main_root()
-    cfg = core.load_config(main, check_adapter=False)
-    bad_adapter = core.adapter_problem(core.adapter_name(cfg))
 
-    def single_root():
-        top = core.git(Path.cwd(), "rev-parse", "--show-toplevel")
-        return "" if Path(top).resolve() == main.resolve() else f"run from the main checkout, not {top}"
-
-    def python():
-        return "" if sys.version_info >= (3, 11) else f"python {sys.version.split()[0]} < 3.11"
-
-    hooks_py = None
-
-    def hooks_interpreter():
-        nonlocal hooks_py
-        path, missing = _hook_launch().hooks_python()
-        if not path:
-            return missing
-        hooks_py = path
+def check_round_trip(c: Checkup) -> str:
+    """Setup, typecheck and tests on the base, in a worktree of their own. Only with `--full`."""
+    if not c.full:
         return ""
-
-    def config():
-        if not (main / ".harness" / "config.toml").exists():
-            return "no .harness/config.toml (run /harness:harness-init)"
-        if bad_adapter:
-            return bad_adapter
-        return "" if (cfg["commands"].get("test") or "").strip() else "no [commands] test configured"
-
-    def base():
-        remote, b = cfg["repo"]["remote"], cfg["repo"]["base"]
-        if core.git_run(main, "remote", "get-url", remote).returncode:
-            return f"no remote {remote}"
-        p = core.git_run(main, "ls-remote", "--exit-code", "--heads", remote, b)
-        return "" if p.returncode == 0 else f"base branch {b} not found on {remote}"
-
-    def gh_auth():
-        p = core.gh("auth", "status", cwd=main)
-        return "" if p.returncode == 0 else "gh is not authenticated (`gh auth login`)"
-
-    def tools():
-        missing = []
-        for name in ("setup", "typecheck", "lint", "test"):
-            cmd = (cfg["commands"].get(name) or "").strip()
-            words = [w for w in cmd.split() if "=" not in w]
-            if words and not shutil.which(words[0]):
-                missing.append(f"{name}: `{words[0]}` not on PATH")
-        return "; ".join(missing)
-
-    def excludes():
-        exclude = Path(core.git(main, "rev-parse", "--path-format=absolute", "--git-path", "info/exclude"))
-        lines = exclude.read_text().splitlines() if exclude.exists() else []
-        want = core.excludes() + ([".harness/"] if cfg["repo"].get("policy") == "team" else [])
-        miss = [w for w in want if w not in lines]
-        return f"missing from .git/info/exclude: {', '.join(miss)}" if miss else ""
-
-    def deny():
-        rules = []
-        for name in ("settings.json", "settings.local.json"):
-            p = main / ".claude" / name
-            if p.exists():
-                rules += json.loads(p.read_text()).get("permissions", {}).get("deny", [])
-        want = secret_deny_rules(secret_patterns(core.SECRET_GLOBS, cfg.get("secrets", {}).get("patterns")))
-        miss = [d for d in want if d not in set(rules)]
-        if not miss:
-            return ""
-        return f"{len(miss)} secret deny rule(s) missing, including {miss[0]} (re-run bootstrap)"
-
-    def leaked():
-        tracked = [f for f in tracked_files(main) if core.is_secret(f, cfg["secrets"].get("patterns", []))]
-        return f"secret-looking files are tracked by git: {', '.join(tracked[:5])}" if tracked else ""
-
-    def hub_remote():
-        tasks = str(cfg.get("hub", {}).get("tasks_dir") or "").strip()
-        if not tasks:
-            return ""
-        hub = hub_root(main)
-        if hub is None:
-            return "hub tasks_dir is set but no hub.toml was found; backups stay on this machine"
-        if not core.git(hub, "remote", check=False).strip():
-            return "hub has no remote; backups stay on this machine"
-        return ""
-
-    def probes():
-        found = []
-        for name, command in cfg["probes"].items():
-            try:
-                problem = probe_problem(main, str(command))
-            except ValueError as e:
-                problem = str(e)
-            if problem:
-                found.append(f"{name}: {problem}")
-        return "; ".join(found)
-
-    round_note = [""]
-
-    def round_trip():
-        if not a.full:
-            return ""
-        root = main / ".worktrees" / "_doctor"
-        log = main / ".harness" / "doctor" / "round-trip.log"
-        if root.exists():
-            core.git(main, "worktree", "remove", "--force", str(root))
-        test_cmd = str(cfg["commands"].get("test") or "")
-        typecheck = str(cfg["commands"].get("typecheck") or "")
-
-        def open_worktree() -> list[str]:
-            log.parent.mkdir(parents=True, exist_ok=True)
-            start = f"{cfg['repo']['remote']}/{cfg['repo']['base']}"
-            if core.git_run(main, "rev-parse", "--verify", "--quiet", start).returncode:
-                start = cfg["repo"]["base"]
-            core.git(main, "worktree", "add", "--quiet", "--detach", str(root), start)
-            return core.prepare_worktree(main, cfg, root, log)
-
-        def run_on_base(ad, test_cmd: str, typecheck: str) -> str:
-            notes = open_worktree()
-            bad = [n for n in notes if n.startswith("WARN")]
-            left = [slot.token for slot in core.slots() if slot.trial and slot.token in test_cmd]
-            if left:
-                bad.append(f"test command still contains {' and '.join(left)}; the round trip did not run")
-                return "; ".join(bad)
-            # iOS tests are `xcodebuild test-without-building`. The count is only
-            # real after typecheck, the same order `checks` and base_test_count use.
-            build = typecheck.replace("{root}", str(root)).strip()
-            if build:
-                build_log = log.parent / "typecheck.log"
-                built = core.run_command(build, root, build_log)
-                if built.get("raw_exit"):
-                    why = built.get("why") or f"exit {built['exit']}"
-                    bad.append(f"typecheck failed on base ({why}) → {build_log}")
-                    return "; ".join(bad)
-            regex = str(cfg["commands"].get("tests_ran_regex") or "")
-            res = core.run_command(test_cmd.replace("{root}", str(root)), root, log, regex, ad.count_tests)
-            text = log.read_text() if log.exists() else ""
-            n = res.get("tests_ran")
-            if res.get("raw_exit"):
-                bad.append(f"test command failed on base ({res.get('why', 'exit ' + str(res['exit']))}) → {log}")
-            elif n is not None and n < 0:
-                bad.append("tests_ran_regex is empty: 0-tests-ran cannot be detected")
-            elif n == 0 and regex and re.search(regex, text):
-                bad.append(f"tests_ran_regex captured 0 tests → {log}")
-            elif n == 0:
-                bad.append(f"tests_ran_regex matched nothing → {log}")
-            elif res["exit"]:
-                bad.append(f"test command failed on base ({res.get('why', 'exit ' + str(res['exit']))}) → {log}")
-            elif isinstance(n, int) and n > 0:
-                round_note[0] = f" — {n} test" if n == 1 else f" — {n} tests"
-            return "; ".join(bad)
-
-        try:
-            ad = core.load_adapter(core.adapter_name(cfg))
-            with ad.trial(cfg, main, f"{test_cmd}\n{typecheck}") as values:
-                for token, value in values.items():
-                    test_cmd, typecheck = test_cmd.replace(token, value), typecheck.replace(token, value)
-                return run_on_base(ad, test_cmd, typecheck)
-        finally:
-            if root.exists():
-                core.git(main, "worktree", "remove", "--force", str(root), check=False)
-                core.git(main, "worktree", "prune", check=False)
-
-    check("main checkout (single root)", single_root)
-    check("python ≥ 3.11", python)
-    check("hooks interpreter", hooks_interpreter)
-    check("config and adapter", config)
-    check("base branch on remote", base)
-    check("gh authenticated", gh_auth)
-    check("command tools on PATH", tools)
-    check("git excludes", excludes)
-    check("secret deny rules", deny)
-    check("no tracked secret files", leaked)
-    if cfg.get("probes"):
-        check("probe scripts", probes)
-    check("worktree round trip: setup + tests on base" + ("" if a.full else " (skipped; --full)"), round_trip)
-    hub_warn = hub_remote()
-    for name, fn in [] if bad_adapter else core.load_adapter(core.adapter_name(cfg)).doctor_checks(main, cfg):
-        check(name, fn)
-
-    failed = False
-    for name, problem in results:
-        detail = ""
-        if name == "hooks interpreter" and not problem and hooks_py:
-            detail = f" — {hooks_py}"
-        if name.startswith("worktree round trip") and not problem and round_note[0]:
-            detail = round_note[0]
-        print(f"{'PASS' if not problem else 'FAIL'} {name}{'' if not problem else ' — ' + problem}{detail}")
-        failed |= bool(problem)
-    if hub_warn:
-        print(f"WARN hub remote — {hub_warn}")
-    unapproved = approval.warning(main, cfg)
-    if unapproved:
-        print(f"WARN approved config — {unapproved}")
-    missing_globs = risk.unmatched_globs(tracked_files(main), cfg)
-    if missing_globs:
-        print(f"WARN sensitive — glob matches no file: {', '.join(missing_globs)}")
+    root = c.main / ".worktrees" / "_doctor"
+    log = c.main / ".harness" / "doctor" / "round-trip.log"
+    if root.exists():
+        core.git(c.main, "worktree", "remove", "--force", str(root))
+    test_cmd = str(c.cfg["commands"].get("test") or "")
+    typecheck = str(c.cfg["commands"].get("typecheck") or "")
     try:
-        plugin_detail = plugin_freshness.plugin_warning(plugin_freshness.plugin_root())
+        ad = core.load_adapter(core.adapter_name(c.cfg))
+        with ad.trial(c.cfg, c.main, f"{test_cmd}\n{typecheck}") as values:
+            for token, value in values.items():
+                test_cmd, typecheck = test_cmd.replace(token, value), typecheck.replace(token, value)
+            return "; ".join(run_on_base(c, ad, root, log, test_cmd, typecheck))
+    finally:
+        if root.exists():
+            core.git(c.main, "worktree", "remove", "--force", str(root), check=False)
+            core.git(c.main, "worktree", "prune", check=False)
+
+
+def open_base_worktree(c: Checkup, root: Path, log: Path) -> list[str]:
+    log.parent.mkdir(parents=True, exist_ok=True)
+    start = f"{c.cfg['repo']['remote']}/{c.cfg['repo']['base']}"
+    if core.git_run(c.main, "rev-parse", "--verify", "--quiet", start).returncode:
+        start = c.cfg["repo"]["base"]
+    core.git(c.main, "worktree", "add", "--quiet", "--detach", str(root), start)
+    return core.prepare_worktree(c.main, c.cfg, root, log)
+
+
+def run_on_base(c: Checkup, ad, root: Path, log: Path, test_cmd: str, typecheck: str) -> list[str]:
+    """What went wrong. A clean run leaves its test count in `c.tests_ran`."""
+    bad = [n for n in open_base_worktree(c, root, log) if n.startswith("WARN")]
+    left = [slot.token for slot in core.slots() if slot.trial and slot.token in test_cmd]
+    if left:
+        return [*bad, f"test command still contains {' and '.join(left)}; the round trip did not run"]
+    # iOS tests are `xcodebuild test-without-building`. The count is only
+    # real after typecheck, the same order `checks` and base_test_count use.
+    build = typecheck.replace("{root}", str(root)).strip()
+    if build:
+        build_log = log.parent / "typecheck.log"
+        built = core.run_command(build, root, build_log)
+        if built.get("raw_exit"):
+            why = built.get("why") or f"exit {built['exit']}"
+            return [*bad, f"typecheck failed on base ({why}) → {build_log}"]
+    regex = str(c.cfg["commands"].get("tests_ran_regex") or "")
+    res = core.run_command(test_cmd.replace("{root}", str(root)), root, log, regex, ad.count_tests)
+    text = log.read_text() if log.exists() else ""
+    n = res.get("tests_ran")
+    failed = f"test command failed on base ({res.get('why', 'exit ' + str(res['exit']))}) → {log}"
+    if res.get("raw_exit"):
+        bad.append(failed)
+    elif n is not None and n < 0:
+        bad.append("tests_ran_regex is empty: 0-tests-ran cannot be detected")
+    elif n == 0 and regex and re.search(regex, text):
+        bad.append(f"tests_ran_regex captured 0 tests → {log}")
+    elif n == 0:
+        bad.append(f"tests_ran_regex matched nothing → {log}")
+    elif res["exit"]:
+        bad.append(failed)
+    elif isinstance(n, int) and n > 0:
+        c.tests_ran = f"{n} test" if n == 1 else f"{n} tests"
+    return bad
+
+
+CHECKS = (
+    ("main checkout (single root)", check_single_root),
+    ("python ≥ 3.11", check_python),
+    ("hooks interpreter", check_hooks_interpreter),
+    ("config and adapter", check_config),
+    ("base branch on remote", check_base),
+    ("gh authenticated", check_gh),
+    ("command tools on PATH", check_tools),
+    ("git excludes", check_excludes),
+    ("secret deny rules", check_secret_deny),
+    ("no tracked secret files", check_tracked_secrets),
+    ("probe scripts", check_probes),
+    ("worktree round trip: setup + tests on base", check_round_trip),
+)
+
+
+def problem_of(check, *args) -> str:
+    try:
+        return check(*args) or ""
+    except Exception as e:  # doctor reports, never crashes
+        return str(e)
+
+
+def core_checks(c: Checkup) -> list[tuple[str, str, str]]:
+    """A row for each check: its name, its problem or '', and what a PASS adds."""
+    rows = []
+    for name, check in CHECKS:
+        if check is check_probes and not c.cfg.get("probes"):
+            continue
+        problem = problem_of(check, c)
+        detail = {check_hooks_interpreter: c.hooks_python, check_round_trip: c.tests_ran}.get(check, "")
+        skipped = " (skipped; --full)" if check is check_round_trip and not c.full else ""
+        rows.append((name + skipped, problem, detail if not problem else ""))
+    return rows
+
+
+def hub_warning(main: Path, cfg: dict) -> str:
+    if not str(cfg.get("hub", {}).get("tasks_dir") or "").strip():
+        return ""
+    hub = hub_root(main)
+    if hub is None:
+        return "hub tasks_dir is set but no hub.toml was found; backups stay on this machine"
+    if not core.git(hub, "remote", check=False).strip():
+        return "hub has no remote; backups stay on this machine"
+    return ""
+
+
+def globs_warning(main: Path, cfg: dict) -> str:
+    missing = risk.unmatched_globs(tracked_files(main), cfg)
+    return f"glob matches no file: {', '.join(missing)}" if missing else ""
+
+
+def plugin_warning() -> str:
+    try:
+        return plugin_freshness.plugin_warning(plugin_freshness.plugin_root())
     except Exception as e:  # a stale-plugin warning never fails doctor
-        plugin_detail = f"could not read plugin git state: {e}"
-    if plugin_detail:
-        print(f"WARN plugin — {plugin_detail}")
+        return f"could not read plugin git state: {e}"
+
+
+def cmd_doctor(a) -> int:
+    c = Checkup(core.main_root(), a.full)
+    rows = core_checks(c)
+    hub = hub_warning(c.main, c.cfg)
+    if not c.bad_adapter:
+        rows += [(name, problem_of(check), "") for name, check in
+                 core.load_adapter(core.adapter_name(c.cfg)).doctor_checks(c.main, c.cfg)]
+    for name, problem, detail in rows:
+        print(f"{'FAIL' if problem else 'PASS'} {name}" + "".join(f" — {text}" for text in (problem, detail) if text))
+    if hub:
+        print(f"WARN hub remote — {hub}")
+    for name, warning in (("approved config", lambda: approval.warning(c.main, c.cfg)),
+                          ("sensitive", lambda: globs_warning(c.main, c.cfg)),
+                          ("plugin", plugin_warning)):
+        text = warning()
+        if text:
+            print(f"WARN {name} — {text}")
+    failed = any(problem for _, problem, _ in rows)
     print("DOCTOR FAIL" if failed else "DOCTOR OK")
-    if bad_adapter:
+    if c.bad_adapter:
         return 2  # as every other command does: nothing works until the name is fixed
     return 1 if failed else 0
 

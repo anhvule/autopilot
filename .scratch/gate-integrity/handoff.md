@@ -17,18 +17,27 @@ Read this, then `spec.md`, then only the tickets in your batch. Work a small bat
 | 15 | done, one commit and a handoff note |
 | 16 | code done and merged; the baseline scores are the owner's step (see below) |
 | 17 | done, one commit and a handoff note |
-| 21 | done in two PRs |
-| 22, 25 | not started |
+| 21 | done in two PRs, both merged |
+| 22 | three stacked draft PRs (see below) |
+| 25 | not started |
 
 18 and 19 came first because neither is blocked and both help the rest: a faster suite, and a core module for new code to import.
 
-Milestones M1 and M2 are finished. M3 waits only for 16's scores, and M4 is under way. 08 (PR #95), 09 (PR #96), 10 (PR #98), 24 (PR #99), 23 (PR #100), 11 (PR #101), 13 (PR #102), 12 (PR #103), 14 (PR #104), 15 (PR #105), 16 (PR #106) and 17 (PR #107) are merged into `setup/matt-pocock-skills`.
+Milestones M1 and M2 are finished. M3 waits only for 16's scores, and M4 is under way. 08 (PR #95), 09 (PR #96), 10 (PR #98), 24 (PR #99), 23 (PR #100), 11 (PR #101), 13 (PR #102), 12 (PR #103), 14 (PR #104), 15 (PR #105), 16 (PR #106), 17 (PR #107) and 21 (PRs #108 and #109) are merged into `setup/matt-pocock-skills`.
 
 Tickets 23 (a Team repo's config) and 24 (the done gates nobody rechecks) were added on 2026-12-26, for two gaps 08 left.
 
-**16 has one box open.** PR #106 was merged without `evals/scores.json`: on 2026-12-27 the file was not on `setup/matt-pocock-skills`, and it was still missing after #107. `eval check` therefore fails when run by hand, and CI lets the missing file through until it exists. The owner runs the scoring and commits the file. Then run `eval check`, tick the ticket's last box and set it to done.
+**16 has one box open.** PR #106 was merged without `evals/scores.json`: on 2026-12-27 the file was not on `setup/matt-pocock-skills`, and it was still missing after #109, on that branch and on every other. `eval check` therefore fails when run by hand, and CI lets the missing file through until it exists. The owner runs the scoring and commits the file. Then run `eval check`, tick the ticket's last box and set it to done.
 
-21 is two pull requests, as the owner decided. The first is on `gate-integrity/21-adapter-protocol`, in draft PR #108 into the same branch: the protocol, the registry, and everything outside the guard's rules. The second is on `gate-integrity/21-guard-rules-in-adapters`, in draft PR #109 into the same branch, and holds the first one's commits: the guard is a plain module, with its iOS and API rules in their adapters. Merge #108 first.
+21 was two pull requests, as the owner decided, and both were merged on 2026-12-27: #108 (the protocol, the registry, and everything outside the guard's rules), then #109 (the guard is a plain module, with its iOS and API rules in their adapters).
+
+22 is three stacked pull requests, as the owner decided on 2026-12-27. Merge them in this order:
+
+1. `gate-integrity/22-renames-and-splits`: the renamed words, and `cmd_review` and `cmd_doctor` in parts.
+2. The typed run state.
+3. The short build skill.
+
+**Score the reviewers after 22's first PR is merged.** It changes line 104 of `run-files.md`, which the code and security scores cover (28 of the 42 runs). The owner chose that because no scores existed yet. The fresh-eyes score does not cover that file.
 
 25 (adapters name their gate files) was added on 2026-12-27. The owner kept it out of 21, which had to leave every answer of the guard as it was.
 
@@ -40,7 +49,7 @@ python3 skills/build/scripts/harness.py eval --reviewer fresh-eyes-reviewer
 python3 skills/build/scripts/harness.py eval --reviewer security-reviewer
 ```
 
-**Next batch:** 22, then 25. A ticket that edits one of the three reviewers' agent files, `run-files.md` or an eval case makes scores out of date, and scoring again is the owner's step. 22 may well do that.
+**Next batch:** 25, after 22. A ticket that edits one of the three reviewers' agent files, `run-files.md` or an eval case makes scores out of date, and scoring again is the owner's step.
 
 ## What the next session can rely on
 
@@ -170,6 +179,14 @@ Added by 21 (second PR):
 - **The order in `check_call()`** decides which refusal a call gets. Keep it when adding a rule.
 - **`adapters/ios_guard.py`** has the Tap guard, shell taps, the type command, the snapshot cache and the tx arming. **`shell_words.py`** reads a shell line, for the guard and for adapters. `gate_guard` still gets its two parsers as arguments, and could import them.
 - **25** adds one more hook there, for an adapter's gate files.
+
+Added by 22 (first PR):
+
+- **`Run.build_fingerprint()`** was `build_id()`. The saved key `build` in checks and Proofs keeps its name.
+- **`learn.read_card(path)`** reads a saved Scorecard. A key that was renamed goes in `RENAMED_KEYS`, and an older Scorecard then shows today's name. The file itself is not rewritten until something writes that Scorecard again.
+- **`review_record`, `review_resolve`, `review_status`** in `harness.py` are the three actions of `harness review`.
+- **`bootstrap.CHECKS`** lists doctor's checks: a name and a function that takes a `Checkup` and returns the problem or `''`. Add a check there.
+- **`tests/test_vocabulary.py`** fails when a retired word comes back in code.
 
 ## Choices made that the tickets left open
 
@@ -383,6 +400,13 @@ Choices made in 21 that the ticket left open:
 - **Median hook time**, base → 21, in the cloud workspace: 102 → 88 ms in a harness repo (much the same for all three adapters), 31 → 29 ms outside one.
 - **Not exercised live.** No real Claude Code session ran with the new guard, nor a Mac, a real simulator or the real UI driver.
 - **The keys in `inspect`** stay `ios_markers` and `api_markers`: `<name>_markers` for each adapter that has the hook.
+
+Decided by the owner for 22: three PRs (renames, state, skill); change line 104 and score afterwards; new Scorecards carry only the new key, and old ones are read; only what every run needs stays in the skill.
+
+Choices made in 22 that the ticket left open:
+
+- **"Verdict" stays** in the design reviewer's JSON and in `eval`: the ticket names only Tower, and the first is a saved format.
+- **Old plans and blueprints** in `docs/` keep the old words. They are dated records.
 
 Choices made in 20 that the ticket left open:
 

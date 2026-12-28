@@ -221,13 +221,16 @@ class Lifecycle(LifecycleBase):
         self.assertIn("no proof on build", out)
         self.assertIn("checks ran on", out)
 
-    def test_open_p2_blocks_until_resolved_and_lesson_floor_raises_p3(self):
+    def test_open_p2_blocks_until_resolved_and_a_review_check_raises_p3(self):
         r = self.r
         head = self.start()
         f = [{"severity": "P2", "file": "greet.py", "line": 1, "summary": "x"},
              {"severity": "P3", "file": "greet.py", "line": 2, "summary": "y", "check": "RC-1"}]
         code, out = r.h("review", "ABC-1", "record", "--file", r.review("fresh", head, f))
-        self.assertIn("LESSON FLOOR raised to P2: R1-F2", out)
+        self.assertIn("REVIEW CHECK raised to P2: R1-F2", out)
+        card = json.loads(r.h("scorecard", "ABC-1")[1])
+        self.assertEqual(card["review_check_raises"], 1)
+        self.assertNotIn("lesson_floor_raises", card)
         self.assertEqual(r.h("review", "ABC-1", "status")[0], 1)
         r.h("review", "ABC-1", "resolve", "R1-F1", "--how", "fixed")
         self.assertEqual(r.h("review", "ABC-1", "resolve", "R1-F2", "--how", "rejected")[0], 2)

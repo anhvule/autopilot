@@ -100,7 +100,7 @@ class Tower(unittest.TestCase):
                          ["PR ready · https://x/3", "needs you · A-1 needs you: pick a colour"])
         self.assertEqual({c for c, *_ in self.s.sent}, {42})
 
-    def test_delivered_pr_ready_includes_title_handoff_verdict_and_link(self):
+    def test_delivered_pr_ready_includes_title_needs_you_and_link(self):
         repo = Path(os.environ["HARNESS_HOME"]) / "repos" / "ios"
         self.write_handoff(repo, "A-3", "Nothing needs you. Good to ship.")
         self.write_autopilot_repo("ios", repo)
@@ -110,7 +110,7 @@ class Tower(unittest.TestCase):
         self.assertEqual([t for _, t, *_ in self.s.sent],
                          ["PR ready · Add a greeting screen · Nothing needs you. Good to ship. · https://x/3"])
 
-    def test_delivered_without_handoff_omits_verdict_without_inventing(self):
+    def test_delivered_without_handoff_omits_needs_you_without_inventing(self):
         repo = Path(os.environ["HARNESS_HOME"]) / "repos" / "ios"
         repo.mkdir(parents=True)
         self.write_autopilot_repo("ios", repo)
@@ -122,7 +122,7 @@ class Tower(unittest.TestCase):
         self.assertNotIn("Nothing needs you", text)
         self.assertNotIn("Good to ship", text)
 
-    def test_delivered_with_empty_needs_you_omits_verdict_without_inventing(self):
+    def test_delivered_with_empty_needs_you_omits_needs_you_without_inventing(self):
         repo = Path(os.environ["HARNESS_HOME"]) / "repos" / "ios"
         self.write_handoff(repo, "A-3", "")
         self.write_autopilot_repo("ios", repo)

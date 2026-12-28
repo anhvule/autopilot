@@ -129,7 +129,7 @@ def proofs_on_build(r: core.Run) -> tuple[dict, dict]:
 
     A companion is an e2e proof beside a device item. It does not replace that item's result.
     """
-    build = r.build_id()
+    build = r.build_fingerprint()
     latest, companions = {}, {}
     for p in core.proofs(r):
         if p.get("build") != build:
@@ -197,7 +197,7 @@ def verify_problems(r: core.Run) -> tuple[list[str], list[str], list[dict]]:
     waivers = run_waivers(r, items)
     claimed = core.contract_waivers(c["text"]) if c else {}
     unquoted = unquoted_waiver_ids(c["text"]) if c else set()
-    build = r.build_id()
+    build = r.build_fingerprint()
     latest, companions = proofs_on_build(r)
     attested = run_attested(r)
     problems, rows = [], []
