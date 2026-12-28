@@ -177,6 +177,8 @@ class AdapterFiles(GuardCase):
         self.yes("{ cd /tmp; } > task/ABC-1/reports/design.json", cwd=self.r.run_dir)
         self.yes('echo x > "$(pwd)/task/ABC-1/reports/design.json"', cwd=root)
         self.yes("rm -rf task/ABC-1/logs")
+        self.yes("echo x > task/notes/reports/design.json")  # no run has that folder
+        self.no("for t in ABC-1; do echo x > task/$t/reports/design.json; done", "gate file")
 
     def test_another_refusal_of_the_same_line_stays_as_it_was(self):
         t = "task/ABC-1"
