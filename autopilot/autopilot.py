@@ -5,7 +5,8 @@
 
 Machine config and state live in ~/.harness/autopilot/ (override with $HARNESS_HOME):
 config.toml · ledger.json · events.log · autopilot.lock · PAUSE. It never decides product questions, never
-writes into a run folder, and writes to Linear once per ticket: the move to "started".
+writes into a run folder, and writes to Linear once per ticket: the move to "started". A run's `done` is only a
+claim: the Autopilot runs the Verifier on it, and calls the ticket delivered when the Verification passes.
 """
 from __future__ import annotations
 
@@ -31,10 +32,13 @@ sys.path.insert(0, str(PLUGIN / "skills" / "build" / "scripts"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import tracker  # noqa: E402
 import trigger  # noqa: E402
+import verification  # noqa: E402
 
 HARNESS = PLUGIN / "skills" / "build" / "scripts" / "harness.py"
 LIVE = {"claimed", "dispatched", "running", "blocked", "cleaning"}
+RETRYABLE = {"failed", "lost"}  # these wait for the owner's `reset`, and only then start again
 GRACE_SECONDS = 600
+VERIFY_SECONDS = 2 * 60 * 60  # a pass waits for the Verifier, so one that hangs must end
 
 
 def home() -> Path:
@@ -66,10 +70,32 @@ class Ledger:
         self.data = json.loads(path.read_text()) if path.exists() else {}
         self.data.setdefault("tickets", {})
         self.data.setdefault("refusals", {})
+        self.data.setdefault("restarts", {})
 
     @property
     def tickets(self) -> dict:
         return self.data["tickets"]
+
+    @property
+    def restarts(self) -> dict:
+        """What the next pickup of a ticket may take over from its last try: {"unused", "resume", "since"}.
+
+        `unused`: nothing was typed into its window, so the window may be closed.
+        `resume`: its run folder is the Autopilot's own, so the new window goes on from it.
+        `since`: when that try was claimed. A run that was used later, with nothing typed, is the owner's.
+        """
+        return self.data["restarts"]
+
+    def forget(self, ticket: str) -> None:
+        """The owner's `reset`: the ticket goes through the ready checks again, and a stopped run may go on."""
+        rec = self.tickets.pop(ticket, None)
+        self.data["refusals"].pop(ticket, None)
+        if rec and (rec["status"] in RETRYABLE or rec["status"] == "claimed" or rec.get("unsure")):
+            unused = rec["status"] == "failed" or rec.get("typing") is False
+            self.restarts[ticket] = {"unused": unused, "resume": not unused or bool(rec.get("resume")),
+                                     "since": rec.get("claimed_at", 0)}
+        elif rec:
+            self.restarts.pop(ticket, None)
 
     def save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -87,10 +113,13 @@ class Ledger:
 
 def description_history(created_at: str, creator: str, nodes: list[dict]) -> list[dict]:
     """Description authors, oldest first. Creating the ticket is the first write of the description,
-    so a ticket made with its notes block and never edited was last edited by its creator."""
-    edits = [{"at": h["createdAt"], "editor": (h["descriptionUpdatedBy"] or {}).get("id", "")}
+    so a ticket made with its notes block and never edited was last edited by its creator.
+
+    Linear groups edits made close together and does not say who came last. A group by several people
+    names them all, which is nobody's id, so it never counts as the owner's edit."""
+    edits = [{"at": h["createdAt"], "editor": ",".join(u["id"] for u in h["descriptionUpdatedBy"] or [])}
              for h in nodes if h.get("updatedDescription")]
-    return [{"at": created_at, "editor": creator}, *edits]
+    return [{"at": created_at, "editor": creator}, *sorted(edits, key=lambda e: e["at"])]
 
 
 def _unwrap_wrapped(text: str) -> str:
@@ -137,14 +166,27 @@ def contract_text(ticket: dict) -> str:
 class Linear(tracker.Linear):
     """The shared client plus the Autopilot's own queries, and its one write."""
 
+    HISTORY = "nodes{createdAt updatedDescription descriptionUpdatedBy{id}} pageInfo{hasNextPage endCursor}"
+
+    def history_nodes(self, ticket: str, page: dict) -> list[dict]:
+        """History back to the last description edit. Linear gives the newest entries first, 50 to a page,
+        and a move or a label is an entry too, so that edit can be on a later page."""
+        nodes = list(page["nodes"])
+        while page["pageInfo"]["hasNextPage"] and not any(h.get("updatedDescription") for h in nodes):
+            page = self.q("query($i:String!,$a:String!){issue(id:$i){history(first:50,after:$a){" + self.HISTORY + "}}}",
+                          {"i": ticket, "a": page["pageInfo"]["endCursor"]})["issue"]["history"]
+            nodes += page["nodes"]
+        return nodes
+
     def candidates(self, owner: str) -> list[dict]:
         data = self.q("""query($o:ID!){ issues(filter:{assignee:{id:{eq:$o}},state:{type:{in:["unstarted","started","backlog"]}}}){
           nodes{ identifier title description createdAt creator{id} state{type} assignee{id} team{key}
-                 history(first:50){nodes{createdAt updatedDescription descriptionUpdatedBy{id}}}
+                 history(first:50){""" + self.HISTORY + """}
                  inverseRelations{nodes{type issue{identifier state{type}}}} } } }""", {"o": owner})
         out = []
         for n in data["issues"]["nodes"]:
-            hist = description_history(n["createdAt"], (n["creator"] or {}).get("id", ""), n["history"]["nodes"])
+            hist = description_history(n["createdAt"], (n["creator"] or {}).get("id", ""),
+                                       self.history_nodes(n["identifier"], n["history"]))
             out.append({"id": n["identifier"], "title": n["title"], "description": n["description"] or "",
                         "assignee": (n["assignee"] or {}).get("id"), "state_type": n["state"]["type"],
                         "team": n["team"]["key"], "description_history": hist,
@@ -179,11 +221,14 @@ class Real:
                            capture_output=True, text=True)
         return json.loads(p.stdout) if p.returncode == 0 and p.stdout.strip() else None
 
-    def existing(self, repo_path: str, ticket: str) -> str | None:
-        if (Path(repo_path) / "task" / ticket / "state.yaml").exists():
+    def existing(self, repo_path: str, ticket: str, skip: frozenset = frozenset()) -> str | None:
+        """What shows that somebody already works on this ticket. `skip` names what is known to be the Autopilot's."""
+        if "run folder" not in skip and (Path(repo_path) / "task" / ticket / "state.yaml").exists():
             return "run folder"
-        if self.terminal.status(ticket) != "missing":
+        if "terminal window" not in skip and self.terminal.status(ticket) != "missing":
             return "terminal window"
+        if "open PR" in skip:
+            return None
         p = subprocess.run(["gh", "pr", "list", "--state", "open", "--search", ticket, "--json", "number"],
                            cwd=repo_path, capture_output=True, text=True)
         return "open PR" if p.returncode == 0 and json.loads(p.stdout or "[]") else None
@@ -192,6 +237,32 @@ class Real:
         p = subprocess.run(["gh", "pr", "view", pr, "--json", "state", "-q", ".state"], cwd=repo_path,
                            capture_output=True, text=True)
         return p.stdout.strip() or "UNKNOWN"
+
+    def pr_head(self, repo_path: str, pr: str) -> str:
+        p = subprocess.run(["gh", "pr", "view", pr, "--json", "headRefOid", "-q", ".headRefOid"], cwd=repo_path,
+                           capture_output=True, text=True)
+        return p.stdout.strip() if p.returncode == 0 else ""
+
+    def verification(self, repo_path: str, ticket: str, head: str) -> dict | None:
+        return verification.load(Path(repo_path), ticket, head)
+
+    def approve_contract(self, repo_path: str, ticket: str, text: str) -> None:
+        """The owner made the last edit to this text and marked it ready: that is the approval."""
+        verification.approve_contract(Path(repo_path), ticket, text, "autopilot")
+
+    def verify(self, repo_path: str, ticket: str) -> str:
+        """Run the Verifier. The result is the Verification it stores; this returns its last line, for an error."""
+        try:
+            p = subprocess.run([sys.executable, str(HARNESS), "verify", ticket], cwd=repo_path,
+                               capture_output=True, text=True, timeout=VERIFY_SECONDS)
+        except subprocess.TimeoutExpired:
+            return f"the Verifier ran for {VERIFY_SECONDS // 3600} hours and was stopped"
+        return ((p.stdout + p.stderr).strip().splitlines() or ["the Verifier said nothing"])[-1]
+
+    def run_used_at(self, repo_path: str, ticket: str) -> float:
+        """When a session last held this run: `init` and the heartbeat both write its lock file."""
+        path = Path(repo_path) / "task" / ticket / ".lock"
+        return path.stat().st_mtime if path.exists() else 0.0
 
     def cleaned(self, repo_path: str, ticket: str) -> bool:
         # cleanup moves the whole run folder into the archive, so the folder going away is the signal.
@@ -207,6 +278,15 @@ class Real:
 
 
 # ---------------------------------------------------------------- the pass
+
+def build_command(tid: str, rec: dict) -> str:
+    hub = f" --hub {rec['hub']}" if rec.get("hub") else ""
+    return f"/harness:build {tid} --unattended --contract {rec['contract']}{hub}"
+
+
+def passed(found: dict | None) -> bool:
+    return bool(found) and found["result"] == verification.PASS
+
 
 class Pass:
     def __init__(self, cfg: dict, ledger: Ledger, deps, dry_run: bool = False):
@@ -264,13 +344,10 @@ class Pass:
                     self.refuse(tid, reason)
                 continue
             rcfg = self.cfg["repos"][repo]
-            existing = self.d.existing(rcfg["path"], tid)
+            skip = self.leftovers(tid, rcfg["path"])
+            existing = self.d.existing(rcfg["path"], tid, skip)
             if existing:
-                s = self.d.harness_state(rcfg["path"], tid)
-                self.ledger.tickets[tid] = {"status": "adopted", "repo": repo, "adopted_from": existing,
-                                            "active": bool(s and not s["done"])}
-                self.save()
-                self.event(f"adopted {tid} ({existing} already exists)")
+                self.adopt(tid, repo, existing)
                 continue
             open_blockers = [b["id"] for b in t.get("blocked_by", []) if b["state_type"] != "completed"]
             if open_blockers:
@@ -286,33 +363,69 @@ class Pass:
             if self.dry:
                 print(f"would pick up {tid} → {repo}")
                 continue
+            resume = "run folder" in skip
             contract = home() / "contracts" / f"{tid}.md"
-            contract.parent.mkdir(parents=True, exist_ok=True)
-            contract.write_text(contract_text(t))
+            if not resume:  # a run that goes on keeps the contract it started with. 0.7.55 and older did not sign it
+                contract.parent.mkdir(parents=True, exist_ok=True)
+                contract.write_text(contract_text(t))
+                # Signed before the run exists: a run can edit the file, and the Verifier does not read it.
+                self.d.approve_contract(rcfg["path"], tid, contract_text(t))
+            self.ledger.restarts.pop(tid, None)
             self.ledger.tickets[tid] = {"status": "claimed", "repo": repo, "ai": rcfg["ai"],
-                                        "title": t.get("title", ""), "claimed_at": self.d.now(),
-                                        "hub": notes.get("mc", ""), "contract": str(contract)}
+                                        "title": t.get("title", ""), "claimed_at": self.d.now(), "typing": False,
+                                        "hub": notes.get("mc", ""), "contract": str(contract),
+                                        **({"resume": True} if resume else {})}
             self.save()
-            self.dispatch(tid)
+            self.dispatch(tid, close="terminal window" in skip)
+
+    def leftovers(self, tid: str, path: str) -> frozenset:
+        """What the last try left that this pickup may take over. Anything else means the ticket is adopted.
+
+        A window is taken over when its agent is dead, or when it is idle and nothing was typed into it.
+        """
+        last = self.ledger.restarts.get(tid)
+        if not last:
+            return frozenset()
+        term, s = self.d.terminal.status(tid), self.d.harness_state(path, tid)
+        if term == "busy" or (term == "idle" and not last["unused"]):
+            return frozenset()  # somebody works there
+        window = frozenset() if term == "missing" else frozenset({"terminal window"})
+        if not s:
+            return window
+        if last["unused"] and self.d.run_used_at(path, tid) > last["since"]:
+            return frozenset()
+        # The run's own PR, if it got that far, is no reason to leave the run alone.
+        return window | {"run folder", "open PR"} if last["resume"] and not s["done"] else frozenset()
+
+    def adopt(self, tid: str, repo: str, existing: str) -> None:
+        s = self.d.harness_state(self.cfg["repos"][repo]["path"], tid)
+        self.ledger.tickets[tid] = {"status": "adopted", "repo": repo, "adopted_from": existing,
+                                    "active": bool(s and not s["done"])}
+        self.ledger.restarts.pop(tid, None)
+        self.save()
+        self.event(f"adopted {tid} ({existing} already exists)")
 
     def save(self) -> None:
         if not self.dry:
             self.ledger.save()
 
-    def dispatch(self, tid: str) -> None:
+    def dispatch(self, tid: str, close: bool = False) -> None:
         rec = self.ledger.tickets[tid]
         path = self.cfg["repos"][rec["repo"]]["path"]
         words = " ".join(rec["title"].split()[:4])
         try:
             agent = self.cfg["ai"][rec["ai"]]["cmd"]
+            if close:
+                self.d.terminal.close(tid)
             self.d.terminal.start(tid, words, path, agent)
             cwd = self.d.terminal.cwd(tid)
             if not cwd or Path(cwd).resolve() != Path(path).resolve():
                 raise RuntimeError(f"window cwd is {cwd}, expected {path}")
             if not self.d.terminal.wait_ready(tid):
                 raise RuntimeError("agent never showed its prompt: look at its window (a trust or warning dialog?)")
-            hub = f" --hub {rec['hub']}" if rec.get("hub") else ""
-            self.d.terminal.send(tid, f"/harness:build {tid} --unattended --contract {rec['contract']}{hub}")
+            rec["typing"] = True  # saved first: after a crash, False proves that nothing was sent
+            self.save()
+            self.d.terminal.send(tid, build_command(tid, rec))
         except Exception as e:  # noqa: BLE001
             rec["status"] = "failed"
             self.save()
@@ -321,14 +434,68 @@ class Pass:
         rec["status"] = "dispatched"
         self.save()
         self.event(f"dispatched {tid} → {rec['repo']}")
+        self.mark_started(tid)
+
+    def mark_started(self, tid: str) -> None:
         try:  # the agent is already running: a Linear failure must not make it untracked
             self.d.linear.mark_started(tid)
         except Exception as e:  # noqa: BLE001
             self.event(f"{tid} is running but the Linear move to started failed: {e}", notify=True)
 
+    def recover(self, tid: str, rec: dict) -> None:
+        """A ticket still at claimed when a pass starts: the lock is ours, so the pass that claimed it is dead.
+
+        It is released only when no run can exist. When the build command may have been typed, it is never
+        typed again: a run folder shows that it was, and without one the owner looks.
+        """
+        path, term = self.cfg["repos"][rec["repo"]]["path"], self.d.terminal.status(tid)
+        s = self.d.harness_state(path, tid)
+        if self.arrived(tid, rec, path, s):
+            if rec.get("typing") is False:
+                return self.adopt(tid, rec["repo"], "run folder")  # nothing was sent: the owner started this one
+            self.found_started(tid, rec, s)
+            return self.watch_one(tid, rec)
+        if term == "missing":
+            return self.release(tid, rec, "no window is left and no run started")
+        if rec.get("typing") is False and term != "busy":
+            return self.release(tid, rec, "nothing was sent to its window", close=True)
+        if term == "dead":
+            return self.set_status(tid, rec, "lost", f"{tid} lost: Autopilot stopped at dispatch, and the agent is gone")
+        if self.d.now() - rec["claimed_at"] > GRACE_SECONDS:
+            rec["unsure"] = rec["no_state_notified"] = True
+            self.set_status(tid, rec, "blocked", f"{tid}: Autopilot stopped at dispatch and cannot tell whether the build "
+                            f"command was sent. Look at its window. If it was not, type `{build_command(tid, rec)}` there, "
+                            f"or close the window and run `autopilot.py reset {tid}`", notify=True)
+
+    def arrived(self, tid: str, rec: dict, path: str, s: dict | None) -> bool:
+        """The run shows that this claim's build command got there. A run folder from an earlier try is no proof."""
+        return bool(s) and (not rec.get("resume") or self.d.run_used_at(path, tid) > rec["claimed_at"])
+
+    def release(self, tid: str, rec: dict, why: str, close: bool = False) -> None:
+        """Forget a claim that started nothing. The pickup of this same pass runs the ready checks on it again."""
+        if close and not self.dry:
+            self.d.terminal.close(tid)
+        self.ledger.tickets.pop(tid)
+        if rec.get("resume") or self.dry:  # a dry run closed nothing, so its pickup must look past the window
+            self.ledger.restarts[tid] = {"unused": self.dry, "resume": bool(rec.get("resume")),
+                                         "since": rec["claimed_at"]}
+        self.save()
+        self.event(f"{'would release' if self.dry else 'released'} {tid}: Autopilot stopped after claiming it, {why}")
+
+    def found_started(self, tid: str, rec: dict, s: dict) -> None:
+        """The build command did arrive, but the pass died before it could say so, here or in Linear."""
+        rec.pop("unsure", None)
+        rec["status"] = "dispatched"
+        self.save()
+        self.event(f"{tid} was dispatched before Autopilot stopped")
+        if not self.dry and not s["done"] and not s["pr"]:
+            self.mark_started(tid)
+
     def watch(self) -> None:
         for tid, rec in list(self.ledger.tickets.items()):
-            if rec["status"] in ("dispatched", "running", "blocked", "delivered", "cleaning"):
+            if rec["status"] == "claimed" and rec.get("repo") in self.cfg["repos"]:
+                self.recover(tid, rec)
+            elif rec["status"] in ("dispatched", "running", "blocked", "delivered", "cleaning"):
                 self.watch_one(tid, rec)
             elif rec["status"] == "adopted" and rec.get("repo") in self.cfg["repos"]:
                 self.watch_adopted(tid, rec)
@@ -363,20 +530,96 @@ class Pass:
                 self.event(f"{tid}: no run state {GRACE_SECONDS // 60} min after dispatch", notify=True)
             return
         if s["done"]:
-            if rec["status"] != "delivered":
-                self.set_status(tid, rec, "delivered", f"{tid} delivered {s['pr']}", notify=True)
-            return self.try_cleanup(tid, rec, path, s, term)
+            state = self.d.pr_state(path, s["pr"]) if s["pr"] else ""
+            if state == "UNKNOWN":
+                return print(f"{tid}: cannot read the state of {s['pr']}; trying again on the next pass")
+            if state == "MERGED":
+                return self.settle_merged(tid, rec, term)
+            return self.settle_claim(tid, rec, path, s["pr"])
+        rec.pop("verified_head", None)  # working again: its next claim is a new one
         if term in ("missing", "dead") and not s["pr"]:
             return self.set_status(tid, rec, "lost", f"{tid} lost: agent gone before a PR")
+        if s.get("returned") and term == "idle" and self.d.pr_state(path, s["pr"]) == "MERGED":
+            return self.clean_up(tid, rec)  # the owner merged it as it was
+        if rec.get("unsure"):
+            if not self.arrived(tid, rec, path, s):
+                return
+            self.found_started(tid, rec, s)
+        self.watch_open(tid, rec, s, term)
+
+    def watch_open(self, tid: str, rec: dict, s: dict, term: str) -> None:
+        """A run that is not over: it waits on the owner, has a claim back from the Verifier, or is working."""
         if s["waiting"]:
             if rec["status"] != "blocked":
                 self.set_status(tid, rec, "blocked", f"{tid} needs you: {s['waiting_reason']}", notify=True)
+        elif s.get("returned") and rec.get("returned") != s["returned"]:
+            self.hand_back(tid, rec, s, term)
         elif rec["status"] != "running":
+            if rec["status"] == "blocked" and term == "idle":  # answered from Tower: nobody has told the run
+                if self.dry:
+                    return print(f"would tell {tid} to go on")
+                self.d.terminal.send(tid, f"/harness:build {tid} --unattended --answered")
             self.set_status(tid, rec, "running", f"{tid} running")
 
-    def try_cleanup(self, tid: str, rec: dict, path: str, s: dict, term: str) -> None:
-        if not s["pr"] or self.d.pr_state(path, s["pr"]) != "MERGED" or term != "idle":
+    def hand_back(self, tid: str, rec: dict, s: dict, term: str) -> None:
+        """Tell the run, once, that its claim failed. The findings are in its run folder."""
+        if term in ("missing", "dead"):
+            if rec["status"] != "blocked":
+                self.set_status(tid, rec, "blocked", f"{tid} not verified {s['pr']}, and its window is gone", notify=True)
             return
+        if self.dry:
+            return print(f"would send {tid} back to its run")
+        self.d.terminal.send(tid, f"/harness:build {tid} --unattended --returned")
+        rec["returned"] = s["returned"]
+        self.set_status(tid, rec, "running", f"{tid} not verified {s['pr']}: sent back to the run")
+
+    def settle_merged(self, tid: str, rec: dict, term: str) -> None:
+        """The owner has merged it, so nothing is left to decide: the Verifier never runs, whatever the window does.
+
+        A ledger from before 0.7.52 holds delivered tickets that nobody verified, and some were merged long ago.
+        """
+        if term == "idle":
+            self.clean_up(tid, rec)
+        elif term in ("missing", "dead") and rec["status"] != "delivered":
+            self.adopt(tid, rec["repo"], "merged PR")  # no window to clean up from, and it must not hold a cap slot
+
+    def settle_claim(self, tid: str, rec: dict, path: str, pr: str) -> None:
+        """The run claims done. Delivered needs a passing Verification of the PR's head as it is now.
+
+        The Verifier runs once per claim and head. A failure the run can fix sends the claim back, and the run
+        is told. Any other one blocks the ticket: the owner can run the Verifier again by hand, and the next
+        pass reads the new result.
+        """
+        if not pr:
+            if rec["status"] != "blocked":
+                self.set_status(tid, rec, "blocked", f"{tid} ended without a PR: look at its window", notify=True)
+            return
+        head = self.d.pr_head(path, pr)
+        if not head:
+            return print(f"{tid}: cannot read the head of {pr}; trying again on the next pass")
+        found, said = self.d.verification(path, tid, head), ""
+        if not passed(found) and rec.get("verified_head") != head:
+            if self.dry:
+                return print(f"would verify {tid} at {head[:12]}")
+            said = self.d.verify(path, tid)
+            found = self.d.verification(path, tid, head)
+            if not found and self.d.pr_head(path, pr) != head:
+                return  # the head moved while the Verifier worked: the next pass takes the new one
+            rec["verified_head"] = head
+            self.save()
+            now = self.d.harness_state(path, tid)
+            if not passed(found) and now and not now["done"]:
+                rec.pop("verified_head")
+                self.event(f"{tid} not verified {pr}: {'; '.join(found['problems']) if found else said}")
+                return self.watch_open(tid, rec, now, self.d.terminal.status(tid))
+        if passed(found):
+            if rec["status"] != "delivered":
+                self.set_status(tid, rec, "delivered", f"{tid} delivered {pr}", notify=True)
+        elif said or rec["status"] != "blocked":  # told once
+            why = "; ".join(found["problems"]) if found else said or "no Verification"
+            self.set_status(tid, rec, "blocked", f"{tid} not verified {pr}: {why}", notify=True)
+
+    def clean_up(self, tid: str, rec: dict) -> None:
         if self.dry:
             return print(f"would clean up {tid}")
         self.d.terminal.send(tid, f"/harness:build-cleanup {tid}")
@@ -384,6 +627,8 @@ class Pass:
 
     def watch_cleanup(self, tid: str, rec: dict, path: str, term: str) -> None:
         if self.d.cleaned(path, tid):
+            if self.dry:
+                return print(f"would close the window of {tid}: it is cleaned")
             self.d.terminal.close(tid)
             return self.set_status(tid, rec, "cleaned", f"{tid} cleaned")
         if term in ("idle", "dead", "missing"):  # the command returned or the agent is gone, nothing archived
@@ -472,9 +717,9 @@ def main(argv: list[str] | None = None, deps=None) -> int:
         ledger = Ledger(ledger_path)
         t = a.ticket.upper()
         if a.cmd == "reset":
-            ledger.tickets.pop(t, None)
-            ledger.data["refusals"].pop(t, None)
+            ledger.forget(t)
         else:
+            ledger.restarts.pop(t, None)
             ledger.tickets[t] = {"status": "adopted", "repo": "-", "adopted_from": "by hand"}
         ledger.save()
         print(f"{a.cmd} {t}")

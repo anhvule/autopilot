@@ -7,6 +7,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -15,6 +16,15 @@ import plugin_freshness
 
 RANK = {"P1": 1, "P2": 2, "P3": 3}
 WITHIN = 5
+# The reviewers that need a saved score. A plan or design reviewer has none.
+SCORED = ("code-reviewer", "fresh-eyes-reviewer", "security-reviewer")
+SCHEMA = Path("skills") / "build" / "references" / "run-files.md"
+# The git commands a reviewer needs. None of these runs another program or changes the repo.
+GIT_READS = ("diff", "log", "show", "rev-parse", "blame", "status", "ls-files", "ls-tree", "cat-file", "merge-base")
+
+# What a headless reviewer is told about `limits`. The Verifier says the same.
+READ_ONLY = """- Run git only as `git -C <ROOT> …`, one command at a time, to read. Every other command is refused, and so is a file outside ROOT and this folder."""
+WRITE_OUT = """- Write OUT even when you find nothing: `"findings": []`. A review without OUT counts as failed."""
 
 
 class ReviewerError(Exception):
@@ -82,18 +92,25 @@ def case_triggers(case: Path, repo: Path) -> list[str]:
     return out
 
 
-def prompt_for(reviewer: str, body: str, repo: Path, range_: str, out: Path, case: Path) -> str:
-    """The same inputs a real run gives this reviewer. Fresh-eyes gets no contract or run folder."""
-    lines = [body, "", f"ROOT: {repo}", f"RANGE: {range_}", f"OUT: {out}"]
-    schema = _root() / "skills" / "build" / "references" / "run-files.md"
+def prompt_for(reviewer: str, body: str, repo: Path, range_: str, folder: Path, case: Path) -> str:
+    """The same inputs a real run gives this reviewer. Fresh-eyes gets no contract or run folder.
+
+    What it has to read is copied into its folder, because it may read nothing outside that and the repo.
+    """
+    lines = [body, "", "**Nobody is there to answer a question.**", READ_ONLY, WRITE_OUT,
+             "", f"ROOT: {repo}", f"RANGE: {range_}", f"OUT: {folder / 'out.json'}"]
+    schema = folder / "run-files.md"
+    if reviewer != "fresh-eyes-reviewer":
+        shutil.copyfile(_root() / SCHEMA, schema)
     if reviewer == "security-reviewer":
         triggers = "; ".join(case_triggers(case, repo)) or "none"
         lines += [f"TRIGGERS: {triggers}", f"SCHEMA: {schema}"]
     elif reviewer != "fresh-eyes-reviewer":
-        run = Path(tempfile.mkdtemp(prefix="eval-run-"))
-        (run / "intent.md").write_text((case / "intent.md").read_text())
-        contract = (case / "contract.md").resolve()
-        (run / "state.yaml").write_text(f'contract: "{contract}"\n')
+        run = folder / "run"
+        run.mkdir()
+        shutil.copyfile(case / "intent.md", run / "intent.md")
+        shutil.copyfile(case / "contract.md", run / "contract.md")
+        (run / "state.yaml").write_text(f'contract: "{run / "contract.md"}"\n')
         lines += [f"RUN: {run}", f"SCHEMA: {schema}"]
     return "\n".join(lines) + "\n"
 
@@ -133,10 +150,28 @@ def caught(findings: list, expect: dict) -> bool:
     return False
 
 
-def run_reviewer(program: str, model: str, effort: str, prompt: str, cwd: Path) -> subprocess.CompletedProcess[str]:
+def limits(root: Path, folder: Path) -> list[str]:
+    """Flags that keep a reviewer to reading ROOT and writing in its folder.
+
+    It starts in that folder, so no settings, hook, MCP server or guide in the PR's tree is loaded.
+    """
+    return ["--output-format", "json", "--add-dir", str(root), "--setting-sources", "user", "--strict-mcp-config",
+            "--permission-mode", "dontAsk", "--tools", "Read,Grep,Glob,Bash,Write",
+            "--allowedTools", f"Edit(/{folder}/**)", *(f"Bash(git -C {root} {name}:*)" for name in GIT_READS)]
+
+
+def failed_inside(stdout: str) -> bool:
+    try:
+        return json.loads(stdout).get("is_error") is True
+    except (ValueError, AttributeError):
+        return False
+
+
+def run_reviewer(program: str, model: str, effort: str, prompt: str, cwd: Path, *flags: str,
+                 timeout: float | None = None) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        [program, "-p", prompt, "--model", model, "--effort", effort],
-        cwd=cwd, capture_output=True, text=True,
+        [program, "-p", prompt, "--model", model, "--effort", effort, *flags],
+        cwd=cwd, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=timeout,
     )
 
 
@@ -145,21 +180,27 @@ def score_case(reviewer: str, case_name: str) -> str:
     expect = json.loads((case / "expect.json").read_text())
     model, effort, body = agent_parts(agent_file(reviewer))
     repo, range_ = build_repo(case)
-    fd, name = tempfile.mkstemp(prefix="eval-out-", suffix=".json")
-    os.close(fd)
-    out = Path(name)
-    prompt = prompt_for(reviewer, body, repo, range_, out, case)
+    repo = repo.resolve()  # a permission rule holds the real path, and macOS links its temp folder
+    folder = Path(tempfile.mkdtemp(prefix="eval-out-")).resolve()
+    prompt = prompt_for(reviewer, body, repo, range_, folder, case)
     program = os.environ.get("HARNESS_CLAUDE", "claude")
-    result = run_reviewer(program, model, effort, prompt, repo)
-    if result.returncode != 0:
-        raise ReviewerError(f"{reviewer} {case_name}: error: reviewer exited {result.returncode}")
     try:
-        findings = json.loads(out.read_text())["findings"]
+        result = run_reviewer(program, model, effort, prompt, folder, *limits(repo, folder))
+    except OSError as e:
+        raise ReviewerError(f"{reviewer} {case_name}: error: reviewer could not start: {e}")
+    log = folder / "reviewer.log"
+    log.write_text(result.stdout + result.stderr)
+    if result.returncode != 0:
+        raise ReviewerError(f"{reviewer} {case_name}: error: reviewer exited {result.returncode}; read {log}")
+    if failed_inside(result.stdout):
+        raise ReviewerError(f"{reviewer} {case_name}: error: reviewer ended with an error; read {log}")
+    try:
+        findings = json.loads((folder / "out.json").read_text())["findings"]
         if not isinstance(findings, list):
             raise TypeError
     except (OSError, json.JSONDecodeError, KeyError, TypeError):
         raise ReviewerError(
-            f"{reviewer} {case_name}: error: reviewer wrote nothing this command can score")
+            f"{reviewer} {case_name}: error: reviewer wrote nothing this command can score; read {log}")
     return verdict(findings, expect)
 
 
@@ -178,7 +219,7 @@ def fingerprint(reviewer: str) -> str:
     digest = hashlib.sha256()
     digest.update(agent_file(reviewer).read_bytes())
     if reviewer != "fresh-eyes-reviewer":
-        digest.update((_root() / "skills" / "build" / "references" / "run-files.md").read_bytes())
+        digest.update((_root() / SCHEMA).read_bytes())
     root = _root() / "evals" / "cases"
     for path in case_files():
         digest.update(path.relative_to(root).as_posix().encode())
@@ -224,13 +265,27 @@ def is_worse(old: dict, rows: list[tuple[str, str]]) -> bool:
 
 
 def cmd_check() -> int:
-    stale = []
-    for reviewer, row in load_scores().items():
-        if row.get("fingerprint") != fingerprint(reviewer):
-            stale.append(f"{reviewer} is out of date: harness eval --reviewer {reviewer}")
-    if stale:
-        raise core.Fail("\n".join(stale))
+    scores, problems = load_scores(), []
+    for reviewer in SCORED:
+        if reviewer not in scores:
+            problems.append(f"{reviewer} has no saved score: harness eval --reviewer {reviewer}")
+        elif scores[reviewer].get("fingerprint") != fingerprint(reviewer):
+            problems.append(f"{reviewer} is out of date: harness eval --reviewer {reviewer}")
+    if problems:
+        raise core.Fail("\n".join(problems))
     return 0
+
+
+def confirm(reviewer: str, runs: int) -> None:
+    """Ask before tokens are spent. With nobody to ask, refuse."""
+    model, _, _ = agent_parts(agent_file(reviewer))
+    what = f"{runs} reviewer run{'' if runs == 1 else 's'} of {reviewer} on {model}"
+    if not sys.stdin or not sys.stdin.isatty():
+        raise core.Fail(f"no reviewer was started: this is {what}, it spends tokens, "
+                        "and there is no terminal to ask on. Pass --yes to run it")
+    print(f"This starts {what}, and spends tokens. Go on? [y/N] ", end="", flush=True)
+    if sys.stdin.readline().strip().lower() not in ("y", "yes"):
+        raise core.Fail("no reviewer was started")
 
 
 def cmd_eval(a) -> int:
@@ -238,11 +293,15 @@ def cmd_eval(a) -> int:
         return cmd_check()
     if not a.reviewer:
         raise core.Usage("eval needs --reviewer")
+    if a.reviewer not in SCORED:
+        raise core.Usage(f"{a.reviewer} is not scored: use one of {', '.join(SCORED)}")
     if a.repeat < 1:
         raise core.Usage("--repeat must be at least 1")
     names = [a.case] if a.case else case_names()
     if a.case and a.case not in case_names():
         raise core.Usage(f"no eval case {a.case}")
+    if not a.yes:
+        confirm(a.reviewer, len(names) * a.repeat)
     rows = []
     try:
         for name in names:
@@ -259,15 +318,17 @@ def cmd_eval(a) -> int:
             raise core.Fail(f"{a.reviewer} score is worse than the saved one: pass --reason")
         model, _, _ = agent_parts(agent_file(a.reviewer))
         save_score(a.reviewer, model, rows, reason)
+        print(f"saved to {scores_path()}")
     return 0
 
 
 def register(sub) -> None:
     s = sub.add_parser("eval", help="score a reviewer on a planted diff")
     s.add_argument("action", nargs="?", choices=["check"],
-                   help="check compares saved fingerprints and does not run a reviewer")
-    s.add_argument("--reviewer", help="agent name, such as fresh-eyes-reviewer")
+                   help="check fails on a missing or out-of-date score, and does not run a reviewer")
+    s.add_argument("--reviewer", help="one of " + ", ".join(SCORED))
     s.add_argument("--case", help="one case directory name under evals/cases")
     s.add_argument("--repeat", type=int, default=1, help="run each case this many times")
+    s.add_argument("--yes", action="store_true", help="start the reviewers without asking")
     s.add_argument("--reason", help="why a worse score replaces the saved one")
     s.set_defaults(fn=cmd_eval)

@@ -142,9 +142,8 @@ class SameTestsAreOneCommand(unittest.TestCase):
 
     def test_every_adapter_supplies_the_reduction(self):
         import core
-        import adapters
-        for name in adapters.NAMES:
-            self.assertTrue(callable(core.load_adapter(name).selected_tests), name)
+        for ad in core.all_adapters():
+            self.assertTrue(ad.selected_tests(["python3", "-m", "pytest", "test_a.py"]), ad.name)
 
     def test_naming_the_saved_call_does_not_make_a_probe_distinct(self):
         probe = "harness api probe ABC-1 /v1/items --save "

@@ -4,6 +4,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+import ci_proofs
 import core
 import diagnosis
 import flaky
@@ -41,13 +42,14 @@ def forward_states(r: core.Run) -> dict[str, str]:
 
 def pr_body_problems(r: core.Run, body: str, forward: bool = False) -> list[str]:
     """What a draft PR body of this run lacks. `forward`: the Forward-port's body."""
+    body = ci_proofs.strip(body)
     items = forward_port.body_items(r) if forward else core.parse_intent(r.dir / "intent.md")
     sec = core.sections(body)
     problems = [f"PR body missing `## {s}`" for s in ("What", "Proof", "Notes") if s.lower() not in sec]
     proof = sec.get("proof", "")
     held = forward_states(r) if forward else index_states(r)
     for i in items:
-        lines = [line for line in proof.splitlines() if re.search(rf"\b{i['id']}\b", line)]
+        lines = verify_index.item_lines(proof, i["id"])
         if not lines:
             problems.append(f"`## Proof` has no line for {i['id']}")
             continue
@@ -60,12 +62,16 @@ def pr_body_problems(r: core.Run, body: str, forward: bool = False) -> list[str]
                 problems.append(f"`## Proof` shows {i['id']} as PASS; a waiver is WAIVED")
         elif said and state:
             problems.append(f"`## Proof` shows {i['id']} as PASS; the index holds it as {state}")
+    if not forward:
+        problems += verify_index.undisclosed(proof, verify_index.run_attested(r))
     problems += risk.problems(r, body)
     notes = sec.get("notes", "")
     for finding in review_rounds.pre_existing_of(core.load_reviews(r), ("P3",)):
         if finding["id"] not in notes:
             problems.append(f"`## Notes` must name pre-existing {finding['id']}")
     problems += [f"PR body does not name flaky test {t}" for t in flaky.unnamed(body, flaky.names(r.dir))]
+    problems += [f"PR body does not name the retry-pass the owner accepted: {cmd}"
+                 for cmd in flaky.unnamed_commands(body, flaky.accepted(r.dir))]
     if re.search(r"(generated with|co-authored-by)", body, re.I):
         problems.append("PR body carries tool attribution; registry convention is none")
     return problems
@@ -88,21 +94,26 @@ def cmd_pr(a) -> int:
     if problems:
         print("PR REFUSED:\n" + "\n".join(f"  - {p}" for p in problems))
         return 1
-    if hotfix.is_hotfix(s) and not s.get("pr"):
+    if hotfix.is_hotfix(s) and not s.pr:
         blocked = hotfix.settle(r)
         if blocked:
             print(f"PR REFUSED:\nBLOCKED by {blocked}")
             return 3
         s = r.state()
+    full = ci_proofs.with_block(r, body)
+    if full != body:  # the caller's file stays as it was written
+        body_file = r.dir / "logs" / "pr-body-sent.md"
+        body_file.parent.mkdir(exist_ok=True)
+        body_file.write_text(full)
     remote = r.config["repo"]["remote"]
-    core.git(r.root, "push", "--quiet", "-u", remote, s["branch"])
-    if s.get("pr"):
-        p = core.gh("pr", "edit", s["pr"], "--body-file", str(body_file), cwd=r.root)
+    core.git(r.root, "push", "--quiet", "-u", remote, s.must(core.State.branch))
+    if s.pr:
+        p = core.gh("pr", "edit", s.pr, "--body-file", str(body_file), cwd=r.root)
         if p.returncode != 0:
             raise core.Usage(f"gh pr edit failed: {p.stderr.strip()}")
-        print(f"PR UPDATED {s['pr']}")
+        print(f"PR UPDATED {s.pr}")
         return 0
-    p = core.gh("pr", "create", "--draft", "--base", s["base"], "--head", s["branch"],
+    p = core.gh("pr", "create", "--draft", "--base", s.must(core.State.base), "--head", s.must(core.State.branch),
                 "--title", a.title, "--body-file", str(body_file), cwd=r.root)
     if p.returncode != 0:
         raise core.Usage(f"gh pr create failed: {p.stderr.strip()}")

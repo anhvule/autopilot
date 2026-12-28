@@ -36,7 +36,7 @@ Figma node ids, png paths, states, copy source (UI tickets).
 | event | fires when | properties | answers |   (screen tickets)
 
 ## Touches
-`every/existing/file.ext` it may edit (required for auto-merge tickets)
+`every/existing/file.ext` it may edit (required for auto-merge tickets, and for one that changes `.harness/config.toml`)
 
 ## Out of scope
 
@@ -51,9 +51,10 @@ Rules:
 - Never pin a simulator or device model.
 - `## Open` must say `none` before a run starts. Anything else forces the full lane.
 - Name teams or roles, not people.
-- **Breaking changes** (optional). Omit `## Breaking changes` when there is nothing to declare. Every non-empty line under it is matched exactly against `harness api contract-diff` (a leading `-` or `*` is ignored) and must also appear in the handoff. A line the diff does not contain is a warning. On an OpenAPI repo, `harness done` allows a break only when it is listed here.
-- **Removed tests** (optional). Omit `## Removed tests` when the suite does not shrink. Each line is a count or a test name, a colon, and the reason. A bare integer covers that many tests; any other subject is one name, or several names separated by commas. The lines together must cover the drop. A line without a reason fails `harness done`. Every line must also appear in the handoff. A declared line that the count does not reflect is a warning.
-- **Waivers** (optional). Omit `## Waivers` when every risk item is proven. One line per item id, with the owner's words in double quotes. A risk item recorded `not verified` passes `done` only when its line is here, and it is reported as WAIVED, never PASS.
+- **Breaking changes** (optional). Omit `## Breaking changes` when there is nothing to declare. Every non-empty line under it is matched exactly against `harness api contract-diff` (a leading `-` or `*` is ignored) and must also appear in the handoff. A line the diff does not contain is a warning. On an OpenAPI repo, `harness done` allows a break only when it is listed here. The Verifier reads the list from an approved copy (below).
+- **Removed tests** (optional). Omit `## Removed tests` when the suite does not shrink. Each line is a count or a test name, a colon, and the reason. A bare integer covers that many tests; any other subject is one name, or several names separated by commas. The lines together must cover the drop. A line without a reason fails `harness done`. Every line must also appear in the handoff. A declared line that the count does not reflect is a warning. The Verifier reads the list from an approved copy (below).
+- **Which copy counts.** A run can edit its contract, the main checkout's `tickets/` and a hub's folder, so the Verifier takes `## Removed tests` and `## Breaking changes` from neither. It reads `tickets/<T>.md` as committed on the base, and the copy the owner approved. Autopilot approves the text it picks up. For any other run, or after an edit, the owner runs `harness approve-contract <T> [--file <contract>]` from their own terminal; it prints what changed since the last approval. It refuses inside an agent session.
+- **Waivers** (optional). Omit `## Waivers` when every risk item is proven. One line per item id, with the owner's words in double quotes. A risk item recorded `not verified` passes `done` only when its line is here, and it is reported as WAIVED, never PASS. The line counts only in a contract committed on the base or one the owner approved. During a run, the owner records a Waiver with an Owner token instead: `harness owner-token <T> waive <item> "<their words>"`.
 - **Auto-merge tickets** also carry a default-off flag, a last acceptance item "Prod safety (flag off)" proven by `unit`, `## Touches`, and the line "mock-only — real proof owed by <integration T>".
 
 ```markdown

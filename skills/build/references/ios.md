@@ -41,6 +41,7 @@ A UI test's figures must not depend on the simulator's existing data or region. 
 
 - Scenario packs live in `.harness/mock/<scenario>/routes.json`; the format is in `adapters/ios_mock.py`.
 - Start one with `harness ios mock start <T> <scenario>`, then get the app's launch args from `harness ios mock args <T>`.
+- A check command may use `{mock_port}`. The Verifier then starts the mock itself, with the scenario in `[ios] check_mock`, or the base's only pack when that is not set.
 - Every request lands in `verify/mock-requests.jsonl`. Cite the matching lines as evidence, and treat an unmatched route (501) as a finding.
 - A mock proof is never the real proof. The PR body says "mock-only — real proof owed by <integration T>".
 
@@ -66,13 +67,13 @@ A UI test's figures must not depend on the simulator's existing data or region. 
 ## Design review (contract has `## Design`)
 
 1. Prove the screens first, so the evidence exists.
-2. Dispatch `harness:design-reviewer` with ROOT, RUN, the evidence files and `OUT=task/<T>/reports/design.json`.
-3. Record the result with `harness ios design <T> --file <OUT>`.
+2. Dispatch `harness:design-reviewer` with ROOT, RUN, the evidence files and `OUT=task/<T>/reports/design-review.json`.
+3. Record the result with `harness ios design <T> --file <OUT>`. It writes `reports/design.json`, which `done` reads. The guard refuses any other write to that file.
 4. A MISMATCH is a defect: fix it, re-prove, and review again. `done` needs MATCH at HEAD.
 
 ## PR media
 
-When the diff touches UI files (`[ios] ui_globs`), `done` needs an image in the PR body.
+When the diff touches UI files (`[ios] ui_globs`), `done` needs an image in the PR body. The Verifier checks that again on the PR. It cannot repeat a design review, so it lists one as Run-attested.
 
 1. Take `snapshot_ui`, then a simulator `screenshot` with `returnFormat` `path` (a base64 screenshot leaves no file to record). The guard records that file with the snapshot's labels in the run's capture log. A screenshot with no snapshot before it is not recorded. A later snapshot that names no elements leaves the previous labels in place.
 2. Run `harness ios media <T> <screenshots…>`. It accepts only files in that log. A label matching a secret word (`seed`, `recovery phrase`, `private key`, `mnemonic`, `otp`, plus `[ios] secret_words`) refuses the whole push and names the word. A dev-menu label (`dev menu`, `developer menu`, `debug menu`) is accepted and printed as `FLAG dev-menu`. Anything it accepts is pushed to the `harness-media/<t>` branch, never the PR branch, and printed as image markdown.

@@ -62,8 +62,48 @@ def names(run_dir: Path) -> list[str]:
 
 
 def nameless(run_dir: Path) -> list[dict]:
-    """The retry-passes whose failing output named no test, so nobody can say what is flaky."""
-    return [row for row in rows(run_dir) if not row["test"]]
+    """The retry-passes whose failing output named no test, less those the owner accepted: nobody can say what is flaky."""
+    return [row for row in rows(run_dir) if not row["test"] and not row.get("accepted")]
+
+
+def accepted(run_dir: Path) -> list[str]:
+    """The commands of the retry-passes the owner accepted."""
+    return list(dict.fromkeys(row["cmd"] for row in rows(run_dir) if row.get("accepted")))
+
+
+def nameless_row(run_dir: Path, cmd: str, build: str) -> int:
+    """Which row of `verify/flaky.jsonl` the owner may accept: the oldest one of this command and build still open."""
+    if len(build) < 7:
+        raise core.Usage("--build needs at least 7 characters of the build `done` names")
+    here = [(n, row) for n, row in enumerate(rows(run_dir)) if row["build"].startswith(build)]
+    open_rows = [n for n, row in here if not row["test"] and not row.get("accepted") and _same(row.get("cmd", ""), cmd)]
+    if open_rows:
+        return open_rows[0]
+    named = [row["test"] for _, row in here if row["test"] and cmd and any(
+        _same(row.get(k, ""), cmd) for k in ("cmd", "where", "test"))]
+    if named:
+        raise core.Usage(f"that retry-pass names a test, {named[0]}: name it in the handoff and the PR body, or fix it")
+    raise core.Usage(f"no open retry-pass without a test name for `{cmd}` on build {build}")
+
+
+def accept(run, index: int, cmd: str, build: str, words: str, at: str) -> None:
+    """Mark one row accepted. The row stays, and a later retry-pass of the same command gets its own."""
+    found = rows(run.dir)
+    row = found[index] if index < len(found) else {}
+    if row.get("test") or row.get("accepted") or not _same(row.get("cmd", ""), cmd) or not row["build"].startswith(build):
+        raise core.Fail("verify/flaky.jsonl has changed since the owner looked: nothing was accepted")
+    row.update(accepted=words, accepted_at=at)
+    (run.dir / "verify" / "flaky.jsonl").write_text("".join(json.dumps(one) + "\n" for one in found))
+
+
+def _same(one: str, other: str) -> bool:
+    return " ".join(one.split()) == " ".join(other.split())
+
+
+def unnamed_commands(text: str, commands: list[str]) -> list[str]:
+    """The accepted retry-passes whose command this text never names."""
+    text = " ".join(text.split())
+    return [cmd for cmd in commands if " ".join(cmd.split()) not in text]
 
 
 def unnamed(text: str, tests: list[str]) -> list[str]:

@@ -56,6 +56,21 @@ class LaneOnlyRises(LifecycleBase):
                 self.assertEqual(self.state(), before)
                 self.assertIn("full", before["lane"])
 
+    def test_an_owner_token_lowers_the_lane_once(self):
+        self.start()
+        self.assertEqual(self.r.token("lane", "quick", "no need")[0], 2)  # it is quick already
+        self.lane("--escalate", "a second module")
+        self.assertIn("harness owner-token ABC-1 lane quick", self.lane("--touches", "ui")[1])
+        self.assertEqual(self.r.token("lane", "quick", "one module after all")[0], 0)
+        # The script still decides: what is full by the consequence test stays full, and keeps the token.
+        self.assertIn("LANE full", self.lane("--touches", "auth")[1])
+        code, out = self.lane("--touches", "ui")
+        self.assertEqual(code, 0, out)
+        self.assertEqual((self.state()["lane"], self.state()["lane_reason"]),
+                         ("quick", "lowered by the owner: one module after all"))
+        self.lane("--escalate", "again")
+        self.assertEqual(self.lane("--touches", "ui")[0], 1)
+
     def test_a_second_call_that_raises_the_lane_is_journaled(self):
         self.start()
         self.assertEqual(self.state()["lane"], "quick")

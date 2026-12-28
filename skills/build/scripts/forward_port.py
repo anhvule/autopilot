@@ -18,13 +18,13 @@ import probes
 CONFLICT = "forward-port conflict"
 
 
-def owed(state: dict) -> bool:
+def owed(state: core.State) -> bool:
     """A Hotfix that builds owes a Forward-port."""
     return diagnosis.investigates(state) and hotfix.is_hotfix(state)
 
 
 def root(r) -> Path | None:
-    path = r.state().get("forward_port_worktree")
+    path = r.state().forward_port_worktree
     return Path(path) if path else None
 
 
@@ -45,7 +45,7 @@ def current_problems(r) -> list[str]:
     s, port = r.state(), root(r)
     if not port or not port.exists():
         return [f"no Forward-port: `harness forward-port {r.key}`"]
-    if s.get("forward_port_picked") != r.head():
+    if s.forward_port_picked != r.head():
         return [f"the Forward-port does not carry the Hotfix HEAD: `harness forward-port {r.key}`"]
     return [f"Forward-port uncommitted: {line}" for line in _dirty(port)]
 
@@ -54,10 +54,10 @@ def _make_worktree(r) -> Path:
     s, port = r.state(), root(r)
     if port and port.exists():
         return port
-    branch = s.get("forward_port_branch") or r.config["repo"]["branch_prefix"] + r.key.lower() + "-forward-port"
+    branch = s.forward_port_branch or r.config["repo"]["branch_prefix"] + r.key.lower() + "-forward-port"
     port = r.main / ".worktrees" / f"{r.key}-forward-port"
     core.git(r.main, "worktree", "prune")
-    if s.get("forward_port_branch"):  # the folder was removed: the branch still holds the work
+    if s.forward_port_branch:  # the folder was removed: the branch still holds the work
         core.git(r.main, "worktree", "add", "--quiet", str(port), branch)
     else:
         remote, base = r.config["repo"]["remote"], r.config["repo"]["base"]
@@ -93,7 +93,7 @@ def cmd_forward_port(a) -> int:
     if r.dirty():
         refused.append("the Hotfix worktree has uncommitted changes")
     head = r.head()
-    if head == s["base_sha"]:
+    if head == s.must(core.State.base_sha):
         refused.append("the Hotfix has no commit to carry yet")
     if refused:
         raise core.Fail("; ".join(refused))
@@ -101,9 +101,9 @@ def cmd_forward_port(a) -> int:
     s = r.state()
     if _dirty(port):
         raise core.Fail(f"{port} has uncommitted changes or an unfinished cherry-pick: commit them first")
-    picked = s.get("forward_port_picked", "")
+    picked = s.forward_port_picked
     if picked != head:
-        since = picked or s["base_sha"]
+        since = picked or s.must(core.State.base_sha)
         if core.git_run(r.root, "merge-base", "--is-ancestor", since, head).returncode:
             raise core.Fail(f"the Hotfix history was rewritten since {since[:12]} was carried over: "
                          f"remove {port} and its branch with the owner, then run this again")
@@ -111,7 +111,7 @@ def cmd_forward_port(a) -> int:
         if core.git(r.root, "rev-list", "--merges", span):
             raise core.Fail("the Hotfix has a merge commit, which cannot be cherry-picked as it is")
         # New commits since this same pick conflicted are the owner's own resolution.
-        resolved = s.get("forward_port_conflict") == head and s.get("forward_port_conflict_at") != _head(port)
+        resolved = s.forward_port_conflict == head and s.forward_port_conflict_at != _head(port)
         if not resolved:
             p = core.git_run(port, "cherry-pick", "--allow-empty", "--keep-redundant-commits", span)
             if p.returncode:
@@ -123,7 +123,7 @@ def cmd_forward_port(a) -> int:
                 return _wait(r, port, span, files)
         r.set(forward_port_picked=head, forward_port_conflict="")
         r.journal("decided", f"Forward-port carries {span[:12]}..{head[:12]} in {port}")
-    if r.state().get("waiting_reason", "").startswith(CONFLICT):
+    if r.state().waiting_reason.startswith(CONFLICT):
         core.release_wait(r)
     print(f"FORWARD-PORT {r.key}\nFORWARD_PORT_ROOT={port}")
     return 0
@@ -176,7 +176,7 @@ def prove(a) -> int:
         before_log = r.dir / "verify" / f"{a.item}-main-before-{tree[:12]}.log"
         before, unseen = diagnosis.run_on_ref(
             r, a, before_log, regex, ad, core.METHOD_STEP[method], redact,
-            sha=s["forward_port_base_sha"], label="main-before", where="main", tests_from=port)
+            sha=s.must(core.State.forward_port_base_sha), label="main-before", where="main", tests_from=port)
         log = r.dir / "verify" / f"{a.item}-forward-port-{tree[:12]}.log"
         if method == "api":
             res, row["calls"] = api_calls.run(r, a.cmd, port, log, ad, redact,
@@ -221,7 +221,7 @@ def body_items(r) -> list[dict]:
 
 
 def pr_view(r) -> dict | None:
-    url, port = r.state().get("forward_port_pr"), root(r)
+    url, port = r.state().forward_port_pr, root(r)
     if not url:
         return None
     where = port if port and port.exists() else r.main
@@ -241,7 +241,7 @@ def open_pr(a, r, body_file: Path) -> int:
         raise core.Usage(f"{r.key} is not a Hotfix run: only a Hotfix has a Forward-port PR")
     body = body_file.read_text()
     problems = diagnosis.build_problems(r)
-    if not s.get("pr"):
+    if not s.pr:
         problems.append("open the Hotfix PR first (`harness pr` without --forward-port)")
     unready = current_problems(r)
     problems += unready or reproduction_problems(r)
@@ -251,9 +251,9 @@ def open_pr(a, r, body_file: Path) -> int:
     if problems:
         print("PR REFUSED:\n" + "\n".join(f"  - {p}" for p in problems))
         return 1
-    port, branch = root(r), s["forward_port_branch"]
+    port, branch = root(r), s.must(core.State.forward_port_branch)
     core.git(port, "push", "--quiet", "-u", r.config["repo"]["remote"], branch)
-    url = s.get("forward_port_pr")
+    url = s.forward_port_pr
     if url:
         p = core.gh("pr", "edit", url, "--body-file", str(body_file), cwd=port)
         if p.returncode != 0:
@@ -308,11 +308,11 @@ def cleanup_problems(r, closed: bool) -> list[str]:
     if not port:
         return []
     out = []
-    if s.get("forward_port_pr"):
+    if s.forward_port_pr:
         state = (pr_view(r) or {}).get("state", "NONE")
         if state != "MERGED" and not (closed and state == "CLOSED"):
             out.append(f"Forward-port PR state is {state}: cleanup runs after both are merged")
-    elif port.exists() and not closed and _commits(port, f"{s['forward_port_base_sha']}..HEAD"):
+    elif port.exists() and not closed and _commits(port, f"{s.must(core.State.forward_port_base_sha)}..HEAD"):
         out.append(f"{port} has commits and no PR: `harness pr {r.key} --forward-port`, or pass --closed")
     if port.exists() and _dirty(port):
         out.append(f"worktree {port} has uncommitted changes: look before removing")
@@ -320,7 +320,7 @@ def cleanup_problems(r, closed: bool) -> list[str]:
 
 
 def cleanup(r) -> None:
-    port, branch = root(r), r.state().get("forward_port_branch")
+    port, branch = root(r), r.state().forward_port_branch
     if port and port.exists():
         core.git(r.main, "worktree", "remove", str(port))
     if branch:

@@ -14,8 +14,13 @@ from pathlib import Path
 
 import core
 import diagnosis
+import flaky
+import owner_token
 import review_rounds
 import risk
+import verification
+import verifier_reviews
+import verify_index
 
 GRADES = "ABCD"
 RETRO_EVERY = 5
@@ -62,19 +67,19 @@ def device_results(d: Path) -> dict[str, dict]:
     return {row["item"]: row for row in rows}
 
 
-def device_owed(d: Path) -> list[str]:
+def device_owed(r: core.Run, d: Path) -> list[str]:
     """Device items the owner still owes a result on: not passed on the device, not waived, no result recorded."""
     intent = d / "intent.md"
     if not intent.exists():
         return []
-    path = core.read_flat(d / "state.yaml").get("contract")
-    waivers = core.contract_waivers(Path(path).read_text()) if path and Path(path).exists() else {}
+    items = core.parse_intent_items(intent.read_text())
+    waivers = verify_index.run_waivers(r, items)
     proofs_path = d / "verify" / "proofs.jsonl"
     rows = [json.loads(l) for l in proofs_path.read_text().splitlines() if l.strip()] if proofs_path.exists() else []
     latest = {p["item"]: p for p in rows if not p.get("companion")}
     done = device_results(d)
     owed = []
-    for it in core.parse_intent_items(intent.read_text()):
+    for it in items:
         if it["method"].split(":")[0] != "device" or it["id"] in done:
             continue
         proof = latest.get(it["id"])
@@ -87,7 +92,8 @@ def device_owed(d: Path) -> list[str]:
 def proof_line(item: dict, row: dict) -> str:
     word = "PASS" if row["result"] == "pass" else "FAIL"
     note = f": {row['note']}" if row.get("note") else ""
-    return f"- {item['id']} {item['method']} — {word} (owner device result{note})"
+    attested = " · Run-attested" if row["result"] == "pass" else ""
+    return f"- {item['id']} {item['method']} — {word} (owner device result{note}){attested}"
 
 
 def with_device_line(body: str, item: dict, row: dict) -> str:
@@ -111,9 +117,10 @@ def with_device_line(body: str, item: dict, row: dict) -> str:
 
 def cmd_device_result(a) -> int:
     r, d = run_dir(a.key)
-    if len(a.text) != 2 or a.text[1] not in ("pass", "fail"):
-        raise core.Usage("usage: harness owner <T> device-result <item> pass|fail --note \"…\"")
-    item_id, result = a.text
+    given = owner_token.said(a.kind, a.text, a.note, layer=a.layer)
+    if given.get("result") not in ("pass", "fail"):
+        raise core.Usage("usage: harness owner <T> device-result <item> pass|fail")
+    item_id, result = given["item"], given["result"]
     if a.layer and result != "fail":
         raise core.Usage("--layer goes with a failed device result")
     items = {i["id"]: i for i in core.parse_intent(d / "intent.md")}
@@ -122,9 +129,8 @@ def cmd_device_result(a) -> int:
     item = items[item_id]
     if item["method"].split(":")[0] != "device":
         raise core.Usage(f"{item_id} is planned as [{item['method']}]; a device result is only for a device item")
-    note = (a.note or "").strip()
-    if result == "fail" and not note:
-        raise core.Usage("a failed device result needs --note: what the owner saw")
+    with owner_token.use(r, a.kind, given) as said:
+        note, layer = said.get("words", ""), said.get("layer", "")
     row = {"item": item_id, "result": result, "note": note, "at": core.now()}
     with (d / DEVICE_RESULTS).open("a") as f:
         f.write(json.dumps(row) + "\n")
@@ -133,18 +139,19 @@ def cmd_device_result(a) -> int:
     if result == "fail":
         text = f"{item_id} failed on the device: {note}"
         with (d / "owner-events.jsonl").open("a") as f:
-            f.write(json.dumps({"kind": "change-request", "text": text, "layer": a.layer or "", "at": row["at"]}) + "\n")
+            f.write(json.dumps({"kind": "change-request", "text": text, "layer": layer, "at": row["at"]}) + "\n")
     card = write_scorecard(r, d)
     print(f"RECORDED device result {item_id} {result} · grade now {card['grade']}")
-    state = core.read_flat(d / "state.yaml")
-    if d != r.dir or not state.get("pr"):
+    state = core.read_state(d / "state.yaml")
+    if d != r.dir or not state.pr:
         print("PR body not updated: no live run with a PR")
         return 0
     v = core.pr_view(r)
     if not v:
         raise core.Fail("could not read the PR body; the result is recorded, update the PR by hand")
     body_file = d / "pr-body.md"
-    body = with_device_line(v.get("body", ""), item, row)
+    import ci_proofs  # it reads modules that read this one
+    body = with_device_line(ci_proofs.strip(v.get("body", "")), item, row)
     if "risk" not in core.sections(body):  # delivered before PR bodies carried the section
         body += "\n## Risk\n" + "\n".join(risk.lines(r)) + "\n"
     body_file.write_text(body)
@@ -152,46 +159,96 @@ def cmd_device_result(a) -> int:
     return pull_request.cmd_pr(argparse.Namespace(key=a.key, title="", body_file=str(body_file), forward_port=False))
 
 
+def cmd_waive(a) -> int:
+    """Record the owner's Waiver of one risk item, where the run cannot write (ADR 0007)."""
+    r = core.Run(a.key).require()
+    given = owner_token.said(a.kind, a.text, a.note)
+    item = given.get("item", "")
+    what = owner_token.waivable(r, item)
+    with owner_token.use(r, a.kind, given, {"what": what}) as said:
+        verification.waive(r.main, r.key, item, what, said["words"])
+    r.journal("decided", f"owner waived {item}: {said['words']}")
+    print(f"WAIVED {item}: \"{said['words']}\"")
+    return 0
+
+
+def cmd_accept_retry_pass(a) -> int:
+    """Record that the owner accepts one retry-pass whose output named no test."""
+    r = core.Run(a.key).require()
+    given = owner_token.said(a.kind, a.text, a.note, build=a.build)
+    if not given.get("cmd") or not given.get("build"):
+        raise core.Usage('usage: harness owner <T> accept-retry-pass "<the command>" --build <build>')
+    row = flaky.nameless_row(r.dir, given["cmd"], given["build"])
+    with owner_token.use(r, a.kind, given, {"row": str(row)}) as said:
+        flaky.accept(r, row, given["cmd"], given["build"], said["words"], core.now())
+    r.journal("decided", f"owner accepted the retry-pass of `{given['cmd']}` on {given['build']}: {said['words']}")
+    print(f"ACCEPTED the retry-pass of `{given['cmd']}`: name the command in the PR body and the handoff")
+    return 0
+
+
 def cmd_owner(a) -> int:
-    """Record what the owner did after delivery. `fix` and `correction` are escapes: a layer missed them."""
-    if a.kind == "device-result":
-        return cmd_device_result(a)
+    """Record what the owner did. A verb that opens a gate takes an Owner token, and what the token says is recorded.
+
+    `fix` and `correction` are escapes: a layer missed them.
+    """
+    if a.build and a.kind != owner_token.ACCEPT:
+        raise core.Usage("--build is for accept-retry-pass")
+    own = {"device-result": cmd_device_result, owner_token.WAIVE: cmd_waive, owner_token.ACCEPT: cmd_accept_retry_pass}
+    if a.kind in own:
+        return own[a.kind](a)
     if a.note:
-        raise core.Usage("--note is for device-result")
+        raise core.Usage("--note is for device-result and accept-retry-pass")
     if a.base and a.kind != "go":
         raise core.Usage("--base goes with a `go` that builds")
-    blocked = ""
-    r, d = run_dir(a.key)
-    if a.kind in ("fix", "correction") and not a.layer:
+    given = owner_token.said(a.kind, a.text, layer=a.layer, base=a.base)
+    if a.kind in owner_token.VERBS:
+        return with_token(a, given)
+    if not given.get("words"):
+        raise core.Usage(f"{a.kind} needs the owner's words")
+    if a.kind == "correction" and not a.layer:
         raise core.Usage(f"a {a.kind} is an escape: --layer names what should have caught it ({', '.join(LAYERS)})")
+    return record_event(a.key, a.kind, given)
+
+
+def with_token(a, given: dict) -> int:
+    """`go`, `redirect`, `stop`, `another-round` and `fix`."""
+    r, _ = run_dir(a.key)
+    now = {}
     if a.kind == "another-round":
-        words = " ".join(a.text).strip()
-        if not words:
-            raise core.Usage("another-round needs the owner's words")
-        if not r.exists() or not (core.read_flat(r.state_path).get("review_cap_head") or ""):
+        now = {"question": owner_token.question(r.state(), a.kind)}
+        if not now["question"]:
             raise core.Usage("no review round is waiting on the owner")
-        review_rounds.allow_round(r)
-    ev = {"kind": a.kind, "text": " ".join(a.text), "layer": a.layer or "", "at": core.now()}
     if a.kind in diagnosis.ANSWERS:
-        r = core.Run(a.key).require()  # a gate is only answered on a live run
-        d = r.dir
-        blocked = diagnosis.answer(r, a.kind, ev["text"], a.base or "")  # a refused `go` records nothing
+        diagnosis.answerable(r.require(), a.kind)  # a gate is only answered on a live run
+    if a.kind == "go":
+        now = {"read": diagnosis.fingerprint(r)}
+    with owner_token.use(r, a.kind, given, now) as said:
+        blocked = ""
+        if a.kind in diagnosis.ANSWERS:
+            blocked = diagnosis.answer(r, a.kind, said["words"], said.get("base", ""))  # a refused `go` records nothing
+        if a.kind == "another-round":
+            review_rounds.allow_round(r)
+    return record_event(a.key, a.kind, said, blocked)
+
+
+def record_event(key: str, kind: str, said: dict, blocked: str = "") -> int:
+    r, d = run_dir(key)
+    ev = {"kind": kind, "text": said["words"], "layer": said.get("layer", ""), "at": core.now()}
     with (d / "owner-events.jsonl").open("a") as f:
         f.write(json.dumps(ev) + "\n")
-    if a.kind not in diagnosis.ANSWERS:  # the gate has already journaled its answer
+    if kind not in diagnosis.ANSWERS:  # the gate has already journaled its answer
         with (d / "journal.md").open("a") as f:
-            f.write(f"- {ev['at']} **found** owner {a.kind}: {ev['text']} (missed by {ev['layer'] or '-'})\n")
-    state = core.read_flat(d / "state.yaml")
-    if a.kind == "fix" and state.get("status") == "delivered":
+            f.write(f"- {ev['at']} **found** owner {kind}: {ev['text']} (missed by {ev['layer'] or '-'})\n")
+    state = core.read_state(d / "state.yaml")
+    if kind == "fix" and state.status in core.FINISHED_STATUSES:
         # A fix round makes the run active again, so the main-checkout guard and `done` apply to it.
-        state["status"] = "work"
-        core.write_flat(d / "state.yaml", state)
-    if a.kind == "fix" and r.exists():
+        core.write_state(d / "state.yaml", state.update(status="work"))
+    if kind == "fix" and r.exists():
         path = d / "reports" / "reviews.json"
         count = len(json.loads(path.read_text())) if path.is_file() else 0
         review_rounds.reset_cap(r, count)
     card = write_scorecard(r, d)
-    print(f"RECORDED owner {a.kind} · grade now {card['grade']}")
+    print(f"RECORDED owner {kind} · grade now {card['grade']}")
     if blocked:
         print(f"BLOCKED by {blocked}")
         return 3
@@ -201,19 +258,19 @@ def cmd_owner(a) -> int:
 def owed_lines(main: Path) -> list[str]:
     out = []
     for d in all_run_dirs(main):
-        state = core.read_flat(d / "state.yaml")
-        if state.get("status") not in ("delivered", "cleaned"):
+        state = core.read_state(d / "state.yaml")
+        if state.status not in {*core.FINISHED_STATUSES, "cleaned"}:
             continue
-        owed = device_owed(d)
+        owed = device_owed(core.Run(state.ticket or d.name, main), d)
         if owed:
-            out.append(f"{state.get('ticket') or d.name} {state.get('pr') or '(no PR)'} "
+            out.append(f"{state.ticket or d.name} {state.pr or '(no PR)'} "
                        f"owes a device result: {', '.join(owed)}")
     return out
 
 
 def cmd_task_status(a) -> int:
     lines = owed_lines(core.main_root())
-    print("\n".join(lines) if lines else "no delivered run owes a device result")
+    print("\n".join(lines) if lines else "no finished run owes a device result")
     return 0
 
 
@@ -371,7 +428,7 @@ def write_scorecard(r, d: Path) -> dict:
         risk.lines(r)
     except (core.Usage, OSError):
         pass
-    s = core.read_flat(d / "state.yaml")
+    s = core.read_state(d / "state.yaml")
     reviews = json.loads((d / "reports" / "reviews.json").read_text()) if (d / "reports" / "reviews.json").exists() else []
     findings = [f for rv in reviews for f in rv["findings"]]
     proofs_path = d / "verify" / "proofs.jsonl"
@@ -384,26 +441,28 @@ def write_scorecard(r, d: Path) -> dict:
         latest[p["item"]] = p
     checks_path = d / "verify" / "checks.json"
     checks = json.loads(checks_path.read_text()) if checks_path.exists() else {}
-    clarify = core.parse_clarify(core.clarify_path(r)) if s.get("hub_slug") or (d / "clarify.md").exists() else []
+    clarify = core.parse_clarify(core.clarify_path(r)) if s.hub_slug or (d / "clarify.md").exists() else []
     ev = events(d)
     card = {
-        "ticket": s.get("ticket"), "version": s.get("harness_version", "unknown"),
-        "adapter": core.load_config(r.main)["adapter"].get("name", "generic"), "lane": s.get("lane") or "unknown",
-        "escalated": s.get("lane_reason", "").startswith("escalated"),
+        "ticket": s.saved(core.State.ticket, None), "version": s.saved(core.State.harness_version, "unknown"),
+        "adapter": core.load_config(r.main)["adapter"].get("name", "generic"), "lane": s.lane or "unknown",
+        "escalated": s.lane_reason.startswith("escalated"),
         "review_depth": risk.depth(s, risk.areas(d / "intent.md"), risk.snapshot(r)),
         "sensitive_paths": risk.snapshot(r),
         "size": risk.size_line(s) or "unknown",
         "one_way": risk.one_way(s),
-        "started": s.get("started"), "delivered": s.get("delivered") or "", "pr": s.get("pr", ""),
-        "hours_to_pr": hours(s.get("started"), s.get("delivered")) if s.get("delivered") and not s.get("closed_verdict") else "unknown",
+        "started": s.saved(core.State.started, None), "claimed": s.claimed, "delivered": s.delivered,
+        "pr": s.pr,
+        "hours_to_pr": hours(s.started, finished_at(s.text)) if finished_at(s.text) and not s.closed_verdict else "unknown",
         # A run with no Lane has no required reviewers yet, so no round can be complete.
         "review_rounds": 0 if review_rounds.lane_problem(s) else review_rounds.round_count(
             review_rounds.since_reset(reviews, s),
-            review_rounds.required(s, security=bool(review_rounds.security_triggers(r)))),
+            review_rounds.required(s, security=bool(review_rounds.security_triggers(r)))) + s.review_returns,
+        "verifier_reviews": verifier_reviews.cost(r.main, s.ticket or r.key),
         "rejections": rejection_counts(reviews),
         "pre_existing": review_rounds.pre_existing_counts(reviews),
         "findings": {sev: sum(f["severity"] == sev for f in findings) for sev in ("P1", "P2", "P3")},
-        "lesson_floor_raises": sum(bool(f.get("raised")) for f in findings),
+        "review_check_raises": sum(bool(f.get("raised")) for f in findings),
         "checks_fired": sorted({f["check"] for f in findings if f.get("check")}),
         "items": len(latest), "proven": sum(p["result"] == "pass" for p in latest.values()),
         "not_verified": sum(p["result"] == "not-verified" for p in latest.values()),
@@ -431,9 +490,9 @@ def transcript_dirs(main: Path) -> list[Path]:
     return [p for p in base.glob(f"{escaped}*") if p.is_dir()] if base.exists() else []
 
 
-def transcript_tokens(r, s: dict) -> dict | str:
+def transcript_tokens(r, s: core.State) -> dict | str:
     """Tokens of the sessions that ran this ticket (a user message names `/harness:build <T>`), deduped by message id."""
-    key = s.get("ticket", "")
+    key = s.ticket
     if not key:
         return "unknown"
     pattern = re.compile(rf"/(?:harness:)?build\s+(?:--investigate\s+)?{re.escape(key)}\b|harness\.py\"?\s+\w[\w-]*\s+{re.escape(key)}\b")
@@ -469,18 +528,28 @@ def retro_log(main: Path) -> list[dict]:
     return json.loads(p.read_text()) if p.exists() else []
 
 
+# Scorecard keys that were renamed: the name in an older Scorecard, and the one it has now.
+RENAMED_KEYS = {"lesson_floor_raises": "review_check_raises"}
+
+
+def read_card(path: Path) -> dict:
+    """A saved Scorecard, with the keys of an older one under their names of today."""
+    return {RENAMED_KEYS.get(key, key): value for key, value in json.loads(path.read_text()).items()}
+
+
 def cards(main: Path) -> list[dict]:
-    out = []
-    for d in all_run_dirs(main):
-        p = d / "scorecard.json"
-        if p.exists():
-            out.append(json.loads(p.read_text()))
-    return out
+    saved = (d / "scorecard.json" for d in all_run_dirs(main))
+    return [read_card(path) for path in saved if path.exists()]
+
+
+def finished_at(record: dict) -> str:
+    """When a run (its state or its scorecard) claimed done. One from before claims has only `delivered`."""
+    return record.get("claimed") or record.get("delivered") or ""
 
 
 def since_last_retro(main: Path) -> list[dict]:
     log = retro_log(main)
-    return [c for c in cards(main) if c.get("delivered") and not covered(log, c)]
+    return [c for c in cards(main) if finished_at(c) and not covered(log, c)]
 
 
 def covered(log: list[dict], card: dict) -> bool:
@@ -503,7 +572,7 @@ def _after(a: str | None, b: str | None) -> bool:
 
 def retro_due_line(main: Path) -> str:
     pending = since_last_retro(main)
-    return f"RETRO DUE: {len(pending)} delivered runs since the last retro — run /harness:retro" if len(pending) >= RETRO_EVERY else ""
+    return f"RETRO DUE: {len(pending)} finished runs since the last retro — run /harness:retro" if len(pending) >= RETRO_EVERY else ""
 
 
 def check_fires(main: Path) -> dict:
@@ -522,7 +591,7 @@ def cmd_scorecard(a) -> int:
 
 def cmd_scoreboard(a) -> int:
     main = core.main_root()
-    cs = since_last_retro(main) if a.since_retro else [c for c in cards(main) if c.get("delivered")]
+    cs = since_last_retro(main) if a.since_retro else [c for c in cards(main) if finished_at(c)]
     if a.json:
         print(json.dumps(cs, indent=2))
         return 0
@@ -540,6 +609,12 @@ def cmd_scoreboard(a) -> int:
         print(f"   median hours to PR {sorted(hrs)[len(hrs) // 2] if hrs else 'unknown'} · "
               f"output tokens {sum(t['output'] for t in tokens) if tokens else 'unknown'}"
               f"{f' ({len(group) - len(tokens)} runs unknown)' if tokens and len(tokens) < len(group) else ''}")
+        bills = [c["verifier_reviews"] for c in group if (c.get("verifier_reviews") or {}).get("reviews")]
+        if bills:
+            unpriced = sum(b["unpriced"] for b in bills)
+            print(f"   Verifier reviews {sum(b['reviews'] for b in bills)} · "
+                  f"${sum(b['usd'] for b in bills if b['usd'] != 'unknown'):.2f}"
+                  f"{f' ({unpriced} with no known cost)' if unpriced else ''}")
         totals: dict = {}
         for card in group:
             for kind, row in (card.get("rejections") or {}).items():
@@ -561,7 +636,7 @@ def cmd_scoreboard(a) -> int:
                 print(f"   ESCAPE {c['ticket']} {e['kind']} missed by {e['layer']}: {e['text']}")
     fires = check_fires(main)
     known = sorted(core.known_checks(main), key=lambda x: int(x.split("-")[1]))
-    runs = len([c for c in cards(main) if c.get("delivered")])
+    runs = len([c for c in cards(main) if finished_at(c)])
     print("\n## review checks")
     for chk in known:
         stale = " · RETIRE candidate" if runs >= RETIRE_AFTER_RUNS and not fires.get(chk) else ""
@@ -606,7 +681,7 @@ def cmd_retro(a) -> int:
         return 0
     if a.action == "status":
         pending = since_last_retro(main)
-        print(f"{len(pending)} delivered run(s) since the last retro: {', '.join(c['ticket'] for c in pending) or '-'}")
+        print(f"{len(pending)} finished run(s) since the last retro: {', '.join(c['ticket'] for c in pending) or '-'}")
         for entry in retro_log(main)[-1:]:
             watching = [c for c in entry.get("candidates", []) if c.get("decision") == "WATCH"]
             for c in watching:
@@ -688,11 +763,15 @@ def cmd_retro(a) -> int:
 
 def register(sub) -> None:
     s = sub.add_parser("owner", help="record an owner event on a run (active or archived): fix, correction, …; "
-                                     "go, redirect or stop answer a diagnosis gate")
+                                     "go, redirect or stop answer a diagnosis gate. "
+                                     "A verb that opens a gate needs an Owner token (`harness owner-token`)")
     s.add_argument("key")
-    s.add_argument("kind", choices=(*EVENT_KINDS, "another-round", "device-result", *diagnosis.ANSWERS))
-    s.add_argument("text", nargs="+", help="what happened; for device-result: <item> pass|fail")
-    s.add_argument("--note", help="for device-result: what the owner saw")
+    s.add_argument("kind", choices=(*EVENT_KINDS, "another-round", "device-result", owner_token.WAIVE, owner_token.ACCEPT,
+                                    *diagnosis.ANSWERS))
+    s.add_argument("text", nargs="*", help="what happened; for device-result: <item> pass|fail; for waive: <item>; for "
+                                           "accept-retry-pass: the command. With a token, the words come from it")
+    s.add_argument("--note", help="for device-result and accept-retry-pass: the owner's words (default: the token's)")
+    s.add_argument("--build", help="for accept-retry-pass: the build `done` names")
     s.add_argument("--base", choices=diagnosis.hotfix.BASES,
                    help="for go: build the fix on this base instead of the one the Diagnosis proposes")
     s.add_argument("--layer", choices=LAYERS, help="the layer that should have caught it; `review` on a change request drafts a review check")
@@ -704,7 +783,7 @@ def register(sub) -> None:
     s.add_argument("--reason", help="why the draft is rejected")
     s.set_defaults(fn=cmd_rc)
 
-    s = sub.add_parser("task-status", help="delivered runs that still owe a device result")
+    s = sub.add_parser("task-status", help="finished runs that still owe a device result")
     s.set_defaults(fn=cmd_task_status)
 
     s = sub.add_parser("scorecard", help="(re)write and print a run's scorecard")

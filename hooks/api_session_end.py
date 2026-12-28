@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""SessionEnd hook: stop API servers owned by the ending Claude session only.
+"""SessionEnd hook: let the repo's adapter stop what the ending Claude session started.
 
-Ledger bindings survive so a resume can reclaim the same port. No-op outside API
-harness repos. Exits 0, or 2 when the harness itself cannot load, so the owner sees why
+Today that is the API adapter's servers. Their ledger bindings survive, so a resume can
+reclaim the same port. No-op outside harness repos. Exits 0, or 2 when the harness itself cannot load, so the owner sees why
 servers were left running. Never exits 1 (ADR 0004).
 """
 from __future__ import annotations
@@ -38,12 +38,10 @@ def main() -> int:
     sys.path.insert(0, str(_PLUGIN / "skills" / "build" / "scripts"))
     try:
         import core
-        from adapters import NAMES
-        adapters = {name: core.load_adapter(name) for name in NAMES}  # one that cannot load is said, not skipped (ADR 0004)
+        adapters = {ad.name: ad for ad in core.all_adapters()}  # one that cannot load is said, not skipped (ADR 0004)
     except Exception as e:
         print(f"api session-end: the harness cannot load, so no server was stopped: {e}", file=sys.stderr)
         return 2
-    api = adapters["api"]
     event = _event()
     cwd = event.get("cwd") or os.environ.get("CLAUDE_PROJECT_DIR") or "."
     main = _main_dir(str(cwd))
@@ -53,18 +51,11 @@ def main() -> int:
         cfg = core.load_config(main)
     except Exception:
         return 0
-    if cfg.get("adapter", {}).get("name") != "api":
+    end = adapters[core.adapter_name(cfg)].session_end
+    if not end:
         return 0
-    session = (
-        (event.get("session_id") or "").strip()
-        or api.owner_session()
-    )
-    if not session:
-        return 0
-    # Ensure cwd-based main_root resolves the harness repo for shutdown/gc.
-    os.chdir(main)
     try:
-        lines = api.shutdown_session(main, session)
+        lines = end(main, (event.get("session_id") or "").strip())
         if lines:
             print("\n".join(lines))
     except Exception as e:

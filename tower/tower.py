@@ -3,8 +3,16 @@
 
   tower.py run [--once] [--shadow] | check | cost | rules [list | add <kind> <value> | remove <id>]
 
+A blocked notice carries one button when a tap can answer it: one more Review round, or clear the wait. The tap
+mints an Owner token and applies the verb at once (ADR 0007).
+
+One `run` at a time: a second exits 2. Only the owner can tap or ask, and only in a private chat, where chat_id is
+also the owner's user id. A tap is handled at most once, also across restarts. A Send tap made while Tower was off
+is asked again, and so is a Send that may or may not have reached Slack.
+
 State lives in ~/.harness/tower/ ($HARNESS_HOME): config.toml · rules.toml (append-only) · seen.log ·
-shadow.log · cost.log · slack_pulled_at · run_asks/ · drafts/. It reads the Autopilot's ledger and never
+shadow.log · cost.log · slack_pulled_at · tower.lock · updates.json (place in Telegram's stream) · run_asks/ ·
+drafts/. It reads the Autopilot's ledger and never
 writes it, and starts nothing without a tap. Slack my_work notices carry a drafted reply with Send /
 Don't send (first outward write per ADR 0003: only a Send tap posts) plus a Run button that starts a
 hub task; Linear new-work is notice-only (builds still need an Owner's edit). Slack mentions +
@@ -29,13 +37,16 @@ import py311  # noqa: E402
 py311.reexec()  # before any 3.11-only import (ADR 0004)
 
 import argparse
+import fcntl
 import glob
 import hashlib
 import json
 import re
+import socket
 import subprocess
 import time
 import tomllib
+import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime
@@ -44,15 +55,18 @@ from pathlib import Path
 PLUGIN = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(PLUGIN / "skills" / "build" / "scripts"))
-import core  # noqa: E402  (reads only: Tower never writes a run folder)
+import core  # noqa: E402  (reads only: Tower writes a run folder only through `harness`, on a tap)
 import keychain  # noqa: E402
+import owner_token  # noqa: E402
 import tracker  # noqa: E402
+import verification  # noqa: E402
 from markers import (  # noqa: E402
     TOWER_READONLY_TOOLS,
     TOWER_SESSION_MARKER,
     TOWER_SLACK_SEND_MARKER,
 )
 
+HARNESS = PLUGIN / "skills" / "build" / "scripts" / "harness.py"
 HUB = PLUGIN / "skills" / "hub" / "scripts" / "hub.py"
 TOWER_AGENT = PLUGIN / "agents" / "tower-answer.md"
 RULE_KINDS = {"mute_repo", "mute_channel", "mute_keyword"}
@@ -130,8 +144,8 @@ def autopilot_repos() -> dict:
     return tomllib.loads(path.read_text()).get("repos") or {}
 
 
-def handoff_verdict(repo_path: Path, tid: str) -> str:
-    """Needs-you snippet from task/<T>/handoff.md. Empty when missing — never invents a verdict."""
+def handoff_needs(repo_path: Path, tid: str) -> str:
+    """The Needs-you text from task/<T>/handoff.md. Empty when missing — never invents one."""
     path = Path(repo_path) / "task" / tid / "handoff.md"
     if not path.exists():
         return ""
@@ -142,16 +156,16 @@ def handoff_verdict(repo_path: Path, tid: str) -> str:
 
 
 def delivered_text(tid: str, rec: dict, repos: dict | None = None) -> str:
-    """PR-ready notice: title, handoff verdict, and link — omitting any piece that is missing."""
+    """PR-ready notice: title, Needs-you text, and link — omitting any piece that is missing."""
     detail = rec.get("detail", "")
     title = (rec.get("title") or "").strip()
     link = (m.group(0) if (m := URL_RE.search(detail)) else "")
-    verdict = ""
+    needs = ""
     repo = rec.get("repo", "")
     repo_cfg = (repos if repos is not None else autopilot_repos()).get(repo) or {}
     if repo_cfg.get("path"):
-        verdict = handoff_verdict(Path(repo_cfg["path"]).expanduser(), tid)
-    parts = [p for p in (title, verdict, link) if p]
+        needs = handoff_needs(Path(repo_cfg["path"]).expanduser(), tid)
+    parts = [p for p in (title, needs, link) if p]
     return f"{NOTICE['delivered']} · {' · '.join(parts if parts else [detail or tid])}"
 
 
@@ -169,9 +183,31 @@ def ledger_events(ledger_path: Path, repos: dict | None = None) -> list[dict]:
                         "source": "ledger", "urgent": rec["status"] == "blocked", "ticket": tid, "status": rec["status"], "repo": rec.get("repo", ""),
                         "text": text,
                         # a needs-you notice never carries a mute button; the quieter kinds propose one
-                        "buttons": [] if rec["status"] == "blocked" or not rec.get("repo") else
+                        "buttons": answer_buttons(tid, rec, repos) if rec["status"] == "blocked" else
+                                   [] if not rec.get("repo") else
                                    [(f"Mute {rec['repo']}", f"rule|add|mute_repo|{rec['repo']}")]})
     return out
+
+
+def waiting_run(tid: str, rec: dict, repos: dict) -> core.Run | None:
+    """The run behind a ledger ticket, when its repo and run folder can be read."""
+    path = Path((repos.get(rec.get("repo", "")) or {}).get("path") or "").expanduser()
+    if not SAFE.match(tid) or not path.is_absolute() or not (path / "task" / tid / "state.yaml").exists():
+        return None
+    try:
+        return core.Run(tid, path)
+    except (core.Fail, core.Usage):
+        return None
+
+
+def answer_buttons(tid: str, rec: dict, repos: dict) -> list[tuple[str, str]]:
+    """The one answer a tap can give to what the run waits for. The mark ties the button to that question."""
+    run = waiting_run(tid, rec, repos)
+    state = run.state() if run else core.State()
+    if not state.waiting_reason or state.waiting_reason not in rec.get("detail", ""):
+        return []  # the run asks something newer than this notice says
+    verb, label = owner_token.tappable(state)
+    return [(label, f"own|{verb}|{tid}|{owner_token.question(state, verb)}")] if verb else []
 
 
 def split_options(options: str) -> list[str]:
@@ -448,6 +484,25 @@ def mention_query(target: str, oldest: str | None = None) -> str:
 SLACK_SERVICE = "harness-tower-slack"  # the Keychain entry
 
 
+class SlackRefused(RuntimeError):
+    """Slack answered, and the answer was no."""
+
+
+# Slack's own words for these: part of the call may have gone through
+_SLACK_UNSURE = {"fatal_error", "internal_error", "request_timeout", "service_unavailable"}
+
+
+def surely_not_posted(e: Exception) -> bool:
+    """True when this error proves that Slack did not take the post. A timeout or a lost answer proves nothing."""
+    if isinstance(e, SlackRefused):
+        return str(e).rsplit(": ", 1)[-1] not in _SLACK_UNSURE
+    if isinstance(e, urllib.error.HTTPError):
+        return 400 <= e.code < 500 and e.code != 408
+    if isinstance(e, urllib.error.URLError):  # never connected
+        return isinstance(e.reason, (socket.gaierror, ConnectionRefusedError))
+    return False
+
+
 class Slack:
     """Slack client: pull mentions + channel history keyed by channel id; post only after Send."""
 
@@ -464,7 +519,7 @@ class Slack:
         with urllib.request.urlopen(req, timeout=40) as r:
             body = json.load(r)
         if not body.get("ok"):
-            raise RuntimeError(f"slack {method}: {body.get('error', 'unknown')}")
+            raise SlackRefused(f"slack {method}: {body.get('error', 'unknown')}")
         return body
 
     def pull(self, channels: list[str], oldest: str | None = None, mention: str | None = None) -> list[dict]:
@@ -603,12 +658,25 @@ def last_slack_pull() -> str | None:
     return text or None
 
 
+def _write_json(path: Path, payload: dict) -> None:
+    """Replace the file whole and on disk, so a crash leaves the old text or the new one."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    with tmp.open("w") as f:
+        f.write(json.dumps(payload))
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+
+
 def _store_json(subdir: str, payload: dict) -> str:
-    """Persist a small JSON blob under tower/<subdir>/<id>.json; id is SAFE for Telegram."""
+    """Persist a small JSON blob under tower/<subdir>/<id>.json; id is SAFE for Telegram.
+
+    The id comes from the content, so an existing file is the same thing, and keeps what was added to it since."""
     rid = hashlib.sha1(json.dumps(payload, sort_keys=True).encode()).hexdigest()[:8]
-    d = tower_dir() / subdir
-    d.mkdir(parents=True, exist_ok=True)
-    (d / f"{rid}.json").write_text(json.dumps(payload))
+    path = tower_dir() / subdir / f"{rid}.json"
+    if not path.exists():
+        _write_json(path, payload)
     return rid
 
 
@@ -636,7 +704,13 @@ def store_draft(payload: dict) -> str:
 
 
 def load_draft(did: str) -> dict | None:
-    return _load_json("drafts", did)
+    """A draft that can still be sent or dropped. A posted one stays on disk, so that it never counts as new."""
+    draft = _load_json("drafts", did)
+    return None if draft and draft.get("posted") else draft
+
+
+def save_draft(did: str, draft: dict) -> None:
+    _write_json(tower_dir() / "drafts" / f"{did}.json", draft)
 
 
 def drop_draft(did: str) -> None:
@@ -794,9 +868,26 @@ class LinearNotice(tracker.Linear):
 # ---------------------------------------------------------------- the owner's chat only
 
 def from_owner(update: dict, chat_id: int) -> bool:
-    """Telegram updates from any other chat are dropped before anything reads them."""
-    msg = update.get("message") or (update.get("callback_query") or {}).get("message") or {}
-    return (msg.get("chat") or {}).get("id") == chat_id
+    """The owner sent it, in the owner's chat. Anything else is dropped before anything reads it.
+
+    Tower knows the owner by chat_id alone. That is a user id only in a private chat, so in a group (a
+    negative id) nobody counts."""
+    tap = update.get("callback_query")
+    said = tap if tap is not None else update.get("message") or {}
+    chat = ((tap.get("message") if tap is not None else said) or {}).get("chat") or {}
+    return chat_id > 0 and chat.get("id") == chat_id and (said.get("from") or {}).get("id") == chat_id
+
+
+class Ask(str):
+    """A reply that carries buttons."""
+
+    buttons: list[tuple[str, str]] = []
+
+    @classmethod
+    def of(cls, text: str, *buttons: tuple[str, str]) -> "Ask":
+        ask = cls(text)
+        ask.buttons = list(buttons)
+        return ask
 
 
 def handle_rule_tap(parts: list[str], cfg: dict) -> str | None:
@@ -897,9 +988,42 @@ def handle_run_tap(parts: list[str], cfg: dict, run=subprocess.run) -> str | Non
     return f"hub task failed: {err}"
 
 
-def handle_send_tap(parts: list[str], slack) -> str | None:
-    """Post the drafted Slack reply. The only path that may write outward to Slack."""
-    if slack is None or len(parts) != 1 or not SAFE.match(parts[0]):
+def handle_answer_tap(parts: list[str], run=subprocess.run) -> str | None:
+    """Mint an Owner token and apply its verb at once. The tap must answer an open question."""
+    if len(parts) != 3 or not all(SAFE.match(x) for x in parts):
+        return None
+    verb, tid, asked = parts
+    ledger = home() / "autopilot" / "ledger.json"
+    rec = json.loads(ledger.read_text()).get("tickets", {}).get(tid, {}) if ledger.exists() else {}
+    r = waiting_run(tid, rec, autopilot_repos())
+    state = r.state() if r else core.State()
+    if owner_token.tappable(state)[0] != verb or owner_token.question(state, verb) != asked:
+        return f"{tid}: already answered or no longer open"
+    try:
+        token = owner_token.mint(r, verb, {"words": "tapped in Tower"}, "tower")
+    except (core.Fail, core.Usage) as e:
+        return f"{tid}: failed: {e}"
+    command = ["wait", tid, "clear"] if verb == owner_token.CLEAR else ["owner", tid, verb]
+    p = run([sys.executable, str(HARNESS), *command], cwd=r.main, capture_output=True, text=True)
+    if p.returncode:
+        verification.spend(r.main, token)  # the tap is over, so nothing may use its token later
+        return f"{tid}: failed: {(p.stdout or p.stderr or '').strip()}"
+    return f"{tid}: {'one more round allowed' if verb == 'another-round' else 'wait cleared'}"
+
+
+def in_doubt(did: str, draft: dict) -> Ask:
+    """Ask about a post that Slack may have. The button names the attempt, so it answers for that one only."""
+    return Ask.of(f"this reply may already be in Slack: Tower lost track while posting it to #{draft['channel']}. "
+                  f"Look at the thread first.\n---\n{draft['draft']}",
+                  ("Send again", f"resend|{did}|{draft['attempt']}"), ("Drop", f"nosend|{did}"))
+
+
+def handle_send_tap(parts: list[str], slack, late: bool = False) -> str | None:
+    """Post the drafted Slack reply. The only path that may write outward to Slack.
+
+    `parts` is the draft, and from "Send again" also the attempt in doubt. The draft is marked before the post, so
+    after a crash the mark says that Slack may have it. `late`: the tap was made while Tower was off."""
+    if slack is None or len(parts) not in (1, 2) or not all(SAFE.match(x) for x in parts):
         return None
     did = parts[0]
     draft = load_draft(did)
@@ -910,14 +1034,25 @@ def handle_send_tap(parts: list[str], slack) -> str | None:
     if not text or not channel:
         drop_draft(did)
         return "draft already gone"
+    if draft.get("sending") and (late or parts[1:] != [str(draft["attempt"])]):
+        return in_doubt(did, draft)
+    if late:
+        return Ask.of(f"not sent: Tower was off when you tapped Send. Tap again to post to #{channel}.\n---\n{text}",
+                      ("Send", f"send|{did}"), ("Don't send", f"nosend|{did}"))
+    draft.update(sending=True, attempt=draft.get("attempt", 0) + 1)
+    draft.pop("asked", None)
+    save_draft(did, draft)
     session = arm_slack_send()
     try:
         slack.post(channel, text, thread_ts=draft.get("ts"))
-    except Exception as e:  # keep the draft so the owner can retry
+    except Exception as e:
+        if not surely_not_posted(e):
+            return in_doubt(did, draft)
+        save_draft(did, {**draft, "sending": False})  # keep the draft so the owner can retry
         return f"send failed: {e}"
     finally:
         disarm_slack_send(session)
-    drop_draft(did)
+    save_draft(did, {**draft, "sending": False, "posted": True})
     return f"sent to #{channel}"
 
 
@@ -932,8 +1067,9 @@ def handle_nosend_tap(parts: list[str]) -> str | None:
     return "draft dropped"
 
 
-def handle_update(update: dict, cfg: dict, run=subprocess.run, ask=None, slack=None) -> str | None:
-    """Button taps write clarify answers, Send/Don't send drafts, or start hub tasks;
+def handle_update(update: dict, cfg: dict, run=subprocess.run, ask=None, slack=None,
+                  late: bool = False) -> str | None:
+    """Button taps write clarify answers, answer a run's wait, Send/Don't send drafts, or start hub tasks;
     free-text goes to a read-only Sonnet agent.
     Returns a reply, or None when the update is not the owner's or not something we handle."""
     if not from_owner(update, cfg["chat_id"]):
@@ -945,8 +1081,10 @@ def handle_update(update: dict, cfg: dict, run=subprocess.run, ask=None, slack=N
             return handle_rule_tap(parts, cfg)
         if kind == "run":
             return handle_run_tap(parts, cfg, run)
-        if kind == "send":
-            return handle_send_tap(parts, slack)
+        if (kind, len(parts)) in (("send", 1), ("resend", 2)):
+            return handle_send_tap(parts, slack, late)
+        if kind == "own":
+            return handle_answer_tap(parts, run)
         if kind == "nosend":
             return handle_nosend_tap(parts)
         if kind != "ans" or len(parts) != 4 or not all(SAFE.match(x) for x in parts):
@@ -1045,14 +1183,64 @@ def run_pass(cfg: dict, sender, shadow: bool = True, slack=None, sorter=None,
     return sent
 
 
-def poll(cfg: dict, tg, offset: int, slack=None) -> int:
-    """Handle button taps. Anything from another chat is dropped; the offset moves past it either way."""
-    for u in tg.updates(offset):
-        offset = u["update_id"] + 1
-        reply = handle_update(u, cfg, slack=slack)
-        if reply:
-            tg.send(cfg["chat_id"], reply)
-    return offset
+# Telegram drops what nobody fetched after a day. It may start again from any number after a quiet week, so an older
+# place would skip new taps, and has nothing left to protect.
+PLACE_KEPT = 2 * 24 * 3600
+LATE_AFTER = 15 * 60  # no poll for this long past the interval: the Mac slept, which is as good as off
+
+
+class Taps:
+    """The owner's taps and messages: each is handled at most once, also across restarts."""
+
+    def __init__(self, cfg: dict, tg, slack=None, clock=time.time):
+        self.cfg, self.tg, self.slack, self.clock = cfg, tg, slack, clock
+        self.path = tower_dir() / "updates.json"
+        self.place = json.loads(self.path.read_text()) if self.path.exists() else {}
+        self.polled_at: float | None = None
+
+    def say(self, reply: str) -> None:
+        self.tg.send(self.cfg["chat_id"], reply, getattr(reply, "buttons", None))
+
+    def move(self, **place) -> None:
+        self.place.update(place)
+        _write_json(self.path, self.place)
+
+    def offset(self) -> int:
+        return self.place["offset"] if self.clock() - self.place.get("at", 0) < PLACE_KEPT else 0
+
+    def recover(self) -> None:
+        """Once at the start: ask about each post the last Tower left in doubt, and own up to a tap it dropped."""
+        disarm_slack_send(tower_dir() / "sessions" / "slack-send")
+        asked = False
+        for path in sorted((tower_dir() / "drafts").glob("*.json")):
+            draft = load_draft(path.stem)
+            if draft and draft.get("sending") and not draft.get("asked"):
+                self.say(in_doubt(path.stem, draft))
+                save_draft(path.stem, {**draft, "asked": True})
+                asked = True
+        if self.place.get("open"):
+            if not asked:
+                self.say("Tower stopped while it handled your last tap or message. "
+                         "If you got no answer to it, send it again.")
+            self.move(open=False)
+
+    def poll(self) -> None:
+        """Handle what waits. The place is saved before each one, so a crash drops that one and never repeats it.
+
+        Telegram does not say when a tap was made. What waits at the first poll, or after a long gap, is late."""
+        now = self.clock()
+        late = self.polled_at is None or now - self.polled_at > LATE_AFTER + self.cfg.get("interval", 60)
+        while updates := self.tg.updates(self.offset()):
+            for u in updates:
+                self.move(offset=u["update_id"] + 1, at=self.clock(), open=from_owner(u, self.cfg["chat_id"]))
+                reply = handle_update(u, self.cfg, slack=self.slack, late=late)
+                if reply:
+                    self.say(reply)
+                if self.place["open"]:
+                    self.move(open=False)
+            if not late:
+                break  # a long queue is late to its end; otherwise the next pass takes the rest
+        self.polled_at = self.clock()
 
 
 def should_open_slack(cfg: dict, token_lookup=None) -> bool:
@@ -1102,8 +1290,11 @@ def main(argv: list[str] | None = None, sender=None, slack=None, sorter=None,
             problems.append("mode: shadow=false but live_reviewed is not set — run stays shadowed until review")
         else:
             problems.append("mode: live (shadow=false, live_reviewed=true)")
-        # mode lines are informational; only chat_id/token count as failures
-        hard = [x for x in problems if not x.startswith("mode:")]
+        if cfg["chat_id"] < 0:
+            problems.append("taps: off — chat_id is a group, where Tower cannot tell who tapped. Notices still go out; "
+                            "for taps, set chat_id to your private chat with the bot")
+        # mode and taps lines are informational; only chat_id/token count as failures
+        hard = [x for x in problems if not x.startswith(("mode:", "taps:"))]
         print("\n".join(problems) or "OK")
         return 1 if hard else 0
     if a.cmd == "cost":
@@ -1135,23 +1326,32 @@ def main(argv: list[str] | None = None, sender=None, slack=None, sorter=None,
               "shadow = false and live_reviewed = true in ~/.harness/tower/config.toml",
               file=sys.stderr)
         return 1
-    sender = sender or (None if shadow else Telegram())
-    if slack is None and should_open_slack(cfg, token_lookup):
-        slack = (slack_factory or Slack)()
-    if linear is None and (cfg.get("linear_notices") or os.environ.get("TOWER_LINEAR_OWNER")):
-        linear = LinearNotice()
-    sorter = sorter or (make_haiku_sorter(cfg) if slack is not None else None)
-    drafter = drafter or (make_reply_drafter(cfg) if slack is not None else None)
-    offset = 0
-    while True:
-        for line in run_pass(cfg, sender, shadow, slack=slack, sorter=sorter,
-                             linear=linear, drafter=drafter):
-            print(("[shadow] " if shadow else "") + line)
-        if not shadow:
-            offset = poll(cfg, sender, offset, slack=slack)
-        if a.once:
-            return 0
-        time.sleep(cfg["interval"])
+    tower_dir().mkdir(parents=True, exist_ok=True)
+    with (tower_dir() / "tower.lock").open("w") as lock:  # held until this process ends
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            print("another tower is running", file=sys.stderr)
+            return 2
+        sender = sender or (None if shadow else Telegram())
+        if slack is None and should_open_slack(cfg, token_lookup):
+            slack = (slack_factory or Slack)()
+        if linear is None and (cfg.get("linear_notices") or os.environ.get("TOWER_LINEAR_OWNER")):
+            linear = LinearNotice()
+        sorter = sorter or (make_haiku_sorter(cfg) if slack is not None else None)
+        drafter = drafter or (make_reply_drafter(cfg) if slack is not None else None)
+        taps = None if shadow else Taps(cfg, sender, slack)
+        if taps:
+            taps.recover()
+        while True:
+            for line in run_pass(cfg, sender, shadow, slack=slack, sorter=sorter,
+                                 linear=linear, drafter=drafter):
+                print(("[shadow] " if shadow else "") + line)
+            if taps:
+                taps.poll()
+            if a.once:
+                return 0
+            time.sleep(cfg["interval"])
 
 
 if __name__ == "__main__":

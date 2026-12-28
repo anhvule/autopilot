@@ -20,7 +20,6 @@ import argparse
 import datetime as dt
 import fcntl
 import hashlib
-import importlib
 import json
 import re
 import shlex
@@ -32,21 +31,31 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # adapters/ package
 try:
+    import approval
+    import ci
     import diagnosis
     import flaky
     import forward_port
     import hotfix
+    import known_red
+    import owner_token
     import probes
+    import replay
     import pull_request
     import api_calls
     import core
     import same_command
+    import session
+    import suite_count
     import reality
+    import recheck
     import review_eval
     import review_rounds
     import risk
+    import verification
+    import verifier
     import verify_index
-    from adapters import api, ios
+    core.all_adapters()  # one that cannot load is said now, not when a command first needs it
 except Exception as e:  # an adapter that cannot load is an environment error, not a failed rule
     print(f"ERROR the harness failed to load: {type(e).__name__}: {e}", file=sys.stderr)
     raise SystemExit(2)
@@ -56,7 +65,6 @@ SLUG_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+){0,3}$")
 # Files the harness itself writes in `verify/`: never evidence for an item.
 HARNESS_RECORDS = {"proofs.jsonl", "INDEX.md", "checks.json", "flaky.jsonl", "forward-port.jsonl"}
 EVIDENCE_METHODS = {"sim", "mock", "tx", "device"}  # a pass needs an evidence file
-SEVERITIES = ("P1", "P2", "P3")
 NEEDS_TAGS = ("[device]", "[product]", "[approval]", "[risk]")
 
 # Words in a contract's goal or acceptance that force the full lane on their own.
@@ -83,24 +91,6 @@ def harness_version() -> str:
     manifest = core.PLUGIN_ROOT / ".claude-plugin" / "plugin.json"
     version = json.loads(manifest.read_text()).get("version", "0") if manifest.exists() else "0"
     return f"{version}+{h.hexdigest()[:10]}"
-
-
-def removal_has_reason(line: str) -> bool:
-    """A `## Removed tests` line is `<count or name>: <reason>`, both sides set."""
-    subject, sep, reason = line.partition(":")
-    return bool(sep) and bool(subject.strip()) and bool(reason.strip())
-
-
-def removal_covers(line: str) -> int:
-    """How many removed tests one declaration line accounts for.
-
-    A bare integer is that many. Any other subject is one name, or several
-    names separated by commas.
-    """
-    subject = line.split(":", 1)[0].strip()
-    if subject.isdigit():
-        return int(subject)
-    return len([name for name in subject.split(",") if name.strip()])
 
 
 def count_problems(r: core.Run, n: int) -> list[str]:
@@ -158,100 +148,6 @@ def find_contract(r: core.Run, ticket: str, hub_slug: str, explicit: str) -> str
 # ---------------------------------------------------------------- commands: run lifecycle
 
 HOLDER_STALE = dt.timedelta(minutes=30)
-SESSION_ENVS = ("HARNESS_SESSION", "HARNESS_API_SESSION", "CLAUDE_SESSION_ID")
-SHELLS = {"bash", "zsh", "sh", "dash", "ksh", "fish", "ash"}
-
-
-def session_id() -> str:
-    """A session id when the environment has one. The holder is still pid plus start time."""
-    for name in SESSION_ENVS:
-        value = os.environ.get(name, "").strip()
-        if value:
-            return value
-    return ""
-
-
-def pid_alive(pid: int) -> bool:
-    if pid <= 0:
-        return False
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    return True
-
-
-def process_started(pid: int) -> str:
-    """Process start time, so a reused pid is not the same holder. Empty when the pid is gone.
-
-    ``LC_ALL=C`` keeps the text stable across the holder's later commands.
-    """
-    if not pid_alive(pid):
-        return ""
-    env = os.environ.copy()
-    env["LC_ALL"] = "C"
-    proc = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True, env=env)
-    if proc.returncode != 0:
-        return ""
-    return proc.stdout.strip()
-
-
-def ps_field(pid: int, field: str) -> str:
-    if pid <= 0:
-        return ""
-    env = os.environ.copy()
-    env["LC_ALL"] = "C"
-    proc = subprocess.run(["ps", "-o", f"{field}=", "-p", str(pid)], capture_output=True, text=True, env=env)
-    if proc.returncode != 0:
-        return ""
-    return proc.stdout.strip()
-
-
-def is_shell(pid: int) -> bool:
-    return Path(ps_field(pid, "comm")).name.lstrip("-") in SHELLS
-
-
-def parent_pid(pid: int) -> int:
-    text = ps_field(pid, "ppid")
-    return int(text) if text.isdigit() else 0
-
-
-def session_process(shell_pid: int) -> tuple[int, str]:
-    """The process that outlives a one-shot shell: its parent, and not pid 1.
-
-    A direct invoke (the parent is not a shell) is its own session. One step up is the
-    session; walking further would land on a supervisor shared by every session.
-    """
-    started = process_started(shell_pid)
-    if not is_shell(shell_pid):
-        return shell_pid, started
-    parent = parent_pid(shell_pid)
-    if parent <= 1:
-        return shell_pid, started
-    parent_started = process_started(parent)
-    if not parent_started:
-        return shell_pid, started
-    return parent, parent_started
-
-
-def holder_identity() -> dict:
-    shell = os.getppid()
-    session_pid, session_started = session_process(shell)
-    override = os.environ.get("CLAUDE_PID", "").strip()
-    if override.isdigit():
-        opid = int(override)
-        ostarted = process_started(opid)
-        if ostarted and opid > 1:
-            session_pid, session_started = opid, ostarted
-    return {
-        "pid": str(shell), "started": process_started(shell),
-        "session_pid": str(session_pid), "session_started": session_started,
-        "session": session_id(),
-    }
-
-
 def holder_name(record: dict) -> str:
     pid = record.get("session_pid") or record.get("pid", "?")
     shell = record.get("pid", "")
@@ -263,15 +159,11 @@ def holder_name(record: dict) -> str:
     return " ".join(bits)
 
 
-def same_process(record_pid: str, record_started: str, pid: str, started: str) -> bool:
-    return bool(started) and bool(record_started) and record_pid == pid and record_started == started
-
-
 def same_holder(record: dict, holder: dict) -> bool:
     """The same shell, or the same session after that one-shot shell has exited."""
-    if same_process(record.get("pid", ""), record.get("started", ""), holder["pid"], holder["started"]):
+    if session.same_process(record.get("pid", ""), record.get("started", ""), holder["pid"], holder["started"]):
         return True
-    return same_process(record.get("session_pid", ""), record.get("session_started", ""),
+    return session.same_process(record.get("session_pid", ""), record.get("session_started", ""),
                         holder["session_pid"], holder["session_started"])
 
 
@@ -282,7 +174,7 @@ def recorded_process_reason(pid_s: str, started: str) -> str:
         pid = int(pid_s)
     except ValueError:
         return "holder pid is not a number"
-    current = process_started(pid)
+    current = session.process_started(pid)
     if not current:
         return "holder pid is gone"
     if current != started:
@@ -347,7 +239,7 @@ def settle_holder(r: core.Run, lock, take_over: bool) -> None:
     """On resume: refuse a live holder, journal a handover or a stale replacement, then record us."""
     lock.seek(0)
     record = core.parse_flat(lock.read())
-    holder = holder_identity()
+    holder = session.holder_identity()
     if not record.get("pid"):
         write_holder_fd(lock, holder)
         return
@@ -376,7 +268,7 @@ def touch_holder(key: str) -> bool:
     path = r.dir / ".lock"
     if not r.exists() or not path.exists():
         return False
-    holder = holder_identity()
+    holder = session.holder_identity()
     try:
         lock = path.open("r+")
     except OSError:
@@ -466,10 +358,10 @@ def cmd_init(a) -> int:
         if a.release_branch:
             blocked = hotfix.set_release_branch(r, a.release_branch)
         s = r.state()
-        print(f"RESUME {key} status={s.get('status')} lane={s.get('lane') or '-'}")
+        print(f"RESUME {key} status={s.status} lane={s.lane or '-'}")
         if diagnosis.investigates(s):
-            print(f"KIND=investigate gate={s.get('gate') or 'open'}")
-        print(f"ROOT={s.get('worktree')}\nRUN={r.dir}")
+            print(f"KIND=investigate gate={s.gate or 'open'}")
+        print(f"ROOT={s.worktree}\nRUN={r.dir}")
         if blocked:
             print(f"BLOCKED by {blocked}")
         return 0
@@ -525,43 +417,48 @@ def cmd_init(a) -> int:
         investigation = {"kind": diagnosis.KIND, "lane": "full", "lane_reason": "investigate run",
                          "deployed_sha": deployed_sha, "deployed_ref": deployed_name,
                          "release_branch": a.release_branch or "",
-                         "no_reality_check": str(bool(a.no_reality_check)).lower()}
-    core.write_flat(r.state_path, {
+                         "no_reality_check": bool(a.no_reality_check)}
+    core.write_state(r.state_path, core.State.of(**{
         "ticket": key, "status": "intake", "lane": "", "lane_reason": "",
-        "contract": contract, "hub_slug": hub_slug, "unattended": str(bool(a.unattended)).lower(),
+        "contract": contract, "hub_slug": hub_slug, "unattended": bool(a.unattended),
         "branch": branch, "worktree": str(root), "base": base, "base_sha": base_sha,
         "waiting": "", "waiting_reason": "", "waiting_since": "", "pr": "",
-        "harness_version": harness_version(), "started": core.now(), "delivered": "",
+        "harness_version": harness_version(), "started": core.now(), "claimed": "", "delivered": "",
         **investigation,
-    })
+    }))
     snapshot_main(r)
     r.journal("started", f"worktree {root} on {branch} from {start}@{base_sha[:10]}")
     if a.no_reality_check:
         r.journal("decided", "repo reality check skipped (--no-reality-check)")
-    write_holder_fd(lock, holder_identity())
+    write_holder_fd(lock, session.holder_identity())
     todo = ("(investigate: write diagnosis.md and contract.md in RUN)" if a.investigate
             else "(adhoc: write intent.md from inputs.md)")
     print(f"NEW {key}\nROOT={root}\nRUN={r.dir}\nCONTRACT={contract or todo}")
     if a.investigate:
         print(f"DEPLOYED={deployed_sha or f'unknown ({no_deployed})'}")
-    notes_fn = getattr(core.adapter(r), "init_notes", None)
-    for line in notes_fn(r) if notes_fn else []:
+    for line in core.adapter(r).init_notes(r):
         print(line)
     return 0
 
 
-def watcher_state(s: dict) -> dict:
-    """The stable shape watchers (Autopilot, Tower) read. They never parse state.yaml themselves."""
+def watcher_state(s: core.State) -> dict:
+    """The stable shape watchers (Autopilot, Tower) read. They never parse state.yaml themselves.
+
+    `done` says the run is over, not that it is delivered: only a passing Verification says that.
+    """
     # An owner fix reopens a closed run: its Verdict is not shown again until `done` closes it.
-    closed = s.get("closed_verdict") and s.get("status") in ("delivered", "cleaned")
-    ended = {"verdict": s["closed_verdict"]} if closed else {}
+    closed = s.closed_verdict and s.status in ("delivered", "cleaned")
+    ended = {"verdict": s.closed_verdict} if closed else {}
+    # The Verifier sent this claim back. The time tells one return from the next.
+    back = {"returned": s.review_returned_at} if s.review_returned_at and s.status == "work" else {}
     return {
         **ended,
-        "status": s.get("status", ""),
-        "waiting": s.get("waiting", ""),
-        "waiting_reason": s.get("waiting_reason", ""),
-        "pr": s.get("pr", ""),
-        "done": s.get("status") in ("delivered", "cleaned", "stopped"),
+        **back,
+        "status": s.status,
+        "waiting": s.waiting,
+        "waiting_reason": s.waiting_reason,
+        "pr": s.pr,
+        "done": s.status in {*core.FINISHED_STATUSES, "cleaned", "stopped"},
     }
 
 
@@ -581,14 +478,14 @@ def cmd_state(a) -> int:
                  for k in pairs if core.owning_command(k)]
         if owned:
             raise core.Fail("; ".join(owned))
-        r.set(**pairs)
+        core.write_state(r.state_path, r.state().put(pairs))
     s = r.state()
     if a.json:
         print(json.dumps(watcher_state(s), sort_keys=True))
     elif a.get:
-        print(s.get(a.get, ""))
+        print(s.saved(a.get))
     elif not a.set:
-        print("".join(f"{k}: {v}\n" for k, v in s.items()), end="")
+        print("".join(f"{k}: {v}\n" for k, v in s.text.items()), end="")
     return 0
 
 
@@ -603,16 +500,21 @@ def cmd_wait(a) -> int:
     r = core.Run(a.key).require()
     s = r.state()
     if a.who == "clear":  # the owner's answer to a Retry cap too: its class may run again
-        caps = capped_classes(s)
-        r.set(waiting="", waiting_reason="", waiting_since="", waiting_cap="")
-        r.journal("resumed", "waiting cleared" + (f"; {', '.join(caps)} may run again" if caps else ""))
+        caps, words = s.waiting_cap, ""
+        if owner_token.owner_asked(s):
+            with owner_token.use(r, owner_token.CLEAR, {"words": a.reason},
+                                 {"question": owner_token.question(s, owner_token.CLEAR)}) as said:
+                words = said.get("words", "")
+        r.set(waiting="", waiting_reason="", waiting_since="", waiting_cap=[])
+        r.journal("resumed", "waiting cleared" + (f"; {', '.join(caps)} may run again" if caps else "")
+                  + (f". Owner: {words}" if words else ""))
         _drop_cap_needs(r, caps)
         print(f"RESUMED {a.key}")
         return 0
     if not a.reason:
         raise core.Usage("a waiting state needs a reason")
-    if a.who != "owner" and s.get("waiting") == "owner":
-        raise core.Fail(f"already waiting on the owner: {s.get('waiting_reason')}")
+    if a.who != "owner" and s.waiting == "owner":
+        raise core.Fail(f"already waiting on the owner: {s.waiting_reason}")
     r.set(waiting=a.who, waiting_reason=a.reason, waiting_since=core.now())  # an open Retry cap stays recorded
     r.journal("blocked", f"waiting on {a.who}: {a.reason}")
     print(f"WAITING-{a.who.upper()} {a.key} {a.reason}")
@@ -629,9 +531,13 @@ def lane_rank(lane: str, reason: str) -> int:
 def settle_lane(r: core.Run, lane: str, reason: str, touched: dict) -> int:
     """Store a Lane decision. A run only raises its Lane: a call that would lower it changes nothing."""
     state = r.state()
-    had, why = state.get("lane", ""), state.get("lane_reason", "")
+    had, why = state.lane, state.lane_reason
     if had == "full" and lane == "quick":
-        raise core.Fail(f"the Lane is full ({why}) and only rises within a run: it stays full")
+        try:
+            with owner_token.use(r, owner_token.LANE, {"lane": lane}) as said:
+                reason, why, had = f"lowered by the owner: {said['words']}", "", ""
+        except core.Fail as e:
+            raise core.Fail(f"the Lane is full ({why}) and only rises within a run: it stays full. {e}")
     if lane_rank(lane, reason) < lane_rank(had, why):
         reason = why  # still full: the escalation stays on record
     raised = f", raised from {had}" if had and had != lane else ""
@@ -647,7 +553,7 @@ def cmd_lane(a) -> int:
     categories = [part.strip() for item in touches for part in item.split(",") if part.strip()]
     touched = {}
     if categories or not a.escalate:  # an escalation that names nothing keeps the earlier declaration
-        touched = {"lane_touches": ",".join(categories)}
+        touched = {"lane_touches": categories}
     if a.escalate:
         return settle_lane(r, "full", f"escalated: {a.escalate}", touched)
     if diagnosis.investigates(r.state()):
@@ -727,11 +633,11 @@ def answer_clarify(r: core.Run, path: Path, qs: list[dict], a) -> int:
         q for q in core.parse_clarify(path)
         if q.get("blocking") == "true" and q.get("status") != "ANSWERED"
     ]
-    if r.state().get("waiting") == "clarify":
+    if r.state().waiting == "clarify":
         if not still_blocking:
             r.set(waiting="", waiting_reason="", waiting_since="")
         else:
-            named = r.state().get("waiting_reason", "").split(" ", 1)[0]
+            named = r.state().waiting_reason.split(" ", 1)[0]
             if named not in {q["id"] for q in still_blocking}:
                 r.set(waiting_reason=f"{still_blocking[0]['id']} {path}")
     print(f"ANSWERED {qid}")
@@ -750,8 +656,8 @@ def cmd_clarify(a) -> int:
         if not a.blocking and not a.assumed:
             raise core.Usage("a non-blocking question needs --assumed (what the run does meanwhile)")
         qid = core.add_question(r, a.context, a.options, a.blocking, a.assumed or "", a.stage)
-        if a.blocking and r.state().get("unattended") == "true":
-            if r.state().get("waiting") != "owner":  # answering the question must not end an owner wait
+        if a.blocking and r.state().unattended:
+            if r.state().waiting != "owner":  # answering the question must not end an owner wait
                 r.set(waiting="clarify", waiting_reason=f"{qid} {path}", waiting_since=core.now())
             print(f"WAITING-HUB {r.key} {qid} {path}")
             return 3
@@ -811,40 +717,6 @@ CHECKS_TEST = "checks test"  # where the flaky record says a `checks` test run f
 CHECK_STEP = {"typecheck": "build", "lint": "lint", "test": "test"}
 
 
-# What differs between two runs of the same failure. Every other digit belongs to a name or a value.
-_ADDRESS = re.compile(r"\b0x[0-9a-fA-F]+\b|(?<=\blocalhost:)\d+|\b(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?\b")
-_VARIES = (
-    _ADDRESS,
-    re.compile(r"\b\d{4}-\d\d-\d\d[T ](?=\d\d:)|\b\d\d:\d\d:\d\d(?:[.,]\d+)?(?:Z|[+-]\d\d:?\d\d)?\b"),  # a clock time
-    re.compile(r"(?<![\w.])\d+(?:\.\d+)?(?:\s*\(\d+(?:\.\d+)?\))?\s*"  # a duration
-               r"(?:ms|s|m|secs?|seconds?|mins?|minutes?)\b"),
-    re.compile(r"(?<=\.)(\w+)(?::\d+(?::\d+)?|\(\d+(?:,\d+)?\))(?!\w)"),  # a line: `a.py:12`, `a.ts:3:7`, `a.ts(3,7)`
-    re.compile(r"(?i)\blines?\s+\d+(?:-\d+)?"),
-    re.compile(r"^(\s*[^\s:]+):\d+(?::\d+)?(?=:)"),  # `Makefile:12: …`
-    re.compile(r"(?<=failed on )'[^']*'|(?<=\w)\[\d+:\d+\]"),  # Xcode: a simulator clone with its pid, `App[12:345]`
-    re.compile(r"^\s*\d+:\d+(?=\s)"),  # eslint: `  12:5  error …`
-    # How many tests did not fail. It grows with every test the run adds, and hides no failure.
-    re.compile(r"\b\d+(?=\s+(?:passed|passing|skipped|total|ignored|filtered out|measured|warnings?|tests?(?!\s+fail))\b)"),
-    re.compile(r"((?:# (?:passed|skipped)|\d failed) )\(\d+\)"),  # vitest: `1 failed | 5 passed (6)`
-)
-
-
-def failure_signature(text: str, root: Path, find=flaky.failed_tests) -> str:
-    """The failing tests by name, and the failing lines without what varies between two runs.
-
-    The same failure on base and branch compares equal. Another test, or one more failure, does not.
-    """
-    text = text.replace(str(root), "ROOT")
-    lines = [l for l in text.splitlines() if re.search(r"(?i)\b(fail|failed|error|assert)", l)]
-    norm = []
-    for line in lines or text.splitlines()[-30:]:
-        for pattern in _VARIES:
-            line = pattern.sub(lambda m: f"{m[1]}#" if m.re.groups else "#", line)
-        norm.append(line.strip())
-    names = [_ADDRESS.sub("#", name) for name in find(text)]
-    return hashlib.sha256("\n".join([*sorted(names), "", *sorted(norm)]).encode()).hexdigest()[:16]
-
-
 def failure_evidence(output: str, why: str = "") -> str:
     """Last evidence line of a failed command, skipping a `failure-class:` directive."""
     lines = []
@@ -858,11 +730,6 @@ def failure_evidence(output: str, why: str = "") -> str:
     return lines[-1][:240]
 
 
-def _failure_count(state: dict, klass: str) -> int:
-    raw = state.get(f"fail_{klass}", "")
-    return int(raw) if raw.isdigit() else 0
-
-
 def apply_failure(r: core.Run, klass: str, step: str, evidence: str, blocked_name: str = "") -> tuple[int, str]:
     """Record one failure. Returns `(count, kind)` with kind free, blocked, unverifiable, capped, or record.
 
@@ -871,13 +738,12 @@ def apply_failure(r: core.Run, klass: str, step: str, evidence: str, blocked_nam
     count and that step's free retry.
     """
     state = r.state()
-    key = f"fail_{klass}"
-    current = _failure_count(state, klass)
-    updates: dict = {f"fail_step_{step}": klass}
+    key, current = core.State.fail(klass).name, state.fail(klass)
+    updates: dict = {core.State.fail_step(step).name: klass}
     if klass == "ENV_BLOCKED":
         updates[key] = current + 1
         if blocked_name:
-            updates[f"blocked_{blocked_name}"] = evidence
+            updates[core.State.blocked(blocked_name).name] = evidence
         r.set(**updates)
         r.journal("blocked", f"ENV_BLOCKED {blocked_name or step}: {evidence}")
         return current + 1, "blocked"
@@ -886,11 +752,10 @@ def apply_failure(r: core.Run, klass: str, step: str, evidence: str, blocked_nam
         r.set(**updates)
         r.journal("failed", f"UNVERIFIABLE {step}: {evidence}")
         return current + 1, "unverifiable"
-    free_key = f"fail_free_{step}"
-    if klass == "ENV_FLAKY" and state.get(free_key, "") != "used":
-        phase = state.get(free_key, "")
+    phase = state.fail_free(step)
+    if klass == "ENV_FLAKY" and phase != "used":
         updates[key] = current
-        updates[free_key] = "used" if phase == "pending" else "pending"
+        updates[core.State.fail_free(step).name] = "used" if phase == "pending" else "pending"
         r.set(**updates)
         r.journal("failed", f"ENV_FLAKY {step}: {evidence} (does not count)")
         return current, "free"
@@ -908,56 +773,26 @@ def reset_failure(r: core.Run, step: str) -> None:
     """A pass resets the count of the step's class and of the class it last failed as."""
     state = r.state()
     klasses = []
-    for klass in (core.STEP_CLASS[step], state.get(f"fail_step_{step}", "")):
-        if klass and klass not in klasses and state.get(f"fail_{klass}", "").isdigit():
+    for klass in (core.STEP_CLASS[step], state.fail_step(step)):
+        if klass and klass not in klasses and state.saved(core.State.fail(klass)).isdigit():
             klasses.append(klass)
     if not klasses:
         return
-    updates: dict = {f"fail_{klass}": 0 for klass in klasses}
+    updates: dict = {core.State.fail(klass).name: 0 for klass in klasses}
     if "ENV_FLAKY" in klasses:
-        updates[f"fail_free_{step}"] = ""
+        updates[core.State.fail_free(step).name] = ""
     r.set(**updates)
-
-
-def capped_classes(state: dict) -> list[str]:
-    """The Failure classes at their Retry cap that the owner has not answered."""
-    return [c for c in state.get("waiting_cap", "").split(",") if c]
 
 
 def retry_cap_refusal(r: core.Run, steps: list[str]) -> str:
     """Why these steps may not run, or ''. A step is capped with its own class, or the one it last failed as."""
     state = r.state()
-    caps = capped_classes(state)
-    hit = sorted({k for step in steps for k in (core.STEP_CLASS[step], state.get(f"fail_step_{step}", "")) if k in caps})
+    caps = state.waiting_cap
+    hit = sorted({k for step in steps for k in (core.STEP_CLASS[step], state.fail_step(step)) if k in caps})
     if not hit:
         return ""
     return (f"WAITING-OWNER {r.key} Retry cap for {', '.join(hit)}: nothing ran. "
-            f"When the owner has answered, run `harness wait {r.key} clear`")
-
-
-def _insert_needs(text: str, entry: str, klass: str) -> str:
-    lines = text.splitlines()
-    start = next((i for i, line in enumerate(lines) if re.match(r"^##\s+Needs you\s*$", line, re.I)), None)
-    if start is None:
-        extra = f"\n## Needs you\n{entry}\n"
-        if not re.search(r"(?m)^##\s+Decided for you\s*$", text, re.I):
-            extra += "\n## Decided for you\n- Stopped for a retry cap.\n"
-        return text.rstrip() + "\n" + extra
-    end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith("## ")), len(lines))
-    kept = []
-    for line in lines[start + 1:end]:
-        stripped = line.strip()
-        if stripped == core.NOTHING_LINE:
-            continue
-        if stripped.startswith("- [risk]") and f"{klass} " in stripped and "in a row" in stripped:
-            continue
-        kept.append(line)
-    while kept and not kept[-1].strip():
-        kept.pop()
-    body = (kept + ["", entry]) if kept else [entry]
-    # A replaced Needs-you section must not keep a blank that glues it to the next heading.
-    merged = lines[:start + 1] + body + ([""] if end < len(lines) else []) + lines[end:]
-    return "\n".join(merged).rstrip() + "\n"
+            f"The owner answers with `{owner_token.command(r.key, owner_token.CLEAR)}`; then run `harness wait {r.key} clear`")
 
 
 def _drop_cap_needs(r: core.Run, klasses: list[str]) -> None:
@@ -989,47 +824,19 @@ def _remove_cap_line(text: str, klass: str) -> str:
     return "\n".join(merged).rstrip() + "\n"
 
 
-def apply_round_cap(r: core.Run, reviews: list[dict], number: int) -> int:
-    """Round 3 or later ended with a P1/P2 open: one Needs-you entry, then wait."""
-    listed = ", ".join(
-        f"{f['id']} ({f['severity']}) {f.get('file', '')}".rstrip()
-        for f in review_rounds.open_blocking(reviews)) or "none"
-    files = ", ".join(review_rounds.repeat_files(reviews)) or "none"
-    entry = (f"- [risk] Review round {number} ended with open findings: {listed}. "
-             f"Files flagged in more than one round: {files}. The run is waiting on you.")
-    reason = f"{review_rounds.CAP_REASON}{number} ended with open findings: {listed}"
-    r.set(waiting="owner", waiting_reason=reason, waiting_since=core.now(),
-          review_cap_head=r.head(), review_cap_round=str(number), review_extra="")
-    r.journal("blocked", f"waiting on owner: {reason}")
-    path = r.dir / "handoff.md"
-    if path.exists():
-        text = "\n".join(
-            line for line in path.read_text().splitlines()
-            if not line.strip().startswith("- [risk] Review round ")) + "\n"
-        path.write_text(_insert_needs(text, entry, "Review round"))
-    else:
-        path.write_text(
-            f"# {r.key} handoff\n\n## Needs you\n{entry}\n\n"
-            "## Decided for you\n"
-            "- Stopped at the review round cap.\n")
-    print(f"NEEDS-YOU {entry[2:]}")
-    print(f"WAITING-OWNER {r.key} {reason}")
-    return 3
-
-
 def write_needs_you(r: core.Run, klass: str, count: int, evidence: str) -> None:
     """At a retry cap: waiting on the owner, and one Needs-you entry quoting the last evidence line."""
     entry = (f"- [risk] {klass} {count} in a row. Last evidence: {evidence}. "
              f"The run is waiting on you.")
     reason = f"{klass} {count} in a row. Last evidence: {evidence}"
-    caps = capped_classes(r.state())
+    caps = r.state().waiting_cap
     if klass not in caps:
         caps.append(klass)
-    r.set(waiting="owner", waiting_reason=reason, waiting_since=core.now(), waiting_cap=",".join(caps))
+    r.set(waiting="owner", waiting_reason=reason, waiting_since=core.now(), waiting_cap=caps)
     r.journal("blocked", f"waiting on owner: {reason}")
     path = r.dir / "handoff.md"
     if path.exists():
-        path.write_text(_insert_needs(path.read_text(), entry, klass))
+        path.write_text(core.insert_needs(path.read_text(), entry, klass))
     else:
         path.write_text(
             f"# {r.key} handoff\n\n## Needs you\n{entry}\n\n"
@@ -1044,47 +851,28 @@ def failure_history_problems(r: core.Run, text: str) -> list[str]:
     missing = []
     state = r.state()
     for klass in core.FAILURE_CLASSES:
-        raw = state.get(f"fail_{klass}", "")
-        if not raw.isdigit():
+        if not state.saved(core.State.fail(klass)).isdigit():
             continue
-        if re.search(rf"(?<![A-Za-z_]){klass} {int(raw)}(?!\d)", text) is None:
-            missing.append(f"{klass} {int(raw)}")
+        count = state.fail(klass)
+        if re.search(rf"(?<![A-Za-z_]){klass} {count}(?!\d)", text) is None:
+            missing.append(f"{klass} {count}")
     if not missing:
         return []
     return ["handoff must list failure history: " + ", ".join(missing)]
-
-
-def test_namer(ad):
-    """The adapter's `failed_tests(output)` hook, or the shared runner patterns."""
-    return getattr(ad, "failed_tests", flaky.failed_tests)
 
 
 def observe_flaky(r: core.Run, ad, where: str, cmd: str, res: dict, built: core.Run, covers=None) -> None:
     """Feed one test run to the flaky record. `built` holds the build and tree the command ran on."""
     output, passed = Path(res["log"]).read_text(), res["exit"] == 0
     env = not passed and core.classify_failure(ad, "test", output, r) in ("ENV_FLAKY", "ENV_BLOCKED", "UNVERIFIABLE")
-    flaky.observe(r, where, cmd, passed, output, built.build_id(), built.tree_id(), core.now(),
-                  test_namer(ad), covers, env)
-
-
-def test_notes(ad, log: Path) -> list[str]:
-    """Adapter hook: extra lines `checks` prints under the test result."""
-    fn = getattr(ad, "test_notes", None)
-    return fn(log.read_text()) if callable(fn) else []
-
-
-def claimed_sim_problem(r: core.Run) -> str:
-    """Adapter hook: the claimed simulator is not the one the pin names."""
-    fn = getattr(core.adapter(r), "claimed_sim_problem", None)
-    if not callable(fn):
-        return ""
-    return str(fn(r) or "")
+    flaky.observe(r, where, cmd, passed, output, built.build_fingerprint(), built.tree_id(), core.now(),
+                  known_red.test_namer(ad), covers, env)
 
 
 def forget_blocked(r: core.Run, keys: list[str]) -> None:
     """`--retry-blocked`: run an ENV_BLOCKED step again. It can only end in a real result."""
     state = r.state()
-    keys = [key for key in keys if state.get(key)]
+    keys = [key for key in keys if state.saved(key)]
     if keys:
         r.set(**{key: "" for key in keys})
         r.journal("resumed", f"retrying after ENV_BLOCKED: {', '.join(k.removeprefix('blocked_') for k in keys)}")
@@ -1092,7 +880,7 @@ def forget_blocked(r: core.Run, keys: list[str]) -> None:
 
 def cmd_checks(a) -> int:
     r = core.Run(a.key).require()
-    problem = claimed_sim_problem(r)
+    problem = core.adapter(r).claimed_sim_problem(r)
     if problem:
         raise core.Fail(problem)
     cmds, root, ad = r.config["commands"], r.root, core.adapter(r)
@@ -1103,13 +891,13 @@ def cmd_checks(a) -> int:
     scrub = core.adapter_redact(ad, r)
     results = []
     if a.retry_blocked:
-        forget_blocked(r, [k for k in r.state() if k.startswith("blocked_") and not k.startswith("blocked_item_")])
+        forget_blocked(r, [k for k in r.state().text if k.startswith("blocked_") and not k.startswith("blocked_item_")])
     state = r.state()
     for name in ("typecheck", "lint", "test"):
         cmd = (cmds.get(name) or "").strip()
         if not cmd:
             continue
-        blocked = state.get(f"blocked_{name}", "")
+        blocked = state.blocked(name)
         if blocked:
             results.append({
                 "name": name, "cmd": cmd, "exit": 1, "log": "",
@@ -1118,10 +906,10 @@ def cmd_checks(a) -> int:
             continue
         files = " ".join(shlex.quote(f) for f in a.files) if a.files else ""
         cmd = cmd.replace("{files}", files)
-        # A fresh Run: lint or typecheck may have rewritten files, and build_id is cached.
+        # A fresh Run: lint or typecheck may have rewritten files, and the Build fingerprint is cached.
         built = core.Run(r.key)
         if name == "test":
-            built.build_id()
+            built.build_fingerprint()
         res = core.run_command(core.expand(cmd, r), root, r.dir / "logs" / f"check-{name}.log",
                                cmds.get("tests_ran_regex", "") if name == "test" else "", ad.count_tests,
                                redact=scrub)
@@ -1149,13 +937,13 @@ def cmd_checks(a) -> int:
         output = log.read_text() if log and log.is_file() else ""
         if res.get("known_red"):
             if output:
-                r.set(**{f"known_red_{res['name']}": failure_signature(output, r.root, test_namer(ad))})
+                r.set(**{core.State.known_red(res["name"]).name: known_red.failure_signature(output, r.root, known_red.test_namer(ad))})
             if res["name"] == "test":
                 flaky.excuse(r, CHECKS_TEST)
             reset_failure(r, step)
             continue
-        if output and r.state().get(f"known_red_{res['name']}") == failure_signature(
-                output, r.root, test_namer(ad)):
+        if output and r.state().known_red(res["name"]) == known_red.failure_signature(
+                output, r.root, known_red.test_namer(ad)):
             continue
         evidence = failure_evidence(output, res.get("why", ""))
         klass = core.classify_failure(ad, step, output, r)
@@ -1181,7 +969,7 @@ def cmd_checks(a) -> int:
         tail = f"  → tail -50 {res['log']}" if label == "FAIL" and res.get("log") else ""
         print(f"{label} {res['name']}{why}{klass}{tail}")
         if res["name"] == "test":
-            for note in test_notes(ad, Path(res["log"])):
+            for note in ad.test_notes(Path(res["log"]).read_text()):
                 print(f"  {note}")
     if not ok and not a.baseline and any(
             res["exit"] and "why" not in res and res.get("kind") not in ("blocked",) and not res.get("skipped")
@@ -1192,7 +980,7 @@ def cmd_checks(a) -> int:
     if not a.files:
         persisted = [scrub_result_cmd(res, scrub) for res in results]
         (r.dir / "verify" / "checks.json").write_text(json.dumps(
-            {"build": r.build_id(), "at": core.now(), "ok": ok, "results": persisted}, indent=2))
+            {"build": r.build_fingerprint(), "at": core.now(), "ok": ok, "results": persisted}, indent=2))
     if capped:
         return 3
     return 0 if ok else 1
@@ -1203,13 +991,13 @@ def baseline_known_red(r: core.Run, results: list[dict]) -> None:
     failing = [res for res in results if res["exit"] != 0 and "why" not in res]
     if not failing:
         return
-    find = test_namer(core.adapter(r))
-    with core.worktree_at(r, r.state()["base_sha"], "base") as base_root:
+    find = known_red.test_namer(core.adapter(r))
+    with core.worktree_at(r, r.state().must(core.State.base_sha), "base") as base_root:
         for res in failing:
             log = Path(res["log"]).with_name(Path(res["log"]).stem + "-base.log")
             base = core.run_command(res["cmd"], base_root, log)
-            mine = failure_signature(Path(res["log"]).read_text(), r.root, find)
-            theirs = failure_signature(log.read_text(), base_root, find)
+            mine = known_red.failure_signature(Path(res["log"]).read_text(), r.root, find)
+            theirs = known_red.failure_signature(log.read_text(), base_root, find)
             res["baseline"] = {"exit": base["exit"], "log": str(log), "same_signature": mine == theirs}
             res["known_red"] = base["exit"] != 0 and mine == theirs
 
@@ -1217,16 +1005,13 @@ def baseline_known_red(r: core.Run, results: list[dict]) -> None:
 def cmd_detect(a) -> int:
     main = core.main_root()
     name = a.adapter or core.load_config(main)["adapter"].get("name", "generic")
-    try:
-        ad = importlib.import_module(f"adapters.{name}")
-    except ModuleNotFoundError:
-        raise core.Usage(f"no adapter named {name}")
+    ad = core.load_adapter(name)
     found = ad.detect(main)
     print(f"# detected: stack={found.get('stack')} runner={found.get('runner') or '?'} (adapter {name})")
     print("[commands]")
     for k in ("typecheck", "lint", "test", "tests_ran_regex"):
         print(f"{k} = {json.dumps(found.get(k, ''))}")
-    for probe, command in getattr(ad, "PROBE_SUGGESTION", {}).items():
+    for probe, command in ad.probe_suggestion.items():
         # A comment: it is offered to the owner, and the script is theirs to write.
         print(f"# suggested probe: --set probes.{probe}={json.dumps(command)}")
     return 0
@@ -1260,7 +1045,7 @@ def build_changed_at(r: core.Run) -> tuple[int, str]:
     """
     latest, what = 0, "this build"
     listed = core.git(r.root, "ls-files", "-co", "--exclude-standard", "-z").split("\0")
-    gone = core.git(r.root, "diff", "--name-only", "--no-renames", "--diff-filter=D", "-z", r.state()["base_sha"]).split("\0")
+    gone = core.git(r.root, "diff", "--name-only", "--no-renames", "--diff-filter=D", "-z", r.state().must(core.State.base_sha)).split("\0")
     for rel in filter(None, listed):
         path = r.root / rel
         if path.is_symlink() or path.is_file():
@@ -1274,7 +1059,7 @@ def build_changed_at(r: core.Run) -> tuple[int, str]:
         at = folder.stat().st_mtime_ns
         if not (r.root / rel).exists() and at > latest:
             latest, what = at, f"{rel} was deleted"
-    build = r.build_id()
+    build = r.build_fingerprint()
     for row in core.proofs(r):
         if row.get("build") != build and row.get("at"):
             at = int(dt.datetime.fromisoformat(row["at"]).timestamp()) * 10 ** 9
@@ -1295,7 +1080,7 @@ def cited_lines(root: Path, note: str) -> list[dict]:
 
 def cmd_prove(a) -> int:
     r = core.Run(a.key).require()
-    problem = claimed_sim_problem(r)
+    problem = core.adapter(r).claimed_sim_problem(r)
     if problem:
         raise core.Fail(problem)
     refused = retry_cap_refusal(r, [core.METHOD_STEP.get(a.method.split(":")[0], "test")]) if a.cmd else ""
@@ -1326,7 +1111,7 @@ def cmd_prove(a) -> int:
     given = evidence_file(r, a.evidence) if a.evidence else ""
     if a.reproduction:
         diagnosis.check_reproduction_args(r, a, base_method)
-    build = r.build_id()
+    build = r.build_fingerprint()
     result, evidence = a.result, given
     ad = core.adapter(r)
     redact = core.adapter_redact(ad, r)
@@ -1342,8 +1127,8 @@ def cmd_prove(a) -> int:
         if result == "not-verified":
             raise core.Usage("--cmd decides the result itself; drop --result not-verified")
         if a.retry_blocked:
-            forget_blocked(r, [f"blocked_item_{a.item}"])
-        blocked = r.state().get(f"blocked_item_{a.item}", "")
+            forget_blocked(r, [core.State.blocked_item(a.item).name])
+        blocked = r.state().blocked_item(a.item)
         if blocked:
             print(f"BLOCKED {a.item}: {blocked}")
             return 1
@@ -1405,6 +1190,8 @@ def cmd_prove(a) -> int:
     note = scrub(a.note) if a.note else ""
     row = {"item": a.item, "method": a.method, "result": result, "build": build,
            "evidence": evidence, "note": note, "cmd": stored_cmd, "at": core.now()}
+    if a.cmd:
+        row["replay"] = scrub(replay.template(r, a.cmd))
     if companion:
         row["companion"] = True
     if a.reproduction:
@@ -1420,6 +1207,9 @@ def cmd_prove(a) -> int:
     shown = f"{a.item} companion {result}" if companion else f"{a.item} {result}"
     print(f"PROOF {shown} [{a.method}] on {build[:12]}{' · ' + note if note else ''}"
           f"{' · ' + class_note if class_note else ''}{' → ' + evidence if evidence else ''}")
+    attested = verify_index.why_not_replayed(row, r.config, ad) if result == "pass" else ""
+    if attested:
+        print(f"RUN-ATTESTED {a.item}: {attested}. The PR's `## Proof` line has to say Run-attested")
     if calls:
         listed = [f"{call['method']} {call['url']} {call['status']}" for call in calls]
         more = f" and {len(listed) - 5} more" if len(listed) > 5 else ""
@@ -1519,7 +1309,7 @@ def companion_problems(r: core.Run) -> list[str]:
 
 def migration_problems(r: core.Run) -> list[str]:
     """A run that touches migration proves the upgrade path by test, or says why it could not."""
-    if "migration" not in r.state().get("lane_touches", "").split(","):
+    if "migration" not in r.state().lane_touches:
         return []
     tagged = [it for it in core.parse_intent(r.dir / "intent.md") if it["migration"]]
     if not tagged:
@@ -1544,130 +1334,120 @@ def cmd_review(a) -> int:
     undecided = review_rounds.lane_problem(r.state())
     if undecided and a.action != "resolve":
         raise core.Fail(undecided)
-    reviews = core.load_reviews(r)
-    if a.action == "record":
-        data = json.loads(Path(a.file).read_text())
-        kind = data.get("kind")
-        if kind not in ("plan", "diagnosis", "code", "fresh", "security"):
-            raise core.Usage("review kind must be plan | diagnosis | code | fresh | security")
-        if kind == "diagnosis" and not (diagnosis.investigates(r.state()) and (r.dir / "diagnosis.md").exists()):
-            raise core.Usage("a diagnosis review needs an investigate run with a diagnosis.md")
-        head = r.head()
-        if kind in review_rounds.CHAINED and data.get("head") != head:
-            raise core.Fail(f"review covers {str(data.get('head'))[:12]}, but HEAD is {head[:12]}: re-review HEAD")
-        state = r.state()
-        base = state.get("base_sha", "")
-        start_problem = review_rounds.start_problem(kind, data, reviews, base)
-        if start_problem:
-            raise core.Fail(start_problem)
-        kinds = review_rounds.required(
-            state, security=bool(review_rounds.security_triggers(r)))
-        capped = review_rounds.cap_refusal(state, reviews, kind, head) if kind in kinds else ""
-        if capped:
-            raise core.Fail(capped)
-        exemptions = recorded_exemptions(r, data["exemptions"], kind) if "exemptions" in data else None
-        checks, n, raised = core.known_checks(r.main), len(reviews) + 1, []
-        findings = []
-        for k, f in enumerate(data.get("findings", []), 1):
-            sev = f.get("severity")
-            if sev not in SEVERITIES:
-                raise core.Usage(f"finding {k}: severity must be one of {SEVERITIES}")
-            if "tags" in f:
-                raw = f["tags"]
-                if not isinstance(raw, list) or any(not isinstance(t, str) or not t.strip() for t in raw):
-                    raise core.Usage(f"finding {k}: tags must be a list of non-empty strings")
-                tags = [t.strip() for t in raw]
-                f = {**f, "tags": tags}
-            else:
-                tags = []
-            if "data-integrity" in tags and sev not in ("P1", "P2"):
-                raise core.Fail(
-                    f"finding {k} tagged data-integrity is {sev}; "
-                    "a wrong amount, date or record is at least P2")
-            if kind in ("code", "fresh", "security"):
-                origin, origin_err = review_rounds.finding_origin(f)
-                if origin_err:
-                    raise core.Usage(f"finding {k}: {origin_err}")
-                instances, inst_err = review_rounds.finding_instances(f)
-                if inst_err:
-                    raise core.Usage(f"finding {k}: {inst_err}")
-                if origin == "pre-existing":
-                    spots = [(str(f.get("file") or ""), f.get("line"))]
-                    spots += [(item["file"], item["line"]) for item in instances or []]
-                    for path, line_no in spots:
-                        problem = pre_existing_line(r, path, line_no)
-                        if problem:
-                            raise core.Fail(f"finding {k}: {problem}")
-                f = {**f, "origin": origin}
-                if instances is not None:
-                    f = {**f, "instances": instances}
-            else:
-                f = {key: value for key, value in f.items() if key not in ("origin", "instances")}
-            cited = f.get("check") or ""
-            if cited in checks and sev == "P3":
-                raised.append(f"R{n}-F{k}")
-                sev = "P2"
-            findings.append({**f, "id": f"R{n}-F{k}", "severity": sev, "status": "open",
-                             "raised": f"R{n}-F{k}" in raised})
-        entry = {"n": n, "kind": kind, "head": data.get("head", head), "at": core.now(),
-                 "file": str(Path(a.file).resolve()), "findings": findings}
-        named = str(data.get("from") or "").strip() if kind in review_rounds.CHAINED and "from" in data else ""
-        if named:
-            entry["from"] = review_rounds.canon_start(named, review_rounds.covered_through(reviews, kind, base))
-        if exemptions is not None:
-            entry["exemptions"] = exemptions
-        if kind == "diagnosis":
-            entry["diagnosis"] = diagnosis.fingerprint(r)
-        reviews.append(entry)
-        core.reviews_path(r).write_text(json.dumps(reviews, indent=2))
-        counts = {s: sum(f["severity"] == s for f in findings) for s in SEVERITIES}
-        r.journal("found", f"review R{n} ({kind}) P1={counts['P1']} P2={counts['P2']} P3={counts['P3']}")
-        print(f"RECORDED R{n} {kind} " + " ".join(f"{s}={c}" for s, c in counts.items()))
-        for ex in exemptions or []:
-            print(f"EXEMPT {ex['item']}: {ex['reason']}")
-        if raised:
-            print(f"LESSON FLOOR raised to P2: {', '.join(raised)}")
-        counted = review_rounds.since_reset(reviews, state)
-        if kind in kinds and review_rounds.round_ended(counted, kinds, head):
-            number = review_rounds.round_count(counted, kinds)
-            if number >= 3 and review_rounds.open_blocking(reviews):
-                return apply_round_cap(r, reviews, number)
-            if state.get("review_extra") == "1":
-                r.set(review_cap_head="", review_cap_round="", review_extra="")
+    action = {"record": review_record, "resolve": review_resolve}.get(a.action, review_status)
+    return action(r, a, core.load_reviews(r))
+
+
+def review_record(r: core.Run, a, reviews: list[dict]) -> int:
+    data = json.loads(Path(a.file).read_text())
+    head = refuse_review(r, data, reviews)
+    kind, state = data["kind"], r.state()
+    kinds = review_rounds.required(state, security=bool(review_rounds.security_triggers(r)))
+    capped = review_rounds.cap_refusal(state, reviews, kind, head) if kind in kinds else ""
+    if capped:
+        raise core.Fail(capped)
+    entry, raised = review_entry(r, a, data, reviews, head)
+    reviews.append(entry)
+    core.reviews_path(r).write_text(json.dumps(reviews, indent=2))
+    counts = {s: sum(f["severity"] == s for f in entry["findings"]) for s in review_rounds.SEVERITIES}
+    r.journal("found", f"review R{entry['n']} ({kind}) P1={counts['P1']} P2={counts['P2']} P3={counts['P3']}")
+    print(f"RECORDED R{entry['n']} {kind} " + " ".join(f"{s}={c}" for s, c in counts.items()))
+    for ex in entry.get("exemptions") or []:
+        print(f"EXEMPT {ex['item']}: {ex['reason']}")
+    if raised:
+        print(f"REVIEW CHECK raised to P2: {', '.join(raised)}")
+    return end_round(r, reviews, kinds, head) if kind in kinds else 0
+
+
+def refuse_review(r: core.Run, data: dict, reviews: list[dict]) -> str:
+    """Raise when this review cannot be recorded: its kind, the commit it covers, or where it starts. Returns HEAD."""
+    kind = data.get("kind")
+    if kind not in ("plan", "diagnosis", "code", "fresh", "security"):
+        raise core.Usage("review kind must be plan | diagnosis | code | fresh | security")
+    if kind == "diagnosis" and not (diagnosis.investigates(r.state()) and (r.dir / "diagnosis.md").exists()):
+        raise core.Usage("a diagnosis review needs an investigate run with a diagnosis.md")
+    head = r.head()
+    if kind in review_rounds.CHAINED and data.get("head") != head:
+        raise core.Fail(f"review covers {str(data.get('head'))[:12]}, but HEAD is {head[:12]}: re-review HEAD")
+    start_problem = review_rounds.start_problem(kind, data, reviews, r.state().base_sha)
+    if start_problem:
+        raise core.Fail(start_problem)
+    return head
+
+
+def review_entry(r: core.Run, a, data: dict, reviews: list[dict], head: str) -> tuple[dict, list[str]]:
+    """The review as it is stored, and the ids of the findings a Review check raised."""
+    kind, n = data["kind"], len(reviews) + 1
+    exemptions = recorded_exemptions(r, data["exemptions"], kind) if "exemptions" in data else None
+    findings, raised = review_rounds.read_findings(
+        data.get("findings", []), kind, f"R{n}", core.known_checks(r.main),
+        lambda path, line: old_line_problem(r, path, line))
+    entry = {"n": n, "kind": kind, "head": data.get("head", head), "at": core.now(),
+             "file": str(Path(a.file).resolve()), "findings": findings}
+    named = str(data.get("from") or "").strip() if kind in review_rounds.CHAINED and "from" in data else ""
+    if named:
+        covered = review_rounds.covered_through(reviews, kind, r.state().base_sha)
+        entry["from"] = review_rounds.canon_start(named, covered)
+    if exemptions is not None:
+        entry["exemptions"] = exemptions
+    if kind == "diagnosis":
+        entry["diagnosis"] = diagnosis.fingerprint(r)
+    return entry, raised
+
+
+def end_round(r: core.Run, reviews: list[dict], kinds: list[str], head: str) -> int:
+    """When this review ended a round: open the round cap, or lift it after the extra round. Returns the exit code."""
+    state = r.state()
+    counted = review_rounds.since_reset(reviews, state)
+    if not review_rounds.round_ended(counted, kinds, head):
         return 0
-    if a.action == "resolve":
-        if a.how == "fixed" and a.reason:
-            raise core.Usage("marking a finding fixed takes no --reason")
-        if a.how == "rejected" and not a.note:
-            raise core.Usage("rejecting a finding needs --note with the reason")
-        if a.how == "rejected" and a.reason not in REJECTION_REASONS:
-            raise core.Usage("rejecting a finding needs --reason wrong, intentional or not-worth-it")
-        for rv in reviews:
-            for f in rv["findings"]:
-                if f["id"] == a.finding:
-                    f["status"], f["resolution"] = a.how, a.note or ""
-                    if a.how == "rejected":
-                        f["reason"] = a.reason
-                    core.reviews_path(r).write_text(json.dumps(reviews, indent=2))
-                    r.journal("fixed" if a.how == "fixed" else "decided",
-                              f"{a.finding} {a.how} {a.reason or ''} {a.note or ''}".strip())
-                    print(f"{a.finding} {a.how}" + (f" {a.reason}" if a.reason else ""))
-                    return 0
+    number = review_rounds.round_count(counted, kinds) + state.review_returns
+    opened = review_rounds.open_blocking(reviews)
+    if number >= review_rounds.CAP and opened:
+        listed = ", ".join(f"{f['id']} ({f['severity']}) {f.get('file', '')}".rstrip() for f in opened)
+        files = ", ".join(review_rounds.repeat_files(reviews)) or "none"
+        return review_rounds.open_cap(r, number, head, f"ended with open findings: {listed}",
+                                      f"Files flagged in more than one round: {files}. ")
+    if state.review_extra:
+        r.set(review_cap_head="", review_cap_round="", review_extra=False)
+    return 0
+
+
+def review_resolve(r: core.Run, a, reviews: list[dict]) -> int:
+    if a.how == "fixed" and a.reason:
+        raise core.Usage("marking a finding fixed takes no --reason")
+    if a.how == "rejected" and not a.note:
+        raise core.Usage("rejecting a finding needs --note with the reason")
+    if a.how == "rejected" and a.reason not in REJECTION_REASONS:
+        raise core.Usage("rejecting a finding needs --reason wrong, intentional or not-worth-it")
+    found = next((f for rv in reviews for f in rv["findings"] if f["id"] == a.finding), None)
+    if found is None:
         raise core.Usage(f"no finding {a.finding}")
-    capped = review_rounds.cap_problem(r.state())
+    found["status"], found["resolution"] = a.how, a.note or ""
+    if a.how == "rejected":
+        found["reason"] = a.reason
+    core.reviews_path(r).write_text(json.dumps(reviews, indent=2))
+    r.journal("fixed" if a.how == "fixed" else "decided",
+              f"{a.finding} {a.how} {a.reason or ''} {a.note or ''}".strip())
+    print(f"{a.finding} {a.how}" + (f" {a.reason}" if a.reason else ""))
+    return 0
+
+
+def review_status(r: core.Run, a, reviews: list[dict]) -> int:
+    state = r.state()
+    capped = review_rounds.cap_problem(state)
     problems = review_problems(r, reviews) + ([capped] if capped else [])
-    base = r.state().get("base_sha", "")
     triggers = review_rounds.security_triggers(r)
     for line in review_rounds.status_lines(
-            reviews, review_rounds.required(r.state(), security=bool(triggers)),
-            base, r.head(), triggers):
+            reviews, review_rounds.required(state, security=bool(triggers)),
+            state.base_sha, r.head(), triggers, state.review_returns):
         print(line)
     for rv in reviews:
-        opened = [f for f in rv["findings"] if f["status"] == "open"]
         shown = []
-        for f in opened:
-            also = "".join(f" {i['file']}:{i['line']}" for i in f.get("instances") or [])
-            shown.append(f"{f['id']}({f['severity']}){also}")
+        for f in rv["findings"]:
+            if f["status"] == "open":
+                also = "".join(f" {i['file']}:{i['line']}" for i in f.get("instances") or [])
+                shown.append(f"{f['id']}({f['severity']}){also}")
         print(f"R{rv['n']} {rv['kind']} @{rv['head'][:12]} open: " + (", ".join(shown) or "none"))
     if problems:
         print("NOT CLEAR:\n" + "\n".join(f"  - {p}" for p in problems))
@@ -1676,24 +1456,11 @@ def cmd_review(a) -> int:
     return 0
 
 
-def pre_existing_line(r: core.Run, path: str, line) -> str | None:
-    """Why a pre-existing tag is refused, or None when the line was already there."""
-    rel = Path(path)
-    if not path or rel.is_absolute() or ".." in rel.parts or isinstance(line, bool) or not isinstance(line, int):
-        return "that line does not exist at HEAD"
-    shown = core.git_run(r.root, "show", f"HEAD:{path}")
-    if shown.returncode != 0:
-        return "that line does not exist at HEAD"
-    text = shown.stdout.splitlines()
-    if line < 1 or line > len(text):
-        return "that line does not exist at HEAD"
-    remote = r.config["repo"]["remote"]
-    base = r.state().get("base", "main")
-    since = core.git(r.root, "merge-base", "HEAD", f"{remote}/{base}", check=False) or r.state().get("base_sha", "")
-    diff = core.git(r.root, "diff", "-U0", "--no-renames", since, "HEAD", "--", path)
-    if review_rounds.added_or_changed(diff, line):
-        return "the run added or changed that line"
-    return None
+def old_line_problem(r: core.Run, path: str, line) -> str | None:
+    """Why a finding may not call this line pre-existing, or None when it was there before the run."""
+    base = f"{r.config['repo']['remote']}/{r.state().saved(core.State.base, 'main')}"
+    since = core.git(r.root, "merge-base", "HEAD", base, check=False) or r.state().base_sha
+    return review_rounds.old_line_problem(r.root, since, path, line)
 
 
 def review_problems(r: core.Run, reviews: list[dict] | None = None) -> list[str]:
@@ -1702,8 +1469,8 @@ def review_problems(r: core.Run, reviews: list[dict] | None = None) -> list[str]
     undecided = review_rounds.lane_problem(state)
     if undecided:
         return [undecided]
-    lane, head, problems = state["lane"], r.head(), []
-    base = state.get("base_sha", "")
+    lane, head, problems = state.lane, r.head(), []
+    base = state.base_sha
     code = [rv for rv in reviews if rv["kind"] in ("code", "fresh")]
     if not any(rv["head"] == head for rv in code):
         problems.append(f"no code review covers HEAD {head[:12]}")
@@ -1750,7 +1517,7 @@ def handoff_problems(r: core.Run) -> list[str]:
     for l in sec.get("decided for you", "").splitlines():
         if l.strip().endswith("?"):
             problems.append(f"Decided-for-you holds statements, not questions: {l.strip()[:60]}")
-    if int(r.state().get("size_counted") or 0) > 1000:
+    if r.state().size_counted > 1000:
         decided = sec.get("decided for you", "")
         if not re.search(r"over 1,?000 lines", decided, re.I) or "split" not in decided.lower():
             problems.append("## Decided for you must say the PR is over 1,000 lines and why it was not split")
@@ -1781,6 +1548,8 @@ def handoff_problems(r: core.Run) -> list[str]:
         pass
     problems += [f"flaky test missing from handoff: {t}"
                  for t in flaky.unnamed(text, flaky.names(r.dir))]
+    problems += [f"the retry-pass the owner accepted is missing from the handoff: {cmd}"
+                 for cmd in flaky.unnamed_commands(text, flaky.accepted(r.dir))]
     problems += failure_history_problems(r, text)
     needs = sec.get("needs you", "")
     for finding in review_rounds.pre_existing_of(core.load_reviews(r), ("P1", "P2")):
@@ -1812,28 +1581,22 @@ def cmd_handoff_check(a) -> int:
 
 # ---------------------------------------------------------------- done
 
-def _usable_count(value) -> int | None:
-    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-        return None
-    return value
-
-
 def final_test_count(r: core.Run) -> tuple[int | None, str]:
     """Count recorded by `checks` on this fingerprint, or a problem string."""
     path = r.dir / "verify" / "checks.json"
     if not path.is_file():
         return None, "no test count for the final build"
     data = json.loads(path.read_text())
-    if data.get("build") != r.build_id():
+    if data.get("build") != r.build_fingerprint():
         return None, "no test count for the final build"
     for res in data.get("results", []):
         if res.get("name") != "test":
             continue
-        count = _usable_count(res.get("tests_ran"))
+        count = suite_count.usable(res.get("tests_ran"))
         if count is None:
-            return None, "adapter cannot count tests"
+            return None, suite_count.UNCOUNTED
         return count, ""
-    return None, "adapter cannot count tests"
+    return None, suite_count.UNCOUNTED
 
 
 def base_test_count(r: core.Run) -> tuple[int | None, str]:
@@ -1846,10 +1609,9 @@ def base_test_count(r: core.Run) -> tuple[int | None, str]:
     cmd = (cmds.get("test") or "").strip()
     regex = (cmds.get("tests_ran_regex") or "").strip()
     ad = core.adapter(r)
-    counter = getattr(ad, "count_tests", None)
-    if not cmd or not regex or not callable(counter):
-        return None, "adapter cannot count tests"
-    with core.worktree_at(r, r.state()["base_sha"], "count-base") as base_root:
+    if not cmd or not regex:
+        return None, suite_count.UNCOUNTED
+    with core.worktree_at(r, r.state().must(core.State.base_sha), "count-base") as base_root:
         scrub = core.adapter_redact(ad, r)
         typecheck = (cmds.get("typecheck") or "").strip()
         if typecheck:
@@ -1858,17 +1620,9 @@ def base_test_count(r: core.Run) -> tuple[int | None, str]:
                 r.dir / "logs" / "check-typecheck-base.log", redact=scrub)
         log = r.dir / "logs" / "check-test-base.log"
         res = core.run_command(
-            core._expand_at(cmd, r, base_root), base_root, log, regex, counter, redact=scrub)
-        logged = log.read_text()
-    count = _usable_count(res.get("tests_ran"))
-    # A crash, or a zero printed by a command that already failed, is not a real
-    # zero: a fake base of zero would let every head pass. A clean exit that
-    # prints zero is an empty suite. A positive count is trusted even if the
-    # command failed, because those tests did run.
-    matched = bool(re.findall(regex, logged))
-    if count is None or (count == 0 and (not matched or res.get("raw_exit", 0) != 0)):
-        return None, "adapter cannot count tests"
-    return count, ""
+            core._expand_at(cmd, r, base_root), base_root, log, regex, ad.count_tests, redact=scrub)
+        count = suite_count.on_base(res, regex, log.read_text())
+    return (None, suite_count.UNCOUNTED) if count is None else (count, "")
 
 
 def test_count_problems(r: core.Run) -> list[str]:
@@ -1879,12 +1633,8 @@ def test_count_problems(r: core.Run) -> list[str]:
     a name covers one. An adapter that cannot count does not pass.
     """
     text = (r.contract() or {}).get("text") or ""
-    declared = core.contract_section_lines(text, "removed tests")
-    problems = [
-        f"removed tests declared without a reason: {line}"
-        for line in declared if not removal_has_reason(line)
-    ]
-    valid = [line for line in declared if removal_has_reason(line)]
+    valid, unreasoned = suite_count.declared(text)
+    problems = [f"removed tests declared without a reason: {line}" for line in unreasoned]
     handoff_path = r.dir / "handoff.md"
     handoff = handoff_path.read_text() if handoff_path.is_file() else ""
     problems += [
@@ -1897,16 +1647,28 @@ def test_count_problems(r: core.Run) -> list[str]:
     base, problem = base_test_count(r)
     if problem:
         return problems + [problem]
-    if head < base:
-        drop = base - head
-        covered = sum(removal_covers(line) for line in valid)
-        if covered < drop:
-            detail = f"; declared removal covers {covered}" if valid else ""
-            problems.append(f"test count {head} is below base {base}{detail}")
-    else:
+    drop = suite_count.drop_problem(head, base, valid)
+    if drop:
+        problems.append(drop)
+    elif head >= base:
         for line in valid:
             print(f"WARN declared test removal but count did not drop: {line}")
     return problems
+
+
+def unapproved_declarations(r: core.Run) -> list[str]:
+    """What this run's contract says it removes or breaks, and no contract the Verifier trusts does."""
+    own = (r.contract() or {}).get("text") or ""
+    trusted = recheck.owner_contracts(r)
+    return [line for section in (suite_count.SECTION, "breaking changes")
+            for line in core.contract_section_lines(own, section)
+            if all(line not in core.contract_section_lines(text, section) for text in trusted)]
+
+
+def accept_line(r: core.Run, row: dict) -> str:
+    """The two commands that accept this retry-pass: the owner's, then the run's."""
+    which = f"{owner_token.ACCEPT} {shlex.quote(row.get('cmd', ''))} --build {row['build'][:12]}"
+    return f"`harness owner-token {r.key} {which} --note \"<their words>\"`, then `harness owner {r.key} {which}`"
 
 
 def flaky_problems(r: core.Run) -> list[str]:
@@ -1916,7 +1678,7 @@ def flaky_problems(r: core.Run) -> list[str]:
     """
     tests = flaky.names(r.dir)
     out = [f"{row['where']}: `{row.get('cmd', '')}` failed, then passed on the same build, and its output named no "
-           "test. Nobody can say what is flaky, so only the owner can accept it (`harness wait`)"
+           f"test. Nobody can say what is flaky, so only the owner can accept it: {accept_line(r, row)}"
            for row in flaky.nameless(r.dir)]
     out += [f"{', '.join(entry['tests'])} failed in {entry['where']} under `{entry['cmd']}`, and that command has not "
             "passed since: run it again" for entry in flaky.unsettled(r)]
@@ -1929,12 +1691,12 @@ def flaky_problems(r: core.Run) -> list[str]:
 def owner_wait_problems(r: core.Run) -> list[str]:
     """Every question to the owner this run has not had answered: a wait, a Retry cap or a round cap."""
     s = r.state()
-    round_cap, caps, reason = review_rounds.cap_problem(s), capped_classes(s), s.get("waiting_reason", "")
+    round_cap, caps, reason = review_rounds.cap_problem(s), s.waiting_cap, s.waiting_reason
     out = [round_cap] if round_cap else []
     if caps:
         out.append(f"Retry cap for {', '.join(caps)} is open")
     named = (round_cap and reason.startswith(review_rounds.CAP_REASON)) or (caps and reason.startswith(("Retry cap", *caps)))
-    if s.get("waiting") == "owner" and not named:
+    if s.waiting == "owner" and not named:
         out.append(f"waiting on the owner: {reason}")
     return out
 
@@ -1948,11 +1710,12 @@ def report_gates(gates: list[tuple[str, list[str]]]) -> bool:
     return any(problems for _, problems in gates)
 
 
-def deliver(r: core.Run, note: str) -> dict:
-    """Mark the run delivered and return its scorecard."""
-    if r.state().get("status") != "delivered":
-        r.set(status="delivered", delivered=core.now())
-        if r.state().get("waiting") != "owner":  # its questions are answered; an owner wait is never wiped here
+def close_run(r: core.Run, note: str, status: str) -> dict:
+    """Record that the run is over, as `status`, and return its scorecard."""
+    if r.state().status != status:
+        at = core.now()
+        r.set(status=status, claimed=at, delivered=at if status == "delivered" else "")
+        if r.state().waiting != "owner":  # its questions are answered; an owner wait is never wiped here
             core.release_wait(r)
         r.journal("shipped", note)
     import learn
@@ -1971,7 +1734,8 @@ def finish_without_pr(r: core.Run, verdict: str, gate, gates: list, tree, questi
         print("NOT DONE")
         return 1
     r.set(closed_verdict=verdict)
-    card = deliver(r, f"done checker passed: Verdict {verdict}, no PR")
+    # No PR, so there is no head to verify: the owner's answer at the gate is what closes this run.
+    card = close_run(r, f"done checker passed: Verdict {verdict}, no PR", "delivered")
     print(f"DONE {r.key} no PR · Verdict {verdict} · scorecard grade {card['grade']}")
     return 0
 
@@ -1995,8 +1759,8 @@ def cmd_done(a) -> int:
         if not p.exists():
             return ["no full `checks` run recorded"]
         c = json.loads(p.read_text())
-        if c["build"] != r.build_id():
-            return [f"checks ran on {c['build'][:12]}, not the final tree {r.build_id()[:12]}"]
+        if c["build"] != r.build_fingerprint():
+            return [f"checks ran on {c['build'][:12]}, not the final tree {r.build_fingerprint()[:12]}"]
         return [] if c["ok"] else ["checks failed on the final tree"]
 
     def verify():
@@ -2042,9 +1806,9 @@ def cmd_done(a) -> int:
     gate("no blocking question open", questions)
     gate("no owner wait open", lambda: owner_wait_problems(r))
     gate("adapter done gates", extra)
-    gate_fn = getattr(core.adapter(r), "done_gates", None)
-    if gate_fn:
-        gate(f"{r.config['adapter']['name']} adapter gates", lambda: gate_fn(r))
+    adapter_gates = core.adapter(r).gates
+    if adapter_gates:
+        gate(f"{r.config['adapter']['name']} adapter gates", lambda: [p for g in adapter_gates for p in g.done(r)])
     gate("draft PR with ## Proof", pr)
     if forward_port.owed(r.state()):
         gate("Forward-port", lambda: forward_port.done_problems(r))
@@ -2061,12 +1825,18 @@ def cmd_done(a) -> int:
     if failed:
         print("NOT DONE")
         return 1
-    card = deliver(r, "done checker passed")
-    print(f"DONE {r.key} {r.state().get('pr')} · scorecard grade {card['grade']}")
-    owed = learn.device_owed(r.dir)
+    verified = verification.passing(r.main, r.key, r.head())
+    card = close_run(r, "done checker passed: claimed done", "delivered" if verified else core.CLAIMED)
+    print(f"DONE {r.key} {r.state().pr} · scorecard grade {card['grade']}")
+    for line in unapproved_declarations(r):
+        print(f"UNAPPROVED {line}: the Verifier counts it only from a contract on the base, or from a copy the owner "
+              f"approved with `harness approve-contract {r.key}`")
+    if not verified:
+        print(f"CLAIM only: `harness verify {r.key}`, started outside this session, decides whether it is delivered")
+    owed = learn.device_owed(r, r.dir)
     if owed:
         print(f"OWED device result from the owner: {', '.join(owed)} "
-              f"(harness owner {r.key} device-result <item> pass|fail --note \"…\")")
+              f"({owner_token.command(r.key, 'device-result')}, then harness owner {r.key} device-result <item> pass|fail)")
     due = learn.retro_due_line(r.main)
     if due:
         print(due)
@@ -2083,24 +1853,22 @@ def cmd_cleanup(a) -> int:
     # An investigate run without a PR has nothing to merge. It must be over, with nothing committed:
     # delivered, or stopped on a Verdict that owes no handoff (`fix`, or none yet).
     ended_without_pr = (
-        diagnosis.investigates(s) and not s.get("pr")
-        and (s.get("status") == "delivered" or (s.get("status") == "stopped" and diagnosis.ending(r) in ("", "fix")))
+        diagnosis.investigates(s) and not s.pr
+        and (s.status == "delivered" or (s.status == "stopped" and diagnosis.ending(r) in ("", "fix")))
         and not diagnosis.unchanged_problems(r))
     if not ended_without_pr and pr_state != "MERGED" and not (a.closed and pr_state == "CLOSED"):
         raise core.Fail(f"PR state is {pr_state}: cleanup runs after merge (or pass --closed for a closed PR)")
     port_problems = forward_port.cleanup_problems(r, a.closed)
     if port_problems:
         raise core.Fail("; ".join(port_problems))
-    root = Path(s["worktree"])
-    cleanup_fn = getattr(core.adapter(r), "cleanup", None)
-    if cleanup_fn:
-        for line in cleanup_fn(r):
-            print(line)
+    root = Path(s.must(core.State.worktree))
+    for line in core.adapter(r).cleanup(r):
+        print(line)
     if root.exists():
         if r.dirty():
             raise core.Fail(f"worktree {root} has uncommitted changes: look before removing")
         core.git(r.main, "worktree", "remove", str(root))
-    core.git(r.main, "branch", "-D", s["branch"], check=False)
+    core.git(r.main, "branch", "-D", s.must(core.State.branch), check=False)
     forward_port.cleanup(r)
     core.git(r.main, "worktree", "prune")
     r.set(status="cleaned")
@@ -2156,7 +1924,8 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("kind", choices=["found", "decided", "blocked", "fixed", "shipped"])
     s.add_argument("text", nargs="+")
 
-    s = keyed("wait", cmd_wait, "record a stop for the owner or the hub (exit 3), or clear it")
+    s = keyed("wait", cmd_wait, "record a stop for the owner or the hub (exit 3), or clear it "
+                                 "(an owner's wait needs an Owner token)")
     s.add_argument("who", choices=["owner", "clarify", "clear"])
     s.add_argument("reason", nargs="?")
 
@@ -2238,12 +2007,16 @@ def parser() -> argparse.ArgumentParser:
     import bootstrap
     import learn
     bootstrap.register(sub)
-    api.register(sub)
-    ios.register(sub)
+    for ad in core.all_adapters():
+        ad.register(sub)
     learn.register(sub)
     diagnosis.register(sub)
     forward_port.register(sub)
     probes.register(sub)
+    verifier.register(sub)
+    approval.register(sub)
+    ci.register(sub)
+    owner_token.register(sub)
     review_eval.register(sub)
     risk.register(sub)
 

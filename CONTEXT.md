@@ -24,6 +24,18 @@ _Avoid_: issue, story
 The file that defines a ticket's goal, acceptance items, backend reality, verify methods and scope, complete enough that a run needs to ask nobody.
 _Avoid_: spec, ticket description
 
+**Approved contract**:
+The copy of a ticket contract the Verifier reads removed tests and declared breaks from: signed into the Verification store by Autopilot at pickup, or by the owner with `harness approve-contract`. A contract committed on the base counts as well. The run's own copy never does.
+_Avoid_: signed ticket, contract snapshot
+
+**Approved config**:
+The copy of a Team repo's harness config the Verifier checks with: signed into the Verification store by the owner with `harness approve-config`, outside any run. A config committed on the base wins over it, so a Solo repo needs none. The main checkout's own file is only compared with it, never used.
+_Avoid_: config backup, config snapshot
+
+**Gate file**:
+A file in the run folder that a gate reads and only a harness command writes: the state file, the review records, the Proof rows, the checks result, the others in `gate_guard.GATE_FILES`, and those each adapter names in `gate_files` (the design review's result, the contract diff). The guard refuses a hand edit of one. That stops a fallible run; the Verifier does not trust these files either way.
+_Avoid_: evidence file, protected file
+
 **Wave**:
 A group of tickets that can run in parallel on disjoint files. A ticket depends only on tickets in earlier waves.
 
@@ -99,6 +111,13 @@ _Avoid_: backport, cherry-pick (as the name of the obligation)
 The stack-specific half of a build harness (build/test commands, state reachability, proof drivers) that the core calls through fixed hooks.
 _Avoid_: plugin, integration
 
+**Adapter protocol**:
+The one list of hooks a stack adapter may give, each with what the core does without it.
+_Avoid_: adapter interface, adapter API
+
+**Adapter registry**:
+The plugin's list of stack adapters by name. A repo's config picks a name from it and cannot add one. Not the Repo registry.
+
 **Generic adapter**:
 The minimal stack adapter that only wraps a repo's typecheck, lint and test commands.
 
@@ -111,11 +130,11 @@ A breaking change to an API's contract that the ticket contract lists in advance
 _Avoid_: allowed break, accepted breaking change
 
 **Lane**:
-The depth of a run, quick or full, chosen by a scripted consequence test rather than by the run's judgment. It is decided before any review, and within a run it only rises: quick can become full, full never becomes quick.
+The depth of a run, quick or full, chosen by a scripted consequence test rather than by the run's judgment. It is decided before any review, and within a run it only rises: quick can become full, full becomes quick only on an Owner token, and only when the test agrees.
 _Avoid_: mode, track
 
 **Review depth**:
-The reading the PR asks of the owner. The first row that applies wins: a full, escalated or investigate run is read the diff; a one-way change, more than 1,000 counted lines, or a rule the run added that would lower its own count is read the diff; a Risk area or a Sensitive path is read the risky files; otherwise skim. Undo and Size can only raise it. The run cannot lower it.
+The reading the PR asks of the owner. The first row that applies wins: a full, escalated or investigate run is read the diff; a one-way change, more than 1,000 counted lines, or a rule the run added that would lower its own count is read the diff; a Risk area, a Sensitive path or a Run-attested item on a Risk area is read the risky files; otherwise skim. Undo and Size can only raise it. The run cannot lower it.
 _Avoid_: risk score, priority
 
 **Sensitive path**:
@@ -123,7 +142,7 @@ A changed path the owner always wants to read, matched by a glob from a short bu
 _Avoid_: risky file, protected path
 
 **Review round**:
-One pass of every required reviewer over one commit. The first reads the whole diff. Each later one reads only what changed since that reviewer last covered a commit. Fresh is required in the quick lane. Code and fresh are required in the full lane. One full-lane pass counts as one round. The round count is the most commits any one required reviewer has covered.
+One pass of every required reviewer over one commit. The first reads the whole diff. Each later one reads only what changed since that reviewer last covered a commit. Fresh is required in the quick lane. Code and fresh are required in the full lane. One full-lane pass counts as one round. The round count is the most commits any one required reviewer has covered, plus one for each claim the Verifier sent back.
 _Avoid_: review (for the round), iteration
 
 **Pre-existing finding**:
@@ -131,12 +150,32 @@ A review finding whose cause the run did not add or change. The owner is told, a
 _Avoid_: legacy bug, known-red
 
 **Reviewer score**:
-How many planted bugs a reviewer caught, and how many false alarms it raised, on the eval set, for one exact version of that reviewer. `harness eval` records it. `harness eval check` fails when the reviewer, the findings schema it follows, or the case set has changed since. Plan and design reviewers are not scored. A planted bug is easier than a real one: the score shows that a change made a reviewer worse, not that the reviewer is good.
+How many planted bugs a reviewer caught, and how many false alarms it raised, on the eval set, for one exact version of that reviewer. `harness eval` records it. `harness eval check` fails when the code, fresh-eyes or security reviewer has none, or when the reviewer, the findings schema it follows, or the case set has changed since. Plan and design reviewers are not scored. A planted bug is easier than a real one: the score shows that a change made a reviewer worse, not that the reviewer is good.
 _Avoid_: review grade, confidence
 
 **Done checker**:
-The checker that decides when a run is finished; a goal-first run ends only when it exits 0.
+The checker that decides when a run is finished; a goal-first run ends only when it exits 0. That exit is the run's claim, not a delivery.
 _Avoid_: definition of done (as prose)
+
+**Verifier**:
+The harness process, not started by the run, that decides whether a run is delivered. Autopilot starts it when a run claims done; the owner starts it with `harness verify`. It takes the tree from the PR head and the check commands from the base (or from the Approved config when the base has none), runs each Proof's command again there, decides the test count, `[done] extra` and the adapter's done gates again, dispatches the reviewers the Lane requires itself, and reads the run folder only for the claim it is checking.
+_Avoid_: auditor, second run
+
+**Verification**:
+The Verifier's record for one PR head: what the checks did there, what each replayed Proof did, how many tests ran there and on the base, what each adapter gate said, which items and gates are Run-attested, what the Verifier's own reviewers found, and pass or fail. The run's own reviews and its rejections do not count in it: only the owner dismisses a finding. It is kept under the owner's home, never in the repo. One that is missing, altered or about another head is never a pass.
+_Avoid_: verdict (that is a Diagnosis's conclusion), attestation
+
+**CI pass**:
+A run of the harness workflow in GitHub Actions that did the Verifier's checks and Proof replay on the PR head, with no model, key or secret. It stands in for the Verifier's own only when the workflow that ran is the base's, and the PR head, the base's config and the Proof are the ones the Verifier would use. Otherwise the Verifier does that work itself, so a red or missing one fails nothing. The reviewers always run in the Verifier.
+_Avoid_: CI verification (a Verification is the Verifier's record)
+
+**Run-attested**:
+A passed Proof the Verifier could not replay on the PR head, so only the run vouches for it: a device, tx or simulator result, a live probe, or one with no command that can run again. The Verification and the PR's `## Proof` both say so. One on a Risk area raises Review depth. It is not a failure, and not the same as not verified.
+_Avoid_: unverified, trusted
+
+**Owner token**:
+What an owner verb must carry to be accepted: one verb on one ticket, with everything the owner said, used once within 15 minutes. The owner mints it with `harness owner-token` from a terminal that is not the run's, or by a tap in Tower; the run may then apply the verb, but only as the token says. It covers go, redirect, stop, another-round, fix, a device result, a Waiver, an accepted retry-pass, ending an owner wait, lowering a Lane and dismissing a Verifier's finding.
+_Avoid_: approval code, permission
 
 **Unattended**:
 A run that never opens a dialog: it parks questions in the clarify file and records its waiting state on disk.
@@ -164,7 +203,7 @@ _Avoid_: test result, evidence trail
 One of transactions, auth, persistence, money or security, declared in a run's intent. Each declared area needs an item tagged for it with a non-static proof; transactions needs a tx proof.
 
 **Waiver**:
-The owner's quoted words under `## Waivers` in a ticket contract, letting one risk item stay not verified. It is reported as WAIVED, never PASS.
+The owner's words letting one risk item stay not verified: quoted under `## Waivers` in a contract on the base or an Approved contract, or recorded with an Owner token. A line only the run's copy has does not count. It is reported as WAIVED, never PASS.
 
 **Upgrade proof**:
 The proof that existing data survives a migration: a `unit` or `e2e` test on the item tagged `migration`. A run that touches migration needs it, or that item not verified with a written reason.
@@ -180,7 +219,7 @@ The per-machine, git-ignored file naming the simulator device and runtime an iOS
 An automated proof (for iOS, an XCUITest run as `e2e`) recorded on a `device` item, separate from its device result. It proves in the simulator what it can before the owner's device result. `done` refuses a device item that is not verified until this proof passes, unless the plan review recorded why no simulator test can drive it.
 
 **Device result**:
-The owner's pass or fail on a `device` item, recorded after the PR with `harness owner … device-result`. A fail is also a change-request.
+The owner's pass or fail on a `device` item, recorded after the PR with `harness owner … device-result` and an Owner token. A fail is also a change-request.
 
 **Flaky test**:
 A test that failed and then passed on a retry of the same build, or of one whose changes cannot explain the pass. It is listed in the handoff and PR, and blocks `done` when the run added or changed it, or when nothing names the test.
@@ -236,7 +275,7 @@ The loop that picks up tickets the owner has made ready, starts one run per tick
 _Avoid_: mc-autopilot, scheduler, dispatcher
 
 **Tower**:
-The owner's phone channel. It carries Needs-you items, clarify questions and PR-ready notices to the owner, and it spots new work in chat and trackers. It starts nothing without the owner's tap. The only outward write is a drafted Slack reply posted after an explicit Send tap (see `docs/adr/0003-tower-first-outward-slack-write.md`); Don't send drops the draft.
+The owner's phone channel. It carries Needs-you items, clarify questions and PR-ready notices to the owner, and it spots new work in chat and trackers. It starts nothing without the owner's tap. A blocked notice may carry one button, to allow one more Review round or to clear the wait; the tap mints an Owner token and applies it at once. The only outward write is a drafted Slack reply posted after an explicit Send tap (see `docs/adr/0003-tower-first-outward-slack-write.md`); Don't send drops the draft. One Tower runs at a time, and it takes taps only from the owner, in a private chat.
 _Avoid_: bot, inbox, Major Tom
 
 **Tower rule**:
@@ -262,7 +301,7 @@ The API adapter's on-disk table (`.harness/ports.ledger`) that assigns a localho
 _Avoid_: ports file, port map
 
 **Run status**:
-A ticket's place in the ledger: claimed → dispatched → running ⇄ blocked → delivered → cleaning → cleaned. Blocked means the run is waiting on the owner or a step failed.
+A ticket's place in the ledger: claimed → dispatched → running ⇄ blocked → delivered → cleaning → cleaned. Blocked means the run is waiting on the owner or a step failed. A failed Verification the run can fix sends the ticket back to running; one it cannot, such as a reviewer that crashed, blocks it. Delivered means a passing Verification exists for the PR's head as it is now; a run whose `done` exited 0 has only claimed it (`claimed-done` in its own state). A run that ends without a PR has no head to verify, so the owner's answer at the Diagnosis gate closes it. Three statuses are outside that line. Failed means the dispatch went wrong and no build command was sent. Lost means the agent was gone before the run had a PR. Both wait for the owner's `reset`, and nothing retries them. Adopted means somebody else started the run, or the owner took it over: the Autopilot watches it, counts it against the caps while it is live, and never drives it. A ticket still claimed when a pass starts was left by a crash. It is released (taken out of the ledger, so the ready checks run on it again) when no run can exist, and is never dispatched a second time.
 _Avoid_: phase, stage
 
 **Live run**:

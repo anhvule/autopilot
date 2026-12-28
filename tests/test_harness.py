@@ -142,7 +142,7 @@ class Lifecycle(LifecycleBase):
         self.deliver(head)
         code, out = r.h("done", "ABC-1")
         self.assertEqual(code, 0, out)
-        self.assertIn("status: delivered", r.h("state", "ABC-1")[1])
+        self.assertIn("status: claimed-done", r.h("state", "ABC-1")[1])
         # resume is idempotent
         self.assertIn("RESUME ABC-1", r.h("init", "ABC-1")[1])
         # cleanup waits for the merge
@@ -221,13 +221,16 @@ class Lifecycle(LifecycleBase):
         self.assertIn("no proof on build", out)
         self.assertIn("checks ran on", out)
 
-    def test_open_p2_blocks_until_resolved_and_lesson_floor_raises_p3(self):
+    def test_open_p2_blocks_until_resolved_and_a_review_check_raises_p3(self):
         r = self.r
         head = self.start()
         f = [{"severity": "P2", "file": "greet.py", "line": 1, "summary": "x"},
              {"severity": "P3", "file": "greet.py", "line": 2, "summary": "y", "check": "RC-1"}]
         code, out = r.h("review", "ABC-1", "record", "--file", r.review("fresh", head, f))
-        self.assertIn("LESSON FLOOR raised to P2: R1-F2", out)
+        self.assertIn("REVIEW CHECK raised to P2: R1-F2", out)
+        card = json.loads(r.h("scorecard", "ABC-1")[1])
+        self.assertEqual(card["review_check_raises"], 1)
+        self.assertNotIn("lesson_floor_raises", card)
         self.assertEqual(r.h("review", "ABC-1", "status")[0], 1)
         r.h("review", "ABC-1", "resolve", "R1-F1", "--how", "fixed")
         self.assertEqual(r.h("review", "ABC-1", "resolve", "R1-F2", "--how", "rejected")[0], 2)
@@ -385,7 +388,8 @@ class WatcherAndLock(unittest.TestCase):
         r = self.r
         r.h("init", "ABC-1")
         before = (r.run_dir / "state.yaml").read_text()
-        for pair, command in (("status=delivered", "harness done ABC-1"), ("lane=quick", "harness lane ABC-1"),
+        for pair, command in (("status=claimed-done", "harness done ABC-1"), ("delivered=x", "harness verify ABC-1"),
+                              ("lane=quick", "harness lane ABC-1"),
                               ("review_extra=1", "harness owner ABC-1 another-round"),
                               ("review_cap_head=", "harness review ABC-1 record"),
                               ("waiting=", "harness wait ABC-1"), ("waiting_cap=", "harness wait ABC-1"),
@@ -1045,7 +1049,7 @@ class FailureClasses(unittest.TestCase):
         code, out = r.h("verify-index", "ABC-1")
         self.assertEqual(code, 1, out)
         self.assertIn("A1: a risk item not verified needs an owner waiver", out)
-        (r.main / "tickets" / "ABC-1.md").write_text(contract_of(2, '- A1: "no runner in ci"'))
+        self.assertEqual(r.owner("waive", "A1", "no runner in ci")[0], 0)
         code, out = r.h("verify-index", "ABC-1")
         self.assertEqual(code, 0, out)
         a1 = next(line for line in out.splitlines() if line.startswith("| A1 "))
@@ -1162,7 +1166,7 @@ class FailureClasses(unittest.TestCase):
         self.assertEqual(r.h("checks", "ABC-1")[0], 1)
         self.assertEqual(r.h("checks", "ABC-1")[0], 1)
         self.assertEqual(r.h("checks", "ABC-1")[0], 3)
-        self.assertEqual(r.h("wait", "ABC-1", "clear")[0], 0)
+        self.assertEqual(r.owner("clear")[0], 0)
         code, out = r.h("wait", "ABC-1", "owner", "pick a colour for the empty state")
         self.assertEqual(code, 3, out)
         write_commands(r, PASSING_TEST)
@@ -1188,12 +1192,12 @@ class FailureClasses(unittest.TestCase):
             self.assertIn("Retry cap for TEST_FAIL: nothing ran", out)
         self.assertEqual((r.root / "ran.txt").read_text(), "xxx")
         self.assertIn("Retry cap for TEST_FAIL is open", r.h("done", "ABC-1")[1])
-        self.assertEqual(r.h("wait", "ABC-1", "clear")[0], 0)
+        self.assertEqual(r.owner("clear")[0], 0)
         # The answer buys one more try, not a new count.
         code, out = r.h(*prove)
         self.assertEqual(code, 3, out)
         self.assertIn("TEST_FAIL 4", out)
-        self.assertEqual(r.h("wait", "ABC-1", "clear")[0], 0)
+        self.assertEqual(r.owner("clear")[0], 0)
         self.assertEqual(r.h("checks", "ABC-1")[0], 0)
         self.assertIn("PASS no owner wait open", r.h("done", "ABC-1")[1])
 
@@ -1212,7 +1216,7 @@ class FailureClasses(unittest.TestCase):
         self.assertEqual(r.h("checks", "ABC-1")[0], 1)
         self.assertEqual(r.h("checks", "ABC-1")[0], 3)
         self.assertIn("evidence-line", (r.run_dir / "handoff.md").read_text())
-        self.assertEqual(r.h("wait", "ABC-1", "clear")[0], 0)
+        self.assertEqual(r.owner("clear")[0], 0)
         write_commands(r, PASSING_TEST)
         self.assertEqual(r.h("checks", "ABC-1")[0], 0)
         handoff = (r.run_dir / "handoff.md").read_text()
@@ -1259,11 +1263,12 @@ class FailureClasses(unittest.TestCase):
     def test_references_describe_failure_classes_and_caps(self):
         run_files = (PLUGIN / "skills" / "build" / "references" / "run-files.md").read_text()
         skill = (PLUGIN / "skills" / "build" / "SKILL.md").read_text()
+        proving = (PLUGIN / "skills" / "build" / "references" / "proving.md").read_text()
         self.assertIn("failure class", run_files.lower())
         self.assertIn("TEST_FAIL", run_files)
         self.assertIn("ENV_FLAKY", run_files)
         self.assertIn("retry cap", skill.lower())
-        self.assertIn("failure_class", skill)
+        self.assertIn("failure_class", proving)
 
 
 class ClarifyAnswer(unittest.TestCase):

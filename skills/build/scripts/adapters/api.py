@@ -3,7 +3,7 @@
 Core hooks: detect · count_tests · cleanup · register · redact (prove/checks logs)
 · doctor_checks · bootstrap_worktree_copy (script-copied secrets, never Read)
 · contract-diff (OpenAPI vs base / generated)
-· done_gates (OpenAPI contract diff required on the final build; declared breaks)
+· GATES (done gates: OpenAPI contract diff required on the final build; declared breaks)
 · server shutdown/gc (SessionEnd multi-server GC)
 · server+inspector port pairs (`.harness-port` marker)
 · local DB migrate (`[api] migrate` before boot)
@@ -19,6 +19,7 @@ Core hooks: detect · count_tests · cleanup · register · redact (prove/checks
 """
 from __future__ import annotations
 
+import fcntl
 import filecmp
 import fnmatch
 import json
@@ -30,19 +31,21 @@ import socket
 import subprocess
 import tempfile
 import time
-import urllib.error
 import urllib.parse
-import urllib.request
 from contextlib import contextmanager
 from pathlib import Path
 
 import core
 import flaky
-from adapters.generic import count_tests, failure_class  # noqa: F401  (core calls these hooks)
+from adapters import generic
+from adapters.protocol import Adapter, Gate, GuardRules, Slot
 from adapters.selectors import selected_tests as _selected_tests
+from secret_text import redact_auth, root_secret_files, secret_patterns
+from shell_words import LOCAL_URL, basename
 
-BASE_PORT = 8800
-BASE_INSPECTOR = 9300
+# The suite gives each test file a range of its own, so two files at once never take each other's port.
+BASE_PORT = int(os.environ.get("HARNESS_API_BASE_PORT") or 8800)
+BASE_INSPECTOR = int(os.environ.get("HARNESS_API_BASE_INSPECTOR") or 9300)
 LOCK_TIMEOUT_S = 60
 HEALTH_TIMEOUT_S = 8
 HTTP_OPS = ("get", "put", "post", "delete", "options", "head", "patch", "trace")
@@ -51,12 +54,6 @@ OPENAPI_REPO_FILES = ("openapi.json", "swagger.json")
 API_MARKERS = (
     "openapi.yaml", "openapi.yml", "openapi.json",
     "swagger.yaml", "swagger.yml", "swagger.json",
-)
-# Scrub auth material from verify logs/evidence before it hits disk.
-_AUTH_PATTERNS = (
-    (re.compile(r"(?i)(Authorization:\s*Bearer\s+)\S+"), r"\1***"),
-    (re.compile(r"(?i)(Authorization:\s+)\S+"), r"\1***"),
-    (re.compile(r"(?i)\b(Bearer\s+)[^\s'\"\\]+"), r"\1***"),
 )
 _FLAKE_PASS_RE = re.compile(r"\(retry\s*x?\d+\)", re.I)
 
@@ -74,36 +71,6 @@ def api_cfg(cfg: dict) -> dict:
         "contract_base": "",
         **cfg.get("api", {}),
     }
-
-
-def _pattern_list(value) -> list[str]:
-    if not value:
-        return []
-    if isinstance(value, str):
-        return [value]
-    return [str(v) for v in value]
-
-
-def _secret_patterns(main: Path) -> list[str]:
-    """Same extra globs the guard passes to is_secret."""
-    return _pattern_list(core.load_config(main).get("secrets", {}).get("patterns"))
-
-
-def _tracked_root(main: Path) -> set[str]:
-    p = core.git_run(main, "ls-files")
-    if p.returncode != 0:
-        return set()
-    return {line.strip() for line in p.stdout.splitlines() if line.strip() and "/" not in line}
-
-
-def root_secret_files(main: Path) -> list[str]:
-    """Untracked root secret filenames, including [secrets] patterns (for worktree.copy / doctor)."""
-    extra = _secret_patterns(main)
-    tracked = _tracked_root(main)
-    return sorted(
-        f for f in os.listdir(main)
-        if (main / f).is_file() and f not in tracked and core.is_secret(f, extra)
-    )
 
 
 def bootstrap_worktree_copy(main: Path) -> list[str]:
@@ -168,16 +135,6 @@ def secret_values(r) -> list[str]:
     return [v for name in names if (v := os.environ.get(str(name), ""))]
 
 
-def redact_auth(text: str, secrets: list[str] | tuple[str, ...] = ()) -> str:
-    """Replace bearer/Authorization material and configured secret values with ***."""
-    for pat, repl in _AUTH_PATTERNS:
-        text = pat.sub(repl, text)
-    for secret in secrets:
-        if len(secret) >= 4 and secret in text:
-            text = text.replace(secret, "***")
-    return text
-
-
 def redact(text: str, r=None) -> str:
     """Adapter hook: scrub auth from prove/checks command text and captured output."""
     return redact_auth(text, secret_values(r) if r is not None else ())
@@ -185,7 +142,7 @@ def redact(text: str, r=None) -> str:
 
 # ---------------------------------------------------------------- detect
 
-def api_markers(root: Path) -> list[str]:
+def api_markers(root: Path, files: list[str] | tuple[str, ...] = ()) -> list[str]:
     """Concrete cues that suggest adapter = "api" (empty → not an HTTP-backend guess)."""
     found: list[str] = [name for name in API_MARKERS if (root / name).exists()]
     pkg = root / "package.json"
@@ -214,7 +171,6 @@ PROBE_SUGGESTION = {"logs": "scripts/probe-logs.sh {query}"}
 
 
 def detect(root: Path) -> dict:
-    from adapters import generic
     found = generic.detect(root)
     if api_markers(root):
         found = {**found, "stack": "api"}
@@ -372,6 +328,8 @@ def bearer_headers(r) -> dict[str, str]:
 
 def probe_openapi(port: int | str, path: str, headers: dict[str, str] | None = None) -> bool:
     """True when GET openapi returns 2xx (readiness only — not a schema parse)."""
+    import urllib.error  # here, because the guard loads this module on every call and never reaches a server
+    import urllib.request
     req = urllib.request.Request(
         openapi_url(port, path),
         headers=headers or {"Accept": "application/json"},
@@ -410,6 +368,27 @@ def _port_listening(port: int) -> bool:
             return True
     except OSError:
         return False
+
+
+@contextmanager
+def _booting(port: int):
+    """Hold this port on this machine while a server boots on it.
+
+    Every repo has its own ledger. Without this, two of them can boot on one port at once, and the one that
+    loses sees the winner answer and takes that server for its own. The folder is not `$TMPDIR`: an agent
+    session often has one of its own, and then nothing would be shared.
+    """
+    folder = Path("/tmp") / f"harness-ports-{os.getuid()}"
+    try:
+        folder.mkdir(mode=0o700, exist_ok=True)
+        lock = (folder / str(port)).open("w")
+    except OSError as e:  # a sandbox without /tmp: boot unguarded, as before
+        print(f"WARN no port lock ({e}): another repo that starts a server right now could get the same port")
+        yield
+        return
+    with lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
 
 
 def owner_session(explicit: str = "") -> str:
@@ -496,7 +475,7 @@ def secrets_drift_warnings(r) -> list[str]:
     names = list(r.config.get("worktree", {}).get("copy", []) or [])
     if not names:
         return []
-    extra = _secret_patterns(r.main)
+    extra = secret_patterns(r.main)
     lines: list[str] = []
     for name in names:
         rel = str(name).strip()
@@ -951,7 +930,7 @@ def run_e2e_vitest(r, *, tags: list[str], spec: str | None = None,
     out_dir = output_dir or (r.dir / "verify" / "e2e")
     out_dir.mkdir(parents=True, exist_ok=True)
     argv = build_vitest_argv(r, tags=tags, output_dir=out_dir, spec=spec)
-    port = (r.state().get("api_port") or "").strip()
+    port = r.state().api_port.strip()
     if not port:
         raise core.Fail("api e2e needs api_port after server start")
     env = os.environ.copy()
@@ -959,7 +938,7 @@ def run_e2e_vitest(r, *, tags: list[str], spec: str | None = None,
     log_path = r.dir / "logs" / "api-e2e.log"
     log_path.parent.mkdir(parents=True, exist_ok=True)
     cmd_display = " ".join(shlex.quote(a) for a in argv)
-    build = r.build_id()
+    build = r.build_fingerprint()
     selected = " ".join([*tags, spec or ""])
     try:
         proc = subprocess.run(argv, cwd=str(r.root), capture_output=True, text=True, env=env)
@@ -1056,16 +1035,16 @@ def _kill_pid(pid: str) -> bool:
 
 def stop_server(r, release: bool = False) -> list[str]:
     s = r.state()
-    pid = s.get("api_pid", "")
+    pid = s.api_pid
     lines = []
     if _kill_pid(pid):
         lines.append(f"STOPPED api server (pid {pid})")
-    if s.get("api_pid") or s.get("api_port") or s.get("api_inspector"):
-        port = s.get("api_port", "")
-        inspector = s.get("api_inspector", "")
+    if s.api_pid or s.api_port or s.api_inspector:
+        port = s.api_port
+        inspector = s.api_inspector
         r.set(api_pid="")
         update_ledger_pid(r.main, r.key, "")
-        root = s.get("worktree") or ""
+        root = s.worktree
         if root:
             clear_harness_port(Path(root))
             clear_harness_dev_log(Path(root))
@@ -1085,7 +1064,7 @@ def _clear_run_pid(key: str) -> None:
         r = core.Run(key).require()
     except core.Usage:
         return
-    if r.state().get("api_pid"):
+    if r.state().api_pid:
         r.set(api_pid="")
 
 
@@ -1184,10 +1163,10 @@ def cmd_server(a) -> int:
     r = core.Run(a.key).require()
     s = r.state()
     if action == "status":
-        alive = bool(s.get("api_pid") and _pid_alive(s["api_pid"]))
+        alive = bool(s.api_pid and _pid_alive(s.api_pid))
         print(
-            f"SERVER {'up' if alive else 'down'} port={s.get('api_port') or '-'} "
-            f"inspector={s.get('api_inspector') or '-'} pid={s.get('api_pid') or '-'}"
+            f"SERVER {'up' if alive else 'down'} port={s.api_port or '-'} "
+            f"inspector={s.api_inspector or '-'} pid={s.api_pid or '-'}"
         )
         return 0
     if action == "stop":
@@ -1199,52 +1178,8 @@ def cmd_server(a) -> int:
     return 0
 
 
-def start_server(r, session: str = "") -> list[str]:
-    """Ensure the run's localhost server is up. Prints status / warn lines as they happen.
-
-    Printing immediately keeps migrate / secrets-cmp visible if a later Fail aborts boot.
-    """
-    lines: list[str] = []
-
-    def note(line: str) -> None:
-        lines.append(line)
-        print(line)
-
-    s = r.state()
-    if s.get("api_pid") and _pid_alive(s["api_pid"]) and s.get("api_port"):
-        # Refresh session ownership when the same process is reused mid-session.
-        # Also upgrade a pre-inspector binding so .harness-port never lacks the pair.
-        # Only reuse when OpenAPI health still passes — otherwise fall through and restart.
-        port, inspector = claim_port(r.main, r.key, r.root, session=session)
-        r.set(api_port=str(port), api_inspector=str(inspector))
-        if probe_openapi(port, openapi_path(r.config), bearer_headers(r)):
-            if session:
-                update_ledger_pid(r.main, r.key, s["api_pid"], session=session)
-            write_harness_port(r.root, port, inspector, s["api_pid"])
-            note(
-                f"SERVER up port={port} inspector={inspector} "
-                f"pid={s['api_pid']} (already running)"
-            )
-            return lines
-
-    server = api_cfg(r.config)["server"]
-    if not server:
-        raise core.Usage(
-            'set [api] server in .harness/config.toml, '
-            'e.g. "pnpm dev --port {port}" (optional {inspector})'
-        )
-    if "{port}" not in server:
-        raise core.Usage("[api] server must include {port}")
-
-    stop_server(r)  # clear a stale / unhealthy pid without releasing the ledger binding
-    port, inspector = claim_port(r.main, r.key, r.root, session=session)
-    r.set(api_port=str(port), api_inspector=str(inspector))
-    # Secrets drift vs main: warn only (cmp -s); never rewrite the worktree copy.
-    for line in secrets_drift_warnings(r):
-        note(line)
-    # Local DB migrations (optional) after the pair is reserved, before boot.
-    for line in run_migrate(r):
-        note(line)
+def _boot(r, server: str, port: int, may_move: bool) -> subprocess.Popen | None:
+    """Boot this tree's server and wait until it is healthy. None when another process took the port first."""
     cmd = core.expand(server, r)
     # Operators look next to `.harness-port`; keep the log at the worktree root.
     log_path = Path(r.root) / ".harness-dev.log"
@@ -1266,22 +1201,93 @@ def start_server(r, session: str = "") -> list[str]:
         if _port_listening(port):
             break
         time.sleep(0.1)
+
+    def lost_port() -> bool:
+        """Our server ended and the port still answers: another process has it."""
+        return may_move and proc.poll() is not None and _port_listening(port)
+
     # Require *this* process to still be alive — another occupant of the port is not ours.
     if proc.poll() is not None or not _port_listening(port):
         if proc.poll() is None:
             _kill_pid(str(proc.pid))
         clear_harness_port(r.root)
+        if lost_port():
+            return None
         raise core.Fail(f"api server did not come up on port {port} → {log_path}")
     try:
         wait_openapi_health(r, port, proc=proc)
     except core.Fail:
+        lost = lost_port()  # it answered before our server had tried to bind it
         if proc.poll() is None:
             _kill_pid(str(proc.pid))
         clear_harness_port(r.root)
+        if lost:
+            return None
         raise core.Fail(
             f"api OpenAPI health check failed on {openapi_url(port, openapi_path(r.config))} "
             f"→ {log_path}"
         )
+    return proc
+
+
+def start_server(r, session: str = "", tries: int = 10) -> list[str]:
+    """Ensure the run's localhost server is up. Prints status / warn lines as they happen.
+
+    Each repo has its own ledger, so two of them can pick the same free port at once. They boot one after the
+    other, and the second picks another port, up to `tries` of them. A port the run already had is kept: a failure
+    there is reported.
+
+    Printing immediately keeps migrate / secrets-cmp visible if a later Fail aborts boot.
+    """
+    lines: list[str] = []
+
+    def note(line: str) -> None:
+        lines.append(line)
+        print(line)
+
+    s = r.state()
+    if s.api_pid and _pid_alive(s.api_pid) and s.api_port:
+        # Refresh session ownership when the same process is reused mid-session.
+        # Also upgrade a pre-inspector binding so .harness-port never lacks the pair.
+        # Only reuse when OpenAPI health still passes — otherwise fall through and restart.
+        port, inspector = claim_port(r.main, r.key, r.root, session=session)
+        r.set(api_port=str(port), api_inspector=str(inspector))
+        if probe_openapi(port, openapi_path(r.config), bearer_headers(r)):
+            if session:
+                update_ledger_pid(r.main, r.key, s.api_pid, session=session)
+            write_harness_port(r.root, port, inspector, s.api_pid)
+            note(
+                f"SERVER up port={port} inspector={inspector} "
+                f"pid={s.api_pid} (already running)"
+            )
+            return lines
+
+    server = api_cfg(r.config)["server"]
+    if not server:
+        raise core.Usage(
+            'set [api] server in .harness/config.toml, '
+            'e.g. "pnpm dev --port {port}" (optional {inspector})'
+        )
+    if "{port}" not in server:
+        raise core.Usage("[api] server must include {port}")
+
+    stop_server(r)  # clear a stale / unhealthy pid without releasing the ledger binding
+    fresh = all(row["key"] != r.key for row in _read_ledger(ledger_path(r.main)))
+    port, inspector = claim_port(r.main, r.key, r.root, session=session)
+    r.set(api_port=str(port), api_inspector=str(inspector))
+    # Secrets drift vs main: warn only (cmp -s); never rewrite the worktree copy.
+    for line in secrets_drift_warnings(r):
+        note(line)
+    # Local DB migrations (optional) after the pair is reserved, before boot.
+    for line in run_migrate(r):
+        note(line)
+    with _booting(port):
+        taken = fresh and tries > 1 and _port_listening(port)  # bound while this start waited its turn
+        proc = None if taken else _boot(r, server, port, fresh and tries > 1)
+    if proc is None:
+        release_port(r.main, r.key)
+        note(f"PORT {port} was taken by another process: trying the next one")
+        return lines + start_server(r, session=session, tries=tries - 1)
     r.set(api_pid=str(proc.pid), api_port=str(port), api_inspector=str(inspector))
     update_ledger_pid(r.main, r.key, str(proc.pid), session=session)
     write_harness_port(r.root, port, inspector, proc.pid)
@@ -1297,6 +1303,31 @@ def start_server(r, session: str = "") -> list[str]:
 
 def cleanup(r) -> list[str]:
     return stop_server(r, release=True)
+
+
+def serves(config: dict, method: str) -> bool:
+    """Adapter hook: whether `server` can start what a Proof of this method calls."""
+    return not method.startswith("mock") and bool(api_cfg(config)["server"])
+
+
+@contextmanager
+def server(r, method: str):
+    """Adapter hook: this tree's own server, on a port of its own, for as long as the block lasts."""
+    for row in _read_ledger(ledger_path(r.main)):
+        if row["key"] == r.key:  # left by a Verifier that was killed
+            _kill_pid(row.get("pid", ""))
+    release_port(r.main, r.key)
+    try:
+        try:
+            start_server(r, session=f"verifier-{r.key}")
+        except core.Fail as e:
+            log, kept = Path(r.root) / ".harness-dev.log", r.dir / "logs" / "server.log"
+            if log.is_file():  # the worktree goes; the log has to stay
+                kept.write_text(redact(log.read_text(errors="replace"), r))
+            raise core.Fail(str(e).replace(str(log), str(kept)))
+        yield
+    finally:
+        stop_server(r, release=True)
 
 
 # ---------------------------------------------------------------- OpenAPI contract-diff
@@ -1796,6 +1827,8 @@ def _parse_spec_text(text: str, label: str) -> dict:
 
 def load_openapi_source(source: str, *, main: Path | None = None) -> dict:
     """Load an OpenAPI doc from a local path or http(s) URL."""
+    import urllib.error
+    import urllib.request
     if source.startswith(("http://", "https://")):
         req = urllib.request.Request(source, headers={"Accept": "application/json"})
         try:
@@ -1818,11 +1851,13 @@ def load_openapi_source(source: str, *, main: Path | None = None) -> dict:
 
 def fetch_run_openapi(r) -> dict:
     """GET the run's OpenAPI document from its ledger-assigned localhost server."""
+    import urllib.error
+    import urllib.request
     s = r.state()
-    port = s.get("api_port") or ""
+    port = s.api_port
     if not port:
         raise core.Usage("no api_port on run — start the server with `harness api server start` first")
-    if not (s.get("api_pid") and _pid_alive(s["api_pid"])):
+    if not (s.api_pid and _pid_alive(s.api_pid)):
         raise core.Fail(f"api server is not up on port {port}")
     path = openapi_path(r.config)
     url = openapi_url(port, path)
@@ -1853,7 +1888,7 @@ def load_generated_base(main: Path, base_ref: str) -> dict:
 
 
 def write_contract_artifacts(
-    out_dir: Path, base: dict, head: dict, result: dict, *, build_id: str,
+    out_dir: Path, base: dict, head: dict, result: dict, *, fingerprint: str,
 ) -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / "base.json").write_text(json.dumps(base, indent=2) + "\n")
@@ -1869,13 +1904,13 @@ def write_contract_artifacts(
             ("\n".join(result["notes"]) + "\n") if result["notes"] else ""
         )
     # Stamp the build the diff ran against so `done` can require this exact tree.
-    (out_dir / "build.txt").write_text(build_id + "\n")
+    (out_dir / "build.txt").write_text(fingerprint + "\n")
 
 
 def _default_base_ref(r) -> str:
     state = r.state()
-    if state.get("base_kind") == "hotfix":  # the run started at the deployed commit, not at repo.base
-        return state["base_sha"]
+    if state.base_kind == "hotfix":  # the run started at the deployed commit, not at repo.base
+        return state.must(core.State.base_sha)
     repo = r.config.get("repo", {})
     return f"{repo.get('remote', 'origin')}/{repo.get('base', 'main')}"
 
@@ -2125,7 +2160,7 @@ def resolve_probe_url(r, target: str) -> str:
     if re.match(r"^https?://", expanded, re.I):
         return expanded
     path = expanded if expanded.startswith("/") else f"/{expanded}"
-    port = r.state().get("api_port") or ""
+    port = r.state().api_port
     if not port:
         raise core.Usage("no api_port on run — start the server with `harness api server start` first")
     return openapi_url(port, path)
@@ -2148,18 +2183,18 @@ def _probe_bearer(r, bearer_var: str = "") -> tuple[str, str]:
     return "", ""
 
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    """Never follow redirects — Authorization would otherwise hop to a new host."""
+def _probe_opener():
+    """The default handlers, without following redirects: Authorization would hop to a new host."""
+    import urllib.error
+    import urllib.request
 
-    def http_error_302(self, req, fp, code, msg, headers):
-        raise urllib.error.HTTPError(req.full_url, code, msg, headers, fp)
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def http_error_302(self, req, fp, code, msg, headers):
+            raise urllib.error.HTTPError(req.full_url, code, msg, headers, fp)
 
-    http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
+        http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
 
-
-def _probe_opener() -> urllib.request.OpenerDirector:
-    # Default handlers minus redirect-following; keep https/http handlers.
-    return urllib.request.build_opener(_NoRedirect)
+    return urllib.request.build_opener(NoRedirect)
 
 
 def run_probe(
@@ -2177,6 +2212,8 @@ def run_probe(
     request entity (validation negatives). ``expect_statuses`` fails when the status is
     outside the set (after the call artifact is written).
     """
+    import urllib.error
+    import urllib.request
     # Load schema before the HTTP call so a bad path never leaves partial call artifacts.
     schema = load_probe_schema(r, schema_path) if schema_path else None
     url = resolve_probe_url(r, target)
@@ -2210,7 +2247,7 @@ def run_probe(
             except UnicodeDecodeError:
                 resp_body = raw.decode("utf-8", errors="replace")
     except urllib.error.HTTPError as e:
-        # 3xx from _NoRedirect: do not save a partial call that "succeeded" via hop.
+        # 3xx from _probe_opener: do not save a partial call that "succeeded" via hop.
         if 300 <= int(e.code) < 400:
             loc = e.headers.get("Location", "") if e.headers else ""
             try:
@@ -2421,7 +2458,7 @@ def cmd_contract_diff(a) -> int:
             result = prod_result
 
     out_dir = r.dir / "verify" / "contract"
-    write_contract_artifacts(out_dir, base, head, result, build_id=r.build_id())
+    write_contract_artifacts(out_dir, base, head, result, fingerprint=r.build_fingerprint())
     note_n = len(result.get("notes") or [])
     r.journal(
         "decided",
@@ -2453,7 +2490,7 @@ def openapi_configured(r) -> bool:
         return True
     if str(api.get("contract_base") or "").strip():
         return True
-    wt = r.state().get("worktree")
+    wt = r.state().worktree
     root = Path(wt) if wt else r.main
     return any((root / name).is_file() for name in API_MARKERS)
 
@@ -2478,7 +2515,7 @@ def _breaking_lines(path: Path) -> list[str]:
     return [line.strip() for line in path.read_text().splitlines() if line.strip()]
 
 
-def done_gates(r) -> list[str]:
+def contract_gate(r) -> list[str]:
     """Require a contract diff for the final build when OpenAPI is configured.
 
     Breaking lines must match ``## Breaking changes`` exactly and appear in the
@@ -2489,7 +2526,7 @@ def done_gates(r) -> list[str]:
         return []
 
     out_dir = r.dir / "verify" / "contract"
-    build = r.build_id()
+    build = r.build_fingerprint()
     stamped = ""
     stamp_path = out_dir / "build.txt"
     if stamp_path.is_file():
@@ -2520,6 +2557,71 @@ def done_gates(r) -> list[str]:
         if line not in breaking_set:
             print(f"WARN declared break not in diff: {line}")
     return problems
+
+
+def _marker_at(main: Path, ref: str) -> bool:
+    return bool(core.git_run(main, "ls-tree", "--name-only", ref, "--", *API_MARKERS).stdout.strip())
+
+
+def contract_look(c, start) -> dict | None:
+    """The OpenAPI document this tree's own server gives. None when neither it nor the base has a contract.
+
+    The base's markers count on the PR head too: deleting the document must not switch the gate off.
+    """
+    if not openapi_configured(c) and not _marker_at(c.main, c.state().must(core.State.base_sha)):
+        return None
+    if not api_cfg(c.config)["server"]:
+        raise core.Fail("OpenAPI is configured and the base's config has no `[api] server` to take it from")
+    start("api")
+    return fetch_run_openapi(c)
+
+
+def released_spec(c) -> dict | None:
+    """The document at `[api] contract_base`, or None when a run could have written what is there.
+
+    A path is read as it is on the base. A file outside the repo and a local address are not used.
+    """
+    source = str(api_cfg(c.config)["contract_base"] or "")
+    try:
+        if source.startswith(("http://", "https://")):
+            host = (urllib.parse.urlparse(source).hostname or "").lower()
+            return None if host in _LOCAL_HOSTS else load_openapi_source(source)
+        if not source or Path(source).is_absolute():
+            return None
+        where = f"{c.state().must(core.State.base_sha)}:{os.path.normpath(source)}"
+        shown = core.git_run(c.main, "show", where)
+        return None if shown.returncode else _parse_spec_text(shown.stdout, where)
+    except (core.Fail, OSError, ValueError):
+        return None
+
+
+def contract_again(c, ev) -> list[str] | None:
+    """The contract diff, from a server on the PR head and one where it left the base.
+
+    With `[api] contract_base`, only what also breaks the released API counts, as in `--attribute`: nobody uses what
+    was never released. Without a released document to read, every break counts.
+    """
+    seen = ev.seen.get("contract diff", {})
+    head, base = seen.get("head"), seen.get("base")
+    if head is None:
+        return None
+    result = diff_openapi(base, head) if base is not None else {"breaking": []}  # the PR brings the first contract
+    released = released_spec(c) if result["breaking"] else None
+    if released is not None:
+        result = attribute_diffs(diff_openapi(released, head), result)
+    declared = ev.declared("breaking changes")
+    undeclared = [f"undeclared breaking change: {line}" for line in result["breaking"] if line not in declared]
+    if undeclared:
+        undeclared[-1] += ev.hint("breaking changes")
+    return undeclared
+
+
+GATES = (Gate("contract diff", contract_gate, again=contract_again, look=contract_look),)
+
+
+def check_method(r) -> str:
+    """Adapter hook: what a `{port}` or `{inspector}` check command calls, as a Proof method."""
+    return "api"
 
 
 def doctor_checks(main: Path, cfg: dict) -> list:
@@ -2723,3 +2825,49 @@ def register(sub) -> None:
         "(prod-only drift → notes.txt)",
     )
     c.set_defaults(fn=cmd_contract_diff)
+
+
+def end_session(main: Path, session: str) -> list[str]:
+    """Adapter hook: stop the servers this Claude session started."""
+    session = session or owner_session()
+    if not session:
+        return []
+    os.chdir(main)  # shutdown and gc find the repo from the working folder
+    return shutdown_session(main, session)
+
+
+def calls_remote_server(tokens: list[str]) -> str:
+    """Guard rule: `harness api … https://…` reaches production, whichever adapter the repo uses."""
+    if (any(basename(t) == "harness.py" for t in tokens[:2]) and "api" in tokens
+            and any("://" in t and not LOCAL_URL.match(t.split("=", 1)[-1]) for t in tokens)):
+        return "`harness api` against a remote server"
+    return ""
+
+
+_START = "harness.py api server start <T>"
+ADAPTER = Adapter(
+    name="api",
+    detect=detect,
+    count_tests=generic.count_tests,
+    markers=api_markers,
+    probe_suggestion=PROBE_SUGGESTION,
+    bootstrap_worktree_copy=bootstrap_worktree_copy,
+    seal_secret_excludes=seal_secret_excludes,
+    doctor_checks=doctor_checks,
+    excludes=(".harness-dev.log", ".harness-port", ".harness/ports.ledger", ".harness/ports.ledger.lock"),
+    register=register,
+    slots=(Slot("{port}", "api_port", _START, trial=False), Slot("{inspector}", "api_inspector", _START, trial=False)),
+    cleanup=cleanup,
+    session_end=end_session,
+    failure_class=generic.failure_class,
+    selected_tests=selected_tests,
+    redact=redact,
+    secret_values=secret_values,
+    gates=GATES,
+    gate_files=dict.fromkeys(("verify/contract/breaking.txt", "verify/contract/build.txt"),
+                             "`harness api contract-diff {key}`"),
+    guard=GuardRules(calls_out=calls_remote_server),
+    serves=serves,
+    server=server,
+    check_method=check_method,
+)

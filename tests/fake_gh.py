@@ -23,21 +23,31 @@ def named():
 if args[:2] == ["auth", "status"]:
     sys.exit(0)
 elif args[:2] == ["pr", "create"]:
-    second = bool(state) and state["head"] != opt("--head")
+    second = bool(state.get("url")) and state["head"] != opt("--head")
     url = f"https://github.com/acme/repo/pull/{2 if second else 1}"
     made = {"url": url, "isDraft": "--draft" in args, "state": "OPEN",
             "body": Path(opt("--body-file")).read_text(), "title": opt("--title"), "bodyFile": opt("--body-file"),
             "base": opt("--base"), "head": opt("--head")}
-    state = {**state, "more": {url: made}} if second else made
+    state = {**state, "more": {url: made}} if second else {**state, **made}
     print(url)
 elif args[:2] == ["pr", "edit"]:
     named()["body"] = Path(opt("--body-file")).read_text()
     named()["bodyFile"] = opt("--body-file")
 elif args[:2] == ["pr", "view"]:
-    if not state:
+    if not state.get("url"):
         sys.exit(1)
-    head = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
-    print(json.dumps({**named(), "headRefOid": head}))
+    pr = named()
+    listed = subprocess.run(["git", "ls-remote", "origin", f"refs/heads/{pr.get('head', '')}"],
+                            capture_output=True, text=True).stdout.split()
+    print(json.dumps({"headRefOid": listed[0] if listed else "", "headRefName": pr.get("head"),
+                      "baseRefName": pr.get("base"), **pr}))
+elif args[:1] == ["api"]:
+    # `api` in the state maps a part of the path to the answer: text as it is, anything else as JSON.
+    state.setdefault("asked", []).append(args[1])
+    found = [answer for part, answer in state.get("api", {}).items() if part in args[1]]
+    if not found:
+        sys.exit(f"fake gh: HTTP 404 {args[1]}")
+    print(found[0] if isinstance(found[0], str) else json.dumps(found[0]))
 else:
     sys.exit(f"fake gh: unsupported {args}")
 state_path.write_text(json.dumps(state))

@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from support import GUARD, LAUNCH, PLUGIN, SESSION_END, Repo, fake_python_bin
+from support import AS_OLD_PYTHON, GUARD, LAUNCH, PLUGIN, SESSION_END, Repo, fake_python_bin
 
 
 class Guard(unittest.TestCase):
@@ -186,7 +186,7 @@ class HookLauncher(unittest.TestCase):
     def test_only_old_python3_refuses_guarded_read_with_install_message(self):
         fake_python_bin(self.bin, "python3", version="3.9")
         code, err = self.r.guard("Read", {"file_path": str(self.r.root / ".env")},
-                                 cwd=self.r.root, env=self.path_env())
+                                 cwd=self.r.root, env=self.path_env(), old=True)
         self.assertEqual(code, 2, err)
         self.assertIn("Python 3.11", err)
 
@@ -194,7 +194,7 @@ class HookLauncher(unittest.TestCase):
         fake_python_bin(self.bin, "python3", version="3.9")
         fake_python_bin(self.bin, "python3.12", real=sys.executable)
         code, err = self.r.guard("Read", {"file_path": str(self.r.root / ".env")},
-                                 cwd=self.r.root, env=self.path_env(tools_only=True))
+                                 cwd=self.r.root, env=self.path_env(tools_only=True), old=True)
         self.assertEqual(code, 2, err)
         self.assertIn("secret", err.lower())
         self.assertNotIn("install", err.lower())
@@ -281,9 +281,10 @@ class HookLauncher(unittest.TestCase):
         for name in ("launch.py", "guard.py"):
             shutil.copy(PLUGIN / "hooks" / name, self.bin / name)
         (self.bin / "py311.py").write_text("raise RuntimeError('broken')\n")
-        p = subprocess.run([sys.executable, "-I", str(self.bin / "launch.py"), str(self.bin / "guard.py")],
+        p = subprocess.run([sys.executable, *AS_OLD_PYTHON, str(self.bin / "launch.py"), str(self.bin / "guard.py")],
                            input="{}", env=self.r.env, capture_output=True, text=True)
         self.assertEqual(p.returncode, 2, p.stderr)
+        self.assertIn("Python 3.11", p.stderr)
         self.assertNotIn("Traceback", p.stderr)
 
     def test_import_failure_inside_guard_exits_2(self):
@@ -299,7 +300,7 @@ class HookLauncher(unittest.TestCase):
                 return None
 
         finder = BlockCore()
-        saved = {name: sys.modules.pop(name) for name in list(sys.modules) if name == "core"}
+        saved = {name: sys.modules.pop(name) for name in list(sys.modules) if name in ("core", "guard_rules")}
         sys.meta_path.insert(0, finder)
         try:
             try:
@@ -335,7 +336,7 @@ class HookLauncher(unittest.TestCase):
 
     def test_session_end_with_no_suitable_python_exits_0(self):
         fake_python_bin(self.bin, "python3", version="3.9")
-        code, out = self.r.session_end(env=self.path_env())
+        code, out = self.r.session_end(env=self.path_env(), old=True)
         self.assertEqual(code, 0, out)
         self.assertIn("Python 3.11", out)
 

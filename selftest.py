@@ -66,24 +66,28 @@ def run_here(tests: Path, names: list[str], timings: str) -> int:
     return 0 if result.wasSuccessful() else 1
 
 
-def job_env(home: Path) -> dict:
-    """A home and a temp folder of its own, so two files never share a lock, a cache or a state file."""
+def job_env(home: Path, slot: int = 0) -> dict:
+    """A home, a temp folder and a port range of its own, so two files never share a lock, a state file or a port.
+
+    The ranges stay below the ports a system hands out by itself. Each has 50 server ports, then 50 inspector ports.
+    """
     env = dict(os.environ)
     gitconfig = Path.home() / ".gitconfig"
     if "GIT_CONFIG_GLOBAL" not in env and gitconfig.is_file():
         env["GIT_CONFIG_GLOBAL"] = str(gitconfig)
     (home / "tmp").mkdir(parents=True)
     env.update(HOME=str(home), TMPDIR=str(home / "tmp"))
+    env.update(HARNESS_API_BASE_PORT=str(20000 + 100 * slot), HARNESS_API_BASE_INSPECTOR=str(20050 + 100 * slot))
     env.pop("HARNESS_HOME", None)
     return env
 
 
-def run_job(tests: Path, name: str, scratch: Path) -> dict:
+def run_job(tests: Path, name: str, scratch: Path, slot: int) -> dict:
     home, timings = scratch / name, scratch / f"{name}.json"
     began = time.monotonic()
     p = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--tests", str(tests),
                         "--timings", str(timings), name],
-                       env=job_env(home), cwd=root, capture_output=True, text=True)
+                       env=job_env(home, slot), cwd=root, capture_output=True, text=True)
     took = json.loads(timings.read_text()) if timings.is_file() else []
     return {"name": name, "code": p.returncode, "out": p.stdout + p.stderr,
             "seconds": time.monotonic() - began, "took": took}
@@ -99,8 +103,8 @@ def run_jobs(tests: Path, names: list[str], jobs: int) -> int:
     with tempfile.TemporaryDirectory(prefix="harness-selftest-") as scratch, \
             concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
         # The biggest files first, so a long one never starts last.
-        waiting = [pool.submit(run_job, tests, name, Path(scratch).resolve())
-                   for name in sorted(names, key=size, reverse=True)]
+        waiting = [pool.submit(run_job, tests, name, Path(scratch).resolve(), slot)
+                   for slot, name in enumerate(sorted(names, key=size, reverse=True))]
         for future in concurrent.futures.as_completed(waiting):
             job = future.result()
             took += [tuple(row) for row in job["took"]]
@@ -109,6 +113,10 @@ def run_jobs(tests: Path, names: list[str], jobs: int) -> int:
             if not ok:
                 failed.append(job["name"])
                 print(job["out"] or "it ran no test", flush=True)
+            else:  # a passing file's output is dropped, except what it measured
+                for line in job["out"].splitlines():
+                    if line.startswith("HOOK TIME"):
+                        print(f"  {line}", flush=True)
     print(f"\nSLOWEST {min(SLOWEST, len(took))}")
     for seconds, test in sorted(took, reverse=True)[:SLOWEST]:
         print(f"  {seconds:6.2f}s {test}")

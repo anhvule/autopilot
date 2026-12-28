@@ -92,14 +92,18 @@ def _plain(words: list[str]) -> tuple:
 
 def selection(cmd: str, ad) -> tuple:
     """What a proof command selects. Equal selections are the same command."""
-    reduce = getattr(ad, "selected_tests", None) or (lambda words: None)
     links = _links(cmd)
     real = [words for op, words in links
             if words[0] not in NO_OPS and not (op in ("|", "|&") and words[0] in FILTERS)]
-    found = [reduce(words) or _plain(words) for words in real or [w for _, w in links]]
+    found = [ad.selected_tests(words) or _plain(words) for words in real or [w for _, w in links]]
     if any(link[:2] == ("words", "cd") for link in found):  # the order says where each one runs
         return tuple(dict.fromkeys(found))
     return tuple(sorted(set(found)))
+
+
+def checks_nothing(cmd: str) -> bool:
+    """Whether every step of the command is one that cannot fail on what the item claims."""
+    return all(words[0] in NO_OPS for _, words in _links(cmd))
 
 
 def item_with_same_selection(r: core.Run, item: str, cmd: str, latest: tuple[dict, ...], ad) -> str:

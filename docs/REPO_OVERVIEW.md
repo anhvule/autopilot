@@ -27,7 +27,7 @@ Comprehensive map of this repository as of v0.7. Vocabulary lives in [CONTEXT.md
 
 4. Write a ticket contract at `tickets/<T>.md` ([format](../skills/build/references/ticket-contract.md)), then run `/harness:build <T>`.
 
-Plugin metadata: [`.claude-plugin/plugin.json`](../.claude-plugin/plugin.json) (name `harness`, version `0.7.0`).
+Plugin metadata: [`.claude-plugin/plugin.json`](../.claude-plugin/plugin.json) (name `harness`; its `version` goes up with every change to the plugin).
 
 ## 3. Directory map
 
@@ -36,21 +36,21 @@ Plugin metadata: [`.claude-plugin/plugin.json`](../.claude-plugin/plugin.json) (
 | `.claude-plugin/plugin.json` | Plugin manifest and skill list |
 | `skills/build/` | Goal-first build skill + `scripts/harness.py` checkers |
 | `skills/build/scripts/` | `harness.py` (the CLI), `core.py` (the library every other module imports), `verify_index.py`, `pull_request.py`, `bootstrap.py`, `learn.py`, `trigger.py`, `tracker.py` and `keychain.py` (shared by Autopilot and Tower), adapters |
-| `skills/build/scripts/adapters/` | `generic.py`, `api.py`, `ios.py`, `ios_mock.py` |
-| `skills/build/references/` | Ticket contract, run files, iOS rules |
+| `skills/build/scripts/adapters/` | The registry (`__init__.py`), the hooks an adapter may give (`protocol.py`), and `generic.py`, `api.py`, `ios.py`, `ios_guard.py`, `ios_mock.py` |
+| `skills/build/references/` | What only some runs need: investigate, starting, reviews, proving, delivering, the owner's answers, after the PR; plus the ticket contract, run files, and the iOS and API rules |
 | `skills/build-cleanup/` | Post-merge cleanup |
 | `skills/harness-init/` | Bootstrap `.harness/` in a target repo |
 | `skills/hub/` | Optional planning hub: `hub.py` (the CLI), `hub_tasks.py` (registry, task folders, decisions), `spec.py` (spec pipeline) |
 | `skills/retro/` | Scorecards → escapes → fix ladder |
 | `skills/autopilot/` | Skill surface for the Autopilot loop |
 | `agents/` | Subagents (reviewers, probes, hub helpers) |
-| `hooks/` | `guard.py` + `hooks.json` Pre/PostToolUse |
+| `hooks/` | `hooks.json` runs `guard.py` Pre/PostToolUse; its rules are in `guard_rules.py`, and those of one stack in its adapter |
 | `autopilot/` | Autopilot loop (`autopilot.py`, `terminal.py`, `selftest.py`) |
 | `tower/` | Owner channel (`tower.py`, `selftest.py`) |
 | `tests/` | Plugin unit/integration tests; `fixtures/linear/` for Owner's-edit checks |
 | `docs/adr/` | Architecture decision records |
 | `docs/plans/` | Longer plans (e.g. autopilot and tower) |
-| `templates/` | Env helpers (e.g. `dev-env.sh`) |
+| `templates/` | Env helpers (e.g. `dev-env.sh`) and the CI workflow `bootstrap --ci` writes (`harness-verify.yml`) |
 | `selftest.py` | Plugin selftest entrypoint |
 | `CONTEXT.md` | Canonical vocabulary |
 | `*.md` at root | Blueprint / deep-dive source docs |
@@ -67,9 +67,9 @@ Skill: [`/harness:build`](../skills/build/SKILL.md). `harness` means `python3 �
 6. **Build** — edit only under `ROOT`; small commits; `harness tripwire` before commit.
 7. **Review** — cold reviewers (author never reviews itself); record via `harness review`.
 8. **Verify** — `harness checks`, per-item `harness prove`, `harness verify-index`. Known-red on base must be disclosed.
-9. **Deliver** — draft PR via `harness pr`, `handoff.md`, then `harness done` until exit 0.
+9. **Deliver** — draft PR via `harness pr`, `handoff.md`, then `harness done` until exit 0. That is a claim: `harness verify`, started outside the run, checks the PR head, replays each Proof there, decides the test count and the other done gates again, dispatches its own reviewers and decides delivery. A failure sends the run back, as a Review round.
 
-After merge: `/harness:build-cleanup <T>`. Owner feedback and post-PR fixes: `harness owner <T> …` (see learning commands below) and the `/harness:build --fix` path in the build skill.
+After merge: `/harness:build-cleanup <T>`. Owner feedback and post-PR fixes: `harness owner <T> …`, with an Owner token for a verb that opens a gate (see learning commands below) and the `/harness:build --fix` path in the build skill.
 
 ### 4.1 `harness.py` commands (single entrypoint)
 
@@ -81,16 +81,24 @@ All build checkers live on one CLI (`skills/build/scripts/harness.py`). Exit cod
 | `state` / `note` | Read/write `state.yaml`; `state --json` for watchers |
 | `wait` | Park on owner, clarify, or clear waiting (exit 3 while blocked) |
 | `lane` | Quick vs full from consequence categories |
+| `intent` | Check `intent.md`: 2–6 items, one method each, Risk areas |
 | `clarify` | Park or list blocking hub/build questions |
 | `tripwire` | Snapshot/check main checkout for stray edits |
 | `checks` / `detect` | Run adapter typecheck/lint/test; suggest commands from manifests |
 | `prove` / `verify-index` | Record per-item proofs; render verify index |
 | `review` | Record, resolve, or check reviewer findings |
 | `handoff-check` | Validate `handoff.md` |
-| `pr` / `done` | Draft PR + final done gate |
+| `risk` | Print the PR's `## Risk` section: Review depth, undo, size |
+| `pr` / `done` | Draft PR + final done gate. `done` is the run's claim |
+| `verify` | Outside the run: check the PR head and decide delivery (`verifier.py`) |
+| `ci` | In GitHub Actions: the part of `verify` that needs no model |
+| `owner-token` | Outside the run: let one owner verb be applied once |
+| `approve-config` / `approve-contract` | Outside the run: sign the config or contract the Verifier reads |
+| `diagnosis` / `probe` / `forward-port` | An investigate run's Diagnosis, production reads and second PR |
 | `cleanup` | Post-merge worktree/branch removal |
 | `inspect` / `bootstrap` / `doctor` / `backup` / `restore` | Per-repo harness setup (`harness-init`) |
-| `owner` / `scorecard` / `scoreboard` / `retro` | Learning loop (`learn.py`) |
+| `owner` / `task-status` / `scorecard` / `scoreboard` / `retro` / `rc` | The owner's answers and feedback, and the learning loop (`learn.py`) |
+| `eval` | Score a reviewer on planted bugs; `eval check` needs no model |
 | `api …` | Per-run port-ledgered dev server (server+inspector pair; optional local migrate; optional e2e seed; coverage-map select/generate; vitest e2e runner; live `probe` calls with optional `--schema` / `--negatives`; secrets-cmp warn; OpenAPI health wait; `.harness-dev.log` cleared on stop/shutdown/cleanup; SessionEnd shutdown / gc) + OpenAPI contract-diff, required by `done` when OpenAPI is configured (`adapters/api.py`) |
 | `ios …` | Simulator, mock backend, tx arming, design/media gates (`adapters/ios.py`) |
 
@@ -147,13 +155,14 @@ Under [`agents/`](../agents/):
 - Secrets: do not open `.env*`, keys, certs; scripts copy/source them.
 - Draft-only: no mark-ready / merge / reviewer picking via the agent.
 - Main-tree edits refused while a run is active; work only in `ROOT`.
-- Shell hygiene and iOS **tap guard** for value-moving controls.
+- Gate files (every adapter's included), the harness config, owner verbs without an Owner token, and pushes to the base refused ([`gate_guard.py`](../skills/build/scripts/gate_guard.py)). This is the cheap layer; the Verifier is the boundary (ADR 0007).
+- Shell hygiene and the **tap guard** for value-moving controls ([`ios_guard.py`](../skills/build/scripts/adapters/ios_guard.py)).
 - No remote deploys, migrations, or tracker/chat writes from the run.
 - Stage explicit paths; no tool attribution on commits/PRs.
 
 ## 8. Adapters
 
-Core calls stack adapters through fixed hooks ([ADR 0001](adr/0001-shared-core-plus-generated-stack-adapter.md)).
+Core calls stack adapters through the hooks in [`protocol.py`](../skills/build/scripts/adapters/protocol.py) ([ADR 0001](adr/0001-shared-core-plus-generated-stack-adapter.md)). A new one takes its module and a line in the registry, `adapters/__init__.py`.
 
 | Adapter | Path | What it does |
 |---|---|---|

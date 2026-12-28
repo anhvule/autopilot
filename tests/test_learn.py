@@ -30,11 +30,11 @@ class Scorecard(LifecycleBase):
         self.assertEqual((card["items"], card["proven"], card["review_rounds"], card["lane"]), (2, 2, 1, "quick"))
         self.assertEqual(card["tokens"], "unknown")
         self.assertIsInstance(card["hours_to_pr"], float)
-        self.assertEqual(r.h("owner", "ABC-1", "fix", "fee rounds wrong")[0], 2)  # an escape needs its layer
-        self.assertIn("grade now C", r.h("owner", "ABC-1", "fix", "fee rounds wrong", "--layer", "review")[1])
+        self.assertEqual(r.owner("fix", "fee rounds wrong")[0], 2)  # an escape needs its layer
+        self.assertIn("grade now C", r.owner("fix", "fee rounds wrong", "--layer", "review")[1])
         self.assertIn("status: work", r.h("state", "ABC-1")[1])  # the fix round is an active run again
         self.assertEqual(r.h("done", "ABC-1")[0], 0)
-        self.assertIn("grade now D", r.h("owner", "ABC-1", "fix", "again", "--layer", "verify")[1])
+        self.assertIn("grade now D", r.owner("fix", "again", "--layer", "verify")[1])
         # owner events still land after cleanup archives the run
         gh = json.loads(r.gh_state.read_text())
         r.gh_state.write_text(json.dumps({**gh, "state": "MERGED"}))
@@ -75,11 +75,23 @@ class Scoreboard(unittest.TestCase):
             fake_run(self.main, f"ABC-{10 + i}", checks_fired=["RC-1"] if i == 0 else [])
         self.assertIn("retro not due", self.r.h("retro", "status")[1])
         fake_run(self.main, "ABC-20", grade="C", escapes=[{"kind": "fix", "text": "double submit", "layer": "review"}])
-        self.assertIn("RETRO DUE: 5 delivered runs", self.r.h("retro", "status")[1])
+        self.assertIn("RETRO DUE: 5 finished runs", self.r.h("retro", "status")[1])
         out = self.r.h("scoreboard")[1]
         self.assertIn("5 runs · grades AAAAC", out)
         self.assertIn("ESCAPE ABC-20 fix missed by review: double submit", out)
         self.assertIn("RC-1 fired in 1 of 5 runs", out)
+
+    def test_an_older_scorecard_is_read_under_todays_keys(self):
+        """0.7.66 and older wrote `lesson_floor_raises`. The file itself is left as it is."""
+        fake_run(self.main, "ABC-1", lesson_floor_raises=2)
+        fake_run(self.main, "ABC-2", review_check_raises=1)
+        saved = self.main / "task" / "_archive" / "ABC-1" / "scorecard.json"
+        before = saved.read_text()
+        code, out = self.r.h("scoreboard", "--json")
+        self.assertEqual(code, 0, out)
+        self.assertEqual({c["ticket"]: c["review_check_raises"] for c in json.loads(out)}, {"ABC-1": 2, "ABC-2": 1})
+        self.assertNotIn("lesson_floor_raises", out)
+        self.assertEqual(saved.read_text(), before)
 
 
 class Retro(unittest.TestCase):
@@ -137,7 +149,7 @@ class Retro(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertIn("PROPOSALS →", out)
         self.assertEqual(len(list((self.r.main / ".harness" / "retro").glob("proposals-*.md"))), 1)
-        self.assertIn("0 delivered run(s) since the last retro", self.r.h("retro", "status")[1])
+        self.assertIn("0 finished run(s) since the last retro", self.r.h("retro", "status")[1])
 
 
 if __name__ == "__main__":

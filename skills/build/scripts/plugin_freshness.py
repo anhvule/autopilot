@@ -6,7 +6,6 @@ differ from origin/main but .claude-plugin/plugin.json's version does not.
 """
 from __future__ import annotations
 
-import argparse
 import hashlib
 import json
 import os
@@ -157,16 +156,15 @@ def session_warning(session_id: str, root: Path | None = None) -> str:
     """The warning line once per session id, or empty. Does not print and does not exit.
 
     An empty session id is not a session, so the line is returned on every call.
-    The marker is checked before git runs, and claimed only when there is something to say.
+    The check runs once per session, whatever it finds: the marker is read before git runs, and claimed
+    when there is nothing to say too. `hooks/fast_path.py` reads the same marker.
     """
     root = (root or plugin_root()).resolve()
     marker = _session_marker(session_id, root) if session_id else None
     if marker is not None and marker.exists():
         return ""
     detail = plugin_warning(root)
-    if not detail:
-        return ""
-    line = f"WARN plugin — {detail}"
+    line = f"WARN plugin — {detail}" if detail else ""
     if marker is None:
         return line
     try:
@@ -265,6 +263,8 @@ def version_status(root: Path) -> tuple[str, str]:
 
 
 def main(argv: list[str] | None = None) -> int:
+    import argparse  # here only: the guard loads this module on every call
+
     parser = argparse.ArgumentParser(description="Require a plugin.json version bump when the plugin trees change.")
     sub = parser.add_subparsers(dest="cmd", required=True)
     check = sub.add_parser("check-version", help="compare skills/, hooks/ and agents/ with origin/main")

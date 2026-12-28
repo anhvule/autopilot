@@ -1,7 +1,7 @@
 """The core library: git, config, the run folder and its journal, time, and the two failure types.
 
 Siblings and adapters import this module, never the entry script. It imports none of them: an adapter
-is looked up by name through `adapter(run)`.
+is looked up in the registry (`adapters.REGISTRY`) when it is asked for.
 """
 from __future__ import annotations
 
@@ -9,7 +9,6 @@ import contextlib
 import datetime as dt
 import fnmatch
 import hashlib
-import importlib
 import json
 import os
 import re
@@ -18,19 +17,42 @@ import shutil
 import subprocess
 import tempfile
 import tomllib
+from collections.abc import Callable
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+import run_state
+from run_state import State
+
+if TYPE_CHECKING:
+    from adapters.protocol import Adapter, Slot
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[3]
-METHODS = {"static", "unit", "e2e", "api", "sim", "mock", "tx", "device"}
+# Each Proof method, and whether the Verifier can replay it on the PR head. The rest need a screen someone drove,
+# an armed test account or a real device: such a Proof is Run-attested.
+REPLAYS = {"static": True, "unit": True, "e2e": True, "api": True, "mock": True,
+           "sim": False, "tx": False, "device": False}
+METHODS = set(REPLAYS)
 RISK_AREAS = ("transactions", "auth", "persistence", "money", "security")
 RISK_AREA_LINE = re.compile(r"(?m)^Risk areas:\s*(.*)$")
 CMD_METHODS = {"unit", "e2e", "api"}          # a pass is recorded only by running the command
 NOTHING_LINE = "Nothing needs you. Good to ship."
 ACTIVE_STATUSES = {"intake", "work"}
-EXCLUDES = ("task/", ".worktrees/", ".harness-dev.log", ".harness-port", ".harness/simulator-pin.json",
-            ".harness/doctor/")
+CLAIMED = "claimed-done"              # `done` exited 0: the run's own claim, which only a Verification makes delivered
+FINISHED_STATUSES = {CLAIMED, "delivered"}
+EXCLUDES = ("task/", ".worktrees/", ".harness/doctor/")  # the core's own; `excludes()` adds the adapters'
 SECRET_GLOBS = [".env", ".env.*", ".dev.vars", ".dev.vars.*", "*.pem", "*.key", "*.p12", "*.pfx",
                 "*.keystore", "*.jks", "id_rsa*", "id_ed25519*", "*.secrets", "secrets.*"]
+# What a secret looks like in a text, and what to call it.
+SECRET_VALUES = [
+    (r"-----BEGIN [A-Z ]*PRIVATE KEY-----", "a PEM private key"),
+    (r"\bAKIA[0-9A-Z]{16}\b", "an AWS access key"),
+    (r"\b(sk|rk)_live_[0-9A-Za-z]{16,}", "a live API secret"),
+    (r"\bxox[abprs]-[0-9A-Za-z-]{10,}", "a Slack token"),
+    (r"hooks\.slack\.com/services/\S+", "a Slack webhook URL"),
+    (r"\bgh[pousr]_[0-9A-Za-z]{30,}", "a GitHub token"),
+    (r"(?i)\b\w*(secret|token|password|passwd|api_?key)\w*\s*[:=]\s*['\"]?[A-Za-z0-9/+_\-]{20,}", "a secret-named value"),
+]
 SECRET_OK = {".env.example", ".env.sample", ".env.template", ".dev.vars.example"}
 
 
@@ -38,6 +60,7 @@ def is_secret(path: str, extra: list[str] = ()) -> bool:
     name = Path(path).name
     return name not in SECRET_OK and any(fnmatch.fnmatch(name, g) for g in [*SECRET_GLOBS, *extra])
 
+CONFIG_PATH = ".harness/config.toml"
 DEFAULT_CONFIG = {
     "repo": {"base": "main", "branch_prefix": "harness/", "remote": "origin"},
     "adapter": {"name": "generic"},
@@ -112,19 +135,22 @@ def load_config(main: Path, check_adapter: bool = True) -> dict:
 
     Only `doctor` and `bootstrap` pass `check_adapter=False`: they report the name, or replace it.
     """
+    path = main / CONFIG_PATH
+    return parse_config(path.read_text() if path.exists() else "", str(path), check_adapter)
+
+
+def parse_config(text: str, where: str, check_adapter: bool = True) -> dict:
+    """The same for config text from anywhere, such as a git ref. `where` names it in an error."""
     cfg = json.loads(json.dumps(DEFAULT_CONFIG))
-    path = main / ".harness" / "config.toml"
-    if path.exists():
-        try:
-            with path.open("rb") as f:
-                for section, values in tomllib.load(f).items():
-                    cfg.setdefault(section, {}).update(values)
-        except tomllib.TOMLDecodeError as e:
-            raise Usage(f"{path} is not valid TOML: {e}")
+    try:
+        for section, values in tomllib.loads(text).items():
+            cfg.setdefault(section, {}).update(values)
+    except tomllib.TOMLDecodeError as e:
+        raise Usage(f"{where} is not valid TOML: {e}")
     if check_adapter:
         problem = adapter_problem(adapter_name(cfg))
         if problem:
-            raise Usage(f"{problem}. Fix `[adapter] name` in {path}")
+            raise Usage(f"{problem}. Fix `[adapter] name` in {where}")
     return cfg
 
 
@@ -134,19 +160,41 @@ def adapter_name(cfg: dict) -> str:
 
 def adapter_problem(name: str) -> str:
     """Why this `[adapter] name` cannot be used, or ''."""
-    from adapters import NAMES
-    return "" if name in NAMES else f"unknown adapter '{name}' (one of {', '.join(NAMES)})"
+    from adapters import REGISTRY
+    return "" if name in REGISTRY else f"unknown adapter '{name}' (one of {', '.join(REGISTRY)})"
 
 
-def load_adapter(name: str):
-    """The adapter module. One that is unknown or cannot load is an error: its gates must not vanish."""
+def load_adapter(name: str) -> Adapter:
+    """The adapter. One that is unknown or cannot load is an error: its gates must not vanish."""
+    import adapters
     problem = adapter_problem(name)
     if problem:
         raise Usage(problem)
     try:
-        return importlib.import_module(f"adapters.{name}")
+        return adapters.load(name)
     except Exception as e:
         raise Usage(f"adapter {name} failed to load: {type(e).__name__}: {e}")
+
+
+def all_adapters() -> tuple[Adapter, ...]:
+    """Every adapter in the registry, for what holds in a repo of any stack."""
+    from adapters import REGISTRY
+    return tuple(load_adapter(name) for name in REGISTRY)
+
+
+def slots() -> tuple[Slot, ...]:
+    """Every placeholder an adapter fills. A repo of another stack gets the same refusal for one it cannot fill."""
+    return tuple(slot for ad in all_adapters() for slot in ad.slots)
+
+
+def server_slots(cmd: str) -> list[Slot]:
+    """The placeholders in `cmd` that stand for a local server's port."""
+    return [slot for slot in slots() if slot.port and slot.token in cmd]
+
+
+def excludes() -> list[str]:
+    """What git must not see: the core's own paths and every adapter's, so a changed `[adapter] name` leaves none out."""
+    return [*EXCLUDES, *(path for ad in all_adapters() for path in ad.excludes)]
 
 
 # ---------------------------------------------------------------- run folder and state
@@ -170,17 +218,15 @@ class Run:
             raise Usage(f"no run folder for {self.key}: run `harness.py init {self.key}` first")
         return self
 
-    def state(self) -> dict:
-        return read_flat(self.state_path) if self.exists() else {}
+    def state(self) -> State:
+        return read_state(self.state_path) if self.exists() else State()
 
     def set(self, **values) -> None:
-        s = self.state()
-        s.update({k: ("" if v is None else str(v)) for k, v in values.items()})
-        write_flat(self.state_path, s)
+        write_state(self.state_path, self.state().update(**values))
 
     @property
     def root(self) -> Path:
-        wt = self.state().get("worktree")
+        wt = self.state().worktree
         if not wt:
             raise Usage(f"{self.key} has no worktree in state.yaml")
         return Path(wt)
@@ -192,14 +238,14 @@ class Run:
         out = git(self.root, "status", "--porcelain")
         return [l for l in out.splitlines() if l.strip()]
 
-    def build_id(self) -> str:
+    def build_fingerprint(self) -> str:
         """Fingerprint of the built tree, plus adapter inputs when the adapter provides them.
 
         A clean tree is ``HEAD^{tree}``. A dirty tree is hashed through a temporary index,
         so the same files match whether or not they have been committed. There is no path
         ignore list. Adapters without ``fingerprint_extra(run)`` get that tree hash unchanged.
         """
-        cached = getattr(self, "_cached_build_id", None)
+        cached = getattr(self, "_cached_build_fingerprint", None)
         if cached is not None:
             return cached
         tree = self.tree_id()
@@ -208,11 +254,11 @@ class Run:
             result = tree
         else:
             result = hashlib.sha256(f"{tree}\0{extra}".encode()).hexdigest()
-        self._cached_build_id = result
+        self._cached_build_fingerprint = result
         return result
 
     def tree_id(self) -> str:
-        """The git tree of the files as they are, committed or not. Cached like ``build_id``."""
+        """The git tree of the files as they are, committed or not. Cached like ``build_fingerprint``."""
         if getattr(self, "_cached_tree_id", None) is None:
             self._cached_tree_id = self._tree_hash()
         return self._cached_tree_id
@@ -248,14 +294,10 @@ class Run:
                     pass
 
     def _fingerprint_extra(self) -> str:
-        fn = getattr(adapter(self), "fingerprint_extra", None)
-        if not callable(fn):
-            return ""
-        extra = fn(self)
-        return "" if extra is None else str(extra)
+        return str(adapter(self).fingerprint_extra(self) or "")
 
     def contract(self) -> dict | None:
-        path = self.state().get("contract")
+        path = self.state().contract
         return parse_contract(Path(path).read_text()) if path and Path(path).exists() else None
 
     def journal(self, kind: str, text: str) -> None:
@@ -283,52 +325,40 @@ def write_flat(path: Path, values: dict) -> None:
     os.replace(tmp, path)
 
 
-# State keys only a harness command may change, with the command that owns each. A trailing `*` is a prefix.
-# This stops a fallible run early. It is not a security boundary: a run can still write the file (ADR 0007).
-SCRIPT_OWNED = (
-    (("status", "delivered", "closed_verdict"), "harness done <T>"),
-    (("ticket", "kind", "started", "harness_version", "worktree", "branch", "contract", "hub_slug", "no_reality_check",
-      "base", "base_sha", "base_kind", "main_base_sha", "deployed_*", "release_branch"), "harness init <T>"),
-    (("lane", "lane_*"), "harness lane <T>"),
-    (("review_extra",), 'harness owner <T> another-round "<their words>"'),
-    (("review_*",), "harness review <T> record"),
-    (("waiting", "waiting_*"), "harness wait <T> owner|clear"),
-    (("gate", "gate_read", "verdict", "reproduction"), 'harness owner <T> go|redirect|stop "<their words>"'),
-    (("probe_*",), "harness probe <T>"),
-    (("forward_port_*",), "harness forward-port <T>"),
-    (("pr",), "harness pr <T>"),
-    (("blocked_item_*",), "harness prove <T> <item> --cmd … --retry-blocked"),
-    (("blocked_*",), "harness checks <T> --retry-blocked"),
-    (("known_red_*",), "harness checks <T> --baseline"),
-    (("fail_*",), "harness checks <T>"),
-    (("size_*", "sensitive_paths", "undo"), "harness risk <T>"),
-    (("tx_*",), "harness ios tx arm|disarm <T>"),
-    (("escape_run",), "harness owner <T> go"),
-)
+def read_state(path: Path) -> State:
+    return State(read_flat(path))
+
+
+def write_state(path: Path, state: State) -> None:
+    write_flat(path, state.text)
 
 
 def owning_command(key: str) -> str:
-    """The command that owns this state key, or '' when a run may set it with `state --set`."""
-    for patterns, command in SCRIPT_OWNED:
+    """The command that owns this state key, or '' when a run may set it with `state --set`.
+
+    `run_state.State` names the owner of each key, and an adapter adds its own as `owned_keys`. This stops a
+    fallible run early. It is not a security boundary: a run can still write the file (ADR 0007).
+    """
+    for patterns, command in (own for ad in all_adapters() for own in ad.owned_keys):
         if any(key == p or (p.endswith("*") and key.startswith(p[:-1])) for p in patterns):
             return command
-    return ""
+    return run_state.owner(key)
 
 
 def release_wait(r: "Run") -> None:
     """End the wait that was just answered. A Retry cap it did not answer becomes the wait again."""
-    caps = r.state().get("waiting_cap", "")
-    if caps:
-        r.set(waiting="owner", waiting_reason=f"Retry cap: {caps}", waiting_since=now())
+    state = r.state()
+    if state.waiting_cap:
+        r.set(waiting="owner", waiting_reason=f"Retry cap: {state.saved(State.waiting_cap)}", waiting_since=now())
     else:
         r.set(waiting="", waiting_reason="", waiting_since="")
 
 
-def active_runs(main: Path) -> list[dict]:
+def active_runs(main: Path) -> list[State]:
     runs = []
     for sp in sorted((main / "task").glob("*/state.yaml")):
-        s = read_flat(sp)
-        if s.get("status") in ACTIVE_STATUSES:
+        s = read_state(sp)
+        if s.status in ACTIVE_STATUSES:
             runs.append(s)
     return runs
 
@@ -391,6 +421,32 @@ def handoff_omits(handoff: str, lines: list[str]) -> list[str]:
         if re.search(rf"(?m)(?<!\S){re.escape(line)}(?!\S)", handoff) is None:
             missing.append(line)
     return missing
+
+
+def insert_needs(text: str, entry: str, klass: str) -> str:
+    """The handoff with one more Needs-you entry. An older entry for the same Retry cap is replaced."""
+    lines = text.splitlines()
+    start = next((i for i, line in enumerate(lines) if re.match(r"^##\s+Needs you\s*$", line, re.I)), None)
+    if start is None:
+        extra = f"\n## Needs you\n{entry}\n"
+        if not re.search(r"(?m)^##\s+Decided for you\s*$", text, re.I):
+            extra += "\n## Decided for you\n- Stopped for a retry cap.\n"
+        return text.rstrip() + "\n" + extra
+    end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith("## ")), len(lines))
+    kept = []
+    for line in lines[start + 1:end]:
+        stripped = line.strip()
+        if stripped == NOTHING_LINE:
+            continue
+        if stripped.startswith("- [risk]") and f"{klass} " in stripped and "in a row" in stripped:
+            continue
+        kept.append(line)
+    while kept and not kept[-1].strip():
+        kept.pop()
+    body = (kept + ["", entry]) if kept else [entry]
+    # A replaced Needs-you section must not keep a blank that glues it to the next heading.
+    merged = lines[:start + 1] + body + ([""] if end < len(lines) else []) + lines[end:]
+    return "\n".join(merged).rstrip() + "\n"
 
 
 INTENT_ITEM_RE = re.compile(r"^-\s+(A\d+)\s+\[([^\]]+)\]\s+(.+)$")
@@ -492,7 +548,7 @@ def ensure_excludes(main: Path) -> None:
     exclude = Path(git(main, "rev-parse", "--path-format=absolute", "--git-path", "info/exclude"))
     exclude.parent.mkdir(parents=True, exist_ok=True)
     lines = exclude.read_text().splitlines() if exclude.exists() else []
-    missing = [e for e in EXCLUDES if e not in lines]
+    missing = [e for e in excludes() if e not in lines]
     if missing:
         with exclude.open("a") as f:
             f.write("".join(f"{e}\n" for e in missing))
@@ -519,8 +575,10 @@ def prepare_worktree(main: Path, cfg: dict, root: Path, log: Path) -> list[str]:
 
 
 @contextlib.contextmanager
-def worktree_at(r: Run, ref: str, label: str, notes: list | None = None):
+def worktree_at(r: Run, ref: str, label: str, notes: list | None = None, prepare: bool = True):
     """A prepared, throwaway, detached worktree of `ref` (sha, tag or branch).
+
+    With `prepare=False` it holds the committed files and nothing else: no copied secrets, no setup.
 
     Lives at `.worktrees/_<label>-<key>` and is removed on the way out, however
     the block ends. A leftover from a killed run is removed first. Preparing is
@@ -531,7 +589,8 @@ def worktree_at(r: Run, ref: str, label: str, notes: list | None = None):
         git(r.main, "worktree", "remove", "--force", str(root))
     try:
         git(r.main, "worktree", "add", "--quiet", "--detach", str(root), ref)
-        prepared = prepare_worktree(r.main, r.config, root, r.dir / "logs" / f"setup-{label}.log")
+        log = r.dir / "logs" / f"setup-{label}.log"
+        prepared = prepare_worktree(r.main, r.config, root, log) if prepare else []
         if notes is not None:
             notes.extend(prepared)
         yield root
@@ -544,8 +603,8 @@ def worktree_at(r: Run, ref: str, label: str, notes: list | None = None):
 
 def clarify_path(r: Run) -> Path:
     s, tasks = r.state(), r.config["hub"].get("tasks_dir", "")
-    if s.get("hub_slug") and tasks:
-        return Path(tasks).expanduser() / s["hub_slug"] / "clarify" / f"{r.key}.md"
+    if s.hub_slug and tasks:
+        return Path(tasks).expanduser() / s.hub_slug / "clarify" / f"{r.key}.md"
     return r.dir / "clarify.md"
 
 
@@ -581,30 +640,25 @@ def add_question(r: Run, context: str, options: str, blocking: bool, assumed: st
 
 # ---------------------------------------------------------------- checks (adapter commands)
 
-def adapter(r: Run):
+def adapter(r: Run) -> Adapter:
     return load_adapter(adapter_name(r.config))
 
 
 def expand(cmd: str, r: Run) -> str:
-    """Fill run placeholders: {root}, {sim}, {mock_port}, {port}/{inspector} (API ledger)."""
+    """Fill run placeholders: {root}, and each adapter's `slots`."""
     s = r.state()
-    for key, field, how in (("{sim}", "sim_udid", "harness.py ios sim <T> claim"),
-                            ("{mock_port}", "mock_port", "harness.py ios mock <T> start <scenario>"),
-                            ("{port}", "api_port", "harness.py api server <T> start"),
-                            ("{inspector}", "api_inspector", "harness.py api server <T> start")):
-        if key in cmd:
-            if not s.get(field):
-                raise Usage(f"{key} needs a value first: run `{how}`")
-            cmd = cmd.replace(key, s[field])
-    return cmd.replace("{root}", shlex.quote(s.get("worktree", "")))
+    for slot in slots():
+        if slot.token in cmd:
+            if not s.saved(slot.key):
+                raise Usage(f"{slot.token} needs a value first: run `{slot.how}`")
+            cmd = cmd.replace(slot.token, s.saved(slot.key))
+    return cmd.replace("{root}", shlex.quote(s.worktree))
 
 
-def adapter_redact(ad, r):
+def adapter_redact(ad: Adapter, r: Run) -> Callable[[str], str] | None:
     """Optional adapter.redact(text, r) → scrubbed text for durable verify artifacts."""
-    fn = getattr(ad, "redact", None)
-    if not callable(fn):
-        return None
-    return lambda text: fn(text, r)
+    redact = ad.redact
+    return (lambda text: redact(text, r)) if redact else None
 
 
 def run_command(cmd: str, cwd: Path, log: Path, regex: str = "", count_tests=None, redact=None,
@@ -639,18 +693,14 @@ STEP_CLASS = {"build": "BUILD_FAIL", "lint": "LINT", "test": "TEST_FAIL", "serve
 METHOD_STEP = {"unit": "test", "e2e": "test", "api": "server"}
 
 
-def classify_failure(ad, step: str, output: str, r: Run) -> str:
-    """Step default, refined by an optional adapter `failure_class(step, output, run)` hook."""
-    fn = getattr(ad, "failure_class", None)
-    if callable(fn):
-        try:
-            got = fn(step, output, r)
-        except Exception as e:
-            print(f"WARN failure_class hook failed: {e}")
-            got = None
-        if isinstance(got, str) and got in FAILURE_CLASSES:
-            return got
-    return STEP_CLASS[step]
+def classify_failure(ad: Adapter, step: str, output: str, r: Run) -> str:
+    """Step default, refined by the adapter's `failure_class`."""
+    try:
+        got = ad.failure_class(step, output, r)
+    except Exception as e:
+        print(f"WARN failure_class hook failed: {e}")
+        got = None
+    return got if got in FAILURE_CLASSES else STEP_CLASS[step]
 
 
 # ---------------------------------------------------------------- proof and verify index
@@ -706,16 +756,23 @@ def load_reviews(r: Run) -> list[dict]:
     return json.loads(p.read_text()) if p.exists() else []
 
 
+REVIEW_CHECKS = ".harness/review-checks.md"
+
+
+def check_names(text: str) -> set[str]:
+    return set(re.findall(r"\bRC-\d+\b", text))
+
+
 def known_checks(main: Path) -> set[str]:
-    p = main / ".harness" / "review-checks.md"
-    return set(re.findall(r"\bRC-\d+\b", p.read_text())) if p.exists() else set()
+    p = main / REVIEW_CHECKS
+    return check_names(p.read_text()) if p.exists() else set()
 
 
 def pr_view(r: Run) -> dict | None:
     s = r.state()
-    if not s.get("pr"):
+    if not s.pr:
         return None
-    p = gh("pr", "view", s["pr"], "--json", "isDraft,body,state,url,headRefOid", cwd=r.root)
+    p = gh("pr", "view", s.pr, "--json", "isDraft,body,state,url,headRefOid", cwd=r.root)
     return json.loads(p.stdout) if p.returncode == 0 else None
 
 
@@ -735,6 +792,6 @@ def changed_files(r: Run) -> list[str]:
     people's files. With no merge base, from the recorded base sha.
     """
     s = r.state()
-    since = git(r.root, "merge-base", "HEAD", f"{r.config['repo']['remote']}/{s['base']}", check=False)
-    diff = git(r.root, "diff", "--name-only", "--no-renames", "-z", since or s["base_sha"], "HEAD")
+    since = git(r.root, "merge-base", "HEAD", f"{r.config['repo']['remote']}/{s.must(State.base)}", check=False)
+    diff = git(r.root, "diff", "--name-only", "--no-renames", "-z", since or s.must(State.base_sha), "HEAD")
     return [path for path in diff.split("\0") if path]

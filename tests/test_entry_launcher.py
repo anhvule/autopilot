@@ -64,6 +64,7 @@ def old_python():
 def _env(path):
     env = dict(os.environ)
     env["PATH"] = path
+    env["HARNESS_HOME"] = os.path.join(tempfile.gettempdir(), "harness-launcher-test")  # never the owner's cache
     for key in list(env):
         if key.startswith("HARNESS_PY"):
             env.pop(key)

@@ -3,12 +3,14 @@ from __future__ import annotations
 
 import json
 import shlex
+import socket
 import subprocess
 import sys
 import tempfile
 import threading
 import tomllib
 import unittest
+import urllib.request
 from pathlib import Path
 
 from support import CONTRACT, HARNESS, REPO_REALITY, Repo
@@ -131,8 +133,23 @@ class PortLedger(unittest.TestCase):
         # ledger keeps the binding so resume can reclaim
         self.assertEqual(self.ledger()[0][0], port)
 
+    def test_the_fake_server_ends_on_a_stop_signal(self):
+        """One that only SIGKILL ends keeps its port after the suite, and the next suite's API tests then fail."""
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        p = subprocess.Popen([sys.executable, str(FAKE_SERVER), "--port", str(port)], stdout=subprocess.PIPE, text=True)
+        self.addCleanup(p.stdout.close)
+        self.addCleanup(p.kill)
+        self.assertIn("ready", p.stdout.readline())
+        # It says ready just before it handles signals. One answered call shows that it does.
+        urllib.request.urlopen(f"http://127.0.0.1:{port}/openapi.json").close()
+        p.terminate()
+        self.assertEqual(p.wait(timeout=10), 0)
+
     def test_resume_reclaims_same_port(self):
         r = self.r
+        self.addCleanup(r.h, "api", "server", "stop", "ABC-1")
         self.assertEqual(r.h("api", "server", "start", "ABC-1")[0], 0)
         port = self.ledger()[0][0]
         self.assertEqual(r.h("api", "server", "stop", "ABC-1")[0], 0)
@@ -887,6 +904,11 @@ redact_env = ["API_BEARER_TOKEN"]
             self.assertIn("/health", (out_dir / "changelog.txt").read_text())
             head = json.loads((out_dir / "head.json").read_text())
             self.assertIn("/health", head["paths"])
+            # The files its done gate reads: only that command writes them, and the guard lets it.
+            self.assertEqual(r.guard("Bash", {"command": f"python3 {HARNESS} api contract-diff ABC-1 --base {base_file}"})[0], 0)
+            for name, code in (("breaking.txt", 2), ("build.txt", 2), ("changelog.txt", 0)):
+                self.assertEqual(r.guard("Write", {"file_path": str(out_dir / name)})[0], code, name)
+                self.assertEqual(r.guard("Read", {"file_path": str(out_dir / name)})[0], 0, name)
             for name in ("base.json", "head.json", "breaking.txt", "changelog.txt"):
                 self.assertNotIn(TOKEN, (out_dir / name).read_text())
         finally:
@@ -1769,7 +1791,7 @@ class OpenApiHealthWait(unittest.TestCase):
         self.assertEqual(r.h("api", "server", "start", "ABC-1")[0], 0)
         run = core.Run("ABC-1", start=r.main).require()
         # Replace the healthy server with a live pid that looks unreaped to killpg.
-        old = run.state().get("api_pid", "")
+        old = run.state().api_pid
         if old:
             try:
                 import os
@@ -1793,7 +1815,7 @@ class OpenApiHealthWait(unittest.TestCase):
             with mock.patch("os.kill", side_effect=kill_zombie_like):
                 lines = api.stop_server(run)
         self.assertTrue(any("STOPPED" in ln for ln in lines), lines)
-        self.assertEqual(run.state().get("api_pid", ""), "")
+        self.assertEqual(run.state().api_pid, "")
 
 
 class HarnessDevLog(unittest.TestCase):

@@ -9,7 +9,8 @@ import json
 import re
 from pathlib import Path
 
-from adapters.selectors import selected_tests  # noqa: F401  (the core calls this hook)
+from adapters.protocol import Adapter
+from adapters.selectors import selected_tests
 
 # How each runner reports the number of tests that ran, failures included.
 # A deleted failing test must move this number. One or more capture groups; empty
@@ -129,8 +130,12 @@ def failure_class(step: str, output: str, run=None) -> str | None:
     """Refine the step's failure class. A `failure-class: NAME` line in the command output wins.
 
     `step` is `build`, `test`, `lint`, or `server`. Return None to keep the step default.
-    Stack adapters override this with their own detection. The core ignores a name that
+    A stack adapter may give its own instead. The core ignores a name that
     is not a known failure class.
     """
     match = re.search(r"(?m)^failure-class:\s*([A-Z_]+)\s*$", output or "")
     return match.group(1) if match else None
+
+
+ADAPTER = Adapter(name="generic", detect=detect, count_tests=count_tests, failure_class=failure_class,
+                  selected_tests=selected_tests)

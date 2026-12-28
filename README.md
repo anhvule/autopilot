@@ -11,12 +11,12 @@ A Claude Code plugin that turns one ticket into one worktree and one proven draf
 | `/harness:build-cleanup <T>`: after merge | `skills/build-cleanup/SKILL.md` |
 | `/harness:harness-init`: bootstrap a repo (config, secret deny rules, excludes, review checks, doctor, backup) | `skills/harness-init/SKILL.md` |
 | Run-state and checkers (`init`, `lane`, `clarify`, `prove`, `verify-index`, `review`, `pr`, `done`, …) | `skills/build/scripts/harness.py` |
-| Reviewer score: `harness eval` runs one reviewer or one case; `harness eval check` fails when a saved score is out of date. Plan and design reviewers are not scored. A planted bug is easier than a real one. A full baseline is 20 reviewer runs | `skills/build/scripts/review_eval.py`, `evals/cases/` |
+| Reviewer score: `harness eval` runs the code, fresh-eyes or security reviewer on every case, or on one, and asks before it spends tokens (`--yes` skips the question). `harness eval check` fails when one of the three has no saved score, or an out-of-date one. Plan and design reviewers are not scored. A planted bug is easier than a real one. A full baseline is 42 reviewer runs: 14 cases for each of the three | `skills/build/scripts/review_eval.py`, `evals/cases/`, `evals/scores.json` |
 | `/harness:hub`: optional planning repo for multi-repo projects (registry, answer, investigate, clarify) | `skills/hub/SKILL.md`, `skills/hub/scripts/hub.py` |
 | `/harness:hub` spec pipeline: feature → cold-read ticket contracts, gated by `spec-check` | [references/spec.md](skills/hub/references/spec.md), `skills/hub/scripts/spec.py` |
 | `/harness:retro`: scorecards → escapes → fix ladder (code → replay-gated review check → prose), no net prose growth; core changes only proposed | `skills/retro/SKILL.md`, `skills/build/scripts/learn.py` |
-| Agents: plan, code, security and design reviewers, repo-reader and critic (Opus); fresh-eyes reviewer, ui-probe, lookup, cold-reader, sweeper and figma-cataloger (Sonnet) | `agents/` |
-| Guard hook: secrets, shell hygiene, draft-only, main-tree edits, iOS tap guard | `hooks/` |
+| Agents: plan, code, security and design reviewers, repo-reader and critic (Opus); fresh-eyes reviewer, ui-probe, lookup, cold-reader, sweeper, figma-cataloger and tower-answer (Sonnet) | `agents/` |
+| Guard hook: secrets, shell hygiene, draft-only, main-tree edits, gate files, owner verbs, pushes to the base, iOS tap guard | `hooks/` |
 | Generic adapter: detects typecheck/lint/test commands and test counts (node, python, go, rust, swift, make) | `skills/build/scripts/adapters/generic.py` |
 | API adapter: per-run port-ledgered local server (server+inspector pair; optional local `[api] migrate` / `seed`; coverage-map select/generate; vitest `e2e` runner; live `probe` calls with optional `--schema` / `--negatives`; secrets-cmp warn; OpenAPI health wait; `.harness-dev.log` cleared on stop/shutdown/cleanup; SessionEnd shutdown / gc) + OpenAPI contract-diff (`harness api …`; `done` requires the stamped diff when OpenAPI is configured); secrets copied by script, never read | `skills/build/scripts/adapters/api.py`, [references/api.md](skills/build/references/api.md) |
 | iOS adapter: Xcode detection, one simulator per run, mock backend, tx arming, design-review and PR-media gates | `skills/build/scripts/adapters/ios.py`, [references/ios.md](skills/build/references/ios.md) |
@@ -34,7 +34,17 @@ git worktree add ~/projects/autopilot-main main
 claude --plugin-dir ~/projects/autopilot-main
 ```
 
-An install directory is a copy of that `main` tree that you do not develop in. `doctor` prints a warning (it does not fail the run) when the loaded plugin is a git checkout off `main` or behind its last-fetched `origin/main`. The guard prints the same warning once per session.
+An install directory is a copy of that `main` tree that you do not develop in. `doctor` prints a warning (it does not fail the run) when the loaded plugin is a git checkout off `main` or behind its last-fetched `origin/main`. The guard checks once per session, on its first tool call, and prints the same warning then. A plugin that falls behind later is reported in the next session.
+
+## The `harness` command
+
+This README and the harness's own messages say `harness …`. That is short for `python3 <plugin>/skills/build/scripts/harness.py …`, and nothing installs it. You type it yourself for Owner tokens, approvals and `harness verify`, so add an alias to your shell's startup file (`~/.zshrc` on a Mac), with the path the plugin loads from:
+
+```bash
+alias harness='python3 ~/projects/autopilot-main/skills/build/scripts/harness.py'
+```
+
+Open a new terminal and run it from the target repo.
 
 ## Try it in a repo
 
@@ -48,11 +58,17 @@ An install directory is a copy of that `main` tree that you do not develop in. `
 
 ## Autopilot and Tower
 
-Autopilot and Tower are present in-tree (not deferred). Verify local config with `python3 autopilot/autopilot.py check` and `python3 tower/tower.py check` before relying on live Linear, Telegram, or Slack.
+Autopilot and Tower are present in-tree (not deferred). Verify local config with `python3 autopilot/autopilot.py check` and `python3 tower/tower.py check` before relying on live Linear, Telegram, or Slack. Autopilot has already run against live Linear. What 0.7.62 changed, recovery after a crash and reading long or grouped description history, is tested on fakes only so far.
 
-**Autopilot** (`autopilot/autopilot.py`): `check` · `run` [`--once`] [`--dry-run`] · `status` · `adopt <T>` · `reset <T>`. State under `~/.harness/autopilot/`. Picks Owner's-edit tickets, claims them in the ledger, and drives builds through tmux. Skill surface: [`/harness:autopilot`](skills/autopilot/SKILL.md).
+**Autopilot** (`autopilot/autopilot.py`): `check` · `run` [`--once`] [`--dry-run`] · `status` · `adopt <T>` · `reset <T>`. State under `~/.harness/autopilot/`. Picks Owner's-edit tickets, claims them in the ledger, drives builds through tmux, and runs the Verifier on each run that claims done. Skill surface: [`/harness:autopilot`](skills/autopilot/SKILL.md).
 
-**Tower** (`tower/tower.py`): `run` [`--once`] [`--shadow`] · `check` · `cost` · `rules`. State under `~/.harness/tower/`. **Shadow is the default** — log would-sends for a week, run `tower.py cost` (quiet Haiku check / Haiku draft / Sonnet reply, compare to Claude usage), then set `shadow = false` and `live_reviewed = true` for real Telegram. Send-gated Slack post is the only outward write ([ADR 0003](docs/adr/0003-tower-first-outward-slack-write.md)). Details: [docs/tower-shadow-and-live.md](docs/tower-shadow-and-live.md).
+**Verifier** (`harness verify <T>`): a run's `done` is a claim. This command checks the PR head in a fresh worktree with the check commands committed on the base, or in a team repo those in the config you approved with `harness approve-config`, runs each Proof's command again there, decides the test count, `[done] extra` and the adapter's gates again, starts its own reviewers (`$HARNESS_CLAUDE`, or `claude`), and only its pass makes the run delivered ([ADR 0007](docs/adr/0007-the-run-is-not-trusted-with-its-own-gates.md)). For a run you started by hand, run it yourself from your own terminal. A failure sends the run back to work with the findings. When a finding is wrong, `harness owner-token <T> dismiss <id> --note "<why>"` and then `harness verify <T> --dismiss <id>` is your answer to it. A PR that removes tests or breaks an API passes only when a contract on the base, or one you approved with `harness approve-contract <T>`, says so. The reviews use tokens; the Scorecard says what they cost. They have run in selftests with a stand-in program, and not yet live. Results are under `~/.harness/verifications/`.
+
+**CI** (`harness ci`): `/harness:harness-init` can add a workflow that runs the Verifier's checks and Proof replay on each run's PR, with no model, key or secret, so the PR shows a check you did not start. `harness pr` then puts the replayable Proof commands into a hidden block of the PR body. Anyone who can read the PR can read them; one that looks like it holds a secret is left out. `harness verify` waits up to 30 minutes for the run, and takes its pass instead of its own checks and replay only when the PR did not change the workflow and the head, the base and the Proofs match. It still starts the reviewers itself. When a pass does not count, it says why and does the work itself. A Team repo cannot use it, because its config is not in git. It has run in selftests with a stand-in for GitHub, and not yet live.
+
+**Owner tokens** (`harness owner-token <T> <verb> …`): a run cannot answer for you. From your own terminal, mint a token with your words, then tell the run to go on: `harness owner-token <T> go "yes, go"`. It works once, for 15 minutes, and the run cannot change what it says. It covers `go`, `redirect`, `stop`, `another-round`, `fix`, `device-result`, `waive`, `accept-retry-pass`, `clear` (a wait on you), `lane quick` and `dismiss`. `harness owner-token --help` lists the arguments. `approve-config` and `approve-contract` need no token: they already run only outside an agent session.
+
+**Tower** (`tower/tower.py`): `run` [`--once`] [`--shadow`] · `check` · `cost` · `rules`. State under `~/.harness/tower/`. **Shadow is the default** — log would-sends for a week, run `tower.py cost` (quiet Haiku check / Haiku draft / Sonnet reply, compare to Claude usage), then set `shadow = false` and `live_reviewed = true` for real Telegram. A blocked notice carries a button when a tap can answer it: one more Review round, or clear the wait. Autopilot then tells the run to go on. One Tower runs at a time (a second exits 2), and taps count only from you, in a private chat with the bot. Send-gated Slack post is the only outward write ([ADR 0003](docs/adr/0003-tower-first-outward-slack-write.md)). Details: [docs/tower-shadow-and-live.md](docs/tower-shadow-and-live.md).
 
 ## Changing the plugin
 

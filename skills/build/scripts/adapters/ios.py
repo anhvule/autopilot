@@ -1,10 +1,11 @@
 """iOS stack adapter: Xcode detection, one simulator per run, mock backend, tx arming, design, PR-media and seed or OTP typing.
 
-Core hooks: detect · count_tests · done_gates · doctor_checks · cleanup · fingerprint_extra · register
+Core hooks: detect · count_tests · GATES (done gates) · check_method · doctor_checks · cleanup · fingerprint_extra · register
 (the `harness.py ios …` commands).
 """
 from __future__ import annotations
 
+import contextlib
 import fnmatch
 import json
 import os
@@ -19,7 +20,10 @@ import time
 from pathlib import Path
 
 import core
-from adapters.generic import count_tests as _count_tests, failure_class, selected_tests  # noqa: F401  (core calls these hooks)
+from adapters.generic import count_tests as _count_tests, failure_class
+from adapters.ios_guard import DEFAULT_VALUE_WORDS, RULES, TX_ARM_MINUTES, capture_for, word_list
+from adapters.protocol import Adapter, Gate, Slot
+from adapters.selectors import selected_tests
 
 # XCTest prints "Executed N tests". A Swift Testing summary is "Test run with N tests".
 # Both are summed, so the "Executed 0 tests" line xcodebuild still prints for a
@@ -71,10 +75,7 @@ def test_notes(output: str) -> list[str]:
 
 UI_DRIVER = "mobilebuildmcp@2.7.1"   # pinned; bump deliberately, then re-run the UI proofs once
 UI_DRIVER_NAME = "mobilebuildmcp"
-TX_ARM_MINUTES = 15
 DEFAULT_UI_GLOBS = ["*View.swift", "*Screen.swift", "*ViewController.swift", "*.xib", "*.storyboard", "*.xcassets/*"]
-DEFAULT_VALUE_WORDS = ["buy", "sell", "send", "pay", "confirm", "sign", "withdraw", "transfer", "deposit",
-                       "swap", "approve", "purchase", "checkout", "subscribe", "place order", "submit order"]
 DEFAULT_SECRET_WORDS = ["seed", "recovery phrase", "private key", "mnemonic", "otp"]
 DEV_MENU_WORDS = ["dev menu", "developer menu", "debug menu"]
 MOCK_SERVER = Path(__file__).resolve().parent / "ios_mock.py"
@@ -86,7 +87,7 @@ def simctl() -> list[str]:
 
 def ios_cfg(cfg: dict) -> dict:
     return {"device_type": "", "ui_globs": DEFAULT_UI_GLOBS, "value_words": DEFAULT_VALUE_WORDS,
-            "pr_media": "branch", "mock_launch_args": "", "scheme": "", **cfg.get("ios", {})}
+            "pr_media": "branch", "mock_launch_args": "", "check_mock": "", "scheme": "", **cfg.get("ios", {})}
 
 
 _XCODE_VERSION: str | None = None
@@ -153,7 +154,7 @@ def fingerprint_extra(r) -> str:
     for key in ("typecheck", "test"):
         for n, scheme in enumerate(schemes_in_command(str(commands.get(key) or ""))):
             lines.append(f"{key}.scheme.{n}={scheme}")
-    lines.append(f"destination={str(r.state().get('sim_udid') or '').strip()}")
+    lines.append(f"destination={r.state().sim_udid.strip()}")
     lines.append(f"runtime={pinned_runtime(r.main)}")
     lines.append(f"xcode={xcode_version()}")
     return "\n".join(lines)
@@ -331,7 +332,7 @@ def claimed_device(cfg: dict, main: Path) -> tuple[str, str, str]:
 
 def claimed_sim_problem(r) -> str:
     """Empty, or why checks, prove and done must not treat this simulator as the pin's runtime."""
-    udid = str(r.state().get("sim_udid") or "").strip()
+    udid = r.state().sim_udid.strip()
     if not udid:
         return ""
     try:
@@ -368,18 +369,18 @@ def cmd_sim(a) -> int:
     r = core.Run(a.key).require()
     s = r.state()
     if a.action == "status":
-        print(f"SIM {s.get('sim_udid') or 'none'} {s.get('sim_name', '')}")
+        print(f"SIM {s.sim_udid or 'none'} {s.sim_name}")
         return 0
     if a.action == "release":
         for line in release_sim(r):
             print(line)
         return 0
-    if s.get("sim_udid") and sim_exists(s["sim_udid"]):
+    if s.sim_udid and sim_exists(s.sim_udid):
         problem = pin_problem(r.config, r.main) or claimed_sim_problem(r)
         if problem:
             raise core.Fail(problem)
-        subprocess.run([*simctl(), "boot", s["sim_udid"]], capture_output=True)
-        print(f"SIM {s['sim_udid']} {s.get('sim_name', '')} (already claimed)")
+        subprocess.run([*simctl(), "boot", s.sim_udid], capture_output=True)
+        print(f"SIM {s.sim_udid} {s.sim_name} (already claimed)")
         return 0
     try:
         runtime, devtype, devname = claimed_device(r.config, r.main)
@@ -398,7 +399,7 @@ def cmd_sim(a) -> int:
 
 
 def release_sim(r) -> list[str]:
-    udid = r.state().get("sim_udid")
+    udid = r.state().sim_udid
     if not udid:
         return []
     subprocess.run([*simctl(), "shutdown", udid], capture_output=True)
@@ -418,7 +419,7 @@ def mock_alive(pid: str) -> bool:
 
 
 def stop_mock(r) -> list[str]:
-    pid = r.state().get("mock_pid")
+    pid = r.state().mock_pid
     if pid and mock_alive(pid):
         os.kill(int(pid), signal.SIGTERM)
         for _ in range(20):
@@ -435,8 +436,8 @@ def cmd_mock(a) -> int:
     r = core.Run(a.key).require()
     s = r.state()
     if a.action == "status":
-        alive = s.get("mock_pid") and mock_alive(s["mock_pid"])
-        print(f"MOCK {'up' if alive else 'down'} scenario={s.get('mock_scenario') or '-'} port={s.get('mock_port') or '-'}")
+        alive = s.mock_pid and mock_alive(s.mock_pid)
+        print(f"MOCK {'up' if alive else 'down'} scenario={s.mock_scenario or '-'} port={s.mock_port or '-'}")
         return 0
     if a.action == "stop":
         print("\n".join(stop_mock(r)) or "MOCK not running")
@@ -450,7 +451,16 @@ def cmd_mock(a) -> int:
         return 0
     if not a.scenario:
         raise core.Usage("mock start needs a scenario name (a folder in .harness/mock/)")
-    pack = r.main / ".harness" / "mock" / a.scenario
+    requests = r.dir / "verify" / "mock-requests.jsonl"
+    port = start_mock(r, a.scenario, r.main, requests)
+    r.journal("decided", f"mock {a.scenario} on port {port}")
+    print(f"MOCK up scenario={a.scenario} port={port} requests→ {requests}")
+    return 0
+
+
+def start_mock(r, scenario: str, root: Path, requests: Path) -> int:
+    """Serve the scenario pack under `root` for this run. Returns the port."""
+    pack = root / ".harness" / "mock" / scenario
     if not (pack / "routes.json").exists():
         raise core.Usage(f"no scenario pack at {pack}/routes.json")
     stop_mock(r)
@@ -459,7 +469,7 @@ def cmd_mock(a) -> int:
         port = sock.getsockname()[1]
     log = open(r.dir / "logs" / "mock.log", "a")
     proc = subprocess.Popen([sys.executable, "-I", str(MOCK_SERVER), "--pack", str(pack), "--port", str(port),
-                             "--log", str(r.dir / "verify" / "mock-requests.jsonl")],
+                             "--log", str(requests)],
                             stdout=log, stderr=log, start_new_session=True)
     for _ in range(50):
         try:
@@ -470,21 +480,31 @@ def cmd_mock(a) -> int:
     else:
         proc.kill()
         raise core.Fail(f"mock server did not come up → {r.dir / 'logs' / 'mock.log'}")
-    r.set(mock_pid=proc.pid, mock_port=port, mock_scenario=a.scenario)
-    r.journal("decided", f"mock {a.scenario} on port {port}")
-    print(f"MOCK up scenario={a.scenario} port={port} requests→ {r.dir / 'verify' / 'mock-requests.jsonl'}")
-    return 0
+    r.set(mock_pid=str(proc.pid), mock_port=str(port), mock_scenario=scenario)
+    return port
 
 
-# ---------------------------------------------------------------- tx arming (read by the tap guard)
+def serves(config: dict, method: str) -> bool:
+    """Adapter hook: whether `server` can start what a Proof of this method calls."""
+    return method.startswith("mock:")
 
-def tx_armed(state: dict) -> bool:
-    at = state.get("tx_armed_at", "")
+
+@contextlib.contextmanager
+def server(r, method: str):
+    """Adapter hook: the mock backend for a `mock:<scenario>` Proof, for as long as the block lasts.
+
+    The pack comes from the tree itself; a Team repo keeps it out of git, so there it is the main checkout's.
+    """
+    scenario = method.split(":", 1)[1]
+    held = (r.root / ".harness" / "mock" / scenario / "routes.json").is_file()
     try:
-        return bool(state.get("tx_armed")) and time.time() - float(at) < TX_ARM_MINUTES * 60
-    except ValueError:
-        return False
+        start_mock(r, scenario, r.root if held else r.main, r.dir / "logs" / "mock-requests.jsonl")
+        yield
+    finally:
+        stop_mock(r)
 
+
+# ---------------------------------------------------------------- tx arming (the Tap guard reads it in `ios_guard`)
 
 def cmd_tx(a) -> int:
     r = core.Run(a.key).require()
@@ -520,29 +540,10 @@ def cmd_design(a) -> int:
 
 # ---------------------------------------------------------------- PR media (screenshots on a media branch)
 
-def _word_list(raw) -> list[str]:
-    if raw is None:
-        return []
-    if isinstance(raw, str):
-        raw = [raw]
-    return [str(word).strip() for word in raw if str(word).strip()]
-
-
-def approval_words(cfg: dict) -> list[str]:
-    """Confirm, Approve, and `[ios] approve_words`. A tap on these needs a tx arming."""
-    words, seen = [], set()
-    for word in ["confirm", "approve", *_word_list((cfg.get("ios") or {}).get("approve_words"))]:
-        key = word.casefold()
-        if key not in seen:
-            seen.add(key)
-            words.append(word)
-    return words
-
-
 def secret_screen_words(cfg: dict) -> list[str]:
     """Built-in secret-screen words, then `[ios] secret_words`. Order is the refusal order."""
     words, seen = [], set()
-    for word in [*DEFAULT_SECRET_WORDS, *_word_list((cfg.get("ios") or {}).get("secret_words"))]:
+    for word in [*DEFAULT_SECRET_WORDS, *word_list((cfg.get("ios") or {}).get("secret_words"))]:
         key = word.casefold()
         if key not in seen:
             seen.add(key)
@@ -564,69 +565,6 @@ def matching_word(words: list[str], labels: list) -> str | None:
     for word in words:
         if word_in_labels(word, labels):
             return word
-    return None
-
-
-def _labels_path(main: Path, ticket: str) -> Path:
-    return main / "task" / ticket / "verify" / "ui-labels.json"
-
-
-def _captures_path(main: Path, ticket: str) -> Path:
-    return main / "task" / ticket / "verify" / "captures.json"
-
-
-def write_snapshot_labels(main: Path, ticket: str, labels: list[str]) -> None:
-    path = _labels_path(main, ticket)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(list(labels)))
-
-
-def read_snapshot_labels(main: Path, ticket: str) -> list[str] | None:
-    """Labels from the latest UI snapshot, or None when this run has not snapshotted yet."""
-    path = _labels_path(main, ticket)
-    if not path.is_file():
-        return None
-    try:
-        data = json.loads(path.read_text())
-    except json.JSONDecodeError:
-        return None
-    if not isinstance(data, list):
-        return None
-    return [str(label) for label in data]
-
-
-def record_capture(main: Path, ticket: str, image: Path, labels: list[str]) -> None:
-    """Remember one simulator screenshot and the labels of the snapshot it was taken with."""
-    path = _captures_path(main, ticket)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    entries = []
-    if path.is_file():
-        try:
-            loaded = json.loads(path.read_text())
-        except json.JSONDecodeError:
-            loaded = []
-        if isinstance(loaded, list):
-            entries = [entry for entry in loaded if isinstance(entry, dict)]
-    key = str(image.resolve())
-    entries = [entry for entry in entries if entry.get("path") != key]
-    entries.append({"path": key, "labels": list(labels)})
-    path.write_text(json.dumps(entries))
-
-
-def capture_for(main: Path, ticket: str, image: Path) -> dict | None:
-    path = _captures_path(main, ticket)
-    if not path.is_file():
-        return None
-    try:
-        entries = json.loads(path.read_text())
-    except json.JSONDecodeError:
-        return None
-    if not isinstance(entries, list):
-        return None
-    key = str(image.resolve())
-    for entry in reversed(entries):
-        if isinstance(entry, dict) and entry.get("path") == key and isinstance(entry.get("labels"), list):
-            return entry
     return None
 
 
@@ -842,7 +780,7 @@ def cmd_type(a) -> int:
     problem = typing_driver_problem()
     if problem:
         raise core.Fail(problem)
-    udid = str(r.state().get("sim_udid") or "").strip()
+    udid = r.state().sim_udid.strip()
     if not udid:
         raise core.Fail("no simulator claimed: `harness ios sim claim <T>` first")
     if a.otp and (a.text_env or a.env_file):
@@ -937,36 +875,91 @@ def cmd_media(a) -> int:
 
 # ---------------------------------------------------------------- core hooks
 
-def ui_changed(r) -> list[str]:
-    files = core.git(r.root, "diff", "--name-only", f"{r.state()['base_sha']}..HEAD").splitlines()
+def ui_changed(r, head: str = "HEAD") -> list[str]:
+    files = core.git(r.root if head == "HEAD" else r.main, "diff", "--name-only",
+                     f"{r.state().must(core.State.base_sha)}..{head}").splitlines()
     globs = ios_cfg(r.config)["ui_globs"]
     return [f for f in files if any(fnmatch.fnmatch(f, g) or fnmatch.fnmatch(Path(f).name, g) for g in globs)]
 
 
-def done_gates(r) -> list[str]:
-    problems = []
+def sim_gate(r) -> list[str]:
     conflict = claimed_sim_problem(r)
-    if conflict:
-        problems.append(conflict)
-    c = r.contract()
-    design = (c or {}).get("sections", {}).get("design", "").strip()
-    if design and design.lower() not in ("none", "n/a"):
-        p = r.dir / "reports" / "design.json"
-        if not p.exists():
-            problems.append("contract has ## Design: record a design review (`harness.py ios design`)")
-        else:
-            d = json.loads(p.read_text())
-            if d.get("head") != r.head():
-                problems.append("design review does not cover HEAD")
-            elif d.get("verdict") != "MATCH":
-                problems.append(f"design review says {d.get('verdict')}")
-    if ios_cfg(r.config)["pr_media"] != "off" and ui_changed(r):
-        body = (core.pr_view(r) or {}).get("body", "")
-        if not re.search(r"!\[[^\]]*\]\(|<img\s", body):
-            problems.append("UI files changed but the PR body has no screenshot (`harness.py ios media`)")
-    if r.state().get("tx_armed"):
-        problems.append("tx is still armed: `harness.py ios tx <T> disarm`")
-    return problems
+    return [conflict] if conflict else []
+
+
+def has_design(text: str) -> bool:
+    return core.sections(text).get("design", "").strip().lower() not in ("", "none", "n/a")
+
+
+def design_problems(r, head: str) -> list[str]:
+    p = r.dir / "reports" / "design.json"
+    if not p.exists():
+        return ["contract has ## Design: record a design review (`harness.py ios design`)"]
+    d = json.loads(p.read_text())
+    if d.get("head") != head:
+        return ["design review does not cover HEAD"]
+    return [] if d.get("verdict") == "MATCH" else [f"design review says {d.get('verdict')}"]
+
+
+def design_gate(r) -> list[str]:
+    return design_problems(r, r.head()) if has_design((r.contract() or {}).get("text") or "") else []
+
+
+def design_attested(claimed, ev) -> list[str] | None:
+    """The run's own record of its design review. Any contract that asks for one is enough, the run's copy included."""
+    if not any(has_design(text) for text in (*ev.contracts, ev.claimed_contract)):
+        return None
+    return design_problems(claimed, ev.head)
+
+
+def media_problems(body: str) -> list[str]:
+    if re.search(r"!\[[^\]]*\]\(|<img\s", body):
+        return []
+    return ["UI files changed but the PR body has no screenshot (`harness.py ios media`)"]
+
+
+def media_gate(r) -> list[str]:
+    if ios_cfg(r.config)["pr_media"] == "off" or not ui_changed(r):
+        return []
+    return media_problems((core.pr_view(r) or {}).get("body", ""))
+
+
+def media_again(c, ev) -> list[str] | None:
+    if ios_cfg(c.config)["pr_media"] == "off" or not ui_changed(c, ev.head):
+        return None
+    return media_problems(ev.body)
+
+
+def tx_gate(r) -> list[str]:
+    return ["tx is still armed: `harness.py ios tx disarm <T>`"] if r.state().tx_armed else []
+
+
+GATES = (
+    Gate("claimed simulator", sim_gate,
+              stays="it is the simulator this run claimed on this machine; the Verifier's checks fail by themselves there"),
+    Gate("design review", design_gate, attest=design_attested),
+    Gate("UI screenshot", media_gate, again=media_again),
+    Gate("tx disarmed", tx_gate,
+              stays="an armed tx lets this run's session tap once and expires by itself; it says nothing about the PR"),
+)
+
+
+def check_method(r) -> str:
+    """Adapter hook: the mock a `{mock_port}` check command calls, as a Proof method.
+
+    `[ios] check_mock` names the scenario. With one pack on the base, it is that one.
+    """
+    named = ios_cfg(r.config)["check_mock"]
+    if named:
+        return f"mock:{named}"
+    listed = core.git_run(r.main, "ls-tree", "-d", "--name-only", f"{r.state().must(core.State.base_sha)}:.harness/mock")
+    packs = listed.stdout.splitlines()
+    if listed.returncode and (r.main / ".harness" / "mock").is_dir():  # a Team repo keeps its packs out of git
+        packs = sorted(p.parent.name for p in (r.main / ".harness" / "mock").glob("*/routes.json"))
+    if len(packs) != 1:
+        raise core.Fail(f"it needs {{mock_port}}, and the base has {len(packs)} scenario packs: name one in "
+                        "`[ios] check_mock`")
+    return f"mock:{packs[0]}"
 
 
 def cleanup(r) -> list[str]:
@@ -1070,3 +1063,91 @@ def register(sub) -> None:
     s.add_argument("key")
     s.add_argument("files", nargs="+")
     s.set_defaults(fn=cmd_media)
+
+
+# ---------------------------------------------------------------- Bootstrap and doctor
+
+MARKERS = ("*.xcodeproj", "*.xcworkspace", "Package.swift")
+
+
+def markers(main: Path, files: list[str]) -> list[str]:
+    """Adapter hook: the Xcode projects, workspaces and Swift packages among the tracked files."""
+    return sorted({"/".join(f.split("/")[:i + 1]) for f in files for i, part in enumerate(f.split("/"))
+                   if any(fnmatch.fnmatch(part, m) for m in MARKERS)})
+
+
+def _boot_trial_simulator(cfg: dict, main: Path) -> str:
+    """Create and boot a simulator from the pin. Its id."""
+    problem = pin_problem(cfg, main)
+    if problem:
+        raise core.Fail(problem)
+    try:
+        runtime, devtype, _name = claimed_device(cfg, main)
+    except RuntimeError as e:
+        raise core.Fail(str(e))
+    created = subprocess.run([*simctl(), "create", "harness-doctor", devtype, runtime],
+                             capture_output=True, text=True)
+    if created.returncode:
+        detail = created.stderr.strip() or created.stdout.strip() or f"exit {created.returncode}"
+        raise core.Fail(f"simulator for the pin could not be created: {detail}")
+    lines = [line.strip() for line in created.stdout.splitlines() if line.strip()]
+    udid = lines[-1] if lines else ""
+    # The id is pasted into a shell command. A UUID cannot break out of it.
+    if not re.fullmatch(r"[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}", udid):
+        if udid:
+            subprocess.run([*simctl(), "delete", udid], capture_output=True)
+        raise core.Fail("simulator for the pin could not be created: simctl create did not print a simulator id")
+    booted = subprocess.run([*simctl(), "boot", udid], capture_output=True, text=True)
+    if booted.returncode:
+        subprocess.run([*simctl(), "delete", udid], capture_output=True)
+        detail = booted.stderr.strip() or booted.stdout.strip() or f"exit {booted.returncode}"
+        raise core.Fail(f"simulator {udid} did not boot: {detail}")
+    return udid
+
+
+@contextlib.contextmanager
+def trial(cfg: dict, main: Path, commands: str):
+    """Adapter hook: a simulator from the pin for doctor's round trip.
+
+    Every iOS test command contains {sim}. Skipping it let a regex that counts nothing report PASS.
+    """
+    if "{sim}" not in commands:
+        yield {}
+        return
+    udid = _boot_trial_simulator(cfg, main)
+    try:
+        yield {"{sim}": udid}
+    finally:
+        subprocess.run([*simctl(), "shutdown", udid], capture_output=True)
+        subprocess.run([*simctl(), "delete", udid], capture_output=True)
+
+
+ADAPTER = Adapter(
+    name="ios",
+    detect=detect,
+    count_tests=count_tests,
+    markers=markers,
+    probe_suggestion=PROBE_SUGGESTION,
+    doctor_checks=doctor_checks,
+    trial=trial,
+    ci_runner="macos-latest",
+    excludes=(PIN_REL,),
+    register=register,
+    owned_keys=((("tx_*",), "harness ios tx arm|disarm <T>"),),
+    slots=(Slot("{sim}", "sim_udid", "harness.py ios sim claim <T>", port=False),
+           Slot("{mock_port}", "mock_port", "harness.py ios mock start <T> <scenario>")),
+    init_notes=init_notes,
+    cleanup=cleanup,
+    fingerprint_extra=fingerprint_extra,
+    failure_class=failure_class,
+    selected_tests=selected_tests,
+    test_notes=test_notes,
+    claimed_sim_problem=claimed_sim_problem,
+    gates=GATES,
+    gate_files={"reports/design.json": "`harness ios design {key} --file task/{key}/reports/design-review.json`, "
+                                       "the file the design reviewer writes"},
+    guard=RULES,
+    serves=serves,
+    server=server,
+    check_method=check_method,
+)

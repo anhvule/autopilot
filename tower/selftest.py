@@ -5,10 +5,16 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import urllib.error
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import tower as tw  # noqa: E402
+import verification  # noqa: E402
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
+from support import Repo  # noqa: E402
 
 GUARD = Path(__file__).resolve().parents[1] / "hooks" / "guard.py"
 
@@ -94,7 +100,7 @@ class Tower(unittest.TestCase):
                          ["PR ready · https://x/3", "needs you · A-1 needs you: pick a colour"])
         self.assertEqual({c for c, *_ in self.s.sent}, {42})
 
-    def test_delivered_pr_ready_includes_title_handoff_verdict_and_link(self):
+    def test_delivered_pr_ready_includes_title_needs_you_and_link(self):
         repo = Path(os.environ["HARNESS_HOME"]) / "repos" / "ios"
         self.write_handoff(repo, "A-3", "Nothing needs you. Good to ship.")
         self.write_autopilot_repo("ios", repo)
@@ -104,7 +110,7 @@ class Tower(unittest.TestCase):
         self.assertEqual([t for _, t, *_ in self.s.sent],
                          ["PR ready · Add a greeting screen · Nothing needs you. Good to ship. · https://x/3"])
 
-    def test_delivered_without_handoff_omits_verdict_without_inventing(self):
+    def test_delivered_without_handoff_omits_needs_you_without_inventing(self):
         repo = Path(os.environ["HARNESS_HOME"]) / "repos" / "ios"
         repo.mkdir(parents=True)
         self.write_autopilot_repo("ios", repo)
@@ -116,7 +122,7 @@ class Tower(unittest.TestCase):
         self.assertNotIn("Nothing needs you", text)
         self.assertNotIn("Good to ship", text)
 
-    def test_delivered_with_empty_needs_you_omits_verdict_without_inventing(self):
+    def test_delivered_with_empty_needs_you_omits_needs_you_without_inventing(self):
         repo = Path(os.environ["HARNESS_HOME"]) / "repos" / "ios"
         self.write_handoff(repo, "A-3", "")
         self.write_autopilot_repo("ios", repo)
@@ -256,9 +262,10 @@ class Tower(unittest.TestCase):
         self.assertIn("slack_draft", costs)
 
     def test_chat_id_guard_drops_other_chats(self):
-        mine = {"message": {"chat": {"id": 42}, "text": "hi"}}
-        theirs = {"message": {"chat": {"id": 7}, "text": "hi"}}
-        tap = {"callback_query": {"message": {"chat": {"id": 7}}}}
+        me = {"id": 42}
+        mine = {"message": {"chat": {"id": 42}, "from": me, "text": "hi"}}
+        theirs = {"message": {"chat": {"id": 7}, "from": me, "text": "hi"}}
+        tap = {"callback_query": {"from": me, "message": {"chat": {"id": 7}}}}
         self.assertTrue(tw.from_owner(mine, 42))
         self.assertFalse(tw.from_owner(theirs, 42))
         self.assertFalse(tw.from_owner(tap, 42))
@@ -279,8 +286,9 @@ class Tower(unittest.TestCase):
         self.cfg.update(hub_root=str(hub), clarify_globs=[str(hub / "tasks" / "*" / "clarify" / "*.md")])
         return f
 
-    def tap(self, data, chat=42):
-        return {"update_id": 1, "callback_query": {"data": data, "message": {"chat": {"id": chat}}}}
+    def tap(self, data, chat=42, sender=42):
+        return {"update_id": 1, "callback_query": {"data": data, "from": {"id": sender},
+                                                   "message": {"chat": {"id": chat}}}}
 
     def test_a_needs_owner_question_is_sent_with_one_button_per_option(self):
         self.hub_fixture()
@@ -493,7 +501,7 @@ class Tower(unittest.TestCase):
                     drafter=drafter, now=1_000.0 + 900)
         self.assertEqual(len(pulls), 2)
     def msg(self, text, chat=42):
-        return {"update_id": 1, "message": {"chat": {"id": chat}, "text": text}}
+        return {"update_id": 1, "message": {"chat": {"id": chat}, "from": {"id": 42}, "text": text}}
 
     def test_owner_free_text_is_answered_by_the_readonly_agent(self):
         calls = []
@@ -1037,6 +1045,368 @@ def _eng_api(method, fields):
         return {"ok": True, "messages": [{"ts": "100.1", "text": "please look"}]}
     return {"ok": False, "error": "unexpected"}
 
+
+class AnswerTap(unittest.TestCase):
+    """A tap mints an Owner token and applies its verb, on a real run (gate integrity 11)."""
+
+    def setUp(self):
+        self.r = Repo()
+        self.addCleanup(self.r.close)
+        env = patch.dict(os.environ, self.r.env)
+        env.start()
+        self.addCleanup(env.stop)
+        self.assertEqual(self.r.h("init", "ABC-1")[0], 0)
+        home = Path(self.r.env["HARNESS_HOME"]) / "autopilot"
+        home.mkdir(parents=True)
+        (home / "config.toml").write_text(f'[repos.ios]\npath = "{self.r.main}"\n')
+        self.ledger, self.cfg = home / "ledger.json", {"chat_id": 42}
+
+    def wait(self, reason="pick a colour"):
+        self.r.h("wait", "ABC-1", "owner", reason)
+
+    def buttons(self, detail=""):
+        """What the notice for the blocked ticket carries."""
+        reason = self.state("waiting_reason")
+        self.ledger.write_text(json.dumps({"tickets": {"ABC-1": {
+            "status": "blocked", "repo": "ios", "detail": detail or f"ABC-1 needs you: {reason}"}}}))
+        [event] = tw.ledger_events(self.ledger)
+        return event["buttons"]
+
+    def tap(self, data, sender=42):
+        return tw.handle_update({"update_id": 1, "callback_query": {
+            "data": data, "from": {"id": sender}, "message": {"chat": {"id": 42}}}}, self.cfg)
+
+    def state(self, key):
+        return self.r.h("state", "ABC-1", "--get", key)[1].strip()
+
+    def spent(self):
+        return not any(verification.live_tokens(self.r.main, "ABC-1", verb) for verb in ("clear", "another-round"))
+
+    def test_one_tap_clears_the_wait_and_a_second_does_nothing(self):
+        self.wait()
+        [(label, data)] = self.buttons()
+        self.assertEqual(label, "Clear the wait")
+        self.assertLessEqual(len(data.encode()), 64)  # Telegram's limit
+        self.assertEqual(self.tap(data), "ABC-1: wait cleared")
+        self.assertEqual(self.state("waiting"), "")
+        self.assertIn("tapped in Tower", (self.r.run_dir / "journal.md").read_text())
+        self.assertTrue(self.spent())
+        self.assertIn("already answered", self.tap(data))
+
+    def test_an_old_button_does_not_answer_a_new_question(self):
+        self.wait()
+        [(_, data)] = self.buttons()
+        self.wait("may I drop the table?")
+        self.assertIn("no longer open", self.tap(data))
+        self.assertEqual(self.state("waiting"), "owner")
+        self.assertEqual(self.buttons(detail="ABC-1 needs you: pick a colour"), [])  # the notice is about the old one
+
+    def test_only_the_owner_as_sender_can_tap(self):
+        self.wait()
+        [(_, data)] = self.buttons()
+        self.assertIsNone(self.tap(data, sender=7))
+        self.assertEqual(self.state("waiting"), "owner")
+        self.assertTrue(self.spent())
+
+    def test_a_round_cap_offers_one_more_round_and_never_a_plain_clear(self):
+        self.wait("Review round 3 ended with 1 open")
+        self.r.force_state(review_cap_head="abc", review_cap_round="3")
+        [(label, data)] = self.buttons()
+        self.assertEqual(label, "Allow one more round")
+        self.assertIn("no longer open", self.tap(data.replace("another-round", "clear")))
+        self.assertEqual(self.tap(data), "ABC-1: one more round allowed")
+        self.assertEqual((self.state("review_extra"), self.state("waiting")), ("1", ""))
+
+    def test_a_retry_cap_offers_one_more_try(self):
+        self.wait("TEST_FAIL 3 in a row")
+        self.r.force_state(waiting_cap="TEST_FAIL")
+        [(label, data)] = self.buttons()
+        self.assertEqual(label, "Allow one more try")
+        self.assertEqual(self.tap(data), "ABC-1: wait cleared")
+        self.assertEqual(self.state("waiting_cap"), "")
+
+    def test_the_diagnosis_gate_has_no_button(self):
+        self.wait("diagnosis")
+        self.r.force_state(kind="investigate")
+        self.assertEqual(self.buttons(), [])
+
+    def test_a_tap_whose_verb_fails_leaves_no_token(self):
+        self.wait()
+        [(_, data)] = self.buttons()
+        with patch.object(tw, "HARNESS", Path("/nowhere/harness.py")):
+            self.assertIn("failed", self.tap(data))
+        self.assertEqual(self.state("waiting"), "owner")
+        self.assertTrue(self.spent())
+
+
+class Killed(BaseException):
+    """The process dies here: no `except Exception` sees it."""
+
+
+class FakeTelegram(Sender):
+    """Keeps updates as Telegram does: an offset confirms everything before it, and the rest comes again."""
+
+    def __init__(self):
+        super().__init__()
+        self.queue, self.next_id, self.offsets = [], 100, []
+
+    def add(self, update):
+        self.queue.append({**update, "update_id": self.next_id})
+        self.next_id += 1
+
+    def tap(self, data, sender=42, chat=42):
+        self.add({"callback_query": {"data": data, "from": {"id": sender}, "message": {"chat": {"id": chat}}}})
+
+    def updates(self, offset):
+        self.offsets.append(offset)
+        self.queue = [u for u in self.queue if u["update_id"] >= offset]
+        return self.queue[:2]  # a small page, so a queue takes more than one call
+
+    def last(self):
+        return self.sent[-1][1]
+
+    def button(self, label):
+        """The data of a button on the last message that had any."""
+        return dict(next(b for _, _, b in reversed(self.sent) if b))[label]
+
+
+class OneTower(unittest.TestCase):
+    """One Tower, the owner's own taps, each handled once (gate integrity 14). Fakes only."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        env = patch.dict(os.environ, {"HARNESS_HOME": tmp.name})
+        env.start()
+        self.addCleanup(env.stop)
+        self.tg, self.slack, self.now = FakeTelegram(), MemSlack(), 1_000_000.0
+        self.cfg = {"chat_id": 42, "interval": 60}
+
+    def start(self, polled=True):
+        """A Tower that has just started; `polled` when its first look at the queue is over."""
+        taps = tw.Taps(self.cfg, self.tg, self.slack, clock=lambda: self.now)
+        taps.recover()
+        if polled:
+            taps.poll()
+        return taps
+
+    def draft(self, text="I'll look."):
+        return tw.store_draft({"channel": "eng", "ts": "11.0", "draft": text})
+
+    def failing(self, error):
+        """Slack takes the post, and then the answer is lost to `error`."""
+        def post(channel, text, thread_ts=None):
+            MemSlack.post(self.slack, channel, text, thread_ts)
+            raise error
+        return patch.object(self.slack, "post", post)
+
+    def crash_in_send(self):
+        did, taps = self.draft(), self.start()
+        self.tg.tap(f"send|{did}")
+        with self.failing(Killed()), self.assertRaises(Killed):
+            taps.poll()
+        self.assertEqual(len(self.slack.posts), 1)
+        return did
+
+    # ------------------------------------------------ one Tower
+
+    def test_a_second_run_exits_2_while_the_first_holds_the_lock(self):
+        d = tw.tower_dir()
+        d.mkdir(parents=True)
+        (d / "config.toml").write_text("chat_id = 42\nshadow = false\nlive_reviewed = true\n")
+        codes = []
+
+        class First(Sender):
+            def updates(self, offset):  # the first Tower is in its pass here
+                codes.append(tw.main(["run", "--once"], sender=Sender(), token_lookup=lambda: ""))
+                codes.append(tw.main(["run", "--once", "--shadow"], sender=Sender(), token_lookup=lambda: ""))
+                return []
+
+        with patch.dict(os.environ), patch("sys.stderr"):
+            os.environ.pop("TOWER_SLACK_TOKEN", None)
+            self.assertEqual(tw.main(["run", "--once"], sender=First(), token_lookup=lambda: ""), 0)
+            self.assertEqual(codes, [2, 2])
+            self.assertEqual(tw.main(["run", "--once"], sender=Sender(), token_lookup=lambda: ""), 0)  # it let go
+
+    # ------------------------------------------------ the owner only
+
+    def test_another_sender_in_the_owners_chat_does_nothing(self):
+        taps, did = self.start(), self.draft()
+        for data in (f"send|{did}", f"nosend|{did}", "rule|add|mute_repo|ios"):
+            self.tg.tap(data, sender=7)
+        self.tg.add({"message": {"chat": {"id": 42}, "from": {"id": 7}, "text": "what is blocked?"}})
+        with patch.object(tw, "ask_sonnet", side_effect=AssertionError("must not ask")):
+            for _ in range(3):
+                taps.poll()
+        self.assertEqual((self.tg.queue, self.tg.sent, self.slack.posts), ([], [], []))
+        self.assertIsNotNone(tw.load_draft(did))
+        self.assertEqual(tw.read_rules(tw.tower_dir() / "rules.toml"), [])
+
+    def test_in_a_group_no_tap_counts_and_check_says_so(self):
+        self.cfg["chat_id"] = -100
+        taps, did = self.start(), self.draft()
+        self.tg.tap(f"send|{did}", chat=-100)
+        self.tg.tap(f"send|{did}", chat=-100, sender=-100)  # not even a sender Telegram never has
+        taps.poll()
+        self.assertEqual((self.slack.posts, self.tg.sent), ([], []))
+        (tw.tower_dir() / "config.toml").write_text("chat_id = -100\n")
+        with patch.dict(os.environ, {"TOWER_BOT_TOKEN": "fake"}), patch("builtins.print") as out:
+            self.assertEqual(tw.main(["check"]), 0)
+        self.assertIn("taps: off", out.call_args[0][0])
+
+    # ------------------------------------------------ the place in the stream
+
+    def test_the_place_is_kept_across_a_restart_and_an_old_send_is_not_replayed(self):
+        taps, did = self.start(), self.draft()
+        self.tg.tap(f"send|{did}")
+        taps.poll()
+        self.assertEqual(len(self.slack.posts), 1)
+        self.assertEqual(len(self.tg.queue), 1)  # not confirmed yet: Telegram would give it again
+        said = len(self.tg.sent)
+        self.start()
+        self.assertEqual(self.tg.offsets[-1], 101)
+        self.assertEqual((len(self.slack.posts), len(self.tg.sent)), (1, said))
+
+    def test_every_other_tap_made_while_tower_was_off_counts_once(self):
+        self.start()
+        for repo in ("ios", "api", "web"):
+            self.tg.tap(f"rule|add|mute_repo|{repo}")
+        self.start()
+        self.start()
+        self.assertEqual([r["value"] for r in tw.read_rules(tw.tower_dir() / "rules.toml")], ["ios", "api", "web"])
+        self.assertEqual(len(self.tg.sent), 3)
+
+    def test_an_old_place_is_not_used_because_telegram_may_count_from_anywhere(self):
+        taps = self.start()
+        self.tg.tap("rule|add|mute_repo|ios")
+        taps.poll()
+        taps.poll()
+        self.now += 8 * 24 * 3600
+        self.tg.next_id = 5
+        self.tg.tap("rule|add|mute_repo|api")
+        self.start()
+        self.assertEqual(len(tw.read_rules(tw.tower_dir() / "rules.toml")), 2)
+
+    def test_a_tap_lost_to_a_crash_is_not_repeated_and_the_owner_hears_of_it(self):
+        taps = self.start()
+        self.tg.tap("rule|add|mute_repo|ios")
+        self.tg.tap("rule|add|mute_repo|api")
+        with patch.object(tw, "handle_rule_tap", side_effect=Killed), self.assertRaises(Killed):
+            taps.poll()
+        self.start()
+        self.assertEqual([r["value"] for r in tw.read_rules(tw.tower_dir() / "rules.toml")], ["api"])
+        self.assertIn("send it again", self.tg.sent[0][1])
+        said = len(self.tg.sent)
+        self.start()
+        self.assertEqual(len(self.tg.sent), said)  # said once
+
+    # ------------------------------------------------ Send
+
+    def test_a_posted_draft_never_posts_again_even_when_it_is_drafted_again(self):
+        taps, did = self.start(), self.draft()
+        self.tg.tap(f"send|{did}")
+        self.tg.tap(f"send|{did}")
+        taps.poll()
+        self.assertEqual(self.draft(), did)  # the same reply to the same message
+        self.tg.tap(f"send|{did}")
+        taps.poll()
+        self.assertEqual(self.tg.last(), "draft already gone")
+        self.assertEqual(len(self.slack.posts), 1)
+
+    def test_a_send_tapped_while_tower_was_off_asks_again_each_time(self):
+        self.start()
+        did = self.draft()
+        self.tg.tap(f"send|{did}")
+        self.tg.tap(f"send|{did}")  # twice, in one queue
+        self.tg.tap(f"send|{did}")
+        self.start()
+        self.assertEqual(self.slack.posts, [])
+        self.assertIn("Tower was off", self.tg.last())
+        self.tg.tap(self.tg.button("Send"))
+        taps = self.start()  # off again before that tap arrived
+        self.assertEqual(self.slack.posts, [])
+        self.tg.tap(self.tg.button("Send"))
+        taps.poll()
+        self.assertEqual(len(self.slack.posts), 1)
+
+    def test_a_long_gap_between_polls_counts_as_off_and_the_interval_does_not(self):
+        self.cfg["interval"] = 3600
+        taps, did = self.start(), self.draft()
+        self.now += 3600 + tw.LATE_AFTER + 1
+        self.tg.tap(f"send|{did}")
+        taps.poll()
+        self.assertEqual(self.slack.posts, [])
+        self.now += 3600
+        self.tg.tap(f"send|{did}")
+        taps.poll()
+        self.assertEqual(len(self.slack.posts), 1)
+
+    def test_after_a_crash_in_send_tower_asks_and_posts_nothing_until_a_tap(self):
+        did = self.crash_in_send()
+        tw.arm_slack_send()  # a killed process never disarms the gate
+        taps = self.start()
+        self.assertFalse(tw.slack_send_armed())
+        self.assertEqual(len(self.tg.sent), 1)
+        self.assertIn("may already be in Slack", self.tg.last())
+        self.assertEqual([b[0] for b in self.tg.sent[0][2]], ["Send again", "Drop"])
+        taps = self.start()
+        self.assertEqual(len(self.tg.sent), 1)  # asked once, not at every start
+        self.tg.tap(f"send|{did}")  # the first notice's button is not an answer to this
+        taps.poll()
+        self.assertEqual(len(self.slack.posts), 1)
+        self.assertIn("may already be in Slack", self.tg.last())
+        again = self.tg.button("Send again")
+        self.assertLessEqual(len(again.encode()), 64)  # Telegram's limit
+        self.tg.tap(again)
+        self.tg.tap(again)
+        taps.poll()
+        taps.poll()
+        self.assertEqual(len(self.slack.posts), 2)
+        self.assertEqual(self.tg.last(), "draft already gone")
+
+    def test_drop_ends_a_send_in_doubt(self):
+        did = self.crash_in_send()
+        taps = self.start()
+        self.tg.tap(self.tg.button("Drop"))
+        self.tg.tap(f"send|{did}")
+        taps.poll()
+        self.assertEqual((self.tg.last(), len(self.slack.posts)), ("draft already gone", 1))
+
+    def test_send_again_answers_for_one_attempt_and_not_when_late(self):
+        self.crash_in_send()
+        taps = self.start()
+        again = self.tg.button("Send again")
+        self.tg.tap(again)
+        self.start()  # off when it was tapped
+        self.assertEqual(len(self.slack.posts), 1)
+        taps = self.start()
+        self.tg.tap(again)
+        self.tg.tap(again)
+        with self.failing(TimeoutError("timed out")):
+            taps.poll()
+        self.assertEqual(len(self.slack.posts), 2)  # the second tap was about the attempt before
+        self.assertNotEqual(self.tg.button("Send again"), again)
+
+    def test_a_lost_answer_asks_and_a_plain_refusal_keeps_the_draft(self):
+        def http(code):
+            return urllib.error.HTTPError("https://slack.invalid", code, "x", {}, None)
+
+        unsure = [TimeoutError("timed out"), ConnectionResetError(), http(503), urllib.error.URLError(TimeoutError()),
+                  tw.SlackRefused("slack chat.postMessage: fatal_error")]
+        refused = [tw.SlackRefused("slack chat.postMessage: channel_not_found"), http(429),
+                   urllib.error.URLError(ConnectionRefusedError())]
+        taps = self.start()
+        for i, error in enumerate(unsure + refused):
+            with self.subTest(error=repr(error)):
+                self.slack.posts.clear()
+                did = self.draft(f"reply {i}")
+                self.tg.tap(f"send|{did}")
+                with self.failing(error):
+                    taps.poll()
+                self.assertIn("may already be" if error in unsure else "send failed", self.tg.last())
+                self.tg.tap(f"send|{did}")
+                taps.poll()
+                self.assertEqual(len(self.slack.posts), 1 if error in unsure else 2)
 
 if __name__ == "__main__":
     unittest.main()

@@ -5,19 +5,18 @@ Registered into harness.py's CLI by `register(sub)`.
 from __future__ import annotations
 
 import datetime as dt
-import fnmatch
 import hashlib
-import importlib
 import importlib.util
 import json
 import os
 import re
 import shlex
 import shutil
-import subprocess
 import sys
 from pathlib import Path
 
+import approval
+import ci_workflow
 import core
 import plugin_freshness
 import risk
@@ -26,7 +25,7 @@ _HOOK_LAUNCH = Path(__file__).resolve().parents[3] / "hooks" / "launch.py"
 
 
 def _hook_launch():
-    """Load hooks/launch.py (same resolver doctor and the launcher share)."""
+    """Load hooks/launch.py (doctor names the interpreter it would use)."""
     spec = importlib.util.spec_from_file_location("harness_hook_launch", _HOOK_LAUNCH)
     mod = importlib.util.module_from_spec(spec)
     assert spec.loader is not None
@@ -34,7 +33,6 @@ def _hook_launch():
     return mod
 
 MONEY_WORDS = r"(?i)\b(payment|wallet|transfer|withdraw|deposit|checkout|purchase|StoreKit|SKPayment|Stripe|balance|sign(ing)?Transaction)\b"
-IOS_MARKERS = ("*.xcodeproj", "*.xcworkspace", "Package.swift")
 GUIDES = ("CLAUDE.md", "AGENTS.md", "README.md", "CONTRIBUTING.md")
 # Shell reads the settings rules can name. Checked against Claude Code's permission docs
 # (https://code.claude.com/docs/en/permissions): Bash `*` matches any text, including spaces,
@@ -47,15 +45,6 @@ GUIDES = ("CLAUDE.md", "AGENTS.md", "README.md", "CONTRIBUTING.md")
 # Bash rule does not match it. A blanket `Bash(*pattern*)` would, and must not be added.
 READ_VERBS = ("cat", "less", "head", "tail", "grep", "rg", "sed", "awk", "cp", "mv", "echo",
               "tee", "xxd", "strings", "source")
-SECRET_VALUES = [
-    (r"-----BEGIN [A-Z ]*PRIVATE KEY-----", "a PEM private key"),
-    (r"\bAKIA[0-9A-Z]{16}\b", "an AWS access key"),
-    (r"\b(sk|rk)_live_[0-9A-Za-z]{16,}", "a live API secret"),
-    (r"\bxox[abprs]-[0-9A-Za-z-]{10,}", "a Slack token"),
-    (r"hooks\.slack\.com/services/\S+", "a Slack webhook URL"),
-    (r"\bgh[pousr]_[0-9A-Za-z]{30,}", "a GitHub token"),
-    (r"(?i)\b\w*(secret|token|password|passwd|api_?key)\w*\s*[:=]\s*['\"]?[A-Za-z0-9/+_\-]{20,}", "a secret-named value"),
-]
 REVIEW_CHECKS_HEADER = """# Review checks
 
 Learned, repo-local checks. Each is triggered by a diff shape and is at most two sentences.
@@ -220,11 +209,7 @@ def merge_secret_deny(existing: list[str], generated: list[str], previous: list[
 def cmd_inspect(a) -> int:
     main = core.main_root()
     files = tracked_files(main)
-    generic = importlib.import_module("adapters.generic")
-    found = generic.detect(main)
-    ios = sorted({"/".join(f.split("/")[:i + 1]) for f in files for i, part in enumerate(f.split("/"))
-                  if any(fnmatch.fnmatch(part, m) for m in IOS_MARKERS)})
-    api_markers = importlib.import_module("adapters.api").api_markers(main)
+    found = core.load_adapter(core.DEFAULT_CONFIG["adapter"]["name"]).detect(main)
     authors = core.git_run(main, "shortlog", "-sne", "HEAD")
     remote = core.git_run(main, "remote", "get-url", "origin")
     head_ref = core.git_run(main, "symbolic-ref", "--short", "refs/remotes/origin/HEAD")
@@ -242,7 +227,7 @@ def cmd_inspect(a) -> int:
     facts = {
         "main": str(main), "base": base or "main", "remote": remote.stdout.strip(),
         "authors": len([l for l in authors.stdout.splitlines() if l.strip()]),
-        "detected": found, "ios_markers": ios, "api_markers": api_markers,
+        "detected": found, **{f"{ad.name}_markers": ad.markers(main, files) for ad in core.all_adapters() if ad.markers},
         "money_files": money[:15], "money_count": len(money),
         "guides": [g for g in GUIDES if (main / g).exists()],
         "ci": [f for f in files if f.startswith(".github/workflows/")],
@@ -269,17 +254,12 @@ def cmd_bootstrap(a) -> int:
     else:
         copy = list(cfg.get("worktree", {}).get("copy", []))
         # Adapter may wire stack-specific defaults (e.g. API secrets → worktree.copy).
-        if not copy and ad:
-            wire = getattr(ad, "bootstrap_worktree_copy", None)
-            if wire:
-                wired = list(wire(main) or [])
-                if wired:
-                    copy = wired
-                    print(f"WIRED worktree.copy from secret files: {', '.join(copy)}")
+        if not copy:
+            copy = list(ad.bootstrap_worktree_copy(main))
+            if copy:
+                print(f"WIRED worktree.copy from secret files: {', '.join(copy)}")
     cfg.setdefault("worktree", {})["copy"] = copy
-    seal = getattr(ad, "seal_secret_excludes", None) if ad else None
-    if seal:
-        seal(main)
+    ad.seal_secret_excludes(main)
     for kv in a.set or []:
         if "=" not in kv or "." not in kv.split("=", 1)[0]:
             raise core.Usage(f"--set expects section.key=value, got {kv}")
@@ -291,6 +271,9 @@ def cmd_bootstrap(a) -> int:
                 continue
             check_probe(name, value)
         cfg.setdefault(section, {})[name] = value
+    if a.ci:  # everything that can refuse it comes before the first write
+        ci_workflow.refuse(main, cfg)
+        harness = ci_workflow.pin(a.ci, main)
     write_toml(main / ".harness" / "config.toml", cfg)
     print(f"WROTE .harness/config.toml (policy {a.policy}, adapter {a.adapter})")
 
@@ -298,6 +281,9 @@ def cmd_bootstrap(a) -> int:
     if not checks.exists():
         checks.write_text(REVIEW_CHECKS_HEADER)
         print("WROTE .harness/review-checks.md")
+
+    if a.ci:
+        ci_workflow.write(main, cfg, *harness)
 
     core.ensure_excludes(main)
     if a.policy == "team":
@@ -311,6 +297,9 @@ def cmd_bootstrap(a) -> int:
     except DenyManifestError as e:
         raise core.Fail(str(e)) from e
     print(f"MERGED {added} secret deny rule(s) into {settings.relative_to(main)}")
+    unapproved = approval.warning(main, cfg)
+    if unapproved:
+        print(f"UNAPPROVED {unapproved}. No run here is verified until then")
     return 0
 
 
@@ -365,271 +354,252 @@ def add_exclude(main: Path, entry: str) -> None:
             f.write(f"{entry}\n")
 
 
-def _adapter_count(cfg: dict):
-    """The adapter's own counter. iOS summary-or-case counting is not the generic one."""
-    ad = core.load_adapter(core.adapter_name(cfg))
-    counter = getattr(ad, "count_tests", None)
-    if callable(counter):
-        return counter
-    return importlib.import_module("adapters.generic").count_tests
-
-
-def _doctor_simulator(cfg: dict, main: Path) -> tuple[str, str]:
-    """Create and boot a simulator from the pin. Returns (udid, error)."""
-    ios = importlib.import_module("adapters.ios")
-    problem = ios.pin_problem(cfg, main)
-    if problem:
-        return "", problem
-    try:
-        runtime, devtype, _name = ios.claimed_device(cfg, main)
-    except RuntimeError as e:
-        return "", str(e)
-    created = subprocess.run([*ios.simctl(), "create", "harness-doctor", devtype, runtime],
-                             capture_output=True, text=True)
-    if created.returncode:
-        detail = created.stderr.strip() or created.stdout.strip() or f"exit {created.returncode}"
-        return "", f"simulator for the pin could not be created: {detail}"
-    lines = [line.strip() for line in created.stdout.splitlines() if line.strip()]
-    udid = lines[-1] if lines else ""
-    # The id is pasted into a shell command. A UUID cannot break out of it.
-    if not re.fullmatch(r"[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}", udid):
-        if udid:
-            subprocess.run([*ios.simctl(), "delete", udid], capture_output=True)
-        return "", "simulator for the pin could not be created: simctl create did not print a simulator id"
-    booted = subprocess.run([*ios.simctl(), "boot", udid], capture_output=True, text=True)
-    if booted.returncode:
-        subprocess.run([*ios.simctl(), "delete", udid], capture_output=True)
-        detail = booted.stderr.strip() or booted.stdout.strip() or f"exit {booted.returncode}"
-        return "", f"simulator {udid} did not boot: {detail}"
-    return udid, ""
-
-
-def _release_doctor_simulator(udid: str) -> None:
-    if not udid:
-        return
-    ios = importlib.import_module("adapters.ios")
-    subprocess.run([*ios.simctl(), "shutdown", udid], capture_output=True)
-    subprocess.run([*ios.simctl(), "delete", udid], capture_output=True)
-
-
 # ---------------------------------------------------------------- doctor
 
-def cmd_doctor(a) -> int:
-    results: list[tuple[str, str]] = []
+class Checkup:
+    """What the doctor's checks read, and what two of them add to their own PASS line."""
 
-    def check(name, fn):
+    def __init__(self, main: Path, full: bool):
+        self.main, self.full = main, full
+        self.cfg = core.load_config(main, check_adapter=False)
+        self.bad_adapter = core.adapter_problem(core.adapter_name(self.cfg))
+        self.hooks_python = ""  # the Python the hooks run on
+        self.tests_ran = ""     # how many tests the round trip ran
+
+
+# Each check returns its problem, or '' when it passes.
+
+def check_single_root(c: Checkup) -> str:
+    top = core.git(Path.cwd(), "rev-parse", "--show-toplevel")
+    return "" if Path(top).resolve() == c.main.resolve() else f"run from the main checkout, not {top}"
+
+
+def check_python(c: Checkup) -> str:
+    return "" if sys.version_info >= (3, 11) else f"python {sys.version.split()[0]} < 3.11"
+
+
+def check_hooks_interpreter(c: Checkup) -> str:
+    path, missing = _hook_launch().hooks_python()
+    if not path:
+        return missing
+    c.hooks_python = path
+    return ""
+
+
+def check_config(c: Checkup) -> str:
+    if not (c.main / ".harness" / "config.toml").exists():
+        return "no .harness/config.toml (run /harness:harness-init)"
+    if c.bad_adapter:
+        return c.bad_adapter
+    return "" if (c.cfg["commands"].get("test") or "").strip() else "no [commands] test configured"
+
+
+def check_base(c: Checkup) -> str:
+    remote, b = c.cfg["repo"]["remote"], c.cfg["repo"]["base"]
+    if core.git_run(c.main, "remote", "get-url", remote).returncode:
+        return f"no remote {remote}"
+    p = core.git_run(c.main, "ls-remote", "--exit-code", "--heads", remote, b)
+    return "" if p.returncode == 0 else f"base branch {b} not found on {remote}"
+
+
+def check_gh(c: Checkup) -> str:
+    p = core.gh("auth", "status", cwd=c.main)
+    return "" if p.returncode == 0 else "gh is not authenticated (`gh auth login`)"
+
+
+def check_tools(c: Checkup) -> str:
+    missing = []
+    for name in ("setup", "typecheck", "lint", "test"):
+        cmd = (c.cfg["commands"].get(name) or "").strip()
+        words = [w for w in cmd.split() if "=" not in w]
+        if words and not shutil.which(words[0]):
+            missing.append(f"{name}: `{words[0]}` not on PATH")
+    return "; ".join(missing)
+
+
+def check_excludes(c: Checkup) -> str:
+    exclude = Path(core.git(c.main, "rev-parse", "--path-format=absolute", "--git-path", "info/exclude"))
+    lines = exclude.read_text().splitlines() if exclude.exists() else []
+    want = core.excludes() + ([".harness/"] if c.cfg["repo"].get("policy") == "team" else [])
+    miss = [w for w in want if w not in lines]
+    return f"missing from .git/info/exclude: {', '.join(miss)}" if miss else ""
+
+
+def check_secret_deny(c: Checkup) -> str:
+    rules = []
+    for name in ("settings.json", "settings.local.json"):
+        p = c.main / ".claude" / name
+        if p.exists():
+            rules += json.loads(p.read_text()).get("permissions", {}).get("deny", [])
+    want = secret_deny_rules(secret_patterns(core.SECRET_GLOBS, c.cfg.get("secrets", {}).get("patterns")))
+    miss = [d for d in want if d not in set(rules)]
+    if not miss:
+        return ""
+    return f"{len(miss)} secret deny rule(s) missing, including {miss[0]} (re-run bootstrap)"
+
+
+def check_tracked_secrets(c: Checkup) -> str:
+    tracked = [f for f in tracked_files(c.main) if core.is_secret(f, c.cfg["secrets"].get("patterns", []))]
+    return f"secret-looking files are tracked by git: {', '.join(tracked[:5])}" if tracked else ""
+
+
+def check_probes(c: Checkup) -> str:
+    found = []
+    for name, command in c.cfg["probes"].items():
         try:
-            problem = fn()
-        except Exception as e:  # doctor reports, never crashes
+            problem = probe_problem(c.main, str(command))
+        except ValueError as e:
             problem = str(e)
-        results.append((name, problem or ""))
+        if problem:
+            found.append(f"{name}: {problem}")
+    return "; ".join(found)
 
-    main = core.main_root()
-    cfg = core.load_config(main, check_adapter=False)
-    bad_adapter = core.adapter_problem(core.adapter_name(cfg))
 
-    def single_root():
-        top = core.git(Path.cwd(), "rev-parse", "--show-toplevel")
-        return "" if Path(top).resolve() == main.resolve() else f"run from the main checkout, not {top}"
-
-    def python():
-        return "" if sys.version_info >= (3, 11) else f"python {sys.version.split()[0]} < 3.11"
-
-    hooks_py = None
-
-    def hooks_interpreter():
-        nonlocal hooks_py
-        launch = _hook_launch()
-        path = launch.resolve()
-        if not path:
-            return launch.INSTALL_MSG
-        hooks_py = path
+def check_round_trip(c: Checkup) -> str:
+    """Setup, typecheck and tests on the base, in a worktree of their own. Only with `--full`."""
+    if not c.full:
         return ""
-
-    def config():
-        if not (main / ".harness" / "config.toml").exists():
-            return "no .harness/config.toml (run /harness:harness-init)"
-        if bad_adapter:
-            return bad_adapter
-        return "" if (cfg["commands"].get("test") or "").strip() else "no [commands] test configured"
-
-    def base():
-        remote, b = cfg["repo"]["remote"], cfg["repo"]["base"]
-        if core.git_run(main, "remote", "get-url", remote).returncode:
-            return f"no remote {remote}"
-        p = core.git_run(main, "ls-remote", "--exit-code", "--heads", remote, b)
-        return "" if p.returncode == 0 else f"base branch {b} not found on {remote}"
-
-    def gh_auth():
-        p = core.gh("auth", "status", cwd=main)
-        return "" if p.returncode == 0 else "gh is not authenticated (`gh auth login`)"
-
-    def tools():
-        missing = []
-        for name in ("setup", "typecheck", "lint", "test"):
-            cmd = (cfg["commands"].get(name) or "").strip()
-            words = [w for w in cmd.split() if "=" not in w]
-            if words and not shutil.which(words[0]):
-                missing.append(f"{name}: `{words[0]}` not on PATH")
-        return "; ".join(missing)
-
-    def excludes():
-        exclude = Path(core.git(main, "rev-parse", "--path-format=absolute", "--git-path", "info/exclude"))
-        lines = exclude.read_text().splitlines() if exclude.exists() else []
-        want = list(core.EXCLUDES) + ([".harness/"] if cfg["repo"].get("policy") == "team" else [])
-        miss = [w for w in want if w not in lines]
-        return f"missing from .git/info/exclude: {', '.join(miss)}" if miss else ""
-
-    def deny():
-        rules = []
-        for name in ("settings.json", "settings.local.json"):
-            p = main / ".claude" / name
-            if p.exists():
-                rules += json.loads(p.read_text()).get("permissions", {}).get("deny", [])
-        want = secret_deny_rules(secret_patterns(core.SECRET_GLOBS, cfg.get("secrets", {}).get("patterns")))
-        miss = [d for d in want if d not in set(rules)]
-        if not miss:
-            return ""
-        return f"{len(miss)} secret deny rule(s) missing, including {miss[0]} (re-run bootstrap)"
-
-    def leaked():
-        tracked = [f for f in tracked_files(main) if core.is_secret(f, cfg["secrets"].get("patterns", []))]
-        return f"secret-looking files are tracked by git: {', '.join(tracked[:5])}" if tracked else ""
-
-    def hub_remote():
-        tasks = str(cfg.get("hub", {}).get("tasks_dir") or "").strip()
-        if not tasks:
-            return ""
-        hub = hub_root(main)
-        if hub is None:
-            return "hub tasks_dir is set but no hub.toml was found; backups stay on this machine"
-        if not core.git(hub, "remote", check=False).strip():
-            return "hub has no remote; backups stay on this machine"
-        return ""
-
-    def probes():
-        found = []
-        for name, command in cfg["probes"].items():
-            try:
-                problem = probe_problem(main, str(command))
-            except ValueError as e:
-                problem = str(e)
-            if problem:
-                found.append(f"{name}: {problem}")
-        return "; ".join(found)
-
-    round_note = [""]
-
-    def round_trip():
-        if not a.full:
-            return ""
-        root = main / ".worktrees" / "_doctor"
-        log = main / ".harness" / "doctor" / "round-trip.log"
-        if root.exists():
-            core.git(main, "worktree", "remove", "--force", str(root))
-        test_cmd = str(cfg["commands"].get("test") or "")
-        typecheck = str(cfg["commands"].get("typecheck") or "")
-        udid = ""
-
-        def open_worktree() -> list[str]:
-            log.parent.mkdir(parents=True, exist_ok=True)
-            start = f"{cfg['repo']['remote']}/{cfg['repo']['base']}"
-            if core.git_run(main, "rev-parse", "--verify", "--quiet", start).returncode:
-                start = cfg["repo"]["base"]
-            core.git(main, "worktree", "add", "--quiet", "--detach", str(root), start)
-            return core.prepare_worktree(main, cfg, root, log)
-
-        try:
-            # Every iOS test command contains {sim}, so skipping it let a regex
-            # that counts nothing report PASS. The pin names the device to create.
-            ios = str((cfg.get("adapter") or {}).get("name") or "") == "ios"
-            if ios and ("{sim}" in test_cmd or "{sim}" in typecheck):
-                udid, problem = _doctor_simulator(cfg, main)
-                if problem:
-                    return problem
-                test_cmd = test_cmd.replace("{sim}", udid)
-                typecheck = typecheck.replace("{sim}", udid)
-            if "{sim}" in test_cmd or "{mock_port}" in test_cmd:
-                notes = open_worktree()
-                bad = [n for n in notes if n.startswith("WARN")]
-                left = [token for token in ("{sim}", "{mock_port}") if token in test_cmd]
-                bad.append(f"test command still contains {' and '.join(left)}; the round trip did not run")
-                return "; ".join(bad)
-            notes = open_worktree()
-            bad = [n for n in notes if n.startswith("WARN")]
-            # iOS tests are `xcodebuild test-without-building`. The count is only
-            # real after typecheck, the same order `checks` and base_test_count use.
-            build = typecheck.replace("{root}", str(root)).strip()
-            if build:
-                build_log = log.parent / "typecheck.log"
-                built = core.run_command(build, root, build_log)
-                if built.get("raw_exit"):
-                    why = built.get("why") or f"exit {built['exit']}"
-                    bad.append(f"typecheck failed on base ({why}) → {build_log}")
-                    return "; ".join(bad)
-            regex = str(cfg["commands"].get("tests_ran_regex") or "")
-            res = core.run_command(test_cmd.replace("{root}", str(root)), root, log, regex, _adapter_count(cfg))
-            text = log.read_text() if log.exists() else ""
-            n = res.get("tests_ran")
-            if res.get("raw_exit"):
-                bad.append(f"test command failed on base ({res.get('why', 'exit ' + str(res['exit']))}) → {log}")
-            elif n is not None and n < 0:
-                bad.append("tests_ran_regex is empty: 0-tests-ran cannot be detected")
-            elif n == 0 and regex and re.search(regex, text):
-                bad.append(f"tests_ran_regex captured 0 tests → {log}")
-            elif n == 0:
-                bad.append(f"tests_ran_regex matched nothing → {log}")
-            elif res["exit"]:
-                bad.append(f"test command failed on base ({res.get('why', 'exit ' + str(res['exit']))}) → {log}")
-            elif isinstance(n, int) and n > 0:
-                round_note[0] = f" — {n} test" if n == 1 else f" — {n} tests"
-            return "; ".join(bad)
-        finally:
-            _release_doctor_simulator(udid)
-            if root.exists():
-                core.git(main, "worktree", "remove", "--force", str(root), check=False)
-                core.git(main, "worktree", "prune", check=False)
-
-    check("main checkout (single root)", single_root)
-    check("python ≥ 3.11", python)
-    check("hooks interpreter", hooks_interpreter)
-    check("config and adapter", config)
-    check("base branch on remote", base)
-    check("gh authenticated", gh_auth)
-    check("command tools on PATH", tools)
-    check("git excludes", excludes)
-    check("secret deny rules", deny)
-    check("no tracked secret files", leaked)
-    if cfg.get("probes"):
-        check("probe scripts", probes)
-    check("worktree round trip: setup + tests on base" + ("" if a.full else " (skipped; --full)"), round_trip)
-    hub_warn = hub_remote()
-    ad = None if bad_adapter else core.load_adapter(core.adapter_name(cfg))
-    for name, fn in getattr(ad, "doctor_checks", lambda *_: [])(main, cfg):
-        check(name, fn)
-
-    failed = False
-    for name, problem in results:
-        detail = ""
-        if name == "hooks interpreter" and not problem and hooks_py:
-            detail = f" — {hooks_py}"
-        if name.startswith("worktree round trip") and not problem and round_note[0]:
-            detail = round_note[0]
-        print(f"{'PASS' if not problem else 'FAIL'} {name}{'' if not problem else ' — ' + problem}{detail}")
-        failed |= bool(problem)
-    if hub_warn:
-        print(f"WARN hub remote — {hub_warn}")
-    missing_globs = risk.unmatched_globs(tracked_files(main), cfg)
-    if missing_globs:
-        print(f"WARN sensitive — glob matches no file: {', '.join(missing_globs)}")
+    root = c.main / ".worktrees" / "_doctor"
+    log = c.main / ".harness" / "doctor" / "round-trip.log"
+    if root.exists():
+        core.git(c.main, "worktree", "remove", "--force", str(root))
+    test_cmd = str(c.cfg["commands"].get("test") or "")
+    typecheck = str(c.cfg["commands"].get("typecheck") or "")
     try:
-        plugin_detail = plugin_freshness.plugin_warning(plugin_freshness.plugin_root())
+        ad = core.load_adapter(core.adapter_name(c.cfg))
+        with ad.trial(c.cfg, c.main, f"{test_cmd}\n{typecheck}") as values:
+            for token, value in values.items():
+                test_cmd, typecheck = test_cmd.replace(token, value), typecheck.replace(token, value)
+            return "; ".join(run_on_base(c, ad, root, log, test_cmd, typecheck))
+    finally:
+        if root.exists():
+            core.git(c.main, "worktree", "remove", "--force", str(root), check=False)
+            core.git(c.main, "worktree", "prune", check=False)
+
+
+def open_base_worktree(c: Checkup, root: Path, log: Path) -> list[str]:
+    log.parent.mkdir(parents=True, exist_ok=True)
+    start = f"{c.cfg['repo']['remote']}/{c.cfg['repo']['base']}"
+    if core.git_run(c.main, "rev-parse", "--verify", "--quiet", start).returncode:
+        start = c.cfg["repo"]["base"]
+    core.git(c.main, "worktree", "add", "--quiet", "--detach", str(root), start)
+    return core.prepare_worktree(c.main, c.cfg, root, log)
+
+
+def run_on_base(c: Checkup, ad, root: Path, log: Path, test_cmd: str, typecheck: str) -> list[str]:
+    """What went wrong. A clean run leaves its test count in `c.tests_ran`."""
+    bad = [n for n in open_base_worktree(c, root, log) if n.startswith("WARN")]
+    left = [slot.token for slot in core.slots() if slot.trial and slot.token in test_cmd]
+    if left:
+        return [*bad, f"test command still contains {' and '.join(left)}; the round trip did not run"]
+    # iOS tests are `xcodebuild test-without-building`. The count is only
+    # real after typecheck, the same order `checks` and base_test_count use.
+    build = typecheck.replace("{root}", str(root)).strip()
+    if build:
+        build_log = log.parent / "typecheck.log"
+        built = core.run_command(build, root, build_log)
+        if built.get("raw_exit"):
+            why = built.get("why") or f"exit {built['exit']}"
+            return [*bad, f"typecheck failed on base ({why}) → {build_log}"]
+    regex = str(c.cfg["commands"].get("tests_ran_regex") or "")
+    res = core.run_command(test_cmd.replace("{root}", str(root)), root, log, regex, ad.count_tests)
+    text = log.read_text() if log.exists() else ""
+    n = res.get("tests_ran")
+    failed = f"test command failed on base ({res.get('why', 'exit ' + str(res['exit']))}) → {log}"
+    if res.get("raw_exit"):
+        bad.append(failed)
+    elif n is not None and n < 0:
+        bad.append("tests_ran_regex is empty: 0-tests-ran cannot be detected")
+    elif n == 0 and regex and re.search(regex, text):
+        bad.append(f"tests_ran_regex captured 0 tests → {log}")
+    elif n == 0:
+        bad.append(f"tests_ran_regex matched nothing → {log}")
+    elif res["exit"]:
+        bad.append(failed)
+    elif isinstance(n, int) and n > 0:
+        c.tests_ran = f"{n} test" if n == 1 else f"{n} tests"
+    return bad
+
+
+CHECKS = (
+    ("main checkout (single root)", check_single_root),
+    ("python ≥ 3.11", check_python),
+    ("hooks interpreter", check_hooks_interpreter),
+    ("config and adapter", check_config),
+    ("base branch on remote", check_base),
+    ("gh authenticated", check_gh),
+    ("command tools on PATH", check_tools),
+    ("git excludes", check_excludes),
+    ("secret deny rules", check_secret_deny),
+    ("no tracked secret files", check_tracked_secrets),
+    ("probe scripts", check_probes),
+    ("worktree round trip: setup + tests on base", check_round_trip),
+)
+
+
+def problem_of(check, *args) -> str:
+    try:
+        return check(*args) or ""
+    except Exception as e:  # doctor reports, never crashes
+        return str(e)
+
+
+def core_checks(c: Checkup) -> list[tuple[str, str, str]]:
+    """A row for each check: its name, its problem or '', and what a PASS adds."""
+    rows = []
+    for name, check in CHECKS:
+        if check is check_probes and not c.cfg.get("probes"):
+            continue
+        problem = problem_of(check, c)
+        detail = {check_hooks_interpreter: c.hooks_python, check_round_trip: c.tests_ran}.get(check, "")
+        skipped = " (skipped; --full)" if check is check_round_trip and not c.full else ""
+        rows.append((name + skipped, problem, detail if not problem else ""))
+    return rows
+
+
+def hub_warning(main: Path, cfg: dict) -> str:
+    if not str(cfg.get("hub", {}).get("tasks_dir") or "").strip():
+        return ""
+    hub = hub_root(main)
+    if hub is None:
+        return "hub tasks_dir is set but no hub.toml was found; backups stay on this machine"
+    if not core.git(hub, "remote", check=False).strip():
+        return "hub has no remote; backups stay on this machine"
+    return ""
+
+
+def globs_warning(main: Path, cfg: dict) -> str:
+    missing = risk.unmatched_globs(tracked_files(main), cfg)
+    return f"glob matches no file: {', '.join(missing)}" if missing else ""
+
+
+def plugin_warning() -> str:
+    try:
+        return plugin_freshness.plugin_warning(plugin_freshness.plugin_root())
     except Exception as e:  # a stale-plugin warning never fails doctor
-        plugin_detail = f"could not read plugin git state: {e}"
-    if plugin_detail:
-        print(f"WARN plugin — {plugin_detail}")
+        return f"could not read plugin git state: {e}"
+
+
+def cmd_doctor(a) -> int:
+    c = Checkup(core.main_root(), a.full)
+    rows = core_checks(c)
+    hub = hub_warning(c.main, c.cfg)
+    if not c.bad_adapter:
+        rows += [(name, problem_of(check), "") for name, check in
+                 core.load_adapter(core.adapter_name(c.cfg)).doctor_checks(c.main, c.cfg)]
+    for name, problem, detail in rows:
+        print(f"{'FAIL' if problem else 'PASS'} {name}" + "".join(f" — {text}" for text in (problem, detail) if text))
+    if hub:
+        print(f"WARN hub remote — {hub}")
+    for name, warning in (("approved config", lambda: approval.warning(c.main, c.cfg)),
+                          ("sensitive", lambda: globs_warning(c.main, c.cfg)),
+                          ("plugin", plugin_warning)):
+        text = warning()
+        if text:
+            print(f"WARN {name} — {text}")
+    failed = any(problem for _, problem, _ in rows)
     print("DOCTOR FAIL" if failed else "DOCTOR OK")
-    if bad_adapter:
+    if c.bad_adapter:
         return 2  # as every other command does: nothing works until the name is fixed
     return 1 if failed else 0
 
@@ -738,7 +708,7 @@ def take_snapshot(dest: str | None = None) -> int:
         if core.is_secret(str(rel), extra) or rel.suffix == ".log":
             raise core.Fail(f"refused: {rel} looks like a secret or log file")
         text = src.read_text(errors="ignore")
-        for pattern, what in SECRET_VALUES:
+        for pattern, what in core.SECRET_VALUES:
             if re.search(pattern, text):
                 raise core.Fail(f"refused: {rel} contains what looks like {what}; remove it and retry")
     manifest = "".join(f"{sha(src)}  {rel}\n" for src, rel in pairs)
@@ -827,10 +797,13 @@ def register(sub) -> None:
     s = sub.add_parser("bootstrap", help="write .harness/ config, excludes and secret deny rules")
     s.add_argument("--policy", required=True, choices=["team", "solo"],
                    help="team: harness files git-excluded and backed up; solo: committed")
-    s.add_argument("--adapter", default="generic", choices=["generic", "ios", "api"])
+    s.add_argument("--adapter", default=core.DEFAULT_CONFIG["adapter"]["name"], choices=[ad.name for ad in core.all_adapters()])
     s.add_argument("--money", choices=["yes", "no"], default="no", help="does the app move money or value")
     s.add_argument("--base")
     s.add_argument("--copy", nargs="*", help="untracked files copied into each worktree (e.g. .env)")
+    s.add_argument("--ci", nargs="?", const="installed", metavar="OWNER/REPO@COMMIT",
+                   help="also write the workflow that runs the Verifier's checks and Proof replay on each run's PR. It "
+                        "pins the harness to this checkout's commit, or to the one given")
     s.add_argument("--set", nargs="*", action="extend", metavar="SECTION.KEY=VALUE",
                    help="section.key=value; repeat the flag or pass several values after one")
     s.set_defaults(fn=cmd_bootstrap)

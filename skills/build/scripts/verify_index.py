@@ -8,6 +8,7 @@ import re
 
 import api_calls
 import core
+import verification
 
 
 def unquoted_waiver_ids(text: str) -> set[str]:
@@ -49,14 +50,22 @@ def tag_alignment_problems(areas: list[str], items: list[dict]) -> list[str]:
     return problems
 
 
-def run_waivers(r: core.Run) -> dict[str, str]:
-    c = r.contract()
-    return core.contract_waivers(c["text"]) if c else {}
+def run_waivers(r: core.Run, items: list[dict]) -> dict[str, str]:
+    """Item id → the owner's words, from what a run cannot write: a contract on the base, the copy the owner approved,
+    or a Waiver recorded with an Owner token. A recorded one ends when the item no longer reads as it did."""
+    import recheck  # its imports read this module
+    found = {}
+    for text in recheck.owner_contracts(r):
+        found.update(core.contract_waivers(text))
+    texts = {it["id"]: " ".join(it["text"].split()) for it in items}
+    found.update({item: row["words"] for item, row in verification.waived(r.main, r.key).items()
+                  if texts.get(item) == row["what"]})
+    return found
 
 
 def waived_ids(r: core.Run) -> set[str]:
     items = core.parse_intent(r.dir / "intent.md")
-    waivers = run_waivers(r)
+    waivers = run_waivers(r, items)
     latest, _ = proofs_on_build(r)
     return {it["id"] for it in items if core.proof_is_waived(it, latest.get(it["id"]), waivers)}
 
@@ -120,7 +129,7 @@ def proofs_on_build(r: core.Run) -> tuple[dict, dict]:
 
     A companion is an e2e proof beside a device item. It does not replace that item's result.
     """
-    build = r.build_id()
+    build = r.build_fingerprint()
     latest, companions = {}, {}
     for p in core.proofs(r):
         if p.get("build") != build:
@@ -132,16 +141,65 @@ def proofs_on_build(r: core.Run) -> tuple[dict, dict]:
     return latest, companions
 
 
+# A command that goes through the harness reads the run's folder and calls the run's own server.
+_HARNESS_COMMAND = re.compile(r"""(?:^|[\s'"`/;|&(])harness(?:\.py)?['"]?\s+\w""")
+
+
+def why_not_replayed(row: dict, config: dict, ad) -> str:
+    """Why the Verifier cannot replay this passed Proof, or '' when it can. What it cannot is Run-attested."""
+    method = str(row.get("method", ""))
+    base = method.split(":")[0]
+    if not core.REPLAYS.get(base):
+        return f"a {base} result cannot be replayed"
+    cmd = row.get("replay") or row.get("cmd") or ""
+    if not cmd:
+        return "" if base == "static" else "only an evidence file was recorded, with no command to replay"
+    if "***" in cmd:
+        return "its command held a secret, which was not kept"
+    if _HARNESS_COMMAND.search(cmd):
+        return "it is a live probe: the command goes through the harness, against the run's own server"
+    if (base in ("api", "mock") or core.server_slots(cmd)) and not ad.serves(config, method):
+        return "the Verifier has no server of its own for it"
+    return ""
+
+
+def run_attested(r: core.Run) -> dict[str, dict]:
+    """Each item only the run vouches for, with its risk areas and why it cannot be replayed."""
+    import learn  # it reads `risk`, which reads this module
+    ad, latest, out = core.adapter(r), proofs_on_build(r)[0], {}
+    owner = learn.device_results(r.dir)
+    for it in core.parse_intent(r.dir / "intent.md"):
+        row = latest.get(it["id"]) or {}
+        why = why_not_replayed(row, r.config, ad) if row.get("result") == "pass" else ""
+        if not why and owner.get(it["id"], {}).get("result") == "pass":
+            why = "a device result cannot be replayed"
+        if why:
+            out[it["id"]] = {"areas": it["areas"], "why": why}
+    return out
+
+
+def undisclosed(proof_section: str, attested) -> list[str]:
+    """The Run-attested items that a PR's `## Proof` does not call that."""
+    return [f"`## Proof` must say {item} is Run-attested: the Verifier cannot replay it" for item in attested
+            if not any(re.search(r"(?i)\brun-attested\b", line) for line in item_lines(proof_section, item))]
+
+
+def item_lines(proof_section: str, item: str) -> list[str]:
+    return [line for line in proof_section.splitlines() if re.search(rf"\b{item}\b", line)]
+
+
 def verify_problems(r: core.Run) -> tuple[list[str], list[str], list[dict]]:
     """(problems, lines of INDEX.md, item rows)."""
     intent_path = r.dir / "intent.md"
     items = core.parse_intent(intent_path)
     text = intent_path.read_text()
     c = r.contract()
-    waivers = core.contract_waivers(c["text"]) if c else {}
+    waivers = run_waivers(r, items)
+    claimed = core.contract_waivers(c["text"]) if c else {}
     unquoted = unquoted_waiver_ids(c["text"]) if c else set()
-    build = r.build_id()
+    build = r.build_fingerprint()
     latest, companions = proofs_on_build(r)
+    attested = run_attested(r)
     problems, rows = [], []
     if c and c["acceptance"] and len(c["acceptance"]) != len(items):
         problems.append(f"contract has {len(c['acceptance'])} acceptance items, intent.md has {len(items)}")
@@ -162,7 +220,11 @@ def verify_problems(r: core.Run) -> tuple[list[str], list[str], list[dict]]:
                     problems.append(
                         f"{it['id']}: waiver under ## Waivers needs the owner's words in double quotes")
                 elif it["risk"]:
-                    problems.append(f"{it['id']}: a risk item not verified needs an owner waiver under ## Waivers")
+                    why = (" The run's copy of the contract has one, which counts only from a contract on the base or "
+                           "one the owner approved." if it["id"] in claimed else "")
+                    problems.append(f"{it['id']}: a risk item not verified needs an owner waiver under ## Waivers, or one "
+                                    f"the owner records: `harness owner-token {r.key} waive {it['id']} \"<their words>\"`, "
+                                    f"then `harness owner {r.key} waive {it['id']}`.{why}")
         else:
             state = "PASS"
             why = api_calls.problem(p.get("calls")) if p["method"].split(":")[0] == "api" else ""
@@ -187,5 +249,6 @@ def verify_problems(r: core.Run) -> tuple[list[str], list[str], list[dict]]:
         label = ""
         if row.get("areas"):
             label = " (" + ", ".join(f"risk:{area}" for area in row["areas"]) + ")"
-        lines.append(f"| {row['id']}{label} | {row['method']} | {row['state']} | {ev} | {row['text']} |")
+        state = f"{row['state']} (Run-attested)" if row["state"] == "PASS" and row["id"] in attested else row["state"]
+        lines.append(f"| {row['id']}{label} | {row['method']} | {state} | {ev} | {row['text']} |")
     return problems, lines, rows

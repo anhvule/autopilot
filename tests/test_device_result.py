@@ -29,7 +29,7 @@ class DeviceResult(unittest.TestCase):
     def test_pass_updates_the_pr_proof_line(self):
         r = self.r
         self.deliver()
-        code, out = r.h("owner", "ABC-1", "device-result", "A2", "pass", "--note", "total reads 12.50")
+        code, out = r.owner("device-result", "A2", "pass", "--note", "total reads 12.50")
         self.assertEqual(code, 0, out)
         self.assertIn("PR UPDATED", out)
         line = next(l for l in self.pr_body().splitlines() if l.startswith("- A2 "))
@@ -43,12 +43,12 @@ class DeviceResult(unittest.TestCase):
                              for p in map(json.loads, (r.run_dir / "verify" / "proofs.jsonl").read_text().splitlines())))
         card = json.loads((r.run_dir / "scorecard.json").read_text())
         self.assertEqual(card["grade"], "A")
-        self.assertEqual(r.h("task-status")[1].strip(), "no delivered run owes a device result")
+        self.assertEqual(r.h("task-status")[1].strip(), "no finished run owes a device result")
 
     def test_fail_records_a_change_request_and_regrades(self):
         r = self.r
         self.deliver()
-        code, out = r.h("owner", "ABC-1", "device-result", "A2", "fail", "--note", "total stays 0")
+        code, out = r.owner("device-result", "A2", "fail", "--note", "total stays 0")
         self.assertEqual(code, 0, out)
         self.assertIn("grade now C", out)
         events = [json.loads(l) for l in (r.run_dir / "owner-events.jsonl").read_text().splitlines()]
@@ -58,16 +58,16 @@ class DeviceResult(unittest.TestCase):
 
     def test_fail_needs_a_note(self):
         self.deliver()
-        code, out = self.r.h("owner", "ABC-1", "device-result", "A2", "fail")
+        code, out = self.r.owner("device-result", "A2", "fail")
         self.assertEqual(code, 2, out)
         self.assertFalse((self.r.run_dir / "device-results.jsonl").exists())
 
     def test_a_non_device_item_is_refused(self):
         self.deliver()
-        code, out = self.r.h("owner", "ABC-1", "device-result", "A1", "pass", "--note", "x")
+        code, out = self.r.owner("device-result", "A1", "pass", "--note", "x")
         self.assertEqual(code, 2, out)
         self.assertIn("device item", out)
-        code, out = self.r.h("owner", "ABC-1", "device-result", "A9", "pass", "--note", "x")
+        code, out = self.r.owner("device-result", "A9", "pass", "--note", "x")
         self.assertEqual(code, 2, out)
         self.assertFalse((self.r.run_dir / "device-results.jsonl").exists())
 
