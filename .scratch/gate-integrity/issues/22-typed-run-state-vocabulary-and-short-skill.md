@@ -4,7 +4,7 @@
 
 **Blocked by:** 20
 
-**Status:** ready-for-agent
+**Status:** done
 
 **Decided by the owner, 2026-12-27:**
 
@@ -16,5 +16,5 @@
 - [x] Booleans are booleans; each key is named once; the file format is unchanged
 - [x] `cmd_review` and `cmd_doctor` are split along record, resolve, status and per-check lines
 - [x] `lesson` becomes Review check, `build id` becomes Build fingerprint, and Tower stops using verdict for handoff text, in code, output and Scorecard keys, with old Scorecards still readable
-- [ ] The build skill is under 2,000 words, the rest moved to references, and a selftest holds the budget
-- [ ] Selftests cover each case above; `python3 selftest.py` passes; plugin version bumped
+- [x] The build skill is under 2,000 words, the rest moved to references, and a selftest holds the budget
+- [x] Selftests cover each case above; `python3 selftest.py` passes; plugin version bumped

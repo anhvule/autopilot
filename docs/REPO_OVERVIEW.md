@@ -37,7 +37,7 @@ Plugin metadata: [`.claude-plugin/plugin.json`](../.claude-plugin/plugin.json) (
 | `skills/build/` | Goal-first build skill + `scripts/harness.py` checkers |
 | `skills/build/scripts/` | `harness.py` (the CLI), `core.py` (the library every other module imports), `verify_index.py`, `pull_request.py`, `bootstrap.py`, `learn.py`, `trigger.py`, `tracker.py` and `keychain.py` (shared by Autopilot and Tower), adapters |
 | `skills/build/scripts/adapters/` | The registry (`__init__.py`), the hooks an adapter may give (`protocol.py`), and `generic.py`, `api.py`, `ios.py`, `ios_guard.py`, `ios_mock.py` |
-| `skills/build/references/` | Ticket contract, run files, iOS rules |
+| `skills/build/references/` | What only some runs need: investigate, starting, reviews, proving, delivering, the owner's answers, after the PR; plus the ticket contract, run files, and the iOS and API rules |
 | `skills/build-cleanup/` | Post-merge cleanup |
 | `skills/harness-init/` | Bootstrap `.harness/` in a target repo |
 | `skills/hub/` | Optional planning hub: `hub.py` (the CLI), `hub_tasks.py` (registry, task folders, decisions), `spec.py` (spec pipeline) |
