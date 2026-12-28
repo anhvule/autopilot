@@ -161,7 +161,7 @@ The owner reads every PR the harness delivers, and relies on two things to decid
 - A command (proposed: `harness review` status) lists the reviewers this round needs and the range each still has to read. The build skill dispatches what it lists.
 - The cap is checked when a round's last required reviewer is recorded. Round 3 or later with a P1/P2 open sets an owner wait, writes one Needs-you entry and exits 3, like the Retry cap.
 - The owner's answer is an owner event (proposed `another-round`) that allows one more round. Until it exists, a review at a new commit is refused, and clearing the wait does not lift the cap. It does not lower the Grade.
-- An owner `fix` resets the count. The reset is a function that PR lifecycle 05 (`harness sync`) calls after a merge.
+- An owner `fix` resets the count. `harness sync` does not: the owner decided so in PR lifecycle 05 (2026-12-28), because a run could otherwise sync its way out of the cap. Reviewing a merge that `sync` made with no conflict adds no round.
 - Later rounds give each reviewer the earlier findings with their outcomes. The fresh-eyes reviewer gets only file, line and summary.
 
 ### Finding origin and rejections
@@ -234,6 +234,6 @@ The first row that applies wins:
 - **Order.** Sensitive paths come second because they close the gap this track was put first for. The baseline (04) comes before any prompt change. Tickets 05, 07 and 09 each change a reviewer or add one, so each ends with a new score.
 - **Cost.** The eval command's proof run, the baseline and each re-score run real reviewers. Those tickets ask the owner first.
 - **Limits.** Planted bugs are easier than real ones, so a score shows a reviewer got worse, not that it is good. Models also vary between runs, which is why a lower score can be accepted with a reason.
-- **PR lifecycle 05.** `harness sync` needs a review of only the merge delta. It should use these rounds and reset the count after the merge.
+- **PR lifecycle 05.** `harness sync` uses these rounds: each reviewer reads on from the commit it last covered. It does not reset the count (see Review rounds above).
 - **What to look at afterwards.** After five delivered runs, read the rounds per run, rejections by reason, and Escapes whose layer is `review`. Those numbers decide whether voting or a larger eval set is worth building.
 - The idea for this track came from the owner's note on AI code review, which covers two public talks and the Claude Code team's post. The decisions adapt it to one owner, draft-only delivery and script-decided labels.

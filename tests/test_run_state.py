@@ -82,6 +82,7 @@ OWNED_BEFORE = (
     (("size_*", "sensitive_paths", "undo"), "harness risk <T>"),
     (("escape_run",), "harness owner <T> go"),
     (("tx_*",), "harness ios tx arm|disarm <T>"),
+    (("base_was", "sync_base", "sync_merges"), "harness sync <T>"),  # new with pr lifecycle 05
 )
 
 

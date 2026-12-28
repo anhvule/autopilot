@@ -14,6 +14,7 @@ import learn
 import probes
 import review_rounds
 import risk
+import stale_base
 import verify_index
 
 
@@ -79,6 +80,7 @@ def pr_body_problems(r: core.Run, body: str, forward: bool = False) -> list[str]
 
 def cmd_pr(a) -> int:
     r = core.Run(a.key).require()
+    stale_base.settle(r)
     s = r.state()
     body_file = Path(a.body_file).expanduser().resolve()  # gh runs in the run root, not where the caller stood
     if not body_file.is_file():
