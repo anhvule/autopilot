@@ -16,7 +16,7 @@
 - `inspect` prints the suggestions under `docs_watch`. `bootstrap --set "docs.watch.<glob>=<doc path>"` writes one rule and an empty value removes it. Any other `docs.` key is a usage error.
 - `doctor` checks against the tracked files of the configured remote base, or of the local base branch when the remote one is not here. It uses the gate's own matching (`docs_pass.split`), so case does not count and `./docs/api.md` fails.
 - A section that is no table (`docs = 1`, `[[docs]]`) was a traceback, for every section. It is a usage error that names the section and the file.
-- `<!--` in a code span or a fence is no comment (from 06's review).
+- Dropped after the review: `<!--` in a code span or a fence was to be no comment (from 06's review). Telling them apart takes GitHub's own parser. The version built here counted waivers GitHub hides, in four shapes. `<!--` counts as a comment wherever it is, as in 06, and the refusal now says when that is why.
 
 **Choices the brief left open:**
 
@@ -25,14 +25,14 @@
 - A folder that holds docs too gets one rule for each file type in it (`schema/**/*.sql`), so no suggestion covers a doc.
 - A glob that matches only its own doc fails `doctor`: the gate would never ask.
 - `[docs]` with an empty `watch` table gets a PASS row. An empty `[docs]` gets no row.
-- `docs_pass.visible` is no Markdown parser. Where it cannot be sure what is code, `<!--` counts as a comment, so a waiver the owner cannot see is refused rather than counted.
 - From #88 (`482ee3e`, `e817c66`): `docs_watch`, the `--set` form and the two doctor messages. Not ported: its matcher, matching a doc by a part of a word (`client.md` for the CLI), and the fallback to `README.md`.
 
 **Known limits:**
 
 - Schema and CLI folders are found in the root and in `src/` only, and an OpenAPI file by its name. The owner can name any other rule.
 - `doctor` does not fetch: it reads the remote base as last fetched.
-- A waiver is refused, though the owner sees it, below a `<!--` quoted in a span over two lines, in a fence nested four spaces or deeper, or in indented code.
+- A waiver is refused, though the owner sees it, below a `<!--` quoted in code. The way out is to put it above.
+- GitHub also hides `<![CDATA[…]]>` and `<?…?>`. A waiver in one counts, as it did in 06.
 - A glob that contains `=` can be written only by hand.
 
 

@@ -16,6 +16,8 @@ import core
 import risk
 
 WAIVER = "Docs: none needed for {doc} — <reason>"
+HIDDEN = (". The body has that line, but in an HTML comment or below a `<!--` that nothing closes. One quoted in code "
+          "counts too: put the line above it")
 MALFORMED = '[docs] watch must be a table of "<code glob>" = "<doc path>"'
 
 
@@ -34,75 +36,13 @@ def split(glob: str, doc: str, paths: list[str]) -> tuple[list[str], list[str]]:
     return own, [path for path in paths if path not in own and risk.glob_match(path, glob)]
 
 
-# ---------------------------------------------------------------- what the PR's reader sees
-
-_FENCE = re.compile(r"(`{3,})[^`]*$|(~{3,})")
-_LEAD = re.compile(r"[ \t>]*(?:(?:[-*+]|\d+[.)])[ \t>]+)*")            # indent, quote and list markers
-_PLAIN_LEAD = re.compile(r" {0,3}(?:(?:[-*+]|\d{1,9}[.)]) {1,4})?")  # where a fence is one for certain
-_RAW_HTML = re.compile(r"(?i)<(?:pre|script|style|textarea)\b")      # a blank line does not end these
-_INLINE = re.compile(r"\\[\\`<]|`+|<!--")
-_COMMENT = re.compile("<!--")
-CODE, PARAGRAPH, REST = 0, 1, 2  # is code honored; or not until a blank line; or not in the rest of the body
-
-
 def visible(body: str) -> str:
-    """The body without its HTML comments, closed or not. `<!--` in a code span or a fence is text.
+    """The body without its HTML comments, closed or not.
 
-    This is no Markdown parser. Where it cannot be sure what is code (a span over two lines, HTML, a fence deep in a
-    list), it takes `<!--` for a comment: a waiver is then refused, never counted while the owner cannot see it.
+    `<!--` quoted in code counts as one too. Telling them apart takes GitHub's own parser, and each mistake would
+    count a waiver the owner cannot see. This way the mistakes only refuse one, and the refusal says why.
     """
-    out, hidden, unsure, fence = [], False, CODE, None
-    for line in body.replace("\r\n", "\n").split("\n"):
-        text, indent = line.strip(), len(line) - len(line.lstrip(" "))
-        if fence:
-            mark, width = fence
-            closes = len(text) >= len(mark) and set(text) == {mark[0]}
-            if (closes and indent != width) or (text and indent < width):  # not plain where this fence ends
-                fence, unsure = None, REST
-            else:
-                fence = None if closes else fence
-                out.append(line + "\n")
-                continue
-        if not text and unsure == PARAGRAPH:
-            unsure = CODE
-        lead = _LEAD.match(line)[0]
-        rest = line[len(lead):]
-        if rest.startswith("<") and not rest.startswith("<!--"):
-            unsure = max(unsure, REST if _RAW_HTML.match(rest) else PARAGRAPH)
-        opened = _FENCE.match(rest)
-        if opened and (hidden or unsure or not _PLAIN_LEAD.fullmatch(lead)):
-            unsure = REST
-        elif opened:
-            fence = (opened[1] or opened[2], len(lead))
-            out.append(line + "\n")
-            continue
-        at, literal = 0, bool(unsure)
-        while True:
-            if hidden:
-                end = line.find("-->", at)
-                if end < 0:
-                    break
-                hidden, literal, at = False, True, end + 3
-                if "`" in line[at:]:
-                    unsure = max(unsure, PARAGRAPH)
-            found = (_COMMENT if literal else _INLINE).search(line, at)
-            if not found:
-                out.append(line[at:] + "\n")
-                break
-            end = found.end()
-            if found[0] == "<!--":
-                out.append(line[at:found.start()])
-                hidden, at = True, end
-                continue
-            if found[0][0] == "`":
-                closing = re.compile(rf"(?<!`){found[0]}(?!`)").search(line, end)
-                if closing:
-                    end = closing.end()
-                else:
-                    literal, unsure = True, max(unsure, PARAGRAPH)
-            out.append(line[at:end])
-            at = end
-    return "".join(out)
+    return re.sub(r"(?s)<!--.*?(?:-->|\Z)", "", body)
 
 
 # ---------------------------------------------------------------- the gate
@@ -123,8 +63,9 @@ def problems(cfg: dict, root: Path, head: str, changed: list[str], body: str) ->
         own, hits = split(glob, doc, changed)
         updated = any(core.git_run(root, "cat-file", "-e", f"{head}:{path}").returncode == 0 for path in own)
         if hits and not updated and not waived(notes, doc):
+            hint = HIDDEN if waived(core.sections(body).get("notes", ""), doc) else ""
             out.append(f"`{glob}` changed ({', '.join(hits[:3])}) but {doc} was not updated: update it, or add "
-                       f"`{WAIVER.format(doc=doc)}` under the PR's `## Notes`")
+                       f"`{WAIVER.format(doc=doc)}` under the PR's `## Notes`{hint}")
     return out
 
 

@@ -8,6 +8,7 @@ from test_docs_pass import ASKED, MALFORMED, WAIVER, Run, body
 from test_harness import PR_BODY
 
 ROW = "docs watch rules"
+HIDDEN = ". The body has that line, but in an HTML comment or below a `<!--` that nothing closes."
 
 
 class Setup(unittest.TestCase):
@@ -109,6 +110,15 @@ class Suggested(Setup):
     def test_only_what_the_base_has_is_suggested(self):
         self.add(["bin/tool", "docs/cli.md"], push=False)
         self.assertEqual(json.loads(self.r.h("inspect")[1])["docs_watch"], {})
+
+    def test_a_config_that_cannot_be_read_still_gives_the_other_facts(self):
+        self.add(["bin/tool", "docs/cli.md"])
+        for wrong in ("this is [not toml", "docs = 1\n"):
+            self.path.write_text(wrong)
+            code, out = self.r.h("inspect")
+            self.assertEqual(code, 0, out)
+            facts = json.loads(out)
+            self.assertEqual((facts["docs_watch"], facts["has_config"]), ({}, True))
 
     def test_a_repo_with_no_commit_still_gets_its_facts(self):
         empty = self.r.main.parent / "empty"
@@ -242,55 +252,52 @@ class NoTable(Setup):
 
 
 class Comments(Run):
-    """`<!--` in code is text the owner reads. In a real comment it hides what follows, closed or not."""
+    """`<!--` hides the waiver below it until `-->`, also when it is quoted in code. The refusal says so."""
 
-    def ask(self, *lines, what=""):
+    def ask(self, *lines, what="", eol="\n"):
         path = self.r.run_dir / "pr-body.md"
-        path.write_text(body(*lines).replace("Adds greet().", what or "Adds greet()."))
+        text = body(*lines).replace("Adds greet().", what or "Adds greet().")
+        path.write_bytes(text.replace("\n", eol).encode())
         return self.r.h("pr", "ABC-1", "--title", "ABC-1: greeting", "--body-file", str(path))
 
-    def test_one_quoted_in_code_hides_nothing(self):
-        self.start()
-        for quoted in ("Strips `<!--` from the body.", "Strips ``a ` <!--`` too.", "```html\n<!-- open\n```",
-                       "~~~\n<!--\n```\n~~~", "- a list\n- ```\n  <!--\n  ```", "Text \\<!-- escaped.", "One ` span <!-- on ` a line.",
-                       "<!-- real --> gone, then:\n\n`<!--`", "````\n```\n<!--\n````"):
-            for lines, what in (((quoted, "", WAIVER), ""), ((WAIVER,), f"Adds greet().\n\n{quoted}\n")):
-                code, out = self.ask(*lines, what=what)
-                self.assertEqual(code, 0, f"{quoted}\n{out}")
+    def refused(self, *lines, **how):
+        code, out = self.ask(*lines, **how)
+        self.assertEqual(code, 1, f"{lines} {how}\n{out}")
+        self.assertIn(ASKED + HIDDEN, out, lines)
 
-    def test_a_windows_line_ending_changes_nothing(self):
+    def test_a_waiver_the_owner_cannot_see_is_refused(self):
         self.start()
-        path = self.r.run_dir / "pr-body.md"
-        text = body("```", "<!--", "```", "", WAIVER)
-        self.ask()  # adds the Risk section to a body, which is kept below
-        risk = path.read_text().split("## Risk")[1]
-        path.write_bytes(f"{text}\n## Risk{risk}".replace("\n", "\r\n").encode())
-        code, out = self.r.h("pr", "ABC-1", "--title", "t", "--body-file", str(path))
-        self.assertEqual(code, 0, out)
+        for hidden in (("<!--", WAIVER, "-->"), ("<!--", WAIVER), ("Text <!-- a", WAIVER), ("`code` <!--", WAIVER, "-->"),
+                       # GitHub shows none of these. A reader of code spans and fences took each `<!--` for code.
+                       ('see <b title="`">x</b> <!-- `', WAIVER, "-->"), ("see <http://e.x/`> <!-- `", WAIVER, "-->"),
+                       ('[a](x "`") <!-- `', WAIVER, "-->"),
+                       ("some text", " 2. ```", "   <!--", f"   {WAIVER}", "   -->")):
+            self.refused(*hidden)
+        self.refused(WAIVER, what="Adds greet(). <!--")
 
-    def test_a_real_comment_still_hides_the_waiver(self):
+    def test_one_quoted_in_code_above_the_waiver_is_refused_and_the_refusal_says_why(self):
         self.start()
-        for hidden in (("<!--", WAIVER, "-->"), ("<!--", WAIVER), ("Text <!-- a", WAIVER),
-                       ("`code` <!--", WAIVER, "-->"),
-                       ("\\`<!--\\`", WAIVER, "-->"),                      # escaped: no code
-                       ("a ` tick", "<!-- ` -->", "<!--", WAIVER, "-->"),
-                       ("one ` two", "three ` <!-- `", WAIVER, "-->"),     # the span ends on the second line
-                       ("```", "code", "```", "<!--", WAIVER, "-->"),
-                       ("- ```", "  code", "  ```", "<!--", WAIVER, "-->", "- ```", "  b", "  ```"),
-                       ("- ```", "  code", "<!--", WAIVER, "-->", "  ```"),  # the list ended, and its fence with it
-                       ("text", "", "    ```", "", "<!--", WAIVER, "-->", "", "    ```"),  # indented code, no fence
-                       ("<div>", "`<!--`", WAIVER, "-->", "</div>"),       # no Markdown inside HTML
-                       ("<!--", "```", "-->", "<!--", WAIVER, "-->", "```")):
-            code, out = self.ask(*hidden)
-            self.assertEqual(code, 1, f"{hidden}\n{out}")
-            self.assertIn(ASKED, out, hidden)
+        self.refused("Strips `<!--` from the body.", "", WAIVER)
+        self.refused("```", "<!--", "```", "", WAIVER)
+        self.refused(WAIVER, what="Strips `<!--`.")
 
-    def test_one_opened_in_an_earlier_section_hides_it_too(self):
+    def test_a_waiver_the_owner_sees_counts(self):
         self.start()
-        for what in ("Adds greet(). <!--", "`a` <!-- b", "```\ncode\n```\n<!--"):
-            code, out = self.ask(WAIVER, what=what)
-            self.assertEqual(code, 1, f"{what}\n{out}")
-            self.assertIn(ASKED, out, what)
+        for seen in ((WAIVER, "", "Strips `<!--` from the body."), ("<!-- note -->", WAIVER), ("Strips `<!-- x -->`.", WAIVER)):
+            code, out = self.ask(*seen)
+            self.assertEqual(code, 0, f"{seen}\n{out}")
+
+    def test_the_hint_is_not_given_when_there_is_no_such_line(self):
+        self.start()
+        code, out = self.ask("<!-- note -->", "Nothing about docs.")
+        self.assertEqual(code, 1, out)
+        self.assertIn(ASKED, out)
+        self.assertNotIn(HIDDEN, out)
+
+    def test_line_endings_of_other_systems_do_not_uncover_it(self):
+        self.start()
+        for eol in ("\r\n", "\r"):
+            self.refused("`", "", "<!--", WAIVER, "-->", "", "`", eol=eol)
 
 
 if __name__ == "__main__":

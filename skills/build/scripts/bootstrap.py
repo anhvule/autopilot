@@ -224,13 +224,13 @@ def merge_secret_deny(existing: list[str], generated: list[str], previous: list[
 
 def docs_watch(main: Path, base: str) -> dict[str, str]:
     """`[docs] watch` rules to offer, from the files `doctor` would check them against."""
-    repo = dict(core.load_config(main, check_adapter=False)["repo"])
-    if not (main / core.CONFIG_PATH).exists():
-        repo["base"] = base
-    ref = base_ref(main, repo)
     try:
+        repo = dict(core.load_config(main, check_adapter=False)["repo"])
+        if not (main / core.CONFIG_PATH).exists():
+            repo["base"] = base
+        ref = base_ref(main, repo)
         files = files_at(main, ref)
-    except core.Usage:  # nothing is committed yet
+    except core.Usage:  # nothing is committed yet, or the config cannot be read: the other facts still help
         return {}
     return docs_pass.suggest(files, lambda path: core.git_run(main, "show", f"{ref}:{path}", errors="replace").stdout)
 

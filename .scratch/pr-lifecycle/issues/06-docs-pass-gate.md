@@ -31,7 +31,7 @@
 **Known limits:**
 
 - Closed by ticket 07: a mistyped glob, doc path or key (`wach`) switched the rule off, or kept it failing until waived. `doctor` now fails on each and names it. The gate itself still says nothing of an unknown key.
-- Closed by ticket 07: `<!--` quoted in a code span or a fence hid a waiver below it.
+- `<!--` quoted in code hides a waiver below it. Since ticket 07 the refusal says so.
 - Nothing checks what a doc says: any change to it counts.
 - `harness ci` does not ask. The Verifier does.
 - A PR merged with a merge commit before the Verifier looks has no diff left from its base, so nothing is asked of it.
