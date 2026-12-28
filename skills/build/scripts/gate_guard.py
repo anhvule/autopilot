@@ -33,11 +33,12 @@ GATE_FILES = {
     "device-results.jsonl": "`harness owner {key} device-result <item> pass|fail`, on the owner's token",
     "owner-events.jsonl": "`harness owner {key} correction|change-request|plan-defect \"<what>\"`",
 }
-_REDIRECT = re.compile(r"^(?:\d*|&)(?:>>|>\||>&|<&|<<<?|<>|>|<)(.*)$")
-_SHELL_WORD = re.compile(r"(^|[\s;&|(/])(ba|z|da|k)?sh(\s|$)")
-_HEREDOC = re.compile(r"(?<!<)<<(-?)[ \t]*(\\?)(['\"]?)([A-Za-z_][\w.-]*)\3")
-_ASSIGN = re.compile(r"""(?:^|(?<=[\s;&|(]))([A-Za-z_]\w*)=("[^"]*"|'[^']*'|[^\s;&|"'()`]*)(?=$|[\s;&|)])""")
-_VARIABLE = re.compile(r"\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))")
+# Text, not compiled: compiling these took half a millisecond of every call, and most lines need none of them.
+_REDIRECT = r"^(?:\d*|&)(?:>>|>\||>&|<&|<<<?|<>|>|<)(.*)$"
+_SHELL_WORD = r"(^|[\s;&|(/])(ba|z|da|k)?sh(\s|$)"
+_HEREDOC = r"(?<!<)<<(-?)[ \t]*(\\?)(['\"]?)([A-Za-z_][\w.-]*)\3"
+_ASSIGN = r"""(?:^|(?<=[\s;&|(]))([A-Za-z_]\w*)=("[^"]*"|'[^']*'|[^\s;&|"'()`]*)(?=$|[\s;&|)])"""
+_VARIABLE = r"\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))"
 
 Parse = Callable[[str], list]
 
@@ -157,10 +158,10 @@ def adapter_file_problem(main: Path, path: Path, removed: bool = False) -> str:
         return ""
     if target.is_relative_to(main / "task"):
         key, _, rel = target.relative_to(main / "task").as_posix().partition("/")
-        if rel in files:
+        if rel in files and ("$" in key or (main / "task" / key / "state.yaml").is_file()):  # `task/$T/…`, or a run
             return _gate_file(target, key, files[rel])
     # `$(pwd)/task/ABC-1/…`: the guard cannot read the start, and the rest is a run of this repo.
-    unread = re.search(r"[$`].*/task/([^/$`]+)/([^$`]+)$", str(path))
+    unread = "$" in str(path) and re.search(r"\$.*/task/([^/$]+)/([^$]+)$", str(path))
     if unread and unread[2] in files and (main / "task" / unread[1] / "state.yaml").is_file():
         return _gate_file(f"task/{unread[1]}/{unread[2]}", unread[1], files[unread[2]])
     return _held(main, target, files) if removed and target.is_dir() else ""
@@ -173,16 +174,18 @@ def _without_heredocs(cmd: str) -> str:
 
     Text fed to a shell stays, and so does what the shell runs inside an unquoted heredoc.
     """
+    if "<<" not in cmd:
+        return cmd
     lines, out = cmd.split("\n"), []
     while lines:
         line = lines.pop(0)
         out.append(line)
-        for dash, escaped, quote, end in _HEREDOC.findall(line):
+        for dash, escaped, quote, end in re.findall(_HEREDOC, line):
             stop = next((n for n, text in enumerate(lines) if (text.lstrip("\t") if dash else text) == end), None)
             if stop is None:
                 break
             body, lines = lines[:stop], lines[stop + 1:]
-            if _SHELL_WORD.search(line):
+            if re.search(_SHELL_WORD, line):
                 out += body
             elif not (escaped or quote):
                 text = "\n".join(body)
@@ -192,12 +195,14 @@ def _without_heredocs(cmd: str) -> str:
 
 def _with_variables(cmd: str, cwd: str) -> str:
     """The line with each variable it sets, or the environment holds, written out. One it cannot know stays."""
+    if "$" not in cmd:
+        return cmd
     known = {**os.environ, "PWD": cwd}
 
     def fill(text: str) -> str:
-        return _VARIABLE.sub(lambda m: known.get(m.group(1) or m.group(2), m.group(0)), text)
+        return re.sub(_VARIABLE, lambda m: known.get(m.group(1) or m.group(2), m.group(0)), text)
 
-    for name, value in _ASSIGN.findall(cmd):
+    for name, value in re.findall(_ASSIGN, cmd):
         known[name] = value[1:-1] if value[:1] == "'" else fill(value.strip('"'))
     return fill(cmd)
 
@@ -261,7 +266,7 @@ def _plain(tokens: list[str]) -> list[str]:
     """The words of one command without its redirections, or the bracket that closes a subshell."""
     out, skip = [], False
     for token in tokens:
-        match = _REDIRECT.match(token)
+        match = re.match(_REDIRECT, token) if "<" in token or ">" in token else None
         if skip or match:
             skip = bool(match) and not match.group(1) and not skip
             continue
@@ -445,7 +450,7 @@ def shell_problem(main: Path, cwd: str, cmd: str, simple_commands: Parse, substi
             if name:
                 return (f"`{raw}` ends like a gate file, and the guard cannot read where it is. Only the harness writes "
                         f"`{name}`. For another file of that name, write its path out.")
-    if wanted:  # the line writes something, and no other rule minds
+    if _may_reach_adapter_file(text, cwd, wanted):  # and no other rule minds
         for folder, raw, removed in _placed(text, Path(cwd), simple_commands, substitutions):
             for path in _paths(_from(folder, raw), raw):
                 if found := adapter_file_problem(main, path, removed):
@@ -455,6 +460,18 @@ def shell_problem(main: Path, cwd: str, cmd: str, simple_commands: Parse, substi
 
 _OPENS, _CLOSES = {"{", "if", "while", "until", "for", "case", "select"}, {"}", "fi", "done", "esac"}
 _BETWEEN = {"then", "do", "else", "elif", "!", "time"}
+
+
+def _may_reach_adapter_file(text: str, cwd: str, wanted: list) -> bool:
+    """False when no file this line writes can be an adapter's, which most lines are done with here."""
+    if not wanted:
+        return False
+    names = {rel.rpartition("/")[2] for rel in adapter_files()}
+    if any(name in text or any(raw.endswith(name) for raw, _ in wanted) for name in names):
+        return True
+    # A pattern, or a folder that goes with what is in it, does not say the name. It still has to say where.
+    return ("task" in text or "task" in cwd) and any(
+        problem is _removal_problem or re.search(r"[*?\[]", raw) for raw, problem in wanted)
 
 
 def _from(folder: Path, raw: str) -> Path:

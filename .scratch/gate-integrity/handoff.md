@@ -18,26 +18,30 @@ Read this, then `spec.md`, then only the tickets in your batch. Work a small bat
 | 16 | code done and merged; the baseline scores are the owner's step (see below) |
 | 17 | done, one commit and a handoff note |
 | 21 | done in two PRs, both merged |
-| 22 | code done in three stacked draft PRs, not merged yet (see below) |
-| 25 | not started |
+| 22 | done in three PRs; the last two reached the base through a fourth, #113 (see below) |
+| 25 | done in two PRs: #114, and a follow-up from the same branch (see below) |
 
 18 and 19 came first because neither is blocked and both help the rest: a faster suite, and a core module for new code to import.
 
-Milestones M1 and M2 are finished. M3 waits only for 16's scores, and M4 is under way. 08 (PR #95), 09 (PR #96), 10 (PR #98), 24 (PR #99), 23 (PR #100), 11 (PR #101), 13 (PR #102), 12 (PR #103), 14 (PR #104), 15 (PR #105), 16 (PR #106), 17 (PR #107) and 21 (PRs #108 and #109) are merged into `setup/matt-pocock-skills`.
+Milestones M1 and M2 are finished. M3 waits only for 16's scores, and M4 ends with 25. 08 (PR #95), 09 (PR #96), 10 (PR #98), 24 (PR #99), 23 (PR #100), 11 (PR #101), 13 (PR #102), 12 (PR #103), 14 (PR #104), 15 (PR #105), 16 (PR #106), 17 (PR #107), 21 (PRs #108 and #109) and 22 (PRs #110 and #113) are merged into `setup/matt-pocock-skills`.
 
 Tickets 23 (a Team repo's config) and 24 (the done gates nobody rechecks) were added on 2026-12-26, for two gaps 08 left.
 
-**16 has one box open.** PR #106 was merged without `evals/scores.json`: on 2026-12-27 the file was not on `setup/matt-pocock-skills`, and it was still missing after #109, on that branch and on every other. `eval check` therefore fails when run by hand, and CI lets the missing file through until it exists. The owner runs the scoring and commits the file. Then run `eval check`, tick the ticket's last box and set it to done.
+**16 has one box open.** PR #106 was merged without `evals/scores.json`: on 2026-12-27 the file was not on `setup/matt-pocock-skills`, and it was still missing after #113 on 2026-12-28, on that branch and on every other. `eval check` therefore fails when run by hand, and CI lets the missing file through until it exists. The owner runs the scoring and commits the file. Then run `eval check`, tick the ticket's last box and set it to done.
 
 21 was two pull requests, as the owner decided, and both were merged on 2026-12-27: #108 (the protocol, the registry, and everything outside the guard's rules), then #109 (the guard is a plain module, with its iOS and API rules in their adapters).
 
-22 is three stacked pull requests, as the owner decided on 2026-12-27. Merge them in this order:
+22 was three pull requests, as the owner decided on 2026-12-27, and all of it is on `setup/matt-pocock-skills` since 2026-12-28. Two of the three did not get there by themselves:
 
-1. #110, `gate-integrity/22-renames-and-splits`: the renamed words, and `cmd_review` and `cmd_doctor` in parts.
-2. #111, `gate-integrity/22-typed-run-state`: the typed run state.
-3. #112, `gate-integrity/22-short-build-skill`: the short build skill.
+1. #110, `gate-integrity/22-renames-and-splits`: the renamed words, and `cmd_review` and `cmd_doctor` in parts. Merged into the base.
+2. #111, `gate-integrity/22-typed-run-state`: the typed run state. Merged into `gate-integrity/22-renames-and-splits`, 20 seconds after #110 had taken that branch to the base.
+3. #112, `gate-integrity/22-short-build-skill`: the short build skill. Merged into `gate-integrity/22-typed-run-state`.
 
-**Score the reviewers after 22's first PR is merged.** It changes line 104 of `run-files.md`, which the code and security scores cover (28 of the 42 runs). The owner chose that because no scores existed yet. The fresh-eyes score does not cover that file.
+#113, from `gate-integrity/22-typed-run-state` into the base, then brought in what #111 and #112 held (merge commit `b082cc5`). **A stacked PR marked "merged" may have gone into another branch.** Ask git: `git merge-base --is-ancestor <commit> origin/setup/matt-pocock-skills`.
+
+**The reviewers can be scored now that 22 is merged.** 25 changes none of the files the scores cover. 22's first PR changed line 104 of `run-files.md`, which the code and security scores cover (28 of the 42 runs). The owner chose that because no scores existed yet. The fresh-eyes score does not cover that file.
+
+25 is two pull requests from `gate-integrity/25-adapter-gate-files`. #114 was merged on 2026-12-28 with only the branch's first commit, `09236f8`. The follow-up has the rest: the rule that a gate file needs a real run, the faster hook, this handoff and the ticket, and it removes three empty files (`build.txt`, `checks.json`, `handoff.md`) that #114 left at the repo root by mistake.
 
 25 (adapters name their gate files) was added on 2026-12-27. The owner kept it out of 21, which had to leave every answer of the guard as it was.
 
@@ -49,7 +53,7 @@ python3 skills/build/scripts/harness.py eval --reviewer fresh-eyes-reviewer
 python3 skills/build/scripts/harness.py eval --reviewer security-reviewer
 ```
 
-**Next batch:** 25, after 22. A ticket that edits one of the three reviewers' agent files, `run-files.md` or an eval case makes scores out of date, and scoring again is the owner's step.
+**Next batch:** none. 25 is the last ticket. What is left before `main`: merge 25's follow-up PR, the owner's scoring for 16, then one PR from `setup/matt-pocock-skills` into `main`. A ticket that edits one of the three reviewers' agent files, `run-files.md` or an eval case makes scores out of date, and scoring again is the owner's step.
 
 ## What the next session can rely on
 
@@ -115,7 +119,7 @@ Added by 11:
 Added by 13:
 
 - **`gate_guard.py`** holds three guard rules: gate files, owner verbs and pushes to the base. The guard calls `file_problem(main, path)` for an edit and `shell_problem(main, cwd, cmd, …)` for Bash, and lends it `simple_commands` and `_command_subs`. Each returns the refusal, or `''`.
-- **`GATE_FILES`** maps each gate file of a run to what writes it. Add a file there when a gate starts reading one. An adapter's own files are not in it (`verify/` stamps of the API contract diff, `reports/design.json`): that is ticket 25.
+- **`GATE_FILES`** maps each gate file of a run to what writes it. Add a file there when a gate starts reading one. An adapter's own files are in `Adapter.gate_files` (25).
 - **For 17**: `gate_guard` imports only `core` at the top. It loads `owner_token` when a line runs an owner verb, and `recheck` when a run edits its own config.
 - **In tests**, `GuardCase` in `tests/test_gate_guard.py` has `no(cmd, *says)` and `yes(cmd)`, which go through the real hook.
 
@@ -178,7 +182,6 @@ Added by 21 (second PR):
 - **`Adapter.guard`** is a `GuardRules`: `tool`, `shell`, `edit`, `reads_secret_itself`, `calls_out` and `after`. Each takes a `Call`. The guard asks every adapter about every call, so **a rule says itself where it holds**. The Tap guard holds in any repo that moves value, and `harness api` on a remote server is refused in any investigate run.
 - **The order in `check_call()`** decides which refusal a call gets. Keep it when adding a rule.
 - **`adapters/ios_guard.py`** has the Tap guard, shell taps, the type command, the snapshot cache and the tx arming. **`shell_words.py`** reads a shell line, for the guard and for adapters. `gate_guard` still gets its two parsers as arguments, and could import them.
-- **25** adds one more hook there, for an adapter's gate files.
 
 Added by 22 (first PR):
 
@@ -202,6 +205,14 @@ Added by 22 (third PR):
 - **`skills/build/SKILL.md` has a budget**: under 2,000 words, held by `tests/test_build_skill.py`. It went from 5,275 to 1,886. A new rule goes in a reference, unless every run needs it.
 - **Seven new references**: `investigate.md`, `start.md`, `reviews.md`, `proving.md`, `deliver.md`, `owner.md`, `after-pr.md`. The table at the top of the skill says when to read each. The test fails when a reference has no pointer.
 - **`22-where-each-rule-went.md`** beside this file lists every rule of the old skill with its new place.
+
+Added by 25:
+
+- **`Adapter.gate_files`** names the files an adapter's done gates read and only the harness writes, each with what writes it. The core's stay in `gate_guard.GATE_FILES`. When an adapter's gate starts reading a file that a harness command writes, add it there; `test_gate_guard` holds the list.
+- **`gate_guard.adapter_file_problem()`** is asked last, for an edit and for a shell line, and only when every other rule lets the call through. So an adapter's file never changes which refusal another call gets.
+- **`gate_guard._placed()`** follows each `cd` to where it holds. The core's rule tries every folder a line visits, which is why the two are separate.
+- **The design reviewer** writes `reports/design-review.json`, and `harness ios design` records that into `reports/design.json`.
+- **`shell_words.take_balanced()`** lost its underscore.
 
 ## Choices made that the tickets left open
 
@@ -428,6 +439,18 @@ Choices made in 22 that the ticket left open:
 - **Moved rules keep their old text.** A rule that every run needs is shorter in the skill and whole in the reference, so 25 rules are in both. Change both when such a rule changes.
 - **Not exercised live.** No real run has followed the short skill. The first one shows whether a run opens the right reference at the right time: look for a round cap, a flaky test or an Owner token that was handled without it.
 - **A state file with no `status` or `pr` at all** would print an empty value where it printed `None`. `init` has always written both.
+
+Decided by the owner for 25: see the ticket (three files; every adapter's files in every harness repo; a false MATCH is a known limit).
+
+Choices made in 25 that the ticket left open:
+
+- **A path that starts with a variable the guard cannot read** (`$OUT/reports/design.json`) passes, because it may be an ordinary file. The core's files are refused there. It is refused when the rest names a run of this repo: `$ROOT/task/ABC-1/reports/design.json`.
+- **A deleted folder** counts when it holds one of the files now. A folder under `task/` with no `state.yaml` is no run, so its files are ordinary.
+- **How it was checked.** The old guard (`b082cc5`) and the new one answered the same calls from the same files. 834 calls of the test suite through the real hook: 786 equal in exit code, output and files, 48 newly refused, all of them writes to the three files. The same calls in one process, in repos of all three adapters and in four run states: 16,848 answers, 16,128 equal, 720 newly refused. 3,000 generated shell lines: all 329 old refusals word for word the same, 265 newly refused. Each of those was then run in a scratch repo: 240 changed a gate file or named one in a command that failed, and in the other 25 bash never got to the write. The stale-plugin warning names the checkout's branch, so that name was left out of the comparison.
+- **Median hook time**, base → 25, in the cloud workspace, 200 pairs each: 77.9 → 77.1 ms for `ls` in a harness repo, 79.4 → 79.1 ms for a line that writes, 76.7 → 76.2 ms for an edit, 26.2 → 26.1 ms outside one. The new rule cost 0.1 to 0.2 ms, so `gate_guard` now compiles its patterns only when a line needs them. The workspace was slower than for 22, so compare within the pairs only.
+- **Known limits.** A run can still write a false MATCH to another file and record it with `harness ios design`: the owner accepted that, and the Verifier lists a design review as Run-attested. As for the core's files, a script that opens the file is not seen, nor is a copied folder that brings one along (`cp -r x task/ABC-1/verify`), nor a name that is only in a loop variable. A write after `cd x ||`, for when that `cd` fails, is read as being in `x`.
+- **`run-files.md`** still names only `GATE_FILES`. It was left alone because the reviewer scores cover it.
+- **Not exercised live.** No real design reviewer, simulator, Mac or Claude Code session ran with it.
 
 Choices made in 20 that the ticket left open:
 
