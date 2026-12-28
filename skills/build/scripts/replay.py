@@ -193,7 +193,7 @@ def replay_all(claims: Claims, c: core.Run, root: Path, done: dict[str, dict] | 
         for it in claims.items:
             row = claims.rows.get((it["id"], False))
             if it["id"] in claims.device:
-                # Nothing shows yet that the owner typed it (ticket 11), so it counts as the run's word.
+                # It took an Owner token, but the result is kept in the run's folder, so it counts as the run's word.
                 rows.append({"item": it["id"], "method": it["method"], "areas": it["areas"], "result": ATTESTED,
                              "why": "a device result cannot be replayed", "log": "", "cmd": ""})
             elif not row:

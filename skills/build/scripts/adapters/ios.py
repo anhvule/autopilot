@@ -931,7 +931,7 @@ def media_again(c, ev) -> list[str] | None:
 
 
 def tx_gate(r) -> list[str]:
-    return ["tx is still armed: `harness.py ios tx <T> disarm`"] if r.state().tx_armed else []
+    return ["tx is still armed: `harness.py ios tx disarm <T>`"] if r.state().tx_armed else []
 
 
 GATES = (
@@ -1134,8 +1134,8 @@ ADAPTER = Adapter(
     excludes=(PIN_REL,),
     register=register,
     owned_keys=((("tx_*",), "harness ios tx arm|disarm <T>"),),
-    slots=(Slot("{sim}", "sim_udid", "harness.py ios sim <T> claim", port=False),
-           Slot("{mock_port}", "mock_port", "harness.py ios mock <T> start <scenario>")),
+    slots=(Slot("{sim}", "sim_udid", "harness.py ios sim claim <T>", port=False),
+           Slot("{mock_port}", "mock_port", "harness.py ios mock start <T> <scenario>")),
     init_notes=init_notes,
     cleanup=cleanup,
     fingerprint_extra=fingerprint_extra,

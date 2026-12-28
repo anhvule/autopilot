@@ -27,7 +27,7 @@ Comprehensive map of this repository as of v0.7. Vocabulary lives in [CONTEXT.md
 
 4. Write a ticket contract at `tickets/<T>.md` ([format](../skills/build/references/ticket-contract.md)), then run `/harness:build <T>`.
 
-Plugin metadata: [`.claude-plugin/plugin.json`](../.claude-plugin/plugin.json) (name `harness`, version `0.7.0`).
+Plugin metadata: [`.claude-plugin/plugin.json`](../.claude-plugin/plugin.json) (name `harness`; its `version` goes up with every change to the plugin).
 
 ## 3. Directory map
 
@@ -50,7 +50,7 @@ Plugin metadata: [`.claude-plugin/plugin.json`](../.claude-plugin/plugin.json) (
 | `tests/` | Plugin unit/integration tests; `fixtures/linear/` for Owner's-edit checks |
 | `docs/adr/` | Architecture decision records |
 | `docs/plans/` | Longer plans (e.g. autopilot and tower) |
-| `templates/` | Env helpers (e.g. `dev-env.sh`) |
+| `templates/` | Env helpers (e.g. `dev-env.sh`) and the CI workflow `bootstrap --ci` writes (`harness-verify.yml`) |
 | `selftest.py` | Plugin selftest entrypoint |
 | `CONTEXT.md` | Canonical vocabulary |
 | `*.md` at root | Blueprint / deep-dive source docs |
@@ -81,16 +81,24 @@ All build checkers live on one CLI (`skills/build/scripts/harness.py`). Exit cod
 | `state` / `note` | Read/write `state.yaml`; `state --json` for watchers |
 | `wait` | Park on owner, clarify, or clear waiting (exit 3 while blocked) |
 | `lane` | Quick vs full from consequence categories |
+| `intent` | Check `intent.md`: 2–6 items, one method each, Risk areas |
 | `clarify` | Park or list blocking hub/build questions |
 | `tripwire` | Snapshot/check main checkout for stray edits |
 | `checks` / `detect` | Run adapter typecheck/lint/test; suggest commands from manifests |
 | `prove` / `verify-index` | Record per-item proofs; render verify index |
 | `review` | Record, resolve, or check reviewer findings |
 | `handoff-check` | Validate `handoff.md` |
-| `pr` / `done` | Draft PR + final done gate |
+| `risk` | Print the PR's `## Risk` section: Review depth, undo, size |
+| `pr` / `done` | Draft PR + final done gate. `done` is the run's claim |
+| `verify` | Outside the run: check the PR head and decide delivery (`verifier.py`) |
+| `ci` | In GitHub Actions: the part of `verify` that needs no model |
+| `owner-token` | Outside the run: let one owner verb be applied once |
+| `approve-config` / `approve-contract` | Outside the run: sign the config or contract the Verifier reads |
+| `diagnosis` / `probe` / `forward-port` | An investigate run's Diagnosis, production reads and second PR |
 | `cleanup` | Post-merge worktree/branch removal |
 | `inspect` / `bootstrap` / `doctor` / `backup` / `restore` | Per-repo harness setup (`harness-init`) |
-| `owner` / `scorecard` / `scoreboard` / `retro` | Learning loop (`learn.py`) |
+| `owner` / `task-status` / `scorecard` / `scoreboard` / `retro` / `rc` | The owner's answers and feedback, and the learning loop (`learn.py`) |
+| `eval` | Score a reviewer on planted bugs; `eval check` needs no model |
 | `api …` | Per-run port-ledgered dev server (server+inspector pair; optional local migrate; optional e2e seed; coverage-map select/generate; vitest e2e runner; live `probe` calls with optional `--schema` / `--negatives`; secrets-cmp warn; OpenAPI health wait; `.harness-dev.log` cleared on stop/shutdown/cleanup; SessionEnd shutdown / gc) + OpenAPI contract-diff, required by `done` when OpenAPI is configured (`adapters/api.py`) |
 | `ios …` | Simulator, mock backend, tx arming, design/media gates (`adapters/ios.py`) |
 

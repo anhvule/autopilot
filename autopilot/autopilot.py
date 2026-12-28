@@ -365,7 +365,7 @@ class Pass:
                 continue
             resume = "run folder" in skip
             contract = home() / "contracts" / f"{tid}.md"
-            if not resume:  # a run that goes on keeps the contract it started with, and that one is signed already
+            if not resume:  # a run that goes on keeps the contract it started with. 0.7.55 and older did not sign it
                 contract.parent.mkdir(parents=True, exist_ok=True)
                 contract.write_text(contract_text(t))
                 # Signed before the run exists: a run can edit the file, and the Verifier does not read it.
@@ -530,8 +530,11 @@ class Pass:
                 self.event(f"{tid}: no run state {GRACE_SECONDS // 60} min after dispatch", notify=True)
             return
         if s["done"]:
-            if term == "idle" and s["pr"] and self.d.pr_state(path, s["pr"]) == "MERGED":
-                return self.clean_up(tid, rec)  # the owner has merged it: nothing is left to decide
+            state = self.d.pr_state(path, s["pr"]) if s["pr"] else ""
+            if state == "UNKNOWN":
+                return print(f"{tid}: cannot read the state of {s['pr']}; trying again on the next pass")
+            if state == "MERGED":
+                return self.settle_merged(tid, rec, term)
             return self.settle_claim(tid, rec, path, s["pr"])
         rec.pop("verified_head", None)  # working again: its next claim is a new one
         if term in ("missing", "dead") and not s["pr"]:
@@ -569,6 +572,16 @@ class Pass:
         self.d.terminal.send(tid, f"/harness:build {tid} --unattended --returned")
         rec["returned"] = s["returned"]
         self.set_status(tid, rec, "running", f"{tid} not verified {s['pr']}: sent back to the run")
+
+    def settle_merged(self, tid: str, rec: dict, term: str) -> None:
+        """The owner has merged it, so nothing is left to decide: the Verifier never runs, whatever the window does.
+
+        A ledger from before 0.7.52 holds delivered tickets that nobody verified, and some were merged long ago.
+        """
+        if term == "idle":
+            self.clean_up(tid, rec)
+        elif term in ("missing", "dead") and rec["status"] != "delivered":
+            self.adopt(tid, rec["repo"], "merged PR")  # no window to clean up from, and it must not hold a cap slot
 
     def settle_claim(self, tid: str, rec: dict, path: str, pr: str) -> None:
         """The run claims done. Delivered needs a passing Verification of the PR's head as it is now.

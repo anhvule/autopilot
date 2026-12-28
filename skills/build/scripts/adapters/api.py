@@ -2844,7 +2844,7 @@ def calls_remote_server(tokens: list[str]) -> str:
     return ""
 
 
-_START = "harness.py api server <T> start"
+_START = "harness.py api server start <T>"
 ADAPTER = Adapter(
     name="api",
     detect=detect,
@@ -2854,7 +2854,7 @@ ADAPTER = Adapter(
     bootstrap_worktree_copy=bootstrap_worktree_copy,
     seal_secret_excludes=seal_secret_excludes,
     doctor_checks=doctor_checks,
-    excludes=(".harness-dev.log", ".harness-port"),
+    excludes=(".harness-dev.log", ".harness-port", ".harness/ports.ledger", ".harness/ports.ledger.lock"),
     register=register,
     slots=(Slot("{port}", "api_port", _START, trial=False), Slot("{inspector}", "api_inspector", _START, trial=False)),
     cleanup=cleanup,

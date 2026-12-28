@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Mock HTTP backend for `mock:<scenario>` proofs. Stdlib only; started by `harness.py ios mock <T> start`.
+"""Mock HTTP backend for `mock:<scenario>` proofs. Stdlib only; started by `harness.py ios mock start <T> <scenario>`.
 
 A scenario pack is `.harness/mock/<scenario>/routes.json`:
 

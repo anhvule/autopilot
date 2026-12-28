@@ -10,7 +10,7 @@ A run has a shell under the owner's user account. No guard rule and no key on di
 
 - **The run's `done` is a claim.** A run still ends when the Done checker exits 0, but that no longer delivers anything.
 - **A Verifier decides delivery.** The Verifier is a harness process that the run did not start: Autopilot, CI, or the owner's own terminal. It works from the PR head in a fresh worktree and trusts nothing in the run folder. It runs the checks again, replays each Proof it can replay, and dispatches the required reviewers itself. Its result is a Verification, kept where the run cannot write.
-- **Only a Verification sets Run status to delivered.** Autopilot and Tower read the Verification, never the run's state file.
+- **Only a Verification sets Run status to delivered.** Autopilot calls a ticket delivered from the Verification, never from the run's state file, and Tower from Autopilot's ledger.
 - **Owner verbs need the owner.** `owner go`, `owner another-round`, `owner fix`, `wait clear` and a Waiver are accepted only with an Owner token, which comes from a Tower tap or from the Verifier's terminal, never from the run's session.
 - **The cheap layer stays.** The guard still denies the obvious writes and the CLI still refuses script-owned keys. These catch a fallible run early and cost nothing. They are not the security boundary.
 
@@ -19,7 +19,7 @@ A run has a shell under the owner's user account. No guard rule and no key on di
 - A run costs more: checks and reviewers run twice, once by the run and once by the Verifier. The run's own review becomes a fast inner loop; the Verifier's is the one that counts.
 - A hand-started run with no Autopilot needs the owner to run the Verifier, or CI to run the part that needs no model.
 - A Proof the Verifier cannot replay (a device result, a tx proof on a test account, a live probe) is listed as "run-attested" in the PR, and Review depth is raised for it.
-- The run folder stops being evidence. Scorecards and Retro read the Verification.
+- The run folder stops being evidence for delivery. Scorecards and Retro should read the Verification too. They do not yet: a Grade still comes from the run folder, and a claim the Verifier refutes is not recorded as an Escape (gate integrity ticket 26).
 
 ## CI (2026-12-27)
 

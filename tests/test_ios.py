@@ -123,7 +123,7 @@ class Simulator(unittest.TestCase):
         write_pin(r, "t.iPhone-17-Pro", NEWER_RUNTIME)
         code, out = r.h("checks", "ABC-1")
         self.assertEqual(code, 2)
-        self.assertIn("ios sim <T> claim", out)
+        self.assertIn("ios sim claim <T>", out)
         code, out = r.h("ios", "sim", "claim", "ABC-1")
         self.assertEqual(code, 0, out)
         (udid, dev), = r.sims().items()

@@ -20,6 +20,7 @@ Read this, then `spec.md`, then only the tickets in your batch. Work a small bat
 | 21 | done in two PRs, both merged |
 | 22 | done in three PRs; the last two reached the base through a fourth, #113 (see below) |
 | 25 | done in two PRs, both merged: #114 and #115 (see below) |
+| 26 | open, not needed for `main`: Scorecards read the Verification (stories 39 and 40, which no ticket had) |
 
 18 and 19 came first because neither is blocked and both help the rest: a faster suite, and a core module for new code to import.
 
@@ -53,7 +54,9 @@ python3 skills/build/scripts/harness.py eval --reviewer fresh-eyes-reviewer
 python3 skills/build/scripts/harness.py eval --reviewer security-reviewer
 ```
 
-**Next batch:** none. 25 is the last ticket. What is left is one PR from `setup/matt-pocock-skills` into `main`, after a review of the whole diff. The owner's scoring for 16 can come later, in a small PR of its own. A ticket that edits one of the three reviewers' agent files, `run-files.md` or an eval case makes scores out of date, and scoring again is the owner's step.
+**The whole diff was reviewed on 2026-12-28.** The fixes are one PR from `gate-integrity/26-review-before-main` (0.7.72): Autopilot never verifies a merged PR, the hints of the placeholders can be typed as they are, git ignores the port ledger, the README says how to get a `harness` command, and four docs match the code. A run started on 0.7.51 was continued with the new code from every step, on fakes: its Proofs stay valid, and what it then needs from the owner is in the PR into `main`.
+
+**Next batch:** none before `main`. What is left is one PR from `setup/matt-pocock-skills` into `main`, once the fixes are in. The owner's scoring for 16 can come later, in a small PR of its own. A ticket that edits one of the three reviewers' agent files, `run-files.md` or an eval case makes scores out of date, and scoring again is the owner's step.
 
 ## What the next session can rely on
 
