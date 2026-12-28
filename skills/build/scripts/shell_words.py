@@ -375,7 +375,7 @@ def strip_comment(words: list[tuple[str, bool]]) -> list[tuple[str, bool]]:
     return words
 
 
-def _take_balanced(segment: str, i: int) -> tuple[str, int]:
+def take_balanced(segment: str, i: int) -> tuple[str, int]:
     """i is just after the opening '('. Return the body and the index after the closer."""
     start, depth, quote = i, 1, None
     while i < len(segment) and depth:
@@ -437,7 +437,7 @@ def command_subs(segment: str) -> list[str]:
                 i += 1
                 continue
             if c == "$" and i + 1 < len(segment) and segment[i + 1] == "(":
-                body, i = _take_balanced(segment, i + 2)
+                body, i = take_balanced(segment, i + 2)
                 found.append(body)
                 continue
             i += 1
@@ -450,7 +450,7 @@ def command_subs(segment: str) -> list[str]:
             i += 1
             continue
         if i + 1 < len(segment) and segment[i + 1] == "(" and (c == "$" or c in "<>"):
-            body, i = _take_balanced(segment, i + 2)
+            body, i = take_balanced(segment, i + 2)
             found.append(body)
             continue
         i += 1

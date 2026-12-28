@@ -67,8 +67,8 @@ A UI test's figures must not depend on the simulator's existing data or region. 
 ## Design review (contract has `## Design`)
 
 1. Prove the screens first, so the evidence exists.
-2. Dispatch `harness:design-reviewer` with ROOT, RUN, the evidence files and `OUT=task/<T>/reports/design.json`.
-3. Record the result with `harness ios design <T> --file <OUT>`.
+2. Dispatch `harness:design-reviewer` with ROOT, RUN, the evidence files and `OUT=task/<T>/reports/design-review.json`.
+3. Record the result with `harness ios design <T> --file <OUT>`. It writes `reports/design.json`, which `done` reads. The guard refuses any other write to that file.
 4. A MISMATCH is a defect: fix it, re-prove, and review again. `done` needs MATCH at HEAD.
 
 ## PR media

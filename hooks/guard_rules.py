@@ -762,3 +762,4 @@ def check_call(call: Call) -> None:
                 roots = ", ".join(f"{r.ticket} → {r.worktree}" for r in runs)
                 block(f"{target} is in the MAIN checkout while a run is active ({roots}). "
                       "Edit the same path under the run's worktree ROOT.")
+        block_first(gate_guard.adapter_file_problem(main_dir, Path(cwd) / p) for p in paths)

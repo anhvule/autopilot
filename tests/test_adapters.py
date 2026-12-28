@@ -76,6 +76,7 @@ ADAPTER = Adapter(
     slots=(Slot("{tab}", "web_tab", "harness.py web"),),
     init_notes=lambda r: [f"WEB notes for {r.key}"],
     session_end=end,
+    gate_files={"verify/tab.txt": "`harness web {key}`"},
     gates=(Gate("web tab closed", lambda r: ["a tab is open"], stays="it is this machine's"),),
     guard=RULES,
 )
@@ -124,6 +125,7 @@ class Protocol(unittest.TestCase):
         ad = Adapter(name="x", detect=lambda root: {}, count_tests=lambda regex, out: 0)
         self.assertEqual((ad.cleanup(None), ad.init_notes(None), ad.doctor_checks(None, {}), ad.test_notes(""),
                           ad.bootstrap_worktree_copy(None), ad.secret_values(None)), ([],) * 6)
+        self.assertEqual(dict(ad.gate_files), {})
         self.assertEqual((ad.fingerprint_extra(None), ad.check_method(None), ad.claimed_sim_problem(None)), ("",) * 3)
         self.assertFalse(ad.serves({}, "api"))
         self.assertIsNone(ad.failure_class("test", "", None))
@@ -294,6 +296,8 @@ class ThirdAdapter(CopiedPlugin):
         self.assertEqual(ask("Bash", command="webenv .env && cat .env"), "")
         self.assertEqual(self.h("init", "ABC-1")[0], 0)
         self.assertEqual(ask("Bash", command="webdeploy"), "")
+        self.assertIn("Use `harness web ABC-1`", ask("Write", file_path="task/ABC-1/verify/tab.txt"))
+        self.assertIn("Use `harness web ABC-1`", ask("Bash", command="echo x > task/ABC-1/verify/tab.txt"))
         self.r.force_state(kind="investigate")
         self.assertIn("WEB deploy is refused in phase 0", ask("Bash", command="webdeploy"))
         self.hook("guard.py", tool_name="mcp__x__y", hook_event_name="PostToolUse", tool_response={})

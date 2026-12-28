@@ -2864,6 +2864,8 @@ ADAPTER = Adapter(
     redact=redact,
     secret_values=secret_values,
     gates=GATES,
+    gate_files=dict.fromkeys(("verify/contract/breaking.txt", "verify/contract/build.txt"),
+                             "`harness api contract-diff {key}`"),
     guard=GuardRules(calls_out=calls_remote_server),
     serves=serves,
     server=server,
