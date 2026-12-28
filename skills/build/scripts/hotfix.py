@@ -9,27 +9,27 @@ BASES = ("main", "hotfix")
 QUESTION = "Which release branch should the Hotfix PR target?"
 
 
-def is_hotfix(state: dict) -> bool:
-    return state.get("base_kind") == "hotfix"
+def is_hotfix(state: core.State) -> bool:
+    return state.base_kind == "hotfix"
 
 
-def start_sha(state: dict, base: str) -> str:
+def start_sha(state: core.State, base: str) -> str:
     """The commit a fix on this base starts from."""
-    if base == "hotfix" and state.get("deployed_sha"):
-        return state["deployed_sha"]
-    return state.get("main_base_sha") or state["base_sha"]
+    if base == "hotfix" and state.deployed_sha:
+        return state.deployed_sha
+    return state.main_base_sha or state.must(core.State.base_sha)
 
 
 def move(r, base: str) -> None:
     """Put the run's worktree on the confirmed base: `hotfix/<T>` at the deployed sha, or main's start."""
     s = r.state()
     sha = start_sha(s, base)
-    if base == (s.get("base_kind") or "main") and sha == s["base_sha"]:
+    if base == (s.base_kind or "main") and sha == s.must(core.State.base_sha):
         r.set(base_kind=base)
         return
-    old = s["branch"]
+    old = s.must(core.State.branch)
     branch = f"hotfix/{r.key}" if base == "hotfix" else r.config["repo"]["branch_prefix"] + r.key.lower()
-    if r.dirty() or r.head() != s["base_sha"]:
+    if r.dirty() or r.head() != s.must(core.State.base_sha):
         raise core.Fail(f"{old} has commits or uncommitted changes, so it cannot move to base {base}: look first")
     if branch != old and core.git_run(r.main, "rev-parse", "--verify", "--quiet",
                                       f"refs/heads/{branch}").returncode == 0:
@@ -37,7 +37,7 @@ def move(r, base: str) -> None:
     core.git(r.root, "switch", "--quiet", "--no-track", "-C", branch, sha)
     if branch != old:
         core.git(r.main, "branch", "--quiet", "-D", old)  # checked above: it holds no commit of its own
-    r.set(base_kind=base, branch=branch, base_sha=sha, main_base_sha=s.get("main_base_sha") or s["base_sha"],
+    r.set(base_kind=base, branch=branch, base_sha=sha, main_base_sha=s.main_base_sha or s.must(core.State.base_sha),
           base="" if base == "hotfix" else r.config["repo"]["base"])
     r.journal("decided", f"base {base}: {branch} at {sha[:10]}")
     for line in core.prepare_worktree(r.main, r.config, r.root, r.dir / "logs" / "setup.log"):
@@ -66,16 +66,16 @@ def fill(template: str, ref: str) -> str:
 def target(r) -> tuple[str, str]:
     """(release branch, why it cannot be targeted or ''). Reads the remote; never writes to it."""
     s = r.state()
-    name = s.get("release_branch", "")
+    name = s.release_branch
     if not name:
         template = r.config["release"].get("branch_template", "").strip()
         if not template:
             return "", "[release] branch_template is not set"
-        name = fill(template, s.get("deployed_ref", ""))
+        name = fill(template, s.deployed_ref)
         if not name:
-            return "", f"`{template}` cannot be filled from the deployed ref `{s.get('deployed_ref') or '-'}`"
+            return "", f"`{template}` cannot be filled from the deployed ref `{s.deployed_ref or '-'}`"
     remote = r.config["repo"]["remote"]
-    if name == s["branch"]:
+    if name == s.must(core.State.branch):
         return name, f"`{name}` is the run's own branch"
     if core.git_run(r.main, "check-ref-format", f"refs/heads/{name}").returncode != 0:
         return name, f"`{name}` is not a branch name"
@@ -85,9 +85,9 @@ def target(r) -> tuple[str, str]:
     if found or core.git_run(r.main, "fetch", "--quiet", "--no-tags", remote,
                              f"+refs/heads/{name}:refs/remotes/{remote}/{name}").returncode:
         return name, f"`{name}` could not be read from {remote}"
-    if core.git_run(r.main, "merge-base", "--is-ancestor", s["deployed_sha"],
+    if core.git_run(r.main, "merge-base", "--is-ancestor", s.must(core.State.deployed_sha),
                     f"refs/remotes/{remote}/{name}").returncode:
-        return name, f"`{name}` does not contain the deployed commit {s['deployed_sha'][:12]}"
+        return name, f"`{name}` does not contain the deployed commit {s.must(core.State.deployed_sha)[:12]}"
     return name, ""
 
 
@@ -110,8 +110,8 @@ def settle(r) -> str:
 def set_release_branch(r, name: str) -> str:
     """Apply `--release-branch` to a run that exists. Returns what it still waits on, or ''."""
     s = r.state()
-    if s.get("pr") and name != s.get("base"):
-        raise core.Usage(f"the PR already targets {s.get('base')}: the owner retargets it on the remote")
+    if s.pr and name != s.base:
+        raise core.Usage(f"the PR already targets {s.base}: the owner retargets it on the remote")
     r.set(release_branch=name)
     r.journal("decided", f"release branch {name}")
-    return settle(r) if is_hotfix(s) and s.get("gate") == "go" else ""
+    return settle(r) if is_hotfix(s) and s.gate == "go" else ""

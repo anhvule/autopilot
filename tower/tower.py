@@ -203,8 +203,8 @@ def waiting_run(tid: str, rec: dict, repos: dict) -> core.Run | None:
 def answer_buttons(tid: str, rec: dict, repos: dict) -> list[tuple[str, str]]:
     """The one answer a tap can give to what the run waits for. The mark ties the button to that question."""
     run = waiting_run(tid, rec, repos)
-    state = run.state() if run else {}
-    if not state.get("waiting_reason") or state["waiting_reason"] not in rec.get("detail", ""):
+    state = run.state() if run else core.State()
+    if not state.waiting_reason or state.waiting_reason not in rec.get("detail", ""):
         return []  # the run asks something newer than this notice says
     verb, label = owner_token.tappable(state)
     return [(label, f"own|{verb}|{tid}|{owner_token.question(state, verb)}")] if verb else []
@@ -996,7 +996,7 @@ def handle_answer_tap(parts: list[str], run=subprocess.run) -> str | None:
     ledger = home() / "autopilot" / "ledger.json"
     rec = json.loads(ledger.read_text()).get("tickets", {}).get(tid, {}) if ledger.exists() else {}
     r = waiting_run(tid, rec, autopilot_repos())
-    state = r.state() if r else {}
+    state = r.state() if r else core.State()
     if owner_token.tappable(state)[0] != verb or owner_token.question(state, verb) != asked:
         return f"{tid}: already answered or no longer open"
     try:

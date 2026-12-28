@@ -28,12 +28,12 @@ def incident_text(r) -> str:
 def find_run(r, culprit: str) -> Path | None:
     """The run folder, active or archived, that delivered this PR."""
     import learn
-    runs = [(d, core.read_flat(d / "state.yaml")) for d in learn.all_run_dirs(r.main) if d != r.dir]
+    runs = [(d, core.read_state(d / "state.yaml")) for d in learn.all_run_dirs(r.main) if d != r.dir]
     number = next(g for g in PR_REF.match(culprit).groups() if g)
     by_url = culprit.startswith("http")
 
-    def recorded(s: dict) -> list[str]:
-        return [url.rstrip("/") for url in (s.get("pr"), s.get("forward_port_pr")) if url]
+    def recorded(s: core.State) -> list[str]:
+        return [url.rstrip("/") for url in (s.pr, s.forward_port_pr) if url]
 
     found = [(d, s) for d, s in runs
              if any(url == culprit.rstrip("/") if by_url else url.endswith(f"/pull/{number}")
@@ -46,14 +46,14 @@ def find_run(r, culprit: str) -> Path | None:
         except (OSError, ValueError):  # the gate's answer is already recorded: an unreadable PR is unmatched
             branch = ""
         found = [(d, s) for d, s in runs
-                 if branch and not recorded(s) and branch in (s.get("branch"), s.get("forward_port_branch"))]
-    return max(found, key=lambda pair: pair[1].get("started", ""))[0] if found else None
+                 if branch and not recorded(s) and branch in (s.branch, s.forward_port_branch)]
+    return max(found, key=lambda pair: pair[1].started)[0] if found else None
 
 
 def record(r, culprit: str, layer: str) -> None:
     """Record the owner's `fix` on the culprit's run, once per Incident. The run is not reopened."""
     import learn
-    done = r.state().get("escape_run")
+    done = r.state().escape_run
     if done:
         print(f"ESCAPE already recorded on {done} for this Incident")
         return
@@ -63,7 +63,7 @@ def record(r, culprit: str, layer: str) -> None:
         r.journal("found", note)
         print(note)
         return
-    key = core.read_flat(d / "state.yaml").get("ticket") or d.name
+    key = core.read_state(d / "state.yaml").ticket or d.name
     if not any(e.get("incident") == r.key for e in learn.events(d)):
         event = {"kind": "fix", "text": f"Incident {r.key}: {incident_text(r)}", "layer": layer,
                  "at": core.now(), "incident": r.key}

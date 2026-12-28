@@ -37,23 +37,23 @@ class Candidate(core.Run):
 
     def __init__(self, claimed: core.Run, config: dict, store: Path):
         self.key, self.main, self.config, self.dir = claimed.key, claimed.main, config, store
-        self._state: dict = {}
+        self._state = core.State()
         # The claimed simulator is where the tests run, not evidence. The value goes into a shell command.
-        sim = claimed.state().get("sim_udid", "")
+        sim = claimed.state().sim_udid
         if re.fullmatch(r"[A-Za-z0-9-]+", sim):
-            self._state["sim_udid"] = sim
+            self._state.update(sim_udid=sim)
 
-    def state(self) -> dict:
-        return dict(self._state)
+    def state(self) -> core.State:
+        return core.State(self._state.text)
 
     def set(self, **values) -> None:
-        self._state.update({k: str(v) for k, v in values.items()})  # in memory: a server's port, for one replay
+        self._state.update(**values)  # in memory: a server's port, for one replay
 
     def journal(self, kind: str, text: str) -> None:
         """The run's journal is the run's. What the Verifier does goes into the Verification."""
 
     def at(self, root: Path) -> None:
-        self._state["worktree"] = str(root)
+        self._state.update(worktree=str(root))
 
 
 # ---------------------------------------------------------------- what is trusted: the base and the PR
@@ -122,7 +122,7 @@ def tip(main: Path, remote: str, branch: str) -> str:
 
 
 def view_pr(claimed: core.Run) -> dict:
-    url = claimed.state().get("pr", "")
+    url = claimed.state().pr
     if not url:
         raise core.Fail(f"{claimed.key} has no PR to verify")
     p = core.gh("pr", "view", url, "--json", PR_FIELDS, cwd=claimed.main)
@@ -260,8 +260,8 @@ def send_back(r: core.Run, head: str, problems: list[str]) -> None:
     At round 3 the run waits on the owner instead of going on, as it does when its own round 3 ends open.
     """
     state = r.state()
-    number = review_rounds.returns(state) + 1
-    r.set(status="work", claimed="", delivered="", review_returns=str(number), review_returned=head,
+    number = state.review_returns + 1
+    r.set(status="work", claimed="", delivered="", review_returns=number, review_returned=head,
           review_returned_at=core.now())
     try:
         kinds = review_rounds.required(state, security=bool(review_rounds.security_triggers(r)))
@@ -278,12 +278,12 @@ def settle(r: core.Run, started: str, record: dict, returned: bool, note: str) -
 
     True when the claim went back to the run just now.
     """
-    if r.state().get("status") != started:
+    if r.state().status != started:
         return False  # the owner reopened the run while the Verifier worked
     passed = record["result"] == verification.PASS
     r.journal("shipped" if passed else "found", " ".join(note.split()))
     if passed:
-        if r.state().get("review_cap_by"):
+        if r.state().review_cap_by:
             review_rounds.lift_cap(r)
         r.set(status="delivered", delivered=core.now(), review_returned="", review_returned_at="")
         if started == "work":
@@ -333,7 +333,7 @@ def cmd_approve_contract(a) -> int:
     if inside:
         raise core.Fail(f"the run cannot approve its own contract: {inside}. Run `harness approve-contract {r.key}` "
                         "from your own terminal")
-    path = Path(a.file or r.state().get("contract") or r.main / "tickets" / f"{r.key}.md").expanduser()
+    path = Path(a.file or r.state().contract or r.main / "tickets" / f"{r.key}.md").expanduser()
     try:
         text = path.read_text()
     except (OSError, ValueError) as e:
@@ -388,7 +388,7 @@ def decide_head(r: core.Run, c: Candidate, pr: dict, base: str, base_sha: str, b
 
 
 def check_claim(r: core.Run, store: Path, dismissed: bool) -> int:
-    status, returned = r.state().get("status", ""), r.state().get("review_returned", "")
+    status, returned = r.state().status, r.state().review_returned
     # A claim the Verifier sent back can be checked again by hand, while the PR is still at that head.
     if status not in core.FINISHED_STATUSES and not (status == "work" and returned):
         if dismissed:

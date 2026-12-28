@@ -67,30 +67,30 @@ def said(verb: str, text, note: str | None = "", **options) -> dict:
 
 # ---------------------------------------------------------------- the question a token answers
 
-def question(state: dict, verb: str) -> str:
+def question(state: core.State, verb: str) -> str:
     """A mark for what the run asks now, so that an answer never settles a later question. '' when nothing is asked."""
     if verb == "another-round":
-        asked = [state.get(k, "") for k in ("review_cap_head", "review_cap_round", "review_extra")]
+        asked = [state.saved(k) for k in (core.State.review_cap_head, core.State.review_cap_round, core.State.review_extra)]
         return hashlib.sha256("\0".join(asked).encode()).hexdigest()[:12] if asked[0] else ""
-    asked = [state.get(k, "") for k in ("waiting_reason", "waiting_since", "waiting_cap")]
+    asked = [state.saved(k) for k in (core.State.waiting_reason, core.State.waiting_since, core.State.waiting_cap)]
     return hashlib.sha256("\0".join(asked).encode()).hexdigest()[:12] if owner_asked(state) else ""
 
 
-def owner_asked(state: dict) -> bool:
+def owner_asked(state: core.State) -> bool:
     """Whether clearing this run's wait would answer for the owner."""
-    return state.get("waiting") == "owner" or bool(state.get("waiting_cap"))
+    return state.waiting == "owner" or bool(state.waiting_cap)
 
 
-def tappable(state: dict) -> tuple[str, str]:
+def tappable(state: core.State) -> tuple[str, str]:
     """(verb, button) when one tap can answer what the run waits for, or ('', '')."""
-    if state.get("waiting") != "owner":
+    if state.waiting != "owner":
         return "", ""
-    if state.get("waiting_reason", "").startswith(review_rounds.CAP_REASON):
-        open_cap = state.get("review_cap_head") and state.get("review_extra") != "1"
+    if state.waiting_reason.startswith(review_rounds.CAP_REASON):
+        open_cap = state.review_cap_head and not state.review_extra
         return ("another-round", "Allow one more round") if open_cap else ("", "")
-    if state.get("kind") == diagnosis.KIND and state.get("gate") not in ("go", "stop"):
+    if state.kind == diagnosis.KIND and state.gate not in ("go", "stop"):
         return "", ""  # the diagnosis gate takes go, redirect or stop, in the owner's words
-    return CLEAR, "Allow one more try" if state.get("waiting_cap") else "Clear the wait"
+    return CLEAR, "Allow one more try" if state.waiting_cap else "Clear the wait"
 
 
 # ---------------------------------------------------------------- minting
@@ -129,9 +129,9 @@ def _bound(r: core.Run, verb: str, d: dict) -> dict:
     if verb == "device-result" and d.get("result") not in ("pass", "fail"):
         raise core.Usage(command(r.key, verb))
     if verb == LANE:
-        if d.get("lane") != "quick" or state.get("lane") != "full":
+        if d.get("lane") != "quick" or state.lane != "full":
             raise core.Usage(f"a token lowers a full Lane to quick: {command(r.key, verb)}. "
-                             f"The Lane is {state.get('lane') or 'not decided'}")
+                             f"The Lane is {state.lane or 'not decided'}")
         return {}
     if verb == DISMISS:
         verifier_reviews.open_finding(r.main, r.key, d.get("finding", ""))
@@ -195,7 +195,7 @@ def cmd_owner_token(a) -> int:
     token = mint(r, a.verb, said(a.verb, a.text, a.note, base=a.base, layer=a.layer, build=a.build), "owner")
     details = token["details"]
     if a.verb == CLEAR:
-        print(f"ASKED {approval.shown(r.state().get('waiting_reason', ''))}")
+        print(f"ASKED {approval.shown(r.state().waiting_reason)}")
     print(f"OWNER TOKEN {r.key} {a.verb}, once, for 15 minutes:")
     for name, value in details.items():
         if name not in ("read", "question", "row"):

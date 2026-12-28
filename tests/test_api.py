@@ -1786,7 +1786,7 @@ class OpenApiHealthWait(unittest.TestCase):
         self.assertEqual(r.h("api", "server", "start", "ABC-1")[0], 0)
         run = core.Run("ABC-1", start=r.main).require()
         # Replace the healthy server with a live pid that looks unreaped to killpg.
-        old = run.state().get("api_pid", "")
+        old = run.state().api_pid
         if old:
             try:
                 import os
@@ -1810,7 +1810,7 @@ class OpenApiHealthWait(unittest.TestCase):
             with mock.patch("os.kill", side_effect=kill_zombie_like):
                 lines = api.stop_server(run)
         self.assertTrue(any("STOPPED" in ln for ln in lines), lines)
-        self.assertEqual(run.state().get("api_pid", ""), "")
+        self.assertEqual(run.state().api_pid, "")
 
 
 class HarnessDevLog(unittest.TestCase):

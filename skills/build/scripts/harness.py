@@ -358,10 +358,10 @@ def cmd_init(a) -> int:
         if a.release_branch:
             blocked = hotfix.set_release_branch(r, a.release_branch)
         s = r.state()
-        print(f"RESUME {key} status={s.get('status')} lane={s.get('lane') or '-'}")
+        print(f"RESUME {key} status={s.status} lane={s.lane or '-'}")
         if diagnosis.investigates(s):
-            print(f"KIND=investigate gate={s.get('gate') or 'open'}")
-        print(f"ROOT={s.get('worktree')}\nRUN={r.dir}")
+            print(f"KIND=investigate gate={s.gate or 'open'}")
+        print(f"ROOT={s.worktree}\nRUN={r.dir}")
         if blocked:
             print(f"BLOCKED by {blocked}")
         return 0
@@ -417,15 +417,15 @@ def cmd_init(a) -> int:
         investigation = {"kind": diagnosis.KIND, "lane": "full", "lane_reason": "investigate run",
                          "deployed_sha": deployed_sha, "deployed_ref": deployed_name,
                          "release_branch": a.release_branch or "",
-                         "no_reality_check": str(bool(a.no_reality_check)).lower()}
-    core.write_flat(r.state_path, {
+                         "no_reality_check": bool(a.no_reality_check)}
+    core.write_state(r.state_path, core.State.of(**{
         "ticket": key, "status": "intake", "lane": "", "lane_reason": "",
-        "contract": contract, "hub_slug": hub_slug, "unattended": str(bool(a.unattended)).lower(),
+        "contract": contract, "hub_slug": hub_slug, "unattended": bool(a.unattended),
         "branch": branch, "worktree": str(root), "base": base, "base_sha": base_sha,
         "waiting": "", "waiting_reason": "", "waiting_since": "", "pr": "",
         "harness_version": harness_version(), "started": core.now(), "claimed": "", "delivered": "",
         **investigation,
-    })
+    }))
     snapshot_main(r)
     r.journal("started", f"worktree {root} on {branch} from {start}@{base_sha[:10]}")
     if a.no_reality_check:
@@ -441,24 +441,24 @@ def cmd_init(a) -> int:
     return 0
 
 
-def watcher_state(s: dict) -> dict:
+def watcher_state(s: core.State) -> dict:
     """The stable shape watchers (Autopilot, Tower) read. They never parse state.yaml themselves.
 
     `done` says the run is over, not that it is delivered: only a passing Verification says that.
     """
     # An owner fix reopens a closed run: its Verdict is not shown again until `done` closes it.
-    closed = s.get("closed_verdict") and s.get("status") in ("delivered", "cleaned")
-    ended = {"verdict": s["closed_verdict"]} if closed else {}
+    closed = s.closed_verdict and s.status in ("delivered", "cleaned")
+    ended = {"verdict": s.closed_verdict} if closed else {}
     # The Verifier sent this claim back. The time tells one return from the next.
-    back = {"returned": s["review_returned_at"]} if s.get("review_returned_at") and s.get("status") == "work" else {}
+    back = {"returned": s.review_returned_at} if s.review_returned_at and s.status == "work" else {}
     return {
         **ended,
         **back,
-        "status": s.get("status", ""),
-        "waiting": s.get("waiting", ""),
-        "waiting_reason": s.get("waiting_reason", ""),
-        "pr": s.get("pr", ""),
-        "done": s.get("status") in {*core.FINISHED_STATUSES, "cleaned", "stopped"},
+        "status": s.status,
+        "waiting": s.waiting,
+        "waiting_reason": s.waiting_reason,
+        "pr": s.pr,
+        "done": s.status in {*core.FINISHED_STATUSES, "cleaned", "stopped"},
     }
 
 
@@ -478,14 +478,14 @@ def cmd_state(a) -> int:
                  for k in pairs if core.owning_command(k)]
         if owned:
             raise core.Fail("; ".join(owned))
-        r.set(**pairs)
+        core.write_state(r.state_path, r.state().put(pairs))
     s = r.state()
     if a.json:
         print(json.dumps(watcher_state(s), sort_keys=True))
     elif a.get:
-        print(s.get(a.get, ""))
+        print(s.saved(a.get))
     elif not a.set:
-        print("".join(f"{k}: {v}\n" for k, v in s.items()), end="")
+        print("".join(f"{k}: {v}\n" for k, v in s.text.items()), end="")
     return 0
 
 
@@ -500,12 +500,12 @@ def cmd_wait(a) -> int:
     r = core.Run(a.key).require()
     s = r.state()
     if a.who == "clear":  # the owner's answer to a Retry cap too: its class may run again
-        caps, words = capped_classes(s), ""
+        caps, words = s.waiting_cap, ""
         if owner_token.owner_asked(s):
             with owner_token.use(r, owner_token.CLEAR, {"words": a.reason},
                                  {"question": owner_token.question(s, owner_token.CLEAR)}) as said:
                 words = said.get("words", "")
-        r.set(waiting="", waiting_reason="", waiting_since="", waiting_cap="")
+        r.set(waiting="", waiting_reason="", waiting_since="", waiting_cap=[])
         r.journal("resumed", "waiting cleared" + (f"; {', '.join(caps)} may run again" if caps else "")
                   + (f". Owner: {words}" if words else ""))
         _drop_cap_needs(r, caps)
@@ -513,8 +513,8 @@ def cmd_wait(a) -> int:
         return 0
     if not a.reason:
         raise core.Usage("a waiting state needs a reason")
-    if a.who != "owner" and s.get("waiting") == "owner":
-        raise core.Fail(f"already waiting on the owner: {s.get('waiting_reason')}")
+    if a.who != "owner" and s.waiting == "owner":
+        raise core.Fail(f"already waiting on the owner: {s.waiting_reason}")
     r.set(waiting=a.who, waiting_reason=a.reason, waiting_since=core.now())  # an open Retry cap stays recorded
     r.journal("blocked", f"waiting on {a.who}: {a.reason}")
     print(f"WAITING-{a.who.upper()} {a.key} {a.reason}")
@@ -531,7 +531,7 @@ def lane_rank(lane: str, reason: str) -> int:
 def settle_lane(r: core.Run, lane: str, reason: str, touched: dict) -> int:
     """Store a Lane decision. A run only raises its Lane: a call that would lower it changes nothing."""
     state = r.state()
-    had, why = state.get("lane", ""), state.get("lane_reason", "")
+    had, why = state.lane, state.lane_reason
     if had == "full" and lane == "quick":
         try:
             with owner_token.use(r, owner_token.LANE, {"lane": lane}) as said:
@@ -553,7 +553,7 @@ def cmd_lane(a) -> int:
     categories = [part.strip() for item in touches for part in item.split(",") if part.strip()]
     touched = {}
     if categories or not a.escalate:  # an escalation that names nothing keeps the earlier declaration
-        touched = {"lane_touches": ",".join(categories)}
+        touched = {"lane_touches": categories}
     if a.escalate:
         return settle_lane(r, "full", f"escalated: {a.escalate}", touched)
     if diagnosis.investigates(r.state()):
@@ -633,11 +633,11 @@ def answer_clarify(r: core.Run, path: Path, qs: list[dict], a) -> int:
         q for q in core.parse_clarify(path)
         if q.get("blocking") == "true" and q.get("status") != "ANSWERED"
     ]
-    if r.state().get("waiting") == "clarify":
+    if r.state().waiting == "clarify":
         if not still_blocking:
             r.set(waiting="", waiting_reason="", waiting_since="")
         else:
-            named = r.state().get("waiting_reason", "").split(" ", 1)[0]
+            named = r.state().waiting_reason.split(" ", 1)[0]
             if named not in {q["id"] for q in still_blocking}:
                 r.set(waiting_reason=f"{still_blocking[0]['id']} {path}")
     print(f"ANSWERED {qid}")
@@ -656,8 +656,8 @@ def cmd_clarify(a) -> int:
         if not a.blocking and not a.assumed:
             raise core.Usage("a non-blocking question needs --assumed (what the run does meanwhile)")
         qid = core.add_question(r, a.context, a.options, a.blocking, a.assumed or "", a.stage)
-        if a.blocking and r.state().get("unattended") == "true":
-            if r.state().get("waiting") != "owner":  # answering the question must not end an owner wait
+        if a.blocking and r.state().unattended:
+            if r.state().waiting != "owner":  # answering the question must not end an owner wait
                 r.set(waiting="clarify", waiting_reason=f"{qid} {path}", waiting_since=core.now())
             print(f"WAITING-HUB {r.key} {qid} {path}")
             return 3
@@ -730,11 +730,6 @@ def failure_evidence(output: str, why: str = "") -> str:
     return lines[-1][:240]
 
 
-def _failure_count(state: dict, klass: str) -> int:
-    raw = state.get(f"fail_{klass}", "")
-    return int(raw) if raw.isdigit() else 0
-
-
 def apply_failure(r: core.Run, klass: str, step: str, evidence: str, blocked_name: str = "") -> tuple[int, str]:
     """Record one failure. Returns `(count, kind)` with kind free, blocked, unverifiable, capped, or record.
 
@@ -743,13 +738,12 @@ def apply_failure(r: core.Run, klass: str, step: str, evidence: str, blocked_nam
     count and that step's free retry.
     """
     state = r.state()
-    key = f"fail_{klass}"
-    current = _failure_count(state, klass)
-    updates: dict = {f"fail_step_{step}": klass}
+    key, current = core.State.fail(klass).name, state.fail(klass)
+    updates: dict = {core.State.fail_step(step).name: klass}
     if klass == "ENV_BLOCKED":
         updates[key] = current + 1
         if blocked_name:
-            updates[f"blocked_{blocked_name}"] = evidence
+            updates[core.State.blocked(blocked_name).name] = evidence
         r.set(**updates)
         r.journal("blocked", f"ENV_BLOCKED {blocked_name or step}: {evidence}")
         return current + 1, "blocked"
@@ -758,11 +752,10 @@ def apply_failure(r: core.Run, klass: str, step: str, evidence: str, blocked_nam
         r.set(**updates)
         r.journal("failed", f"UNVERIFIABLE {step}: {evidence}")
         return current + 1, "unverifiable"
-    free_key = f"fail_free_{step}"
-    if klass == "ENV_FLAKY" and state.get(free_key, "") != "used":
-        phase = state.get(free_key, "")
+    phase = state.fail_free(step)
+    if klass == "ENV_FLAKY" and phase != "used":
         updates[key] = current
-        updates[free_key] = "used" if phase == "pending" else "pending"
+        updates[core.State.fail_free(step).name] = "used" if phase == "pending" else "pending"
         r.set(**updates)
         r.journal("failed", f"ENV_FLAKY {step}: {evidence} (does not count)")
         return current, "free"
@@ -780,27 +773,22 @@ def reset_failure(r: core.Run, step: str) -> None:
     """A pass resets the count of the step's class and of the class it last failed as."""
     state = r.state()
     klasses = []
-    for klass in (core.STEP_CLASS[step], state.get(f"fail_step_{step}", "")):
-        if klass and klass not in klasses and state.get(f"fail_{klass}", "").isdigit():
+    for klass in (core.STEP_CLASS[step], state.fail_step(step)):
+        if klass and klass not in klasses and state.saved(core.State.fail(klass)).isdigit():
             klasses.append(klass)
     if not klasses:
         return
-    updates: dict = {f"fail_{klass}": 0 for klass in klasses}
+    updates: dict = {core.State.fail(klass).name: 0 for klass in klasses}
     if "ENV_FLAKY" in klasses:
-        updates[f"fail_free_{step}"] = ""
+        updates[core.State.fail_free(step).name] = ""
     r.set(**updates)
-
-
-def capped_classes(state: dict) -> list[str]:
-    """The Failure classes at their Retry cap that the owner has not answered."""
-    return [c for c in state.get("waiting_cap", "").split(",") if c]
 
 
 def retry_cap_refusal(r: core.Run, steps: list[str]) -> str:
     """Why these steps may not run, or ''. A step is capped with its own class, or the one it last failed as."""
     state = r.state()
-    caps = capped_classes(state)
-    hit = sorted({k for step in steps for k in (core.STEP_CLASS[step], state.get(f"fail_step_{step}", "")) if k in caps})
+    caps = state.waiting_cap
+    hit = sorted({k for step in steps for k in (core.STEP_CLASS[step], state.fail_step(step)) if k in caps})
     if not hit:
         return ""
     return (f"WAITING-OWNER {r.key} Retry cap for {', '.join(hit)}: nothing ran. "
@@ -841,10 +829,10 @@ def write_needs_you(r: core.Run, klass: str, count: int, evidence: str) -> None:
     entry = (f"- [risk] {klass} {count} in a row. Last evidence: {evidence}. "
              f"The run is waiting on you.")
     reason = f"{klass} {count} in a row. Last evidence: {evidence}"
-    caps = capped_classes(r.state())
+    caps = r.state().waiting_cap
     if klass not in caps:
         caps.append(klass)
-    r.set(waiting="owner", waiting_reason=reason, waiting_since=core.now(), waiting_cap=",".join(caps))
+    r.set(waiting="owner", waiting_reason=reason, waiting_since=core.now(), waiting_cap=caps)
     r.journal("blocked", f"waiting on owner: {reason}")
     path = r.dir / "handoff.md"
     if path.exists():
@@ -863,11 +851,11 @@ def failure_history_problems(r: core.Run, text: str) -> list[str]:
     missing = []
     state = r.state()
     for klass in core.FAILURE_CLASSES:
-        raw = state.get(f"fail_{klass}", "")
-        if not raw.isdigit():
+        if not state.saved(core.State.fail(klass)).isdigit():
             continue
-        if re.search(rf"(?<![A-Za-z_]){klass} {int(raw)}(?!\d)", text) is None:
-            missing.append(f"{klass} {int(raw)}")
+        count = state.fail(klass)
+        if re.search(rf"(?<![A-Za-z_]){klass} {count}(?!\d)", text) is None:
+            missing.append(f"{klass} {count}")
     if not missing:
         return []
     return ["handoff must list failure history: " + ", ".join(missing)]
@@ -884,7 +872,7 @@ def observe_flaky(r: core.Run, ad, where: str, cmd: str, res: dict, built: core.
 def forget_blocked(r: core.Run, keys: list[str]) -> None:
     """`--retry-blocked`: run an ENV_BLOCKED step again. It can only end in a real result."""
     state = r.state()
-    keys = [key for key in keys if state.get(key)]
+    keys = [key for key in keys if state.saved(key)]
     if keys:
         r.set(**{key: "" for key in keys})
         r.journal("resumed", f"retrying after ENV_BLOCKED: {', '.join(k.removeprefix('blocked_') for k in keys)}")
@@ -903,13 +891,13 @@ def cmd_checks(a) -> int:
     scrub = core.adapter_redact(ad, r)
     results = []
     if a.retry_blocked:
-        forget_blocked(r, [k for k in r.state() if k.startswith("blocked_") and not k.startswith("blocked_item_")])
+        forget_blocked(r, [k for k in r.state().text if k.startswith("blocked_") and not k.startswith("blocked_item_")])
     state = r.state()
     for name in ("typecheck", "lint", "test"):
         cmd = (cmds.get(name) or "").strip()
         if not cmd:
             continue
-        blocked = state.get(f"blocked_{name}", "")
+        blocked = state.blocked(name)
         if blocked:
             results.append({
                 "name": name, "cmd": cmd, "exit": 1, "log": "",
@@ -949,12 +937,12 @@ def cmd_checks(a) -> int:
         output = log.read_text() if log and log.is_file() else ""
         if res.get("known_red"):
             if output:
-                r.set(**{f"known_red_{res['name']}": known_red.failure_signature(output, r.root, known_red.test_namer(ad))})
+                r.set(**{core.State.known_red(res["name"]).name: known_red.failure_signature(output, r.root, known_red.test_namer(ad))})
             if res["name"] == "test":
                 flaky.excuse(r, CHECKS_TEST)
             reset_failure(r, step)
             continue
-        if output and r.state().get(f"known_red_{res['name']}") == known_red.failure_signature(
+        if output and r.state().known_red(res["name"]) == known_red.failure_signature(
                 output, r.root, known_red.test_namer(ad)):
             continue
         evidence = failure_evidence(output, res.get("why", ""))
@@ -1004,7 +992,7 @@ def baseline_known_red(r: core.Run, results: list[dict]) -> None:
     if not failing:
         return
     find = known_red.test_namer(core.adapter(r))
-    with core.worktree_at(r, r.state()["base_sha"], "base") as base_root:
+    with core.worktree_at(r, r.state().must(core.State.base_sha), "base") as base_root:
         for res in failing:
             log = Path(res["log"]).with_name(Path(res["log"]).stem + "-base.log")
             base = core.run_command(res["cmd"], base_root, log)
@@ -1057,7 +1045,7 @@ def build_changed_at(r: core.Run) -> tuple[int, str]:
     """
     latest, what = 0, "this build"
     listed = core.git(r.root, "ls-files", "-co", "--exclude-standard", "-z").split("\0")
-    gone = core.git(r.root, "diff", "--name-only", "--no-renames", "--diff-filter=D", "-z", r.state()["base_sha"]).split("\0")
+    gone = core.git(r.root, "diff", "--name-only", "--no-renames", "--diff-filter=D", "-z", r.state().must(core.State.base_sha)).split("\0")
     for rel in filter(None, listed):
         path = r.root / rel
         if path.is_symlink() or path.is_file():
@@ -1139,8 +1127,8 @@ def cmd_prove(a) -> int:
         if result == "not-verified":
             raise core.Usage("--cmd decides the result itself; drop --result not-verified")
         if a.retry_blocked:
-            forget_blocked(r, [f"blocked_item_{a.item}"])
-        blocked = r.state().get(f"blocked_item_{a.item}", "")
+            forget_blocked(r, [core.State.blocked_item(a.item).name])
+        blocked = r.state().blocked_item(a.item)
         if blocked:
             print(f"BLOCKED {a.item}: {blocked}")
             return 1
@@ -1321,7 +1309,7 @@ def companion_problems(r: core.Run) -> list[str]:
 
 def migration_problems(r: core.Run) -> list[str]:
     """A run that touches migration proves the upgrade path by test, or says why it could not."""
-    if "migration" not in r.state().get("lane_touches", "").split(","):
+    if "migration" not in r.state().lane_touches:
         return []
     tagged = [it for it in core.parse_intent(r.dir / "intent.md") if it["migration"]]
     if not tagged:
@@ -1381,7 +1369,7 @@ def refuse_review(r: core.Run, data: dict, reviews: list[dict]) -> str:
     head = r.head()
     if kind in review_rounds.CHAINED and data.get("head") != head:
         raise core.Fail(f"review covers {str(data.get('head'))[:12]}, but HEAD is {head[:12]}: re-review HEAD")
-    start_problem = review_rounds.start_problem(kind, data, reviews, r.state().get("base_sha", ""))
+    start_problem = review_rounds.start_problem(kind, data, reviews, r.state().base_sha)
     if start_problem:
         raise core.Fail(start_problem)
     return head
@@ -1398,7 +1386,7 @@ def review_entry(r: core.Run, a, data: dict, reviews: list[dict], head: str) -> 
              "file": str(Path(a.file).resolve()), "findings": findings}
     named = str(data.get("from") or "").strip() if kind in review_rounds.CHAINED and "from" in data else ""
     if named:
-        covered = review_rounds.covered_through(reviews, kind, r.state().get("base_sha", ""))
+        covered = review_rounds.covered_through(reviews, kind, r.state().base_sha)
         entry["from"] = review_rounds.canon_start(named, covered)
     if exemptions is not None:
         entry["exemptions"] = exemptions
@@ -1413,15 +1401,15 @@ def end_round(r: core.Run, reviews: list[dict], kinds: list[str], head: str) -> 
     counted = review_rounds.since_reset(reviews, state)
     if not review_rounds.round_ended(counted, kinds, head):
         return 0
-    number = review_rounds.round_count(counted, kinds) + review_rounds.returns(state)
+    number = review_rounds.round_count(counted, kinds) + state.review_returns
     opened = review_rounds.open_blocking(reviews)
     if number >= review_rounds.CAP and opened:
         listed = ", ".join(f"{f['id']} ({f['severity']}) {f.get('file', '')}".rstrip() for f in opened)
         files = ", ".join(review_rounds.repeat_files(reviews)) or "none"
         return review_rounds.open_cap(r, number, head, f"ended with open findings: {listed}",
                                       f"Files flagged in more than one round: {files}. ")
-    if state.get("review_extra") == "1":
-        r.set(review_cap_head="", review_cap_round="", review_extra="")
+    if state.review_extra:
+        r.set(review_cap_head="", review_cap_round="", review_extra=False)
     return 0
 
 
@@ -1452,7 +1440,7 @@ def review_status(r: core.Run, a, reviews: list[dict]) -> int:
     triggers = review_rounds.security_triggers(r)
     for line in review_rounds.status_lines(
             reviews, review_rounds.required(state, security=bool(triggers)),
-            state.get("base_sha", ""), r.head(), triggers, review_rounds.returns(state)):
+            state.base_sha, r.head(), triggers, state.review_returns):
         print(line)
     for rv in reviews:
         shown = []
@@ -1470,8 +1458,8 @@ def review_status(r: core.Run, a, reviews: list[dict]) -> int:
 
 def old_line_problem(r: core.Run, path: str, line) -> str | None:
     """Why a finding may not call this line pre-existing, or None when it was there before the run."""
-    base = f"{r.config['repo']['remote']}/{r.state().get('base', 'main')}"
-    since = core.git(r.root, "merge-base", "HEAD", base, check=False) or r.state().get("base_sha", "")
+    base = f"{r.config['repo']['remote']}/{r.state().saved(core.State.base, 'main')}"
+    since = core.git(r.root, "merge-base", "HEAD", base, check=False) or r.state().base_sha
     return review_rounds.old_line_problem(r.root, since, path, line)
 
 
@@ -1481,8 +1469,8 @@ def review_problems(r: core.Run, reviews: list[dict] | None = None) -> list[str]
     undecided = review_rounds.lane_problem(state)
     if undecided:
         return [undecided]
-    lane, head, problems = state["lane"], r.head(), []
-    base = state.get("base_sha", "")
+    lane, head, problems = state.lane, r.head(), []
+    base = state.base_sha
     code = [rv for rv in reviews if rv["kind"] in ("code", "fresh")]
     if not any(rv["head"] == head for rv in code):
         problems.append(f"no code review covers HEAD {head[:12]}")
@@ -1529,7 +1517,7 @@ def handoff_problems(r: core.Run) -> list[str]:
     for l in sec.get("decided for you", "").splitlines():
         if l.strip().endswith("?"):
             problems.append(f"Decided-for-you holds statements, not questions: {l.strip()[:60]}")
-    if int(r.state().get("size_counted") or 0) > 1000:
+    if r.state().size_counted > 1000:
         decided = sec.get("decided for you", "")
         if not re.search(r"over 1,?000 lines", decided, re.I) or "split" not in decided.lower():
             problems.append("## Decided for you must say the PR is over 1,000 lines and why it was not split")
@@ -1623,7 +1611,7 @@ def base_test_count(r: core.Run) -> tuple[int | None, str]:
     ad = core.adapter(r)
     if not cmd or not regex:
         return None, suite_count.UNCOUNTED
-    with core.worktree_at(r, r.state()["base_sha"], "count-base") as base_root:
+    with core.worktree_at(r, r.state().must(core.State.base_sha), "count-base") as base_root:
         scrub = core.adapter_redact(ad, r)
         typecheck = (cmds.get("typecheck") or "").strip()
         if typecheck:
@@ -1703,12 +1691,12 @@ def flaky_problems(r: core.Run) -> list[str]:
 def owner_wait_problems(r: core.Run) -> list[str]:
     """Every question to the owner this run has not had answered: a wait, a Retry cap or a round cap."""
     s = r.state()
-    round_cap, caps, reason = review_rounds.cap_problem(s), capped_classes(s), s.get("waiting_reason", "")
+    round_cap, caps, reason = review_rounds.cap_problem(s), s.waiting_cap, s.waiting_reason
     out = [round_cap] if round_cap else []
     if caps:
         out.append(f"Retry cap for {', '.join(caps)} is open")
     named = (round_cap and reason.startswith(review_rounds.CAP_REASON)) or (caps and reason.startswith(("Retry cap", *caps)))
-    if s.get("waiting") == "owner" and not named:
+    if s.waiting == "owner" and not named:
         out.append(f"waiting on the owner: {reason}")
     return out
 
@@ -1724,10 +1712,10 @@ def report_gates(gates: list[tuple[str, list[str]]]) -> bool:
 
 def close_run(r: core.Run, note: str, status: str) -> dict:
     """Record that the run is over, as `status`, and return its scorecard."""
-    if r.state().get("status") != status:
+    if r.state().status != status:
         at = core.now()
         r.set(status=status, claimed=at, delivered=at if status == "delivered" else "")
-        if r.state().get("waiting") != "owner":  # its questions are answered; an owner wait is never wiped here
+        if r.state().waiting != "owner":  # its questions are answered; an owner wait is never wiped here
             core.release_wait(r)
         r.journal("shipped", note)
     import learn
@@ -1839,7 +1827,7 @@ def cmd_done(a) -> int:
         return 1
     verified = verification.passing(r.main, r.key, r.head())
     card = close_run(r, "done checker passed: claimed done", "delivered" if verified else core.CLAIMED)
-    print(f"DONE {r.key} {r.state().get('pr')} · scorecard grade {card['grade']}")
+    print(f"DONE {r.key} {r.state().pr} · scorecard grade {card['grade']}")
     for line in unapproved_declarations(r):
         print(f"UNAPPROVED {line}: the Verifier counts it only from a contract on the base, or from a copy the owner "
               f"approved with `harness approve-contract {r.key}`")
@@ -1865,22 +1853,22 @@ def cmd_cleanup(a) -> int:
     # An investigate run without a PR has nothing to merge. It must be over, with nothing committed:
     # delivered, or stopped on a Verdict that owes no handoff (`fix`, or none yet).
     ended_without_pr = (
-        diagnosis.investigates(s) and not s.get("pr")
-        and (s.get("status") == "delivered" or (s.get("status") == "stopped" and diagnosis.ending(r) in ("", "fix")))
+        diagnosis.investigates(s) and not s.pr
+        and (s.status == "delivered" or (s.status == "stopped" and diagnosis.ending(r) in ("", "fix")))
         and not diagnosis.unchanged_problems(r))
     if not ended_without_pr and pr_state != "MERGED" and not (a.closed and pr_state == "CLOSED"):
         raise core.Fail(f"PR state is {pr_state}: cleanup runs after merge (or pass --closed for a closed PR)")
     port_problems = forward_port.cleanup_problems(r, a.closed)
     if port_problems:
         raise core.Fail("; ".join(port_problems))
-    root = Path(s["worktree"])
+    root = Path(s.must(core.State.worktree))
     for line in core.adapter(r).cleanup(r):
         print(line)
     if root.exists():
         if r.dirty():
             raise core.Fail(f"worktree {root} has uncommitted changes: look before removing")
         core.git(r.main, "worktree", "remove", str(root))
-    core.git(r.main, "branch", "-D", s["branch"], check=False)
+    core.git(r.main, "branch", "-D", s.must(core.State.branch), check=False)
     forward_port.cleanup(r)
     core.git(r.main, "worktree", "prune")
     r.set(status="cleaned")

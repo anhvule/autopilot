@@ -1,0 +1,66 @@
+# Investigate: phase 0 (`--investigate`)
+
+Route steps are the ones in the build skill.
+
+An **Incident** is a symptom seen in production, with at least one piece of evidence and no known cause. Phase 0 turns it into a **Diagnosis** and a ticket contract, the owner says go at the gate, and the same run then fixes it (ADR 0006). It is always attended: `--unattended` is refused, and so is `--contract`.
+
+1. **Start.** `harness init <T> --investigate`, or `harness init --investigate --adhoc <slug>`. Add `--deployed <ref>` when the owner named the broken release; it wins over `[release] deployed_ref_cmd`. `init` prints `DEPLOYED=<sha>`, or `DEPLOYED=unknown` when neither gave a ref: never guess one.
+2. **Save what the owner gave, verbatim.** Append the Incident text to `inputs.md`, and put each pasted log, report or screenshot in `task/<T>/evidence/`. Evidence is what the owner pasted, what the repo holds and what Probes return: never fill in what is missing. Read as in route step 2.
+   - **Probes** are the only way to read production: `harness probe <T> <name> "<query>"`, with the names under `[probes]` in the config. Each call runs a script that holds its own key, saves the scrubbed output as `evidence/<n>-<name>.txt`, and counts against `[investigate] max_probes` (15) and `token_budget` (150000, estimated from the output). Until go, the guard refuses raw network and database clients, production MCP tools, WebFetch, browser tools and the probe scripts themselves; localhost stays open.
+   - **The cap.** A call past either limit exits 3 and sets the Verdict to `cannot-reproduce`, keeping the Diagnosis so far. Tell the owner, go on to the cold read and the gate, and say `probe cap` in the handoff. Only a redirect gives a new budget.
+   - **Describe, never paste.** The PR title and body, the handoff and a draft contract cite an evidence file; `pr` and `done` refuse a line copied from probe output.
+3. **Diagnose.** Write `task/<T>/diagnosis.md` ([run-files.md](run-files.md)): one `Verdict:` line, the `Deployed:` sha that `init` printed, a `Base:` line, the cause, the evidence and the Reproduction. Every claim under Cause and Evidence cites an evidence file or a `file:line`.
+4. **Contract.** For `fix`, and for `cannot-reproduce` when you can still propose a fix, write `task/<T>/contract.md` ([ticket-contract.md](ticket-contract.md)), with the Reproduction as its first acceptance item. A revert of the culprit change is a `fix` under the same rule. Then run `harness diagnosis <T> check` until it passes. With the ref still unknown it files a blocking question and exits 3 (not for `not-code`): ask the owner, record the answer with `harness clarify <T> answer`, then `harness init <T> --deployed <ref>`.
+5. **Cold read.** Dispatch `harness:plan-reviewer` to review the Diagnosis, with ROOT, the run folder and the output path `task/<T>/reports/review-<n>-diagnosis.json`. Record it with `harness review <T> record --file <json>`. Settle every P1/P2 (`review resolve`). Any change to `diagnosis.md` or `contract.md` needs a new cold read.
+6. **Gate.** `harness wait <T> owner "diagnosis"`. Show the owner the Verdict, cause, evidence, Reproduction, deployed sha, proposed base and open P3s, and ask: **go, redirect or stop**. Their answer is `harness owner-token <T> go|redirect|stop "<their words>"`, from their own terminal; then run `harness owner <T> go|redirect|stop`. A go confirms the proposed base; they add `--base main|hotfix` to choose the other one. A go is for the Diagnosis and contract as they read then: after a change it needs a new token.
+   - **go** on `fix` → `contract.md` becomes the run's contract. Continue the route in the build skill from step 3; the lane is always full, and `intent.md` still gets its own plan review.
+   - **go** on `cannot-reproduce` → the same, with the Reproduction recorded `not-verified`: say so in the handoff, on one line.
+   - **go** on `not-code` or `elsewhere` → the owner has seen it; end the run as below.
+   - **redirect** → append their words to `inputs.md`, go back to step 3, and pass the gate again.
+   - **stop** → nothing is built. A Verdict other than `fix` still ends as below.
+
+**The culprit.** When the evidence shows which PR caused the Incident, add `Culprit: <PR url or #number>` and `Missed by: <layer>` to the Diagnosis, and show both at the gate. On go, a PR an earlier harness run delivered is recorded as an Escape (an owner `fix`) on that run; for any other, nothing is recorded and the output says so. Don't record it by hand.
+
+## The base
+
+**The base.** Propose `Base: main` when main still has the bug and the next release is soon enough, and `Base: hotfix` (the **Hotfix**, built on the deployed ref) otherwise. The contract's `## Repo reality` must be true on that base.
+- **main** is an ordinary run: nothing moves.
+- **hotfix**: go moves ROOT to `hotfix/<T>` at the deployed sha, and `pr` opens the draft against the release branch from `[release] branch_template`. It refuses to move a branch that already has commits.
+- No template, a slot it cannot fill, or no such branch on the remote (or one without the deployed commit): exit 3 with a blocking question. Ask the owner, record the answer with `harness clarify`, then `harness init <T> --release-branch <name>`, or let them create the branch. **Never create or push a release branch.**
+- A Hotfix also owes a **Forward-port**, below. `done` refuses without it.
+
+## The Forward-port
+
+**The Forward-port** (Hotfix runs, once the Hotfix PR is open at route step 9):
+1. `harness forward-port <T>` makes a second worktree on main (`FORWARD_PORT_ROOT`) and cherry-picks the Hotfix's commits there. Run it again after any new Hotfix commit.
+2. **A conflict** exits 3 and waits on the owner, with nothing applied. They resolve and commit it; never resolve it yourself. Then run `forward-port` again.
+3. Prove the Reproduction there: `harness prove <T> A1 --method <m> --reproduction --forward-port --cmd "<the check>"`. It must fail on main as it was before the pick and pass after. When it passes on main already, it records `not-verified` and the handoff says `Forward-port: main never had the bug`. Any other `not-verified` is said as `The Forward-port Reproduction is not-verified: <why>`.
+4. Write `task/<T>/pr-body-forward-port.md` (`## What`, `## Proof` with a line for each item reproduced there, `## Notes`), then `harness pr <T> --forward-port --title "<T>: <title> (main)" --body-file <it>`. Both PRs stay drafts.
+Only the Reproduction is proven on that tree: say in the handoff that checks and review covered the Hotfix, not the Forward-port.
+
+## The Verdicts
+
+The **Verdicts**, exactly one per Diagnosis:
+
+| Verdict | means |
+|---|---|
+| `fix` | the cause is in this repo |
+| `not-code` | config, infra, data or a third party; no PR |
+| `cannot-reproduce` | the evidence does not let you show the failure |
+| `elsewhere` | the cause is in another repo, or needs several tickets; never fix part of it here |
+
+`intent` and `pr` refuse before go, and always for `not-code` and `elsewhere`.
+
+## Proving the Reproduction
+
+**Proving the Reproduction.** At route step 8, prove the first item with `harness prove <T> A1 --method <unit|e2e|api> --reproduction --cmd "<the check>"`. It runs the command in a scratch worktree of the deployed ref, where it must fail, and then in ROOT, where it must pass; both logs are kept. A revert is proven the same way.
+- The test files this run added or changed (a `test/`, `tests/`, `__tests__/` or `*Tests/` folder, a top-level `spec/`, or a name like `test_x.py`, `x.test.ts`, `x_spec.rb`, `XTests.swift`) are copied into the deployed worktree first. Anything else the check needs is not there.
+- Read the `DEPLOYED` line and its log: the failure must be the Incident, not a missing import or fixture.
+- A command that passes on the deployed ref records `not-verified`, never pass. So do 0 tests, a failed `setup`, a command that is not found or is killed there, a missing import or refused connection, and a failure the adapter classes `BUILD_FAIL`, `ENV_*` or `UNVERIFIABLE`.
+- `{root}` is the tree being run. `{port}` and `{inspector}` are refused: that server runs ROOT's code.
+- When no command can show it: `--reproduction --result not-verified --note "<why>"`.
+- `done` wants it proven on the final tree, or `not-verified` and said on one line of the handoff: `The Reproduction is not-verified: <why>`.
+
+## Ending without a PR
+
+**Ending without a PR** (`not-code`, `elsewhere`, or `cannot-reproduce` answered with stop): change nothing in the repo, write `handoff.md` ([run-files.md](run-files.md)), and run `harness done <T>`. It checks the Diagnosis, the owner's answer and the handoff, and asks for no PR. `harness cleanup <T>` then removes the worktree. It also removes a stopped `fix` run's.

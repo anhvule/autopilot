@@ -291,13 +291,13 @@ class HubReality(HubCase):
 class Docs(unittest.TestCase):
     def test_spec_and_build_skill_describe_the_table_and_the_command(self):
         spec = (PLUGIN / "skills" / "hub" / "references" / "spec.md").read_text()
-        skill = (PLUGIN / "skills" / "build" / "SKILL.md").read_text()
+        start = (PLUGIN / "skills" / "build" / "references" / "start.md").read_text()
         contract = (PLUGIN / "skills" / "build" / "references" / "ticket-contract.md").read_text()
         self.assertIn("## Repo reality", spec)
         self.assertIn("hub reality", spec)
-        self.assertIn("## Repo reality", skill)
-        self.assertIn("--no-reality-check", skill)
-        self.assertIn("hub reality", skill)
+        self.assertIn("## Repo reality", start)
+        self.assertIn("--no-reality-check", start)
+        self.assertIn("hub reality", start)
         self.assertIn("## Repo reality", contract)
         self.assertIn("MISSING — prerequisite:", contract)
 

@@ -19,7 +19,7 @@ _PIN = re.compile(r"(?m)^(\s*repository: )\S+(\s*# the harness\n\s*ref: )\S+$")
 
 def on_base(r: core.Run) -> bool:
     """Whether the base has the workflow, as far as this checkout has fetched it."""
-    remote, base = r.config["repo"]["remote"], r.state().get("base") or r.config["repo"]["base"]
+    remote, base = r.config["repo"]["remote"], r.state().base or r.config["repo"]["base"]
     return core.git_run(r.main, "cat-file", "-e", f"{remote}/{base}:{PATH}").returncode == 0
 
 

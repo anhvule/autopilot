@@ -47,12 +47,12 @@ def contracts(main: Path, key: str, base_sha: str) -> list[str]:
 
 def owner_contracts(r: core.Run) -> list[str]:
     """The same for a live run, before there is a PR head: the base is the remote's branch."""
-    return contracts(r.main, r.key, f"{r.config['repo']['remote']}/{r.state().get('base', '')}")
+    return contracts(r.main, r.key, f"{r.config['repo']['remote']}/{r.state().base}")
 
 
 def claimed_contract(claimed: core.Run) -> str:
     try:
-        return Path(claimed.state().get("contract") or claimed.dir / "contract.md").read_text()
+        return Path(claimed.state().contract or claimed.dir / "contract.md").read_text()
     except (OSError, ValueError):
         return ""
 
@@ -68,7 +68,7 @@ def serve(c: core.Run, ad, cmd: str, servers: replay.Servers) -> str:
         why = servers.problem(c.config, ad.check_method(c))
     except (core.Fail, core.Usage) as e:
         why = str(e)
-    unset = [slot.token for slot in needs if not c.state().get(slot.key)]
+    unset = [slot.token for slot in needs if not c.state().saved(slot.key)]
     return why or (f"it needs {', '.join(unset)}, and no server the Verifier can start here has one" if unset else "")
 
 
