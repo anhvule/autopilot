@@ -303,7 +303,7 @@ def send_back(r: core.Run, head: str, problems: list[str], counts: bool = True) 
         kinds = review_rounds.required(state, security=bool(review_rounds.security_triggers(r)))
     except core.Fail:  # no Lane: nothing the run reviewed counts
         kinds = []
-    own = review_rounds.round_count(review_rounds.since_reset(core.load_reviews(r), state), kinds)
+    own = review_rounds.round_count(review_rounds.counted(core.load_reviews(r), state), kinds)
     if own + number >= review_rounds.CAP:
         review_rounds.open_cap(r, own + number, head, f"ended with a failed Verification: {'; '.join(problems)}",
                                by="verifier")

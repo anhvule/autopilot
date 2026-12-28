@@ -489,7 +489,7 @@ def write_scorecard(r, d: Path) -> dict:
         "hours_to_pr": hours(s.started, finished_at(s.text)) if finished_at(s.text) and not s.closed_verdict else "unknown",
         # A run with no Lane has no required reviewers yet, so no round can be complete.
         "review_rounds": 0 if review_rounds.lane_problem(s) else review_rounds.round_count(
-            review_rounds.since_reset(reviews, s),
+            review_rounds.counted(reviews, s),
             review_rounds.required(s, security=bool(review_rounds.security_triggers(r)))) + s.review_returns,
         "verifier_reviews": verifier_reviews.cost(r.main, s.ticket or r.key),
         "rejections": rejection_counts(reviews),

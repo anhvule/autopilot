@@ -1,4 +1,4 @@
-"""pr lifecycle 04: `done` and the Verifier refuse a Stale base."""
+"""pr lifecycle 04: `done` and the Verifier refuse a Stale base. `harness sync` is in test_sync.py."""
 import json
 import unittest
 
@@ -82,7 +82,7 @@ class Done(LifecycleBase):
         self.assertEqual(code, 1, out)
         self.assertIn("changed files this run changed: README.md", out)
         self.assertIn("stale base: merging origin/main conflicts in README.md", out)
-        self.assertIn(f'git -C "{self.r.root}" merge --no-edit origin/main', out)
+        self.assertIn("catch up with `harness sync ABC-1`, never a rebase", out)
         self.assertNotIn("Base moved", out)
         self.assertEqual((self.git("rev-parse", "HEAD"), self.git("status", "--porcelain")), (head, ""))
         self.assertFalse((self.r.main / ".git" / "worktrees" / "ABC-1" / "MERGE_HEAD").exists())
@@ -99,7 +99,8 @@ class Done(LifecycleBase):
         move_base(r, "moved name.txt", lines.replace("line 0", "theirs"))
         out = self.done()[1]
         self.assertIn("conflicts in moved name.txt", out)
-        self.assertIn('harness wait ABC-1 owner "base conflict in moved name.txt"', out)
+        self.assertIn("this run did not change moved name.txt, so the conflict is the owner's to settle", out)
+        self.assertIn("`harness sync ABC-1` merges nothing and records the wait on the owner", out)
 
     def test_merging_the_base_by_hand_is_enough_to_catch_up(self):
         r = self.r
@@ -107,7 +108,8 @@ class Done(LifecycleBase):
         move_base(r, "README.md")
         code, out = self.done()
         self.assertEqual(code, 1, out)
-        command = out.split("catch up with `", 1)[1].split("`", 1)[0]
+        # What 0.7.74 told a run to type. `done` names `harness sync` now, and a merge by hand still catches up.
+        command = f'git -C "{r.root}" merge --no-edit origin/main'
         self.assertEqual(r.guard("Bash", {"command": command}, cwd=r.root), (0, ""))
         with self.assertRaises(AssertionError):  # the conflict `done` named
             self.git("merge", "--no-edit", "origin/main")

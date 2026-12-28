@@ -881,6 +881,7 @@ def forget_blocked(r: core.Run, keys: list[str]) -> None:
 
 def cmd_checks(a) -> int:
     r = core.Run(a.key).require()
+    stale_base.settle(r)
     problem = core.adapter(r).claimed_sim_problem(r)
     if problem:
         raise core.Fail(problem)
@@ -1081,6 +1082,7 @@ def cited_lines(root: Path, note: str) -> list[dict]:
 
 def cmd_prove(a) -> int:
     r = core.Run(a.key).require()
+    stale_base.settle(r)
     problem = core.adapter(r).claimed_sim_problem(r)
     if problem:
         raise core.Fail(problem)
@@ -1332,6 +1334,7 @@ def migration_problems(r: core.Run) -> list[str]:
 
 def cmd_review(a) -> int:
     r = core.Run(a.key).require()
+    stale_base.settle(r)
     undecided = review_rounds.lane_problem(r.state())
     if undecided and a.action != "resolve":
         raise core.Fail(undecided)
@@ -1370,7 +1373,7 @@ def refuse_review(r: core.Run, data: dict, reviews: list[dict]) -> str:
     head = r.head()
     if kind in review_rounds.CHAINED and data.get("head") != head:
         raise core.Fail(f"review covers {str(data.get('head'))[:12]}, but HEAD is {head[:12]}: re-review HEAD")
-    start_problem = review_rounds.start_problem(kind, data, reviews, r.state().base_sha)
+    start_problem = review_rounds.start_problem(kind, data, reviews, r.state().base_sha, r.state().base_was)
     if start_problem:
         raise core.Fail(start_problem)
     return head
@@ -1387,7 +1390,7 @@ def review_entry(r: core.Run, a, data: dict, reviews: list[dict], head: str) -> 
              "file": str(Path(a.file).resolve()), "findings": findings}
     named = str(data.get("from") or "").strip() if kind in review_rounds.CHAINED and "from" in data else ""
     if named:
-        covered = review_rounds.covered_through(reviews, kind, r.state().base_sha)
+        covered = review_rounds.covered_through(reviews, kind, r.state().base_sha, r.state().base_was)
         entry["from"] = review_rounds.canon_start(named, covered)
     if exemptions is not None:
         entry["exemptions"] = exemptions
@@ -1399,7 +1402,7 @@ def review_entry(r: core.Run, a, data: dict, reviews: list[dict], head: str) -> 
 def end_round(r: core.Run, reviews: list[dict], kinds: list[str], head: str) -> int:
     """When this review ended a round: open the round cap, or lift it after the extra round. Returns the exit code."""
     state = r.state()
-    counted = review_rounds.since_reset(reviews, state)
+    counted = review_rounds.counted(reviews, state)
     if not review_rounds.round_ended(counted, kinds, head):
         return 0
     number = review_rounds.round_count(counted, kinds) + state.review_returns
@@ -1441,7 +1444,7 @@ def review_status(r: core.Run, a, reviews: list[dict]) -> int:
     triggers = review_rounds.security_triggers(r)
     for line in review_rounds.status_lines(
             reviews, review_rounds.required(state, security=bool(triggers)),
-            state.base_sha, r.head(), triggers, state.review_returns):
+            state.base_sha, r.head(), triggers, state.review_returns, state.base_was, state.sync_merges):
         print(line)
     for rv in reviews:
         shown = []
@@ -1477,7 +1480,7 @@ def review_problems(r: core.Run, reviews: list[dict] | None = None) -> list[str]
         problems.append(f"no code review covers HEAD {head[:12]}")
     triggers = review_rounds.security_triggers(r)
     problems += review_rounds.behind_lines(
-        reviews, review_rounds.required(state, security=bool(triggers)), base, head, triggers)
+        reviews, review_rounds.required(state, security=bool(triggers)), base, head, triggers, state.base_was)
     if lane == "full":
         for kind in ("plan", "code", "fresh"):
             if not any(rv["kind"] == kind for rv in reviews):
@@ -1743,6 +1746,7 @@ def finish_without_pr(r: core.Run, verdict: str, gate, gates: list, tree, questi
 
 def cmd_done(a) -> int:
     r = core.Run(a.key).require()
+    stale_base.settle(r)
     gates: list[tuple[str, list[str]]] = []
 
     def gate(name, fn):
@@ -2018,6 +2022,7 @@ def parser() -> argparse.ArgumentParser:
     forward_port.register(sub)
     probes.register(sub)
     verifier.register(sub)
+    stale_base.register(sub)
     approval.register(sub)
     ci.register(sub)
     owner_token.register(sub)

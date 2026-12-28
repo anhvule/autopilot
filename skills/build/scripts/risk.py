@@ -14,6 +14,7 @@ from pathlib import Path
 
 import core
 import diagnosis
+import stale_base
 import verify_index
 
 SKIM, RISKY_FILES, DIFF = "skim", "read the risky files", "read the diff"
@@ -336,6 +337,7 @@ def too_shallow(body: str) -> bool:
 
 def cmd_risk(a) -> int:
     r = core.Run(a.key).require()
+    stale_base.settle(r)
     if a.undo is not None:
         r.set(undo=clean_undo(a.undo))
     elif not r.state().undo.strip():

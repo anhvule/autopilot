@@ -94,7 +94,7 @@ class Family:
 INIT, DONE, VERIFY = "harness init <T>", "harness done <T>", "harness verify <T>"
 LANE, REVIEW, WAIT = "harness lane <T>", "harness review <T> record", "harness wait <T> owner|clear"
 GATE, PROBE, RISK = "harness owner <T> go|redirect|stop", "harness probe <T>", "harness risk <T>"
-PORT, CHECKS = "harness forward-port <T>", "harness checks <T>"
+PORT, CHECKS, SYNC = "harness forward-port <T>", "harness checks <T>", "harness sync <T>"
 
 
 class State:
@@ -113,6 +113,9 @@ class State:
     base_sha = Text(INIT)
     base_kind = Text(INIT)
     main_base_sha = Text(INIT)
+    base_was = Names(SYNC)  # the bases before each `sync`: a review chain may start at one
+    sync_base = Text(SYNC)  # the base a merge in progress brings in, until the run has committed it
+    sync_merges = Names(SYNC)  # the merge commits `sync` made with no conflict: reviewing one is no Review round
     deployed_sha = Text(INIT)
     deployed_ref = Text(INIT)
     release_branch = Text(INIT)

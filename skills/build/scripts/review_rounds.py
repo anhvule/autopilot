@@ -3,6 +3,9 @@
 A review names the commit it started from. The first starts at the run's base.
 Each later one starts at the commit that reviewer last covered, so the chain
 reaches HEAD with no gap. Only a reviewer's first file may name no start: it read the whole diff.
+
+`harness sync` moves the base. A chain that started at an earlier base still has no gap, so `earlier`
+names those, and a reviewer that has not reviewed yet starts at the base as it is now.
 """
 from __future__ import annotations
 
@@ -62,20 +65,25 @@ def same_commit(a: str, b: str) -> bool:
     return n >= 7 and a[:n] == b[:n]
 
 
-def covered_through(reviews: list[dict], kind: str, base: str) -> str:
+def is_base(start: str, base: str, earlier=()) -> bool:
+    """Whether a reviewer's first review may start here: the base, or one a `sync` has since replaced."""
+    return any(same_commit(start, one) for one in (base, *earlier))
+
+
+def covered_through(reviews: list[dict], kind: str, base: str, earlier=()) -> str:
     """The commit this reviewer's chain has reached. `base` when it has not reviewed.
 
     A later review that names no start, or starts elsewhere, leaves a gap, so it adds nothing.
     """
-    reached = base
+    reached, begun = base, False
     for index, review in enumerate(rv for rv in reviews if rv.get("kind") == kind):
         start = str(review.get("from") or "").strip() or ("" if index else base)
-        if same_commit(start, reached):
-            reached = str(review.get("head") or "") or reached
+        if same_commit(start, reached) or (not begun and is_base(start, base, earlier)):
+            reached, begun = str(review.get("head") or "") or reached, True
     return reached
 
 
-def start_problem(kind: str, data: dict, reviews: list[dict], base: str) -> str | None:
+def start_problem(kind: str, data: dict, reviews: list[dict], base: str, earlier=()) -> str | None:
     """Refuse a start that is not the base, or not the last covered commit.
 
     A reviewer's first review may name none: it read the whole diff. Every later one must.
@@ -86,10 +94,10 @@ def start_problem(kind: str, data: dict, reviews: list[dict], base: str) -> str 
     first = not any(review.get("kind") == kind for review in reviews)
     if first and not named:
         return None
-    expected = covered_through(reviews, kind, base)
+    expected = covered_through(reviews, kind, base, earlier)
     if not named:
         return f"{kind} review names no start: `from` must be {expected[:12]} (the commit it last covered)"
-    if same_commit(named, expected):
+    if same_commit(named, expected) or (same_commit(expected, base) and is_base(named, base, earlier)):
         return None
     if first:
         return f"{kind} review must start at the base {expected[:12]}, not {named[:12]}"
@@ -104,11 +112,11 @@ def canon_start(named: str, expected: str) -> str:
     return named
 
 
-def behind(reviews: list[dict], kinds: list[str], base: str, head: str) -> list[tuple[str, str]]:
+def behind(reviews: list[dict], kinds: list[str], base: str, head: str, earlier=()) -> list[tuple[str, str]]:
     """Required reviewers whose chain does not reach HEAD, with the commit they must read from."""
     out = []
     for kind in kinds:
-        reached = covered_through(reviews, kind, base)
+        reached = covered_through(reviews, kind, base, earlier)
         if not same_commit(reached, head):
             out.append((kind, reached or base))
     return out
@@ -121,9 +129,9 @@ def _trigger_note(kind: str, triggers: tuple[str, ...]) -> str:
 
 
 def behind_lines(reviews: list[dict], kinds: list[str], base: str, head: str,
-                 triggers: tuple[str, ...] = ()) -> list[str]:
+                 triggers: tuple[str, ...] = (), earlier=()) -> list[str]:
     return [f"{kind} is behind: {start[:12]}..{head[:12]}{_trigger_note(kind, triggers)}"
-            for kind, start in behind(reviews, kinds, base, head)]
+            for kind, start in behind(reviews, kinds, base, head, earlier)]
 
 
 def open_blocking(reviews: list[dict]) -> list[dict]:
@@ -274,6 +282,19 @@ def since_reset(reviews: list[dict], state: core.State) -> list[dict]:
     return reviews[state.review_reset_n:]
 
 
+def free_merge(head: str, state: core.State) -> bool:
+    """Whether `head` is a merge `harness sync` made with no conflict: the run put nothing into that commit."""
+    return any(same_commit(head, merge) for merge in state.sync_merges)
+
+
+def counted(reviews: list[dict], state: core.State) -> list[dict]:
+    """The reviews a round is counted from: those since the reset, without the ones of a merge `sync` made cleanly.
+
+    Somebody else moved the base, so reading what it brought costs the run no round. `sync` never resets the count.
+    """
+    return [review for review in since_reset(reviews, state) if not free_merge(str(review.get("head") or ""), state)]
+
+
 CAP_REASON = "Review round "
 
 
@@ -334,7 +355,7 @@ def allow_round(r) -> None:
 
 
 def reset_cap(r, review_count: int) -> None:
-    """An owner `fix` starts the round count over. A later `harness sync` calls this too."""
+    """An owner `fix` starts the round count over. Nothing else does: a `harness sync` leaves it as it is."""
     lift_cap(r, review_reset_n=str(review_count), review_returns="", review_returned="", review_returned_at="")
 
 
@@ -345,7 +366,7 @@ def cap_refusal(state: core.State, reviews: list[dict], kind: str, head: str) ->
         return ""
     if not state.review_extra:
         return "round cap: the owner has not allowed another round"
-    after = covered_heads([*since_reset(reviews, state), {"kind": kind, "head": head}], kind)
+    after = covered_heads(counted([*reviews, {"kind": kind, "head": head}], state), kind)
     if len(after) + state.review_returns > int(state.review_cap_round or 3) + 1:
         return f"round cap: the owner allowed one more round, and {kind} has already reviewed in it"
     return ""
@@ -374,14 +395,17 @@ def round_ended(reviews: list[dict], kinds: list[str], head: str) -> bool:
 
 
 def status_lines(reviews: list[dict], kinds: list[str], base: str, head: str,
-                 triggers: tuple[str, ...] = (), sent_back: int = 0) -> list[str]:
+                 triggers: tuple[str, ...] = (), sent_back: int = 0, earlier=(), free=()) -> list[str]:
     """The round in progress, and the range each reviewer still has to read.
 
-    `sent_back` is how many claims the Verifier returned: each was a round too.
+    `sent_back` is how many claims the Verifier returned: each was a round too. `free` names the merges
+    `sync` made cleanly: reading one starts no round.
     """
-    done = round_count(reviews, kinds)
-    late = behind(reviews, kinds, base, head)
-    started = any(same_commit(one, head) for kind in kinds for one in covered_heads(reviews, kind))
+    at_free = any(same_commit(head, merge) for merge in free)
+    done = round_count([review for review in reviews
+                        if not any(same_commit(str(review.get("head") or ""), merge) for merge in free)], kinds)
+    late = behind(reviews, kinds, base, head, earlier)
+    started = at_free or any(same_commit(one, head) for kind in kinds for one in covered_heads(reviews, kind))
     number = max(done, 1) if started else done + 1
     lines = [f"ROUND {number + sent_back}"]
     lines += [f"{kind} {start[:12]}..{head[:12]}{_trigger_note(kind, triggers)}" for kind, start in late]

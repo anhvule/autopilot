@@ -8,8 +8,11 @@
 
 `done` fetches the base first. It fails with `stale base` when the base has moved and either changed a file this run changed, or no longer merges cleanly. The Verifier asks the same of the PR head, because the base can move after `done`. A Hotfix and its Forward-port are not asked.
 
-- **To catch up:** merge the base into the run's branch, with the `git merge` line `done` prints. Never rebase. In a returned claim, read the paths in `reports/verification.json`, and use `git -C "<ROOT>" fetch <remote> <base>` before `git -C "<ROOT>" merge --no-edit <remote>/<base>`.
-- **A conflict in a file this run changed** is yours: resolve it and commit.
-- **A conflict in any other file** is the owner's: `git -C "<ROOT>" merge --abort`, then `harness wait <T> owner "base conflict in <files>"`. Never choose a side of somebody else's code.
-- **After the merge**, the checks, Proofs and reviews belong to an older build. Run `harness review <T> status` and send each reviewer the range it prints, then `checks`, `prove`, `pr` and `done` again.
+- **To catch up:** run `harness sync <T>`. It fetches the base, merges it into the run's branch and records it as the run's base. Never rebase, and never merge by hand. It works the same on a returned claim. Commit your work first: it refuses a worktree with uncommitted changes.
+- **A conflict in a file this run changed** is yours. `sync` exits 1 and leaves the merge in progress: resolve the files it names, `git add` them and `git commit --no-edit`. The next harness command records the new base.
+- **A conflict in any other file** is the owner's. `sync` merges nothing, records an owner wait that names the paths, and exits 3. The owner settles it on the base and answers with `harness owner-token <T> clear "<their words>"`, then `harness wait <T> clear`. Then run `sync` again. Never choose a side of somebody else's code, whatever the answer says.
+- **While the run waits, or a round cap or Retry cap is open**, `sync` merges nothing and exits 3. Get the answer first.
+- **After the merge**, the checks, Proofs and reviews belong to an older build. Run `harness review <T> status` and send each reviewer the range it prints, then `checks`, `prove`, `pr` and `done` again. A reviewer that already reviewed reads on from its last commit, so its range holds what the base brought. One that has not reviewed yet starts at the new base.
+- **Rounds:** a sync never resets the round count. Reviewing a merge `sync` made with no conflict is no Review round. A merge you resolved is one, like any other commit.
+- **A Hotfix and its Forward-port** keep their own base: `sync` refuses them.
 - **A base that moved only elsewhere passes.** The PR's `## Notes` then say `Base moved <n> commits, no overlap`, with the count `done` names. Add the line to `pr-body.md` and run `harness pr` again. When the base moves again before the next `done`, the count changes too.

@@ -142,7 +142,7 @@ A changed path the owner always wants to read, matched by a glob from a short bu
 _Avoid_: risky file, protected path
 
 **Review round**:
-One pass of every required reviewer over one commit. The first reads the whole diff. Each later one reads only what changed since that reviewer last covered a commit. Fresh is required in the quick lane. Code and fresh are required in the full lane. One full-lane pass counts as one round. The round count is the most commits any one required reviewer has covered, plus one for each claim the Verifier sent back, except for a Stale base.
+One pass of every required reviewer over one commit. The first reads the whole diff. Each later one reads only what changed since that reviewer last covered a commit. Fresh is required in the quick lane. Code and fresh are required in the full lane. One full-lane pass counts as one round. The round count is the most commits any one required reviewer has covered, plus one for each claim the Verifier sent back, except for a Stale base. A merge commit that `harness sync` made with no conflict is not counted, and a sync never resets the count.
 _Avoid_: review (for the round), iteration
 
 **Pre-existing finding**:
@@ -158,7 +158,7 @@ The checker that decides when a run is finished; a goal-first run ends only when
 _Avoid_: definition of done (as prose)
 
 **Stale base**:
-A base that has moved since the change left it, where what is new touches a file the change touches, or does not merge cleanly. `done` and the Verifier both refuse one. The run catches up by merging the base in, never by a rebase. A base that moved only elsewhere is not stale. A Hotfix is not asked.
+A base that has moved since the change left it, where what is new touches a file the change touches, or does not merge cleanly. `done` and the Verifier both refuse one. The run catches up with `harness sync`, which merges the base in and records it as the run's base, never by a rebase. A conflict in a file the run changed is the run's to resolve. One in any other file waits on the owner, and nothing is merged. A base that moved only elsewhere is not stale. A Hotfix is not asked.
 _Avoid_: out of date, behind (that is a reviewer that has not covered HEAD)
 
 **Verifier**:

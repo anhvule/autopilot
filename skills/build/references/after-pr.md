@@ -14,7 +14,7 @@
 1. Read `task/<T>/reports/verification.json`: `problems` says what failed at `head`, and `findings` holds what the Verifier's reviewers filed (`V<n>-F<k>`).
 2. Fix each one, commit, and review the delta as in route step 7. Prove again, run `harness checks` and `harness pr`, then `harness done`. The Verifier's reviewers read the new commits and check that each open finding is fixed.
 3. You cannot reject or resolve a `V` finding, and a rejection in your own reviews means nothing to the Verifier. When one is wrong, change nothing for it and run `harness wait <T> owner "<id> is wrong: <why>"`. The owner answers with `harness owner-token <T> dismiss <id> --note "<why>"` and `harness verify <T> --dismiss <id>`, from their own terminal.
-4. Each return counts as a Review round. At round 3 the run waits on the owner, as in route step 7. A return for a `stale base` is the exception: it counts as none, and nothing else was checked. Catch up as [deliver.md](deliver.md) says, then claim again.
+4. Each return counts as a Review round. At round 3 the run waits on the owner, as in route step 7. A return for a `stale base` is the exception: it counts as none, and nothing else was checked. Catch up with `harness sync <T>`, as [deliver.md](deliver.md) says, then claim again.
 
 ## `--answered`
 
