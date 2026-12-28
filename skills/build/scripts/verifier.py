@@ -25,6 +25,7 @@ import recheck
 import replay
 import review_rounds
 import session
+import stale_base
 import suite_count
 import verification
 import verifier_reviews
@@ -58,14 +59,6 @@ class Candidate(core.Run):
 
 
 # ---------------------------------------------------------------- what is trusted: the base and the PR
-
-def fetch(main: Path, remote: str, branch: str) -> str:
-    """The remote branch's commit, freshly fetched. '' when the remote does not have it."""
-    ref = f"refs/remotes/{remote}/{branch}"
-    if core.git_run(main, "fetch", "--quiet", "--no-tags", remote, f"+refs/heads/{branch}:{ref}").returncode:
-        return ""
-    return core.git(main, "rev-parse", ref)
-
 
 class Trusted(NamedTuple):
     """The config the Verifier checks with, and where it came from."""
@@ -116,7 +109,7 @@ def base_config(main: Path, local: dict) -> Trusted:
 
 
 def tip(main: Path, remote: str, branch: str) -> str:
-    sha = fetch(main, remote, branch)
+    sha = core.fetch(main, remote, branch)
     if not sha:
         raise core.Usage(f"cannot fetch {remote}/{branch}")
     return sha
@@ -294,12 +287,15 @@ def report(r: core.Run, record: dict, path: Path) -> None:
     target.write_text(json.dumps(out, indent=2))
 
 
-def send_back(r: core.Run, head: str, problems: list[str]) -> None:
+def send_back(r: core.Run, head: str, problems: list[str], counts: bool = True) -> None:
     """The claim failed: the run is running again, and the failure counts as a Review round.
 
     At round 3 the run waits on the owner instead of going on, as it does when its own round 3 ends open.
+    `counts` is False for a Stale base: somebody else moved it, so it costs the run no round.
     """
     state = r.state()
+    if not counts:
+        return r.set(status="work", claimed="", delivered="", review_returned=head, review_returned_at=core.now())
     number = state.review_returns + 1
     r.set(status="work", claimed="", delivered="", review_returns=number, review_returned=head,
           review_returned_at=core.now())
@@ -313,7 +309,7 @@ def send_back(r: core.Run, head: str, problems: list[str]) -> None:
                                by="verifier")
 
 
-def settle(r: core.Run, started: str, record: dict, returned: bool, note: str) -> bool:
+def settle(r: core.Run, started: str, record: dict, returned: bool, note: str, counts: bool = True) -> bool:
     """Copy the result into the run's state, for its scorecard and cleanup. No gate reads it from there.
 
     True when the claim went back to the run just now.
@@ -331,7 +327,7 @@ def settle(r: core.Run, started: str, record: dict, returned: bool, note: str) -
     elif started == "work":
         returned = False  # the owner ran it again by hand: the run has this claim back already
     elif returned:
-        send_back(r, record["head"], record["problems"])
+        send_back(r, record["head"], record["problems"], counts)
     else:
         r.set(status=core.CLAIMED, delivered="")
     import learn
@@ -452,12 +448,23 @@ def check_claim(r: core.Run, store: Path, dismissed: bool) -> int:
               f"run `{approval.COMMAND}`:\n" + "\n".join(f"     {line}" for line in differs))
     if not refused:
         remote = config["repo"]["remote"]
-        pushed = fetch(r.main, remote, pr["headRefName"])
+        pushed = core.fetch(r.main, remote, pr["headRefName"])
         if pr["state"] == "OPEN" and pushed != head:  # a PR in another repo, or a push a moment ago
             refused = [f"the PR head is not {remote}/{pr['headRefName']} ({pushed[:12] or 'missing'})"]
+    moved = None
     if not refused:
         if core.git_run(r.main, "cat-file", "-e", f"{head}^{{commit}}").returncode:
             raise core.Usage(f"cannot fetch the PR head {head[:12]}")
+        moved = stale_base.of_pr(r.main, r.key, pr, base, base_sha, f"{config['repo']['remote']}/{base}")
+    stale = bool(moved and moved.stale)
+    if stale:  # the code has to change anyway, so no check, Proof or reviewer is spent on it
+        own = stale_base.problems(moved)
+        # This record replaces the one of the same head. What was found there still stands.
+        before = verification.load(r.main, r.key, head) or {}
+        reviews, false_claims = before.get("reviews") or [], before.get("overstated") or []
+    elif not refused:
+        if moved and moved.commits:
+            print(f"BASE moved {stale_base.count(moved.commits)} since the run left it, no overlap")
         c = Candidate(r, config, store)
         found, own, ci = decide_head(r, c, pr, base, base_sha, body)
         false_claims = overstated(r, c, {**found, "base_sha": base_sha}, head)
@@ -469,10 +476,11 @@ def check_claim(r: core.Run, store: Path, dismissed: bool) -> int:
     record = {
         "ticket": r.key, "head": head, "pr": pr["url"], "base": base, "base_sha": base_sha, "config": source,
         "config_differs": differs, "ci": ci,
+        "base_moved": {"commits": moved.commits, "overlap": moved.overlap, "conflicts": moved.conflicts} if moved else {},
         "claim": {"status": status, "checks": said}, "overstated": false_claims, "checks": results, "proofs": proofs,
         "test_count": found.get("test_count", {}), "extra": found.get("extra", []), "gates": gates,
         "run_attested": [row.get("item") or row["gate"] for row in proofs + gates if row["result"] == replay.ATTESTED],
-        "reviews": reviews, "spent": verifier_reviews.bill(verification.history(r.main, r.key), head, reviews),
+        "reviews": reviews, "spent": verifier_reviews.bill(verification.history(r.main, r.key), head, [] if stale else reviews),
         "problems": problems, "result": verification.FAIL if problems else verification.PASS, "at": core.now()}
     path = verification.save(r.main, record)
     for res in results:
@@ -483,17 +491,21 @@ def check_claim(r: core.Run, store: Path, dismissed: bool) -> int:
         print(f"{row['result']} {row['item']}{' companion' if row.get('companion') else ''} [{row['method']}]{why}"
               + (f"  → tail -50 {row['log']}" if row["result"] == "FAIL" and row["log"] else ""))
     print_gates(record)
-    print_reviews(reviews)
+    if not stale:
+        print_reviews(reviews)
     for problem in problems:
         print(f"     - {problem}")
-    for row in false_claims:
+    if stale:
+        print("STOPPED at the base: no check, Proof or review ran on a head that has to change")
+    for row in [] if stale else false_claims:
         print(f"OVERSTATED {row['kind']} {row['what']}: the run called it passed, and here: {row['why']}")
     report(r, record, path)
-    back = settle(r, status, record, bool(own), f"Verification of {head[:12]}: {'; '.join(problems) or 'passed'}")
+    back = settle(r, status, record, bool(own), f"Verification of {head[:12]}: {'; '.join(problems) or 'passed'}",
+                  counts=not stale)
     print(f"{'NOT VERIFIED' if problems else 'VERIFIED'} {r.key} {head[:12]} → {path}")
     if back:
         print(f"SENT BACK {r.key} is running again: {r.dir / 'reports' / REPORT} says what to fix")
-    if any(review_rounds.open_blocking([row]) for row in reviews):
+    if not stale and any(review_rounds.open_blocking([row]) for row in reviews):
         print(f"A finding that is wrong is yours to dismiss: `{owner_token.command(r.key, owner_token.DISMISS)}`, then "
               f"`harness verify {r.key} --dismiss <finding>`")
     return 1 if problems else 0

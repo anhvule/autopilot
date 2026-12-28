@@ -22,6 +22,7 @@ argument-hint: <TICKET> [--hub <slug>] [--unattended] [--fix] [--returned] [--an
 | `review status` lists `security`, round 3 ends with a P1 or P2 open, or the `harness:` agents don't exist | [reviews.md](references/reviews.md) |
 | a check or Proof fails, or a `FLAKY` or `RUN-ATTESTED` line | [proving.md](references/proving.md) |
 | an item is `risk:`, `device` or `migration`, or cannot be proven | [proving.md](references/proving.md), before proving it |
+| `done` or a returned claim says `stale base` | [deliver.md](references/deliver.md) |
 | only the owner can answer, a test was removed, or the config must change | [owner.md](references/owner.md) |
 | you write a run file or a contract | [run-files.md](references/run-files.md), [ticket-contract.md](references/ticket-contract.md) |
 
