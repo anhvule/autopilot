@@ -19,7 +19,7 @@ A run has a shell under the owner's user account. No guard rule and no key on di
 - A run costs more: checks and reviewers run twice, once by the run and once by the Verifier. The run's own review becomes a fast inner loop; the Verifier's is the one that counts.
 - A hand-started run with no Autopilot needs the owner to run the Verifier, or CI to run the part that needs no model.
 - A Proof the Verifier cannot replay (a device result, a tx proof on a test account, a live probe) is listed as "run-attested" in the PR, and Review depth is raised for it.
-- The run folder stops being evidence for delivery. Scorecards and Retro should read the Verification too. They do not yet: a Grade still comes from the run folder, and a claim the Verifier refutes is not recorded as an Escape (gate integrity ticket 26).
+- The run folder stops being evidence for delivery. Scorecards and Retro read the Verification too (since 0.7.73): its numbers replace the run's own once it passes, and a result the run called passed and the Verifier found false is an Overstatement, an Escape of layer `run`. A Grade still counts only what the owner had to correct.
 
 ## CI (2026-12-27)
 

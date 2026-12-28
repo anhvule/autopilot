@@ -25,6 +25,7 @@ import recheck
 import replay
 import review_rounds
 import session
+import suite_count
 import verification
 import verifier_reviews
 
@@ -158,6 +159,45 @@ def settle_check(c: Candidate, name: str, ran: dict, base: dict, log: Path) -> d
     if base.get("raw_exit") and ran["signature"] == base["signature"]:
         return {**res, "result": "KNOWN-RED"}
     return {**res, "why": f"exit {ran['raw_exit']}"}
+
+
+def overstated(r: core.Run, c: Candidate, found: dict, head: str) -> list[dict]:
+    """What the run called passed, and is false on the PR head: `kind`, `what` and `why` of each.
+
+    Only results count. A finding of a reviewer, the wording of the PR, a contract the owner has not approved, and
+    what could not run here are reasons to send a claim back, and not a false result. Neither is a failure on a head
+    somebody else pushed: the run has claimed nothing about that one. `done` passes only with every check and gate, so
+    the claim itself says they passed. The run's own files are not asked: one that is missing would hide it.
+    """
+    if r.root.exists() and r.head() != head:
+        return []
+    ad, out = core.adapter(c), []
+
+    def false(kind: str, what: str, why: str) -> None:
+        out.append({"kind": kind, "what": what, "why": " ".join(why.split())})
+
+    for res in found.get("checks", []):
+        # Without `exit` it never ran. The log of one that ran may say the machine failed.
+        if res["result"] == "FAIL" and "exit" in res and not replay.environment(
+                ad, {"typecheck": "build", "lint": "lint"}.get(res["name"], "test"), Path(res["log"]).read_text(), c):
+            false("check", res["name"], res["why"])
+    for row in found.get("proofs", []):
+        if row.get("refuted"):
+            false("proof", row["item"] + (" companion" if row.get("companion") else ""), row["why"])
+    count = found.get("test_count") or {}
+    if None not in (count.get("head"), count.get("base")):
+        # A drop the run did declare is no secret: it waits for the owner's approval.
+        texts = ["", recheck.claimed_contract(r), *recheck.contracts(r.main, r.key, found["base_sha"])]
+        drops = [suite_count.drop_problem(count["head"], count["base"], suite_count.declared(text)[0]) for text in texts]
+        if all(drops):
+            false("tests", "test count", drops[0])
+    for row in found.get("extra", []):
+        if row["result"] == "FAIL":
+            false("extra", row["cmd"], f"exit {row['exit']}")
+    for row in found.get("gates", []):
+        if row.get("refuted"):
+            false("gate", row["gate"], row["why"])
+    return out
 
 
 def check_head(claimed: core.Run | None, c: Candidate, head: str, base_sha: str, body: str,
@@ -404,6 +444,7 @@ def check_claim(r: core.Run, store: Path, dismissed: bool) -> int:
             return 0
         raise core.Fail(f"{r.key} has not claimed done again since the Verifier sent it back at {returned[:12]}")
     refused, own, errors, found, reviews = pr_problems(r.key, pr, config, base), [], [], {}, []
+    false_claims: list[dict] = []
     body, ci = ci_proofs.strip(pr.get("body") or ""), {}
     print(f"VERIFY {r.key} {pr['url']} at {head[:12]} · checks from {source}")
     if differs:
@@ -419,6 +460,7 @@ def check_claim(r: core.Run, store: Path, dismissed: bool) -> int:
             raise core.Usage(f"cannot fetch the PR head {head[:12]}")
         c = Candidate(r, config, store)
         found, own, ci = decide_head(r, c, pr, base, base_sha, body)
+        false_claims = overstated(r, c, {**found, "base_sha": base_sha}, head)
         own += replay.body_problems(body, found["proofs"])
         reviews, filed, errors = verifier_reviews.review_head(r, c, head, base_sha)
         own += filed
@@ -427,7 +469,7 @@ def check_claim(r: core.Run, store: Path, dismissed: bool) -> int:
     record = {
         "ticket": r.key, "head": head, "pr": pr["url"], "base": base, "base_sha": base_sha, "config": source,
         "config_differs": differs, "ci": ci,
-        "claim": {"status": status, "checks": said}, "checks": results, "proofs": proofs,
+        "claim": {"status": status, "checks": said}, "overstated": false_claims, "checks": results, "proofs": proofs,
         "test_count": found.get("test_count", {}), "extra": found.get("extra", []), "gates": gates,
         "run_attested": [row.get("item") or row["gate"] for row in proofs + gates if row["result"] == replay.ATTESTED],
         "reviews": reviews, "spent": verifier_reviews.bill(verification.history(r.main, r.key), head, reviews),
@@ -444,8 +486,8 @@ def check_claim(r: core.Run, store: Path, dismissed: bool) -> int:
     print_reviews(reviews)
     for problem in problems:
         print(f"     - {problem}")
-    if said == "pass" and any(res["result"] == "FAIL" for res in results):
-        print("OVERSTATED the run recorded its checks as passed")
+    for row in false_claims:
+        print(f"OVERSTATED {row['kind']} {row['what']}: the run called it passed, and here: {row['why']}")
     report(r, record, path)
     back = settle(r, status, record, bool(own), f"Verification of {head[:12]}: {'; '.join(problems) or 'passed'}")
     print(f"{'NOT VERIFIED' if problems else 'VERIFIED'} {r.key} {head[:12]} → {path}")

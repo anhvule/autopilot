@@ -82,6 +82,13 @@ class Claimed(LifecycleBase):
     def record(self):
         return verification.load(self.r.main, "ABC-1", self.head())
 
+    def overstated(self):
+        """What the last Verification of this head says the run called passed, and is not."""
+        return [(row["kind"], row["what"]) for row in self.record()["overstated"]]
+
+    def card(self):
+        return json.loads((self.r.run_dir / "scorecard.json").read_text())
+
 
 class Delivery(Claimed):
     def test_done_is_a_claim_and_a_passing_verification_delivers_it(self):
@@ -115,7 +122,107 @@ class Delivery(Claimed):
         self.assertEqual((self.state("status"), self.state("delivered")), ("work", ""))
         self.assertIn("SENT BACK", out)
         self.assertEqual(self.record()["result"], "fail")
+        self.assertEqual(self.overstated(), [("check", "test")])
         self.assertIsNone(verification.passing(self.r.main, "ABC-1", head))
+
+    def test_a_failure_on_a_head_the_run_did_not_push_is_not_the_runs_claim(self):
+        self.claim()
+        other = Path(self.r.tmp.name) / "owner"
+        self.r.sh("git", "clone", "-q", "-b", "harness/abc-1", str(self.r.origin), str(other))
+        (other / "broken").write_text("x")
+        self.r.sh("git", "add", "broken", cwd=other)
+        self.r.sh("git", "commit", "-q", "-m", "by the owner", cwd=other)
+        self.r.sh("git", "push", "-q", cwd=other)
+        code, out = self.verify()
+        self.assertEqual(code, 1, out)
+        self.assertIn("test failed on the PR head", out)
+        self.assertNotIn("OVERSTATED", out)
+        self.assertEqual(self.card()["overstated"], [])
+
+    def test_a_check_that_says_the_machine_failed_is_not_a_false_claim(self):
+        self.claim()
+        flaky = CONFIG.replace("{test}", json.dumps("python3 -c \"print('failure-class: ENV_BLOCKED'); exit(1)\""))
+        (self.r.main / ".harness" / "config.toml").write_text(flaky)
+        self.r.sh("git", "commit", "-q", "-am", "blocked")
+        self.r.sh("git", "push", "-q", "origin", "main")
+        code, out = self.verify()
+        self.assertEqual(code, 1, out)
+        self.assertEqual(self.overstated(), [])
+
+
+class Scorecards(Claimed):
+    """A Scorecard takes from the passing Verification what the Verifier decided (gate integrity ticket 26)."""
+
+    NUMBERS = ("evidence", "items", "proven", "run_attested", "not_verified", "known_red", "tests")
+
+    def numbers(self):
+        return {key: self.card().get(key) for key in self.NUMBERS}
+
+    def forge_card(self):
+        """Proof rows and a check result only a run would write, after it claimed."""
+        rows = self.r.run_dir / "verify" / "proofs.jsonl"
+        with rows.open("a") as f:
+            f.write("".join(json.dumps({"item": f"A{n}", "result": "pass", "method": "unit"}) + "\n" for n in (7, 8, 9)))
+        self.assertEqual(self.r.h("scorecard", "ABC-1")[0], 0)
+
+    def test_its_numbers_are_the_runs_until_a_pass_and_the_verifiers_after_it(self):
+        self.claim()
+        self.assertEqual((self.card()["evidence"], self.card()["items"]), ("run", 2))
+        self.forge_card()
+        self.assertEqual((self.card()["evidence"], self.card()["items"]), ("run", 5))
+        self.assertEqual(self.verify()[0], 0)
+        decided = {"evidence": "verification", "items": 2, "proven": 2, "run_attested": 0, "not_verified": 0,
+                   "known_red": [], "tests": {"head": 3, "base": 3}}
+        self.assertEqual(self.numbers(), decided)
+        self.forge_card()
+        self.assertEqual(self.numbers(), decided)
+        self.assertEqual(self.card()["verified_head"], self.head())
+        # Cleanup takes the worktree away, and the archived run still stands on its Verification.
+        self.gh(state="MERGED")
+        self.assertEqual(self.r.h("cleanup", "ABC-1")[0], 0)
+        card = json.loads((self.r.main / "task" / "_archive" / "ABC-1" / "scorecard.json").read_text())
+        self.assertEqual((card["evidence"], card["items"]), ("verification", 2))
+
+    def test_an_altered_verification_a_new_commit_or_a_fix_ends_it(self):
+        self.claim()
+        self.assertEqual(self.verify()[0], 0)
+        path = verification.record_path(self.r.main, "ABC-1", self.head())
+        kept = path.read_text()
+        path.write_text(kept.replace('"result": "PASS"', '"result": "KNOWN-RED"'))
+        self.r.h("scorecard", "ABC-1")
+        self.assertEqual(self.card()["evidence"], "run")
+        path.write_text(kept)
+        self.r.h("scorecard", "ABC-1")
+        self.assertEqual(self.card()["evidence"], "verification")
+        self.assertEqual(self.r.owner("fix", "rounds wrong", "--layer", "review")[0], 0)
+        self.assertEqual((self.card()["evidence"], self.card()["grade"]), ("run", "C"))
+        (self.r.run_dir / "owner-events.jsonl").unlink()
+        self.r.write("more.py", "x\n")
+        self.r.commit("more.py")
+        self.r.h("scorecard", "ABC-1")
+        self.assertEqual(self.card()["evidence"], "run")
+
+    def test_an_overstated_claim_is_kept_after_the_fix_and_lowers_no_grade(self):
+        self.claim()
+        self.push("broken")
+        code, out = self.verify()
+        self.assertEqual(code, 1, out)
+        self.assertIn("OVERSTATED check test: the run called it passed, and here: exit 1", out)
+        bad = self.head()
+        [row] = self.card()["overstated"]
+        self.assertEqual((row["layer"], row["kind"], row["what"], row["head"]), ("run", "check", "test", bad))
+        self.r.sh("git", "-C", str(self.r.root), "rm", "-q", "broken")
+        self.r.sh("git", "-C", str(self.r.root), "commit", "-q", "-m", "fixed")
+        self.r.sh("git", "-C", str(self.r.root), "push", "-q", "origin", "HEAD")
+        self.reclaim()
+        self.assertEqual(self.verify()[0], 0)
+        card = self.card()
+        self.assertEqual((card["evidence"], card["grade"], card["escapes"]), ("verification", "A", []))
+        self.assertEqual([row["head"] for row in card["overstated"]], [bad])
+        out = self.r.h("scoreboard")[1]
+        self.assertIn("verified 1 · unverified 0 · overstated 1", out)
+        self.assertIn("escapes 0", out)
+        self.assertIn(f"OVERSTATED ABC-1 check test at {bad[:12]}: exit 1", out)
 
     def test_a_config_the_run_edited_is_not_used(self):
         self.claim()
@@ -437,6 +544,7 @@ class Proofs(Claimed):
         self.r.write("greet.py", 'def greet():\n    return "hi"\n')  # the run's own tree still passes
         out = self.fails("A1: the Proof does not hold on the PR head: exit 1")
         self.assertIn("PASS A2", out)
+        self.assertEqual(self.overstated(), [("proof", "A1")])
         self.forge("A1", replay=cmd)  # by hand, with the run's own tree named
         self.fails("A1: the Proof does not hold on the PR head: exit 1")
 
@@ -454,7 +562,20 @@ class Proofs(Claimed):
                               ({"method": "device", "cmd": "", "replay": ""}, "it is planned as [unit] and recorded as [device]")):
             self.forge("A1", **values)
             self.fails(f"A1: the Proof does not hold on the PR head: {words}")
+            # The other two are rows the run did not call a pass of this item.
+            self.assertEqual(self.overstated(), [("proof", "A1")] if "checks nothing" in words else [])
             self.forge("A1", result="pass", method="unit")
+
+    def test_a_proof_this_machine_could_not_run_is_no_false_claim(self):
+        self.claim()
+        for cmd, words in (("test -n \"$NOT_SET_ANYWHERE\" && echo Ran 3 tests", "not set where the Verifier runs"),
+                           ("curl http://127.0.0.1:{port}/", "")):
+            self.forge("A1", cmd=cmd, replay=cmd)
+            self.verify()
+            self.assertEqual(self.overstated(), [])
+            self.assertIn(words, self.proof("A1")["why"])
+            self.assertTrue(self.proof("A1")["log"])
+            self.reclaim()
 
     def test_an_item_without_a_row_and_two_items_on_one_command_fail(self):
         self.claim()
@@ -473,6 +594,7 @@ class Proofs(Claimed):
         self.claim()
         self.push("README.md", "other\nSee greet.\n")
         self.fails("A2: the Proof does not hold on the PR head: changed since the run read it: README.md:1")
+        self.assertEqual(self.overstated(), [("proof", "A2")])
         self.forge("A2", note="gone.md:4", cites=[])
         self.fails("not on the PR head: gone.md:4")
 
@@ -491,7 +613,7 @@ class Proofs(Claimed):
                 out = self.fails("`## Proof` must say A1 is Run-attested")
                 self.assertIn(f"RUN-ATTESTED A1 [{method}]", out)
                 self.assertIn(why, self.proof("A1")["why"])
-                self.assertEqual(self.record()["run_attested"], ["A1"])
+                self.assertEqual((self.record()["run_attested"], self.overstated()), (["A1"], []))
                 self.retag("A1", method, "unit")
         self.retag("A1", "unit", "device")
         self.forge("A1", method="device", cmd="", replay="")

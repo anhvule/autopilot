@@ -423,6 +423,37 @@ def rejection_counts(reviews: list[dict]) -> dict:
     return out
 
 
+def verified(r, d: Path, s: core.State, ev: list[dict], history: list[dict]) -> dict | None:
+    """The passing Verification this run stands on now, or None. A later failure, fix or commit ends it."""
+    record = history[-1] if history else None
+    if not record or record.get("result") != verification.PASS:
+        return None
+    if any(e["kind"] == "fix" and not e.get("incident") and not _after(record["at"], e.get("at")) for e in ev):
+        return None  # reopened since. An Incident's escape does not reopen the run it lands on
+    if d == r.dir and s.worktree and Path(s.worktree).exists() and core.git_run(
+            r.main, "merge-base", "--is-ancestor", r.head(), record["head"]).returncode:
+        return None
+    return record
+
+
+def decided(record: dict) -> dict:
+    """What the Verifier decided, in a Scorecard's words. An item only the run vouches for is not counted as proven."""
+    results = [row["result"] for row in record.get("proofs") or [] if not row.get("companion")]
+    return {
+        "evidence": "verification", "verified_head": record["head"],
+        "items": len(results), "proven": results.count("PASS"), "run_attested": results.count("RUN-ATTESTED"),
+        "not_verified": results.count("NOT-VERIFIED"),
+        "known_red": [res["name"] for res in record.get("checks") or [] if res["result"] == "KNOWN-RED"],
+        "tests": record.get("test_count") or {}}
+
+
+def overstated(history: list[dict]) -> list[dict]:
+    """Every result this run called passed and the Verifier found false: an Escape of layer `run`, kept apart from the
+    owner's, so it changes no Grade. A second Verification of the same head replaces what the first one said."""
+    return [{**row, "layer": "run", "head": record["head"], "at": record["at"]}
+            for record in history for row in record.get("overstated") or []]
+
+
 def write_scorecard(r, d: Path) -> dict:
     try:
         risk.lines(r)
@@ -443,6 +474,8 @@ def write_scorecard(r, d: Path) -> dict:
     checks = json.loads(checks_path.read_text()) if checks_path.exists() else {}
     clarify = core.parse_clarify(core.clarify_path(r)) if s.hub_slug or (d / "clarify.md").exists() else []
     ev = events(d)
+    history = verification.history(r.main, s.ticket or r.key)
+    record = verified(r, d, s, ev, history)
     card = {
         "ticket": s.saved(core.State.ticket, None), "version": s.saved(core.State.harness_version, "unknown"),
         "adapter": core.load_config(r.main)["adapter"].get("name", "generic"), "lane": s.lane or "unknown",
@@ -475,8 +508,12 @@ def write_scorecard(r, d: Path) -> dict:
                       name for name in ("redirect", "another-round")
                       if any(e["kind"] == name for e in ev)])},
         "escapes": [e for e in ev if e["kind"] in ("fix", "correction")],
+        "overstated": overstated(history),
         "grade": grade(ev),
         "tokens": transcript_tokens(r, s),
+        # The numbers above are the run's own word until a Verification has decided them.
+        "evidence": "no PR" if s.closed_verdict and not s.pr else "run",
+        **(decided(record) if record else {}),
     }
     (d / "scorecard.json").write_text(json.dumps(card, indent=2))
     return card
@@ -609,6 +646,11 @@ def cmd_scoreboard(a) -> int:
         print(f"   median hours to PR {sorted(hrs)[len(hrs) // 2] if hrs else 'unknown'} · "
               f"output tokens {sum(t['output'] for t in tokens) if tokens else 'unknown'}"
               f"{f' ({len(group) - len(tokens)} runs unknown)' if tokens and len(tokens) < len(group) else ''}")
+        kinds = [c.get("evidence", "run") for c in group]  # an older Scorecard has no such key
+        ended = kinds.count("no PR")
+        print(f"   verified {kinds.count('verification')} · unverified {kinds.count('run')}"
+              f"{f' · no PR to verify {ended}' if ended else ''} · "
+              f"overstated {sum(len(c.get('overstated') or []) for c in group)}")
         bills = [c["verifier_reviews"] for c in group if (c.get("verifier_reviews") or {}).get("reviews")]
         if bills:
             unpriced = sum(b["unpriced"] for b in bills)
@@ -634,6 +676,8 @@ def cmd_scoreboard(a) -> int:
         for c in group:
             for e in c["escapes"]:
                 print(f"   ESCAPE {c['ticket']} {e['kind']} missed by {e['layer']}: {e['text']}")
+            for e in c.get("overstated") or []:
+                print(f"   OVERSTATED {c['ticket']} {e['kind']} {e['what']} at {e['head'][:12]}: {e['why']}")
     fires = check_fires(main)
     known = sorted(core.known_checks(main), key=lambda x: int(x.split("-")[1]))
     runs = len([c for c in cards(main) if finished_at(c)])

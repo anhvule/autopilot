@@ -38,9 +38,6 @@ class Claimed(Base):
         self.assertIn(words, out)
         return out
 
-    def card(self):
-        return json.loads((self.r.run_dir / "scorecard.json").read_text())
-
 
 class Dispatch(Claimed):
     def test_the_quick_lane_gets_fresh_eyes_on_the_pr_head(self):

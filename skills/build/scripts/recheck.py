@@ -5,7 +5,7 @@ break comes from a contract the run cannot change: one committed on the base, or
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import core
@@ -152,23 +152,28 @@ def adapter_gates(claimed: core.Run | None, c: core.Run, ad, ev: Evidence, again
     """A row for each adapter gate that applies to this PR, and the problems.
 
     CI has no run folder (`claimed` None), so it leaves out a gate about the run's own record. The Verifier decides
-    only those (`again` False) when it takes the others from CI.
+    only those (`again` False) when it takes the others from CI. `refuted` marks a gate the run passed and that fails
+    here, but not one that could not be decided, or that fails only because the owner has not approved the contract.
     """
     rows, problems = [], []
     for gate in ad.gates:
         if gate.stays or (gate.attest and claimed is None) or (gate.again and not again):
             continue
+        refuted = False
         try:
             for seen in ev.seen.get(gate.name, {}).values():
                 if isinstance(seen, Exception):
                     raise seen
             found = gate.again(c, ev) if gate.again else gate.attest(claimed, ev)
+            refuted = bool(found) and not (gate.again and ev.claimed_contract and not gate.again(
+                c, replace(ev, contracts=[*ev.contracts, ev.claimed_contract])))
         except (core.Fail, core.Usage, OSError, ValueError, TypeError, AttributeError) as e:  # a run may write the record
             found = [str(e)]
         if found is None:  # nothing in this PR for the gate to judge
             continue
         result = FAIL if found else PASS if gate.again else ATTESTED
         rows.append({"gate": gate.name, "result": result,
-                     "why": "; ".join(found) or ("only the run has the record" if result == ATTESTED else "")})
+                     "why": "; ".join(found) or ("only the run has the record" if result == ATTESTED else ""),
+                     **({"refuted": True} if refuted else {})})
         problems += [f"{gate.name}: {problem}" for problem in found]
     return rows, problems

@@ -77,8 +77,17 @@ def _unset(cmd: str) -> str:
     return f"; the command reads {', '.join('$' + n for n in missing)}, not set where the Verifier runs" if missing else ""
 
 
+class NotShown(Exception):
+    """The Proof does not hold here, and that does not show it is false: something on this machine was missing."""
+
+
+def environment(ad, step: str, output: str, c: core.Run) -> bool:
+    """Whether a failed command says that the machine failed, and not the code."""
+    return core.classify_failure(ad, step, output, c) in ("ENV_FLAKY", "ENV_BLOCKED", "UNVERIFIABLE")
+
+
 def run_command(c: core.Run, root: Path, row: dict, log: Path, servers: Servers, ad) -> str:
-    """Run one Proof's command on the PR head. Why it does not hold there, or ''."""
+    """Run one Proof's command on the PR head. Why it is false there, or ''. `NotShown` when nobody can tell."""
     cmd, method = row.get("replay") or row["cmd"], row["method"]
     base = method.split(":")[0]
     if same_command.checks_nothing(cmd):
@@ -86,24 +95,27 @@ def run_command(c: core.Run, root: Path, row: dict, log: Path, servers: Servers,
     slots = core.server_slots(cmd)
     regex = c.config["commands"].get("tests_ran_regex", "") if base in ("unit", "e2e") else ""
     if base in ("unit", "e2e") and not regex:
-        return "the base sets no tests_ran_regex, so nothing shows that a test ran"
+        raise NotShown("the base sets no tests_ran_regex, so nothing shows that a test ran")
     if slots or base in ("api", "mock", "e2e"):
         why = servers.problem(c.config, method)
         if why and (slots or base != "e2e"):
-            return why
+            raise NotShown(why)
     redact = core.adapter_redact(ad, c)
     try:
         if base == "api":
             res, calls = api_calls.run(c, cmd, root, log, ad, redact)
             if res["exit"] == 0 and not api_calls.reached(calls, c.state().api_port):
-                return "it got no answer from the server the Verifier started on the PR head"
+                raise NotShown("it got no answer from the server the Verifier started on the PR head")
         else:
             res = core.run_command(core.expand(cmd, c), root, log, regex, ad.count_tests, redact=redact)
     except core.Usage as e:
-        return str(e)
+        raise NotShown(str(e))
     if res["exit"] == 0:
         return ""
-    return res.get("why") or f"exit {res['raw_exit']}{_unset(cmd)}"
+    unset, why = _unset(cmd), res.get("why") or f"exit {res['raw_exit']}"
+    if unset or environment(ad, core.METHOD_STEP.get(base, "test"), log.read_text(), c):
+        raise NotShown(why + unset)
+    return why
 
 
 def cited(root: Path, row: dict, scrub) -> str:
@@ -120,7 +132,7 @@ def cited(root: Path, row: dict, scrub) -> str:
 
 
 def replay_row(c: core.Run, root: Path, it: dict, row: dict, servers: Servers, ad) -> dict:
-    """What the Verifier says about one item's latest row."""
+    """What the Verifier says about one item's latest row. `refuted`: the run recorded a pass, and it is false here."""
     companion = bool(row.get("companion"))
     planned = "e2e" if companion else it["method"]
     scrub = core.adapter_redact(ad, c) or (lambda text: text)
@@ -141,8 +153,12 @@ def replay_row(c: core.Run, root: Path, it: dict, row: dict, servers: Servers, a
         out["why"] = cited(root, row, scrub)
     if out["cmd"] and not out["why"]:
         log = c.dir / "logs" / f"{it['id']}{'-companion' if companion else ''}.log"
-        out.update(log=str(log), why=run_command(c, root, row, log, servers, ad))
-    return out if out["why"] else {**out, "result": PASS}
+        out["log"] = str(log)
+        try:
+            out["why"] = run_command(c, root, row, log, servers, ad)
+        except NotShown as e:
+            return {**out, "why": str(e)}
+    return {**out, "refuted": True} if out["why"] else {**out, "result": PASS}
 
 
 def twins(rows: list[dict], ad) -> list[str]:
