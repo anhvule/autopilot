@@ -4,7 +4,7 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-human (the baseline scoring; the code is done)
+**Status:** done (closed by the owner without the baseline scores)
 
 **Decided by the owner, 2026-12-27:**
 
@@ -17,7 +17,9 @@
 
 - The scoring is postponed. The PR into `main` does not wait for it, and this ticket stays open until `evals/scores.json` is committed.
 
+**Closed by the owner, later on 2026-12-28:** there is no machine to run the scoring on now, so the ticket closes with its scoring box open. The reviewers have still never been scored. The three commands in the handoff work whenever the owner wants the scores.
+
 - [x] `eval check` exits 1 when a scored reviewer has no saved score, and names the reviewer and the command
 - [x] A scoring run asks before it spends tokens, and `--yes` skips the question
-- [ ] Baseline scores for the code, fresh-eyes and security reviewers are committed (owner runs the scoring; ready-for-human for that step)
+- [ ] Baseline scores for the code, fresh-eyes and security reviewers are committed (not done: the owner closed the ticket without them)
 - [x] Selftests cover each case above; `python3 selftest.py` passes; plugin version bumped

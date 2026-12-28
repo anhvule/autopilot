@@ -15,7 +15,7 @@ Read this, then `spec.md`, then only the tickets in your batch. Work a small bat
 | 12 | done, one commit and a handoff note |
 | 14 | done, one commit and a handoff note |
 | 15 | done, one commit and a handoff note |
-| 16 | open: the code is done and merged, and the owner postponed the baseline scores (see below) |
+| 16 | done: the code is merged, and the owner closed it without the baseline scores (see below) |
 | 17 | done, one commit and a handoff note |
 | 21 | done in two PRs, both merged |
 | 22 | done in three PRs; the last two reached the base through a fourth, #113 (see below) |
@@ -24,11 +24,11 @@ Read this, then `spec.md`, then only the tickets in your batch. Work a small bat
 
 18 and 19 came first because neither is blocked and both help the rest: a faster suite, and a core module for new code to import.
 
-Milestones M1 and M2 are finished. M3 waits only for 16's scores. M4 is finished. 08 (PR #95), 09 (PR #96), 10 (PR #98), 24 (PR #99), 23 (PR #100), 11 (PR #101), 13 (PR #102), 12 (PR #103), 14 (PR #104), 15 (PR #105), 16 (PR #106), 17 (PR #107), 21 (PRs #108 and #109), 22 (PRs #110 and #113) and 25 (PRs #114 and #115) are merged into `setup/matt-pocock-skills`.
+Milestones M1 and M2 are finished. M3 is finished, without 16's scores. M4 is finished. 08 (PR #95), 09 (PR #96), 10 (PR #98), 24 (PR #99), 23 (PR #100), 11 (PR #101), 13 (PR #102), 12 (PR #103), 14 (PR #104), 15 (PR #105), 16 (PR #106), 17 (PR #107), 21 (PRs #108 and #109), 22 (PRs #110 and #113) and 25 (PRs #114 and #115) are merged into `setup/matt-pocock-skills`.
 
 Tickets 23 (a Team repo's config) and 24 (the done gates nobody rechecks) were added on 2026-12-26, for two gaps 08 left.
 
-**16 has one box open, and the PR into `main` does not wait for it.** The owner decided that on 2026-12-28. There is still no `evals/scores.json` on any branch, so nobody knows how many planted bugs the three reviewers catch. Until the file exists, `eval check` fails when run by hand, CI lets the missing file through, and nothing notices when an edit makes a reviewer worse. To close 16, the owner runs the three commands below from a checkout of this repo and commits the file. The command saves into the plugin copy that ran it, and always scores this repo's own cases, so running it from another project is no different. Then run `eval check`, tick the ticket's last box, set it to done, and put the scores here.
+**16 is closed without its scores.** The owner decided that on 2026-12-28, after first postponing them. There is no `evals/scores.json` on any branch, so nobody knows how many planted bugs the three reviewers catch. Until the file exists, `eval check` fails when run by hand, CI lets the missing file through, and nothing notices when an edit makes a reviewer worse. The owner can still score them at any time: run the three commands below from a checkout of this repo and commit the file. The command saves into the plugin copy that ran it, and always scores this repo's own cases, so running it from another project is no different. Then run `eval check`, and put the scores here.
 
 21 was two pull requests, as the owner decided, and both were merged on 2026-12-27: #108 (the protocol, the registry, and everything outside the guard's rules), then #109 (the guard is a plain module, with its iOS and API rules in their adapters).
 
@@ -56,7 +56,9 @@ python3 skills/build/scripts/harness.py eval --reviewer security-reviewer
 
 **The whole diff was reviewed on 2026-12-28.** The fixes are one PR from `gate-integrity/26-review-before-main` (0.7.72): Autopilot never verifies a merged PR, the hints of the placeholders can be typed as they are, git ignores the port ledger, the README says how to get a `harness` command, and four docs match the code. A run started on 0.7.51 was continued with the new code from every step, on fakes: its Proofs stay valid, and what it then needs from the owner is in the PR into `main`.
 
-**Next batch:** none before `main`. What is left is one PR from `setup/matt-pocock-skills` into `main`, once the fixes are in. The owner's scoring for 16 can come later, in a small PR of its own. A ticket that edits one of the three reviewers' agent files, `run-files.md` or an eval case makes scores out of date, and scoring again is the owner's step.
+**Merged into `main` on 2026-12-28** (#118, merge commit `5d2c15b`). It was not tried on a Mac first: the owner had no machine for it. What was never tested live is listed in the description of #118, and a real iOS design review comes first when there is a machine.
+
+**Next batch:** 26, from `main`. A ticket that edits one of the three reviewers' agent files, `run-files.md` or an eval case makes scores out of date, once there are any.
 
 ## What the next session can rely on
 
