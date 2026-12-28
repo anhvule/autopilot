@@ -36,6 +36,16 @@ claude --plugin-dir ~/projects/autopilot-main
 
 An install directory is a copy of that `main` tree that you do not develop in. `doctor` prints a warning (it does not fail the run) when the loaded plugin is a git checkout off `main` or behind its last-fetched `origin/main`. The guard checks once per session, on its first tool call, and prints the same warning then. A plugin that falls behind later is reported in the next session.
 
+## The `harness` command
+
+This README and the harness's own messages say `harness …`. That is short for `python3 <plugin>/skills/build/scripts/harness.py …`, and nothing installs it. You type it yourself for Owner tokens, approvals and `harness verify`, so add an alias to your shell's startup file (`~/.zshrc` on a Mac), with the path the plugin loads from:
+
+```bash
+alias harness='python3 ~/projects/autopilot-main/skills/build/scripts/harness.py'
+```
+
+Open a new terminal and run it from the target repo.
+
 ## Try it in a repo
 
 1. Load the plugin from its [install path](#install-path) (a `main` worktree or an install directory):

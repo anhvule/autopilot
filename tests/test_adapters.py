@@ -147,17 +147,24 @@ class Shared(unittest.TestCase):
     def test_a_placeholder_of_another_stack_is_refused_and_not_run(self):
         self.r.h("init", "ABC-1")
         (self.r.run_dir / "intent.md").write_text("## Acceptance\n- A1 [unit] x\n")
-        for token, how in (("{sim}", "ios sim <T> claim"), ("{mock_port}", "ios mock <T> start <scenario>"),
-                           ("{port}", "api server <T> start"), ("{inspector}", "api server <T> start")):
+        for token, how in (("{sim}", "ios sim claim <T>"), ("{mock_port}", "ios mock start <T> <scenario>"),
+                           ("{port}", "api server start <T>"), ("{inspector}", "api server start <T>")):
             code, out = self.r.h("prove", "ABC-1", "A1", "--method", "unit", "--cmd", f"echo {token}")
             self.assertEqual(code, 2, out)
             self.assertIn(f"{token} needs a value first: run `harness.py {how}`", out)
+
+    def test_the_command_each_placeholder_names_can_be_typed(self):
+        import harness
+        for slot in core.slots():
+            words = slot.how.replace("<T>", "ABC-1").replace("<scenario>", "empty").split()
+            self.assertEqual(words[0], "harness.py")
+            self.assertEqual(harness.parser().parse_args(words[1:]).key, "ABC-1", slot.how)
 
     def test_git_ignores_what_every_adapter_writes(self):
         self.r.h("init", "ABC-1")
         lines = (self.r.main / ".git" / "info" / "exclude").read_text().splitlines()
         self.assertLessEqual({"task/", ".worktrees/", ".harness-dev.log", ".harness-port", ".harness/simulator-pin.json",
-                              ".harness/doctor/"}, set(lines))
+                              ".harness/doctor/", ".harness/ports.ledger", ".harness/ports.ledger.lock"}, set(lines))
 
     def test_another_stacks_key_is_still_script_owned(self):
         self.r.h("init", "ABC-1")

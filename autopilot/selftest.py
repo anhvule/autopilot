@@ -445,6 +445,37 @@ class Loop(unittest.TestCase):
         self.go()
         self.assertEqual(self.status("IOS-1"), "cleaning")
 
+    def test_a_merged_pr_is_never_verified_whatever_its_window_does(self):
+        """0.7.51 and older called a ticket delivered with no Verification, and its ledger may hold merged ones."""
+        for window in ("busy", "dead", "missing"):
+            for had, now in (("delivered", "delivered"), ("running", None)):
+                with self.subTest(window=window, had=had):
+                    self.setUp()
+                    self.claim()
+                    led = ap.Ledger(self.path)
+                    led.tickets["IOS-1"]["status"] = had
+                    led.save()
+                    self.d.prs["https://x/7"] = "MERGED"
+                    if window == "missing":
+                        self.d.terminal.windows.clear()
+                    else:
+                        self.d.terminal.windows["IOS-1"]["status"] = window
+                    self.go()
+                    self.go()
+                    self.assertEqual(self.d.verified, [])
+                    # A window that is still busy is cleaned up later. With none, the ticket gives its cap slot back.
+                    self.assertEqual(self.status("IOS-1"), now or ("running" if window == "busy" else "adopted"))
+                    self.assertEqual(ap.Ledger(self.path).live("ios"), int(not now and window == "busy"))
+
+    def test_an_unreadable_pr_state_starts_no_verifier(self):
+        self.claim()
+        self.d.prs["https://x/7"] = "UNKNOWN"
+        self.go()
+        self.assertEqual((self.status("IOS-1"), self.d.verified), ("dispatched", []))
+        self.d.prs["https://x/7"] = "OPEN"
+        self.go()
+        self.assertEqual(self.status("IOS-1"), "delivered")
+
     def test_a_verifier_that_stores_nothing_blocks_with_its_last_line(self):
         self.d.verdict = None
         self.claim()
