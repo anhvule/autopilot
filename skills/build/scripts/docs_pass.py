@@ -23,7 +23,7 @@ def watch(cfg: dict):
 
 def waived(notes: str, doc: str) -> bool:
     """A line for this doc with a reason in it: words, and not the `<reason>` still to be filled in."""
-    line = rf"(?m)^[ \t]*(?:[-*+][ \t]+)?Docs: none needed for {re.escape(doc)}(?:[ \t]*—|[ \t]+-)(.*)$"
+    line = rf"(?m)^[ \t]*(?:[-*+][ \t]+)?Docs: none needed for {re.escape(doc)}(?:[ \t]*[—–]|[ \t]+-)(.*)$"
     return any(re.search(r"[^\W_]", reason.replace("<reason>", "")) for reason in re.findall(line, notes))
 
 
@@ -32,10 +32,12 @@ def problems(cfg: dict, root: Path, head: str, changed: list[str], body: str) ->
     rules = watch(cfg)
     if not isinstance(rules, dict) or not all(isinstance(doc, str) and doc for doc in rules.values()):
         return [MALFORMED]
-    notes, out = core.sections(body).get("notes", ""), []
+    seen = re.sub(r"(?s)<!--.*?(?:-->|\Z)", "", body)  # nobody who reads the PR sees a comment
+    notes, out = core.sections(seen).get("notes", ""), []
     for glob, doc in rules.items():
-        hits = [path for path in changed if path != doc and risk.glob_match(path, glob)]
-        updated = doc in changed and core.git_run(root, "cat-file", "-e", f"{head}:{doc}").returncode == 0
+        own = [path for path in changed if path.lower() == doc.lower()]  # a glob ignores case too
+        hits = [path for path in changed if path not in own and risk.glob_match(path, glob)]
+        updated = any(core.git_run(root, "cat-file", "-e", f"{head}:{path}").returncode == 0 for path in own)
         if hits and not updated and not waived(notes, doc):
             out.append(f"`{glob}` changed ({', '.join(hits[:3])}) but {doc} was not updated: update it, or add "
                        f"`{WAIVER.format(doc=doc)}` under the PR's `## Notes`")

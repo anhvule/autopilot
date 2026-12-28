@@ -77,6 +77,15 @@ class Gate(Run):
         self.assertEqual(code, 0, out)
         self.assertIn(f"PASS {GATE}", out)
 
+    def test_a_doc_is_found_without_regard_to_case_as_a_glob_is(self):
+        self.open('\n[docs]\nwatch = { "*.py" = "guide.md" }\n')
+        self.start()
+        self.assertIn("but guide.md was not updated", self.pr()[1])
+        self.r.write("GUIDE.md", "guide\ngreet\n")
+        self.r.commit("GUIDE.md")
+        code, out = self.pr()
+        self.assertEqual(code, 0, out)
+
     def test_a_doc_the_run_deleted_was_not_updated(self):
         self.start()
         self.git("rm", "-q", "GUIDE.md")
@@ -108,7 +117,8 @@ class Gate(Run):
 class Waivers(Run):
     def test_a_reason_after_either_dash_passes(self):
         self.start()
-        for line in (WAIVER, "Docs: none needed for GUIDE.md - internal helper", f"- {WAIVER}"):
+        for line in (WAIVER, "Docs: none needed for GUIDE.md - internal helper",
+                     "Docs: none needed for GUIDE.md – internal helper", f"- {WAIVER}"):
             code, out = self.pr("Something else.", line)
             self.assertEqual(code, 0, f"{line}\n{out}")
 
@@ -122,6 +132,17 @@ class Waivers(Run):
             code, out = self.pr(wrong)
             self.assertEqual(code, 1, f"{wrong}\n{out}")
             self.assertIn(ASKED, out, wrong)
+
+    def test_one_the_reader_of_the_pr_cannot_see_does_not_count(self):
+        self.start()
+        for hidden in (("<!--", WAIVER, "-->"), ("Text <!-- a", WAIVER)):  # the second hides all that follows it
+            code, out = self.pr(*hidden)
+            self.assertEqual(code, 1, f"{hidden}\n{out}")
+            self.assertIn(ASKED, out)
+        path = self.r.run_dir / "pr-body.md"
+        path.write_text(body(WAIVER).replace("Adds greet().", "Adds greet(). <!--"))  # opened in another section
+        self.assertIn(ASKED, self.r.h("pr", "ABC-1", "--title", "t", "--body-file", str(path))[1])
+        self.assertEqual(self.pr("<!-- a note -->", WAIVER)[0], 0)
 
     def test_it_counts_only_under_notes(self):
         self.start()

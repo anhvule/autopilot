@@ -21,6 +21,8 @@
 
 - A doc path that is an empty string makes the table malformed, as a value that is not a string does.
 - The waiver line starts its own line, after an optional list marker. A doc path is written plain, without backticks.
+- A waiver inside an HTML comment does not count: the owner would not see it. An en dash is accepted as `—` is.
+- A doc path is matched without regard to case, as the globs are.
 - `bootstrap` writes `[docs] watch` back as a table. Before, a new `harness-init` run would have turned it into a string.
 - From #88 (`f518e84`, `e817c66`): the flow and the cases of the unfilled reason, the deleted doc and the table that is none. Not ported: its own glob matcher, `config_problems` and `suggest` (ticket 07).
 
