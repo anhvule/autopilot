@@ -26,9 +26,12 @@
 - `bootstrap` writes `[docs] watch` back as a table. Before, a new `harness-init` run would have turned it into a string.
 - From #88 (`f518e84`, `e817c66`): the flow and the cases of the unfilled reason, the deleted doc and the table that is none. Not ported: its own glob matcher, `config_problems` and `suggest` (ticket 07).
 
+**Decided by the owner, 2026-12-28, for ticket 07:** rules are suggested only for clear matches, and `doctor` fails on any unknown key under `[docs]`.
+
 **Known limits:**
 
-- A mistyped glob, doc path or key (`wach`) switches the rule off, or keeps it failing until waived. `doctor` checks none of it before ticket 07.
+- Closed by ticket 07: a mistyped glob, doc path or key (`wach`) switched the rule off, or kept it failing until waived. `doctor` now fails on each and names it. The gate itself still says nothing of an unknown key.
+- `<!--` quoted in code hides a waiver below it. Since ticket 07 the refusal says so.
 - Nothing checks what a doc says: any change to it counts.
 - `harness ci` does not ask. The Verifier does.
 - A PR merged with a merge commit before the Verifier looks has no diff left from its base, so nothing is asked of it.

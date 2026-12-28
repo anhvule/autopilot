@@ -18,6 +18,7 @@ from pathlib import Path
 import approval
 import ci_workflow
 import core
+import docs_pass
 import plugin_freshness
 import risk
 
@@ -80,6 +81,19 @@ def write_toml(path: Path, cfg: dict) -> None:
 def tracked_files(main: Path) -> list[str]:
     p = core.git_run(main, "ls-files")
     return p.stdout.splitlines()
+
+
+def base_ref(main: Path, repo: dict) -> str:
+    """The configured remote base, or the local branch when the remote one is not here."""
+    remote = f"{repo['remote']}/{repo['base']}"
+    return repo["base"] if core.git_run(main, "rev-parse", "--verify", "--quiet", remote).returncode else remote
+
+
+def files_at(main: Path, ref: str) -> list[str]:
+    p = core.git_run(main, "ls-tree", "-r", "--name-only", "-z", ref, errors="replace")
+    if p.returncode:
+        raise core.Usage(f"cannot list the files at {ref}: {p.stderr.strip()}")
+    return [path for path in p.stdout.split("\0") if path]
 
 
 def snapshot_sources(main: Path) -> list[Path]:
@@ -208,6 +222,19 @@ def merge_secret_deny(existing: list[str], generated: list[str], previous: list[
 
 # ---------------------------------------------------------------- inspect
 
+def docs_watch(main: Path, base: str) -> dict[str, str]:
+    """`[docs] watch` rules to offer, from the files `doctor` would check them against."""
+    try:
+        repo = dict(core.load_config(main, check_adapter=False)["repo"])
+        if not (main / core.CONFIG_PATH).exists():
+            repo["base"] = base
+        ref = base_ref(main, repo)
+        files = files_at(main, ref)
+    except core.Usage:  # nothing is committed yet, or the config cannot be read: the other facts still help
+        return {}
+    return docs_pass.suggest(files, lambda path: core.git_run(main, "show", f"{ref}:{path}", errors="replace").stdout)
+
+
 def cmd_inspect(a) -> int:
     main = core.main_root()
     files = tracked_files(main)
@@ -234,6 +261,7 @@ def cmd_inspect(a) -> int:
         "guides": [g for g in GUIDES if (main / g).exists()],
         "ci": [f for f in files if f.startswith(".github/workflows/")],
         "untracked_secret_files": secrets,
+        "docs_watch": docs_watch(main, base or "main"),
         "has_config": (main / ".harness" / "config.toml").exists(),
     }
     print(json.dumps(facts, indent=2))
@@ -267,6 +295,9 @@ def cmd_bootstrap(a) -> int:
             raise core.Usage(f"--set expects section.key=value, got {kv}")
         key, value = kv.split("=", 1)
         section, name = key.split(".", 1)
+        if section == "docs":
+            set_docs_rule(cfg, name, value.strip(), kv)
+            continue
         if section == "probes":
             if not value.strip():  # an empty value removes the probe
                 cfg.get("probes", {}).pop(name, None)
@@ -303,6 +334,19 @@ def cmd_bootstrap(a) -> int:
     if unapproved:
         print(f"UNAPPROVED {unapproved}. No run here is verified until then")
     return 0
+
+
+def set_docs_rule(cfg: dict, name: str, doc: str, said: str) -> None:
+    """`docs.watch.<glob>=<doc path>`. No doc removes the rule."""
+    glob = name.removeprefix("watch.").strip()
+    if not name.startswith("watch.") or not glob:
+        raise core.Usage(f"--set takes one docs key, docs.watch.<glob>=<doc path>; got {said}")
+    if docs_pass.malformed(docs_pass.watch(cfg)):
+        raise core.Usage(f"{docs_pass.MALFORMED}. Fix it in {core.CONFIG_PATH} first")
+    if doc:
+        cfg.setdefault("docs", {}).setdefault("watch", {})[glob] = doc
+    else:
+        docs_pass.watch(cfg).pop(glob, None)
 
 
 def check_probe(name: str, command: str) -> None:
@@ -457,6 +501,10 @@ def check_probes(c: Checkup) -> str:
     return "; ".join(found)
 
 
+def check_docs(c: Checkup) -> str:
+    return "; ".join(docs_pass.config_problems(c.cfg, files_at(c.main, base_ref(c.main, c.cfg["repo"]))))
+
+
 def check_round_trip(c: Checkup) -> str:
     """Setup, typecheck and tests on the base, in a worktree of their own. Only with `--full`."""
     if not c.full:
@@ -481,10 +529,7 @@ def check_round_trip(c: Checkup) -> str:
 
 def open_base_worktree(c: Checkup, root: Path, log: Path) -> list[str]:
     log.parent.mkdir(parents=True, exist_ok=True)
-    start = f"{c.cfg['repo']['remote']}/{c.cfg['repo']['base']}"
-    if core.git_run(c.main, "rev-parse", "--verify", "--quiet", start).returncode:
-        start = c.cfg["repo"]["base"]
-    core.git(c.main, "worktree", "add", "--quiet", "--detach", str(root), start)
+    core.git(c.main, "worktree", "add", "--quiet", "--detach", str(root), base_ref(c.main, c.cfg["repo"]))
     return core.prepare_worktree(c.main, c.cfg, root, log)
 
 
@@ -535,6 +580,7 @@ CHECKS = (
     ("secret deny rules", check_secret_deny),
     ("no tracked secret files", check_tracked_secrets),
     ("probe scripts", check_probes),
+    ("docs watch rules", check_docs),
     ("worktree round trip: setup + tests on base", check_round_trip),
 )
 
@@ -550,8 +596,8 @@ def core_checks(c: Checkup) -> list[tuple[str, str, str]]:
     """A row for each check: its name, its problem or '', and what a PASS adds."""
     rows = []
     for name, check in CHECKS:
-        if check is check_probes and not c.cfg.get("probes"):
-            continue
+        if not c.cfg.get({check_probes: "probes", check_docs: "docs"}.get(check, "repo")):
+            continue  # nothing of the kind is configured
         problem = problem_of(check, c)
         detail = {check_hooks_interpreter: c.hooks_python, check_round_trip: c.tests_ran}.get(check, "")
         skipped = " (skipped; --full)" if check is check_round_trip and not c.full else ""

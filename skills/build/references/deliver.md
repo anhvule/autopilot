@@ -9,7 +9,7 @@
 Only in a repo whose config has `[docs] watch`, a table of `"<code glob>" = "<doc path>"`. When the run changed a file a glob matches, its doc has to change in the same PR. `harness pr`, `done` and the Verifier refuse otherwise.
 
 - **Update the doc** when what it says is no longer true or no longer complete. Deleting it is not updating it.
-- **Otherwise waive it** under the PR's `## Notes`, one line for each doc: `Docs: none needed for <doc path> — <reason>` (`-` works for `—`). The reason is words the owner can judge. The refusal prints the line to fill in.
+- **Otherwise waive it** under the PR's `## Notes`, one line for each doc: `Docs: none needed for <doc path> — <reason>` (`-` works for `—`). The reason is words the owner can judge. The refusal prints the line to fill in. A line inside an HTML comment does not count. `<!--` quoted in code opens one too, so put the line above it.
 - **Changed files** are measured from the merge base, so what a `sync` brought in does not count. A doc that its own glob matches does not set off its rule.
 - **The Verifier** reads the rules from the config on the base, the diff from the PR head and the lines from the PR body. A change to the main checkout's config does not get past it.
 - **A Hotfix** follows the rule. Its Forward-port's body is not asked.

@@ -21,7 +21,7 @@ Comprehensive map of this repository as of v0.7. Vocabulary lives in [CONTEXT.md
    claude --plugin-dir /path/to/autopilot
    ```
 
-2. In the **target repo’s main checkout**, run `/harness:harness-init`. It detects commands, asks team vs solo, whether the repo moves money, and past bugs; then writes `.harness/` and must pass `doctor --full`.
+2. In the **target repo’s main checkout**, run `/harness:harness-init`. It detects commands, asks team vs solo, whether the repo moves money, past bugs, and which docs must move with which code; then writes `.harness/` and must pass `doctor --full`.
 
 3. Multi-repo projects: `/harness:hub init ~/projects/<name>-hub`, then `hub.py repo add` for each repo so runs can link to the hub.
 

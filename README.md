@@ -52,7 +52,7 @@ Open a new terminal and run it from the target repo.
    ```bash
    claude --plugin-dir ~/projects/autopilot-main
    ```
-2. In the target repo's main checkout, run `/harness:harness-init`. It detects commands, asks whether the repo is team or solo, whether it moves money, and for past bugs, then writes `.harness/` and passes `doctor --full`.
+2. In the target repo's main checkout, run `/harness:harness-init`. It detects commands, asks whether the repo is team or solo, whether it moves money, for past bugs, and which docs must move with which code, then writes `.harness/` and passes `doctor --full`.
 3. For a project that spans several repos, make a hub: `/harness:hub init ~/projects/<name>-hub`, then register each repo with `hub.py repo add`. This links each repo's runs to the hub.
 4. Write a contract at `tickets/<T>.md` ([format](skills/build/references/ticket-contract.md)), then run `/harness:build <T>`.
 
