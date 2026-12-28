@@ -62,6 +62,8 @@ def toml_value(v) -> str:
         return str(v)
     if isinstance(v, list):
         return "[" + ", ".join(toml_value(x) for x in v) + "]"
+    if isinstance(v, dict):  # `[docs] watch`
+        return "{ " + ", ".join(f"{json.dumps(k)} = {toml_value(x)}" for k, x in v.items()) + " }"
     return json.dumps(str(v))
 
 

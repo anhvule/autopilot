@@ -20,6 +20,7 @@ import approval
 import ci_pass
 import ci_proofs
 import core
+import docs_pass
 import owner_fix
 import owner_token
 import recheck
@@ -254,6 +255,17 @@ def finish_head(claimed: core.Run, c: Candidate, head: str, base_sha: str, body:
     return {**passed.found(c.config), "proofs": rows, "gates": passed.gates() + gates}, unproven + refused
 
 
+def docs_problems(main: Path, config: dict, pr: dict, body: str) -> list[str]:
+    """The docs pass on the PR's own diff, from where it left the branch it targets. That is the base, except for a
+    Hotfix, whose release branch holds commits that are not the run's.
+    """
+    if docs_pass.watch(config) == {}:
+        return []
+    head = pr["headRefOid"]
+    fork = core.git(main, "merge-base", head, tip(main, config["repo"]["remote"], pr["baseRefName"]))
+    return docs_pass.problems(config, main, head, stale_base.changed(main, fork, head), body)
+
+
 # ---------------------------------------------------------------- the command
 
 @contextlib.contextmanager
@@ -474,6 +486,7 @@ def check_claim(r: core.Run, store: Path, dismissed: bool) -> int:
         found["reproductions"], unseen = owner_fix.verify(r, c, pr["url"], head)
         own += unseen
         false_claims = overstated(r, c, {**found, "base_sha": base_sha}, head)
+        own += docs_problems(r.main, config, pr, body)  # also when a CI pass counts: CI does not ask it
         own += replay.body_problems(body, found["proofs"])
         own += owner_fix.body_problems(body, {row["fix"]: row["result"] for row in found["reproductions"]
                                               if row["result"] in owner_fix.SAY})

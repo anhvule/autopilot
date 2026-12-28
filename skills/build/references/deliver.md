@@ -4,6 +4,16 @@
 - Write `task/<T>/handoff.md`. Quote each `## Removed tests` line and each declared break in it.
 - Run `harness done <T>` until it exits 0, then report the PR link and the Needs-you items. Say the run is claimed done, not delivered. Never run `harness verify` or `harness approve-config`: they refuse inside an agent session. An attended run tells the owner to run `harness verify <T>` from their own terminal; for an unattended one, Autopilot does. When `done` prints `RETRO DUE`, add a line suggesting `/harness:retro`.
 
+## Docs pass
+
+Only in a repo whose config has `[docs] watch`, a table of `"<code glob>" = "<doc path>"`. When the run changed a file a glob matches, its doc has to change in the same PR. `harness pr`, `done` and the Verifier refuse otherwise.
+
+- **Update the doc** when what it says is no longer true or no longer complete. Deleting it is not updating it.
+- **Otherwise waive it** under the PR's `## Notes`, one line for each doc: `Docs: none needed for <doc path> — <reason>` (`-` works for `—`). The reason is words the owner can judge. The refusal prints the line to fill in.
+- **Changed files** are measured from the merge base, so what a `sync` brought in does not count. A doc that its own glob matches does not set off its rule.
+- **The Verifier** reads the rules from the config on the base, the diff from the PR head and the lines from the PR body. A change to the main checkout's config does not get past it.
+- **A Hotfix** follows the rule. Its Forward-port's body is not asked.
+
 ## Stale base
 
 `done` fetches the base first. It fails with `stale base` when the base has moved and either changed a file this run changed, or no longer merges cleanly. The Verifier asks the same of the PR head, because the base can move after `done`. A Hotfix and its Forward-port are not asked.

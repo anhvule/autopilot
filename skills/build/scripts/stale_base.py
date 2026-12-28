@@ -38,7 +38,7 @@ def _paths(text: str) -> list[str]:
     return [path for path in text.split("\0") if path]
 
 
-def _changed(root: Path, since: str, head: str) -> list[str]:
+def changed(root: Path, since: str, head: str) -> list[str]:
     return _paths(core.git(root, "diff", "--name-only", "--no-renames", "-z", since, head))
 
 
@@ -58,9 +58,9 @@ def look(root: Path, head: str, tip: str, ref: str, mine: list[str] | None = Non
     commits = int(core.git(root, "rev-list", "--count", f"{fork}..{tip}"))
     if not commits:
         return Moved(ref, 0, [], [], [])
-    mine = _changed(root, fork, head) if mine is None else mine
+    mine = changed(root, fork, head) if mine is None else mine
     conflicts = _conflicts(root, head, tip)
-    return Moved(ref, commits, sorted(set(mine) & set(_changed(root, fork, tip))), conflicts,
+    return Moved(ref, commits, sorted(set(mine) & set(changed(root, fork, tip))), conflicts,
                  sorted(set(conflicts) - set(mine)))
 
 

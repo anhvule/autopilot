@@ -23,6 +23,13 @@ tests_ran_regex = ""
 # Consequence categories that force the full lane.
 full_if = ["public-schema", "migration", "auth", "keys", "value-transfer", "user-data"]
 
+[docs]
+# Optional, off by default. Code glob → the one doc that has to change with it. `*` stays in one folder,
+# `**` crosses folders. `harness pr`, `done` and the Verifier refuse a run that changed a matching file and
+# not its doc, unless the PR's `## Notes` has this line, one for each such doc:
+#   Docs: none needed for <doc path> — <reason>
+# watch = { "api/**" = "docs/api.md", "bin/*" = "README.md" }
+
 [done]
 # Extra shell commands (run from the worktree root) that must exit 0 before a run is done.
 extra = []
