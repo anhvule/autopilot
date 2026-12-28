@@ -17,14 +17,14 @@ CHAINED = ("code", "fresh", "security")
 LANE_REVIEWERS = {"quick": ("fresh",), "full": ("code", "fresh")}
 
 
-def lane_problem(state: dict) -> str:
+def lane_problem(state: core.State) -> str:
     """Why this run's reviewers cannot be named yet, or ''. An undecided Lane is never read as quick."""
-    if state.get("lane") in LANE_REVIEWERS:
+    if state.lane in LANE_REVIEWERS:
         return ""
-    return f"no Lane decided: run `harness lane {state.get('ticket') or '<T>'}` first"
+    return f"no Lane decided: run `harness lane {state.ticket or '<T>'}` first"
 
 
-def required(state: dict, *, security: bool = False) -> list[str]:
+def required(state: core.State, *, security: bool = False) -> list[str]:
     """Fresh in the quick Lane. Code and fresh in the full Lane. Security when a trigger fired.
 
     The stored Lane is the only source. A run with none is refused, not given the shorter list.
@@ -32,7 +32,7 @@ def required(state: dict, *, security: bool = False) -> list[str]:
     problem = lane_problem(state)
     if problem:
         raise core.Fail(problem)
-    kinds = list(LANE_REVIEWERS[state["lane"]])
+    kinds = list(LANE_REVIEWERS[state.lane])
     if security:
         kinds.append("security")
     return kinds
@@ -269,25 +269,20 @@ def repeat_files(reviews: list[dict]) -> list[str]:
     return sorted(path for path, heads in seen.items() if len(heads) > 1)
 
 
-def since_reset(reviews: list[dict], state: dict) -> list[dict]:
+def since_reset(reviews: list[dict], state: core.State) -> list[dict]:
     """Reviews that count after an owner `fix` reset the round count."""
-    raw = (state or {}).get("review_reset_n") or "0"
-    try:
-        cut = int(raw)
-    except (TypeError, ValueError):
-        cut = 0
-    return reviews[max(cut, 0):]
+    return reviews[state.review_reset_n:]
 
 
 CAP_REASON = "Review round "
 
 
-def cap_problem(state: dict) -> str:
+def cap_problem(state: core.State) -> str:
     """Why the round cap still holds this run, or ''. Rejecting or fixing a finding does not lift it."""
-    if not state.get("review_cap_head"):
+    if not state.review_cap_head:
         return ""
-    number, key = state.get("review_cap_round") or "3", state.get("ticket") or "<T>"
-    if state.get("review_extra") == "1":
+    number, key = state.review_cap_round or "3", state.ticket or "<T>"
+    if state.review_extra:
         return (f"round cap (round {number}): the round the owner allowed has not ended. It ends when every "
                 "required reviewer covers HEAD, and lifts the cap when no P1/P2 is open")
     return (f"round cap (round {number}) is open: only the owner's answer lifts it "
@@ -297,14 +292,8 @@ def cap_problem(state: dict) -> str:
 def end_cap_wait(r, **values) -> None:
     """The owner answered the round cap. A wait for something else stays open."""
     r.set(**values)
-    if r.state().get("waiting_reason", "").startswith(CAP_REASON):
+    if r.state().waiting_reason.startswith(CAP_REASON):
         core.release_wait(r)
-
-
-def returns(state: dict) -> int:
-    """How many claims the Verifier has sent back since the count was last reset. Each is a Review round."""
-    raw = (state or {}).get("review_returns") or "0"
-    return int(raw) if raw.isdigit() else 0
 
 
 def open_cap(r, number: int, head: str, what: str, more: str = "", by: str = "") -> int:
@@ -313,7 +302,7 @@ def open_cap(r, number: int, head: str, what: str, more: str = "", by: str = "")
     entry = f"- [risk] {CAP_REASON}{number} {what}. {more}The run is waiting on you."
     reason = f"{CAP_REASON}{number} {what}"
     r.set(waiting="owner", waiting_reason=reason, waiting_since=core.now(),
-          review_cap_head=head, review_cap_round=str(number), review_cap_by=by, review_extra="")
+          review_cap_head=head, review_cap_round=str(number), review_cap_by=by, review_extra=False)
     r.journal("blocked", f"waiting on owner: {reason}")
     path = r.dir / "handoff.md"
     if path.exists():
@@ -329,7 +318,7 @@ def open_cap(r, number: int, head: str, what: str, more: str = "", by: str = "")
 
 
 def lift_cap(r, **values) -> None:
-    end_cap_wait(r, review_cap_head="", review_cap_round="", review_cap_by="", review_extra="", **values)
+    end_cap_wait(r, review_cap_head="", review_cap_round="", review_cap_by="", review_extra=False, **values)
 
 
 def allow_round(r) -> None:
@@ -338,10 +327,10 @@ def allow_round(r) -> None:
     When the Verifier opened the cap, that round is the next Verification. The count stands, so a failure
     opens the cap again.
     """
-    if r.state().get("review_cap_by"):
+    if r.state().review_cap_by:
         lift_cap(r)
     else:
-        end_cap_wait(r, review_extra="1")
+        end_cap_wait(r, review_extra=True)
 
 
 def reset_cap(r, review_count: int) -> None:
@@ -349,15 +338,15 @@ def reset_cap(r, review_count: int) -> None:
     lift_cap(r, review_reset_n=str(review_count), review_returns="", review_returned="", review_returned_at="")
 
 
-def cap_refusal(state: dict, reviews: list[dict], kind: str, head: str) -> str:
+def cap_refusal(state: core.State, reviews: list[dict], kind: str, head: str) -> str:
     """Why this required reviewer may not cover `head` past the round cap, or ''."""
-    cap_head = state.get("review_cap_head") or ""
+    cap_head = state.review_cap_head
     if not cap_head or same_commit(head, cap_head):
         return ""
-    if state.get("review_extra") != "1":
+    if not state.review_extra:
         return "round cap: the owner has not allowed another round"
     after = covered_heads([*since_reset(reviews, state), {"kind": kind, "head": head}], kind)
-    if len(after) + returns(state) > int(state.get("review_cap_round") or 3) + 1:
+    if len(after) + state.review_returns > int(state.review_cap_round or 3) + 1:
         return f"round cap: the owner allowed one more round, and {kind} has already reviewed in it"
     return ""
 

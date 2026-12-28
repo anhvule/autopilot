@@ -46,10 +46,10 @@ CACHE = "ui-refs.json"
 CACHE_MSG = f"{CACHE} is the guard's snapshot cache. Leave it alone."
 
 
-def tx_armed(state: dict) -> bool:
-    at = state.get("tx_armed_at", "")
+def tx_armed(state: core.State) -> bool:
+    at = state.tx_armed_at
     try:
-        return bool(state.get("tx_armed")) and time.time() - float(at) < TX_ARM_MINUTES * 60
+        return bool(state.tx_armed) and time.time() - float(at) < TX_ARM_MINUTES * 60
     except ValueError:
         return False
 
@@ -345,13 +345,13 @@ def snapshot_labels(response) -> list[str] | None:
     return [el.get("label", "") for el in record["elements"]]
 
 
-def value_runs(call: Call) -> list[dict]:
+def value_runs(call: Call) -> list[core.State]:
     if not call.main or not call.config.get("app", {}).get("moves_value"):
         return []
     return core.active_runs(call.main)
 
 
-def active_ios_runs(call: Call) -> list[dict]:
+def active_ios_runs(call: Call) -> list[core.State]:
     if not call.main or core.adapter_name(call.config) != "ios":
         return []
     return core.active_runs(call.main)
@@ -366,7 +366,7 @@ def in_ios_run(call: Call) -> bool:
 
 
 def ref_cache(main_dir: Path, run: dict) -> Path:
-    return main_dir / "task" / run["ticket"] / "verify" / CACHE
+    return main_dir / "task" / run.must(core.State.ticket) / "verify" / CACHE
 
 
 def is_value(el: dict, words: list[str]) -> bool:
@@ -436,20 +436,20 @@ def after(call: Call) -> None:
         labels = snapshot_labels(response)
         if labels is not None:
             for run in ios_runs:
-                write_snapshot_labels(main_dir, run["ticket"], labels)
+                write_snapshot_labels(main_dir, run.must(core.State.ticket), labels)
     if not ios_runs or leaf != "screenshot":
         return
     cwd = Path(event.get("cwd") or ".")
     fresh = snapshot_labels(response)
     for run in ios_runs:
-        labels = fresh if fresh is not None else read_snapshot_labels(main_dir, run["ticket"])
+        labels = fresh if fresh is not None else read_snapshot_labels(main_dir, run.must(core.State.ticket))
         if labels is None:
             continue
         for raw in image_paths(response):
             image = Path(raw)
             if not image.is_absolute():
                 image = cwd / image
-            record_capture(main_dir, run["ticket"], image, labels)
+            record_capture(main_dir, run.must(core.State.ticket), image, labels)
 
 
 def _osascript_taps(tokens: list[str], depth: int) -> bool:
@@ -558,7 +558,7 @@ def is_ios_type_command(cmd: str) -> bool:
     return bool(env_var) and bool(env_file)
 
 
-def choose_armed(runs: list[dict], cwd: str):
+def choose_armed(runs: list[core.State], cwd: str):
     """The one armed run this tap belongs to, or 'many' when that is ambiguous."""
     armed = [run for run in runs if tx_armed(run)]
     if not armed:
@@ -566,7 +566,7 @@ def choose_armed(runs: list[dict], cwd: str):
     here = Path(cwd).resolve()
     matched = []
     for run in armed:
-        wt = run.get("worktree") or ""
+        wt = run.worktree
         if not wt:
             continue
         root = Path(wt).resolve()
@@ -579,18 +579,18 @@ def choose_armed(runs: list[dict], cwd: str):
     return armed[0]
 
 
-def consume_tx(main_dir: Path, run: dict, label: str) -> bool:
+def consume_tx(main_dir: Path, run: core.State, label: str) -> bool:
     """Clear the arming under a lock. False when it was already gone."""
-    ticket = run.get("ticket") or ""
+    ticket = run.ticket
     path = main_dir / "task" / ticket / "state.yaml"
     lock_path = path.with_name(".tx.lock")
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     with lock_path.open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        state = core.read_flat(path) if path.exists() else {}
+        state = core.read_state(path) if path.exists() else core.State()
         if not tx_armed(state):
             return False
-        item = state.get("tx_armed") or ""
+        item = state.tx_armed
         r = core.Run(ticket, main_dir)
         r.set(tx_armed="", tx_armed_at="", tx_account="")
         r.journal("decided", f"tx tap consumed for {item}: {label}")

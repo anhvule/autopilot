@@ -154,7 +154,7 @@ def fingerprint_extra(r) -> str:
     for key in ("typecheck", "test"):
         for n, scheme in enumerate(schemes_in_command(str(commands.get(key) or ""))):
             lines.append(f"{key}.scheme.{n}={scheme}")
-    lines.append(f"destination={str(r.state().get('sim_udid') or '').strip()}")
+    lines.append(f"destination={r.state().sim_udid.strip()}")
     lines.append(f"runtime={pinned_runtime(r.main)}")
     lines.append(f"xcode={xcode_version()}")
     return "\n".join(lines)
@@ -332,7 +332,7 @@ def claimed_device(cfg: dict, main: Path) -> tuple[str, str, str]:
 
 def claimed_sim_problem(r) -> str:
     """Empty, or why checks, prove and done must not treat this simulator as the pin's runtime."""
-    udid = str(r.state().get("sim_udid") or "").strip()
+    udid = r.state().sim_udid.strip()
     if not udid:
         return ""
     try:
@@ -369,18 +369,18 @@ def cmd_sim(a) -> int:
     r = core.Run(a.key).require()
     s = r.state()
     if a.action == "status":
-        print(f"SIM {s.get('sim_udid') or 'none'} {s.get('sim_name', '')}")
+        print(f"SIM {s.sim_udid or 'none'} {s.sim_name}")
         return 0
     if a.action == "release":
         for line in release_sim(r):
             print(line)
         return 0
-    if s.get("sim_udid") and sim_exists(s["sim_udid"]):
+    if s.sim_udid and sim_exists(s.sim_udid):
         problem = pin_problem(r.config, r.main) or claimed_sim_problem(r)
         if problem:
             raise core.Fail(problem)
-        subprocess.run([*simctl(), "boot", s["sim_udid"]], capture_output=True)
-        print(f"SIM {s['sim_udid']} {s.get('sim_name', '')} (already claimed)")
+        subprocess.run([*simctl(), "boot", s.sim_udid], capture_output=True)
+        print(f"SIM {s.sim_udid} {s.sim_name} (already claimed)")
         return 0
     try:
         runtime, devtype, devname = claimed_device(r.config, r.main)
@@ -399,7 +399,7 @@ def cmd_sim(a) -> int:
 
 
 def release_sim(r) -> list[str]:
-    udid = r.state().get("sim_udid")
+    udid = r.state().sim_udid
     if not udid:
         return []
     subprocess.run([*simctl(), "shutdown", udid], capture_output=True)
@@ -419,7 +419,7 @@ def mock_alive(pid: str) -> bool:
 
 
 def stop_mock(r) -> list[str]:
-    pid = r.state().get("mock_pid")
+    pid = r.state().mock_pid
     if pid and mock_alive(pid):
         os.kill(int(pid), signal.SIGTERM)
         for _ in range(20):
@@ -436,8 +436,8 @@ def cmd_mock(a) -> int:
     r = core.Run(a.key).require()
     s = r.state()
     if a.action == "status":
-        alive = s.get("mock_pid") and mock_alive(s["mock_pid"])
-        print(f"MOCK {'up' if alive else 'down'} scenario={s.get('mock_scenario') or '-'} port={s.get('mock_port') or '-'}")
+        alive = s.mock_pid and mock_alive(s.mock_pid)
+        print(f"MOCK {'up' if alive else 'down'} scenario={s.mock_scenario or '-'} port={s.mock_port or '-'}")
         return 0
     if a.action == "stop":
         print("\n".join(stop_mock(r)) or "MOCK not running")
@@ -780,7 +780,7 @@ def cmd_type(a) -> int:
     problem = typing_driver_problem()
     if problem:
         raise core.Fail(problem)
-    udid = str(r.state().get("sim_udid") or "").strip()
+    udid = r.state().sim_udid.strip()
     if not udid:
         raise core.Fail("no simulator claimed: `harness ios sim claim <T>` first")
     if a.otp and (a.text_env or a.env_file):
@@ -877,7 +877,7 @@ def cmd_media(a) -> int:
 
 def ui_changed(r, head: str = "HEAD") -> list[str]:
     files = core.git(r.root if head == "HEAD" else r.main, "diff", "--name-only",
-                     f"{r.state()['base_sha']}..{head}").splitlines()
+                     f"{r.state().must(core.State.base_sha)}..{head}").splitlines()
     globs = ios_cfg(r.config)["ui_globs"]
     return [f for f in files if any(fnmatch.fnmatch(f, g) or fnmatch.fnmatch(Path(f).name, g) for g in globs)]
 
@@ -931,7 +931,7 @@ def media_again(c, ev) -> list[str] | None:
 
 
 def tx_gate(r) -> list[str]:
-    return ["tx is still armed: `harness.py ios tx <T> disarm`"] if r.state().get("tx_armed") else []
+    return ["tx is still armed: `harness.py ios tx <T> disarm`"] if r.state().tx_armed else []
 
 
 GATES = (
@@ -952,7 +952,7 @@ def check_method(r) -> str:
     named = ios_cfg(r.config)["check_mock"]
     if named:
         return f"mock:{named}"
-    listed = core.git_run(r.main, "ls-tree", "-d", "--name-only", f"{r.state()['base_sha']}:.harness/mock")
+    listed = core.git_run(r.main, "ls-tree", "-d", "--name-only", f"{r.state().must(core.State.base_sha)}:.harness/mock")
     packs = listed.stdout.splitlines()
     if listed.returncode and (r.main / ".harness" / "mock").is_dir():  # a Team repo keeps its packs out of git
         packs = sorted(p.parent.name for p in (r.main / ".harness" / "mock").glob("*/routes.json"))

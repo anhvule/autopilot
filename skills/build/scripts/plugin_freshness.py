@@ -6,7 +6,6 @@ differ from origin/main but .claude-plugin/plugin.json's version does not.
 """
 from __future__ import annotations
 
-import argparse
 import hashlib
 import json
 import os
@@ -264,6 +263,8 @@ def version_status(root: Path) -> tuple[str, str]:
 
 
 def main(argv: list[str] | None = None) -> int:
+    import argparse  # here only: the guard loads this module on every call
+
     parser = argparse.ArgumentParser(description="Require a plugin.json version bump when the plugin trees change.")
     sub = parser.add_subparsers(dest="cmd", required=True)
     check = sub.add_parser("check-version", help="compare skills/, hooks/ and agents/ with origin/main")

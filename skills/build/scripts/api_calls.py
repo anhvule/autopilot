@@ -227,7 +227,7 @@ def _final_status(data: bytes) -> int:
 
 def run(r: core.Run, cmd: str, cwd, log, ad, redact, expand=core.expand) -> tuple[dict, list[dict]]:
     """Run an `api` Proof's command. Returns its result, with the real command, and the calls it made."""
-    port = int(r.state().get("api_port") or 0)
+    port = int(r.state().api_port or 0)
     real = expand(cmd, r)
     recorder = Recorder(port)
     try:

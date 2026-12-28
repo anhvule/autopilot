@@ -101,6 +101,9 @@ class FastPath(Hook):
         self.assertIn("core", seen["loaded"])
         self.assertTrue(seen["starts"])
 
+    def test_the_full_guard_does_not_load_the_command_line_parser(self):
+        self.assertNotIn("argparse", self.traced("Read", {"file_path": "README.md"}, self.r.main)["loaded"])
+
     def test_a_call_after_the_tool_is_fast_too(self):
         self.assertTrue(self.fast("mcp__linear__get_issue", {}, hook_event_name="PostToolUse", tool_response="x"))
 

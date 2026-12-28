@@ -43,11 +43,11 @@ Parse = Callable[[str], list]
 
 # ---------------------------------------------------------------- gate files
 
-def _runs(main: Path) -> Iterator[tuple[str, dict]]:
+def _runs(main: Path) -> Iterator[tuple[str, core.State]]:
     """(key, state) of every run that is still at work."""
     for path in sorted((main / "task").glob("*/state.yaml")):
-        state = core.read_flat(path)
-        if state.get("status") in core.ACTIVE_STATUSES:
+        state = core.read_state(path)
+        if state.status in core.ACTIVE_STATUSES:
             yield path.parent.name, state
 
 
@@ -74,7 +74,7 @@ def file_problem(main: Path, path: Path) -> str:
     if runs and target == _resolved(main / core.CONFIG_PATH):
         return _main_config(main, target, runs)
     for key, state in runs:
-        root = _resolved(state["worktree"]) if state.get("worktree") else None
+        root = _resolved(state.worktree) if state.worktree else None
         if root and target == _resolved(root / core.CONFIG_PATH):
             return _worktree_config(main, target, key, root)
     return ""
@@ -88,11 +88,11 @@ NEEDS_OWNER = ("Put the change under Needs you in the handoff: the owner edits t
                "`harness approve-config` from their own terminal")
 
 
-def _main_config(main: Path, target: Path, runs: list[tuple[str, dict]]) -> str:
+def _main_config(main: Path, target: Path, runs: list[tuple[str, core.State]]) -> str:
     why = f"{target} is the config {', '.join(key for key, _ in runs)} runs with, so it stays as it is while a run is active."
     if not _tracked(main):
         return f"{why} {NEEDS_OWNER}."
-    roots = ", ".join(f"{key} → {state.get('worktree')}/{core.CONFIG_PATH}" for key, state in runs)
+    roots = ", ".join(f"{key} → {state.worktree}/{core.CONFIG_PATH}" for key, state in runs)
     return (f"{why} When the ticket is meant to change it, edit the run's own copy ({roots}), which the PR carries. "
             "Otherwise put the change under Needs you in the handoff.")
 
@@ -308,7 +308,7 @@ def verb_problem(main: Path, tokens: list[str]) -> str:
         return f"a run cannot answer for the owner. Give them this line to type in their own terminal: `{line}`"
     if command == "wait":
         state_path = main / "task" / key / "state.yaml"
-        if verb != owner_token.CLEAR or not state_path.is_file() or not owner_token.owner_asked(core.read_flat(state_path)):
+        if verb != owner_token.CLEAR or not state_path.is_file() or not owner_token.owner_asked(core.read_state(state_path)):
             return ""
     elif verb not in owner_token.VERBS:
         return ""
@@ -344,7 +344,7 @@ def push_problem(main: Path, tokens: list[str], cwd: Path) -> str:
     except (core.Usage, OSError):
         return ""
     bases = {core.load_config(main)["repo"]["base"]}
-    bases |= {state[name] for _, state in runs for name in ("base", "release_branch") if state.get(name)}
+    bases |= {base for _, state in runs for base in (state.base, state.release_branch) if base}
     specs = _positional(args[1:], *PUSH_VALUES)[1:]
     hit = next((base for base in sorted(bases) if any(fnmatch.fnmatch(base, to) for to in _destinations(cwd, args[1:], specs))), "")
     if not hit:

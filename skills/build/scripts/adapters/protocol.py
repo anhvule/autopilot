@@ -78,7 +78,7 @@ class Adapter(NamedTuple):
 
     # The command line and the run
     register: Callable[[Any], None] = lambda sub: None  # adds `harness <name> …`
-    owned_keys: tuple[tuple[tuple[str, ...], str], ...] = ()  # as core.SCRIPT_OWNED: ((key patterns), command)
+    owned_keys: tuple[tuple[tuple[str, ...], str], ...] = ()  # ((key patterns), command); `*` ends a prefix
     slots: tuple[Slot, ...] = ()
     init_notes: Callable[[Any], list[str]] = lambda r: []
     cleanup: Callable[[Any], list[str]] = lambda r: []

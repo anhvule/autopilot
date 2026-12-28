@@ -930,7 +930,7 @@ def run_e2e_vitest(r, *, tags: list[str], spec: str | None = None,
     out_dir = output_dir or (r.dir / "verify" / "e2e")
     out_dir.mkdir(parents=True, exist_ok=True)
     argv = build_vitest_argv(r, tags=tags, output_dir=out_dir, spec=spec)
-    port = (r.state().get("api_port") or "").strip()
+    port = r.state().api_port.strip()
     if not port:
         raise core.Fail("api e2e needs api_port after server start")
     env = os.environ.copy()
@@ -1035,16 +1035,16 @@ def _kill_pid(pid: str) -> bool:
 
 def stop_server(r, release: bool = False) -> list[str]:
     s = r.state()
-    pid = s.get("api_pid", "")
+    pid = s.api_pid
     lines = []
     if _kill_pid(pid):
         lines.append(f"STOPPED api server (pid {pid})")
-    if s.get("api_pid") or s.get("api_port") or s.get("api_inspector"):
-        port = s.get("api_port", "")
-        inspector = s.get("api_inspector", "")
+    if s.api_pid or s.api_port or s.api_inspector:
+        port = s.api_port
+        inspector = s.api_inspector
         r.set(api_pid="")
         update_ledger_pid(r.main, r.key, "")
-        root = s.get("worktree") or ""
+        root = s.worktree
         if root:
             clear_harness_port(Path(root))
             clear_harness_dev_log(Path(root))
@@ -1064,7 +1064,7 @@ def _clear_run_pid(key: str) -> None:
         r = core.Run(key).require()
     except core.Usage:
         return
-    if r.state().get("api_pid"):
+    if r.state().api_pid:
         r.set(api_pid="")
 
 
@@ -1163,10 +1163,10 @@ def cmd_server(a) -> int:
     r = core.Run(a.key).require()
     s = r.state()
     if action == "status":
-        alive = bool(s.get("api_pid") and _pid_alive(s["api_pid"]))
+        alive = bool(s.api_pid and _pid_alive(s.api_pid))
         print(
-            f"SERVER {'up' if alive else 'down'} port={s.get('api_port') or '-'} "
-            f"inspector={s.get('api_inspector') or '-'} pid={s.get('api_pid') or '-'}"
+            f"SERVER {'up' if alive else 'down'} port={s.api_port or '-'} "
+            f"inspector={s.api_inspector or '-'} pid={s.api_pid or '-'}"
         )
         return 0
     if action == "stop":
@@ -1246,7 +1246,7 @@ def start_server(r, session: str = "", tries: int = 10) -> list[str]:
         print(line)
 
     s = r.state()
-    if s.get("api_pid") and _pid_alive(s["api_pid"]) and s.get("api_port"):
+    if s.api_pid and _pid_alive(s.api_pid) and s.api_port:
         # Refresh session ownership when the same process is reused mid-session.
         # Also upgrade a pre-inspector binding so .harness-port never lacks the pair.
         # Only reuse when OpenAPI health still passes — otherwise fall through and restart.
@@ -1254,11 +1254,11 @@ def start_server(r, session: str = "", tries: int = 10) -> list[str]:
         r.set(api_port=str(port), api_inspector=str(inspector))
         if probe_openapi(port, openapi_path(r.config), bearer_headers(r)):
             if session:
-                update_ledger_pid(r.main, r.key, s["api_pid"], session=session)
-            write_harness_port(r.root, port, inspector, s["api_pid"])
+                update_ledger_pid(r.main, r.key, s.api_pid, session=session)
+            write_harness_port(r.root, port, inspector, s.api_pid)
             note(
                 f"SERVER up port={port} inspector={inspector} "
-                f"pid={s['api_pid']} (already running)"
+                f"pid={s.api_pid} (already running)"
             )
             return lines
 
@@ -1854,10 +1854,10 @@ def fetch_run_openapi(r) -> dict:
     import urllib.error
     import urllib.request
     s = r.state()
-    port = s.get("api_port") or ""
+    port = s.api_port
     if not port:
         raise core.Usage("no api_port on run — start the server with `harness api server start` first")
-    if not (s.get("api_pid") and _pid_alive(s["api_pid"])):
+    if not (s.api_pid and _pid_alive(s.api_pid)):
         raise core.Fail(f"api server is not up on port {port}")
     path = openapi_path(r.config)
     url = openapi_url(port, path)
@@ -1909,8 +1909,8 @@ def write_contract_artifacts(
 
 def _default_base_ref(r) -> str:
     state = r.state()
-    if state.get("base_kind") == "hotfix":  # the run started at the deployed commit, not at repo.base
-        return state["base_sha"]
+    if state.base_kind == "hotfix":  # the run started at the deployed commit, not at repo.base
+        return state.must(core.State.base_sha)
     repo = r.config.get("repo", {})
     return f"{repo.get('remote', 'origin')}/{repo.get('base', 'main')}"
 
@@ -2160,7 +2160,7 @@ def resolve_probe_url(r, target: str) -> str:
     if re.match(r"^https?://", expanded, re.I):
         return expanded
     path = expanded if expanded.startswith("/") else f"/{expanded}"
-    port = r.state().get("api_port") or ""
+    port = r.state().api_port
     if not port:
         raise core.Usage("no api_port on run — start the server with `harness api server start` first")
     return openapi_url(port, path)
@@ -2490,7 +2490,7 @@ def openapi_configured(r) -> bool:
         return True
     if str(api.get("contract_base") or "").strip():
         return True
-    wt = r.state().get("worktree")
+    wt = r.state().worktree
     root = Path(wt) if wt else r.main
     return any((root / name).is_file() for name in API_MARKERS)
 
@@ -2568,7 +2568,7 @@ def contract_look(c, start) -> dict | None:
 
     The base's markers count on the PR head too: deleting the document must not switch the gate off.
     """
-    if not openapi_configured(c) and not _marker_at(c.main, c.state()["base_sha"]):
+    if not openapi_configured(c) and not _marker_at(c.main, c.state().must(core.State.base_sha)):
         return None
     if not api_cfg(c.config)["server"]:
         raise core.Fail("OpenAPI is configured and the base's config has no `[api] server` to take it from")
@@ -2588,7 +2588,7 @@ def released_spec(c) -> dict | None:
             return None if host in _LOCAL_HOSTS else load_openapi_source(source)
         if not source or Path(source).is_absolute():
             return None
-        where = f"{c.state()['base_sha']}:{os.path.normpath(source)}"
+        where = f"{c.state().must(core.State.base_sha)}:{os.path.normpath(source)}"
         shown = core.git_run(c.main, "show", where)
         return None if shown.returncode else _parse_spec_text(shown.stdout, where)
     except (core.Fail, OSError, ValueError):
