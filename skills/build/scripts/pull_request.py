@@ -7,6 +7,7 @@ from pathlib import Path
 import ci_proofs
 import core
 import diagnosis
+import docs_pass
 import flaky
 import forward_port
 import hotfix
@@ -92,6 +93,7 @@ def cmd_pr(a) -> int:
     body = body_file.read_text()
     problems = diagnosis.build_problems(r)
     problems += pr_body_problems(r, body)
+    problems += docs_pass.run_problems(r, body)  # not in `pr_body_problems`: a Forward-port's body is not asked
     problems += probes.pasted_problems(r, f"{a.title}\n{body}", "the PR title or body")
     if r.dirty():
         problems.append("worktree has uncommitted changes")

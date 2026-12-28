@@ -34,6 +34,7 @@ try:
     import approval
     import ci
     import diagnosis
+    import docs_pass
     import flaky
     import forward_port
     import hotfix
@@ -1825,6 +1826,8 @@ def cmd_done(a) -> int:
     if adapter_gates:
         gate(f"{r.config['adapter']['name']} adapter gates", lambda: [p for g in adapter_gates for p in g.done(r)])
     gate("draft PR with ## Proof", pr)
+    if docs_pass.watch(r.config) != {}:
+        gate("docs moved with the code", lambda: docs_pass.run_problems(r, (core.pr_view(r) or {}).get("body") or ""))
     if forward_port.owed(r.state()):
         gate("Forward-port", lambda: forward_port.done_problems(r))
     gate("handoff shape", lambda: handoff_problems(r))

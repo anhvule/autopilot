@@ -59,7 +59,7 @@ class LifecycleBase(unittest.TestCase):
         self.assertEqual(code, 0, out)
         return self.r.commit("greet.py", "README.md")
 
-    def deliver(self, head):
+    def deliver(self, head, body: str = ""):
         """Everything `done` needs. `head` None: the test has recorded its own reviews."""
         r = self.r
         if head:
@@ -68,7 +68,7 @@ class LifecycleBase(unittest.TestCase):
         self.assertEqual(r.h("prove", "ABC-1", "A1", "--method", "unit", "--cmd", PASSING_TEST)[0], 0)
         self.assertEqual(r.h("prove", "ABC-1", "A2", "--method", "static", "--result", "pass",
                              "--note", "README.md:1")[0], 0)
-        (r.run_dir / "pr-body.md").write_text(PR_BODY)
+        (r.run_dir / "pr-body.md").write_text(body or PR_BODY)
         code, out = r.h("pr", "ABC-1", "--title", "ABC-1: greeting", "--body-file", str(r.run_dir / "pr-body.md"))
         self.assertEqual(code, 0, out)
         (r.run_dir / "handoff.md").write_text(HANDOFF)

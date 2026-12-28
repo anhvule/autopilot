@@ -161,6 +161,10 @@ _Avoid_: definition of done (as prose)
 A base that has moved since the change left it, where what is new touches a file the change touches, or does not merge cleanly. `done` and the Verifier both refuse one. The run catches up with `harness sync`, which merges the base in and records it as the run's base, never by a rebase. A conflict in a file the run changed is the run's to resolve. One in any other file waits on the owner, and nothing is merged. A base that moved only elsewhere is not stale. A Hotfix is not asked.
 _Avoid_: out of date, behind (that is a reviewer that has not covered HEAD)
 
+**Docs pass**:
+The rule, in a repo that opts in with `[docs] watch`, that a change to watched code changes its doc too, or the PR's `## Notes` say for that doc why none is needed. `pr`, `done` and the Verifier each refuse otherwise.
+_Avoid_: docs waiver (a Waiver is about a risk item)
+
 **Verifier**:
 The harness process, not started by the run, that decides whether a run is delivered. Autopilot starts it when a run claims done; the owner starts it with `harness verify`. It takes the tree from the PR head and the check commands from the base (or from the Approved config when the base has none), runs each Proof's command again there, decides the test count, `[done] extra` and the adapter's done gates again, dispatches the reviewers the Lane requires itself, and reads the run folder only for the claim it is checking. It refuses a Stale base before all of that.
 _Avoid_: auditor, second run

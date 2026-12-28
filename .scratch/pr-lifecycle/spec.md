@@ -80,7 +80,7 @@ Four gates in the build harness, built now, and two Autopilot behaviors, built w
 
 38. As an owner, I want to declare which code paths have which docs, so that the harness knows when a change should move a doc.
 39. As an owner, I want `done` to fail when a watched path changed and its doc did not, so that public docs don't drift from code.
-40. As a run, I want a one-line `Docs: none needed — <why>` waiver in the PR body, so that a change that truly needs no doc update can still pass.
+40. As a run, I want a one-line `Docs: none needed for <doc path> — <why>` waiver in the PR body, so that a change that truly needs no doc update can still pass.
 41. As an owner, I want the waiver to require a reason, so that I can judge it when I read the PR.
 42. As an owner of a repo with no docs config, I want nothing to change, so that the gate is opt-in.
 43. As an owner running harness-init, I want it to offer the docs config with suggestions from what it found in the repo, so that setting it up is one confirmation.
@@ -156,7 +156,7 @@ Four gates in the build harness, built now, and two Autopilot behaviors, built w
 ### D. Docs pass
 
 - A new optional config section maps code globs to doc paths. Absent section → gate passes.
-- Gate: for each watched glob matched by the run's changed files (from the merge base), its doc path must also be changed, unless the PR body's `## Notes` has a line `Docs: none needed — <reason>` with a non-empty reason.
+- Gate: for each watched glob matched by the run's changed files (from the merge base), its doc path must also be changed, unless the PR body's `## Notes` has a line `Docs: none needed for <doc path> — <reason>` with a non-empty reason, one line for each such doc. `pr`, `done` and the Verifier all ask (ticket 06). The line per doc is the overseer's default, 2026-12-28: the owner did not answer the question.
 - Bootstrap offers the section with suggestions from repo inspection (for example an OpenAPI file or a README); doctor validates that every glob matches at least one file at base and every doc path exists.
 
 ### E. PR watch (on trigger)
