@@ -26,6 +26,7 @@ GATE_FILES = {
     "reports/verification.json": "nothing in the run: the Verifier writes it. Fix what it says, then run `harness done {key}`",
     "verify/proofs.jsonl": "`harness prove {key} <item> --method <method> …`",
     "verify/forward-port.jsonl": "`harness prove {key} <item> --forward-port …`",
+    "verify/owner-fix.jsonl": "`harness prove {key} <item> --reproduction …`",
     "verify/INDEX.md": "`harness verify-index {key}`",
     "verify/checks.json": "`harness checks {key}`",
     "verify/flaky.jsonl": "`harness checks {key}` or `harness prove {key} …`. The owner accepts a retry-pass that named "

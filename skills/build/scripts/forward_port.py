@@ -175,7 +175,7 @@ def prove(a) -> int:
         regex = r.config["commands"].get("tests_ran_regex", "") if method in ("unit", "e2e") else ""
         before_log = r.dir / "verify" / f"{a.item}-main-before-{tree[:12]}.log"
         before, unseen = diagnosis.run_on_ref(
-            r, a, before_log, regex, ad, core.METHOD_STEP[method], redact,
+            r, a.cmd, before_log, regex, ad, core.METHOD_STEP[method], redact,
             sha=s.must(core.State.forward_port_base_sha), label="main-before", where="main", tests_from=port)
         log = r.dir / "verify" / f"{a.item}-forward-port-{tree[:12]}.log"
         if method == "api":

@@ -20,6 +20,7 @@ import approval
 import ci_pass
 import ci_proofs
 import core
+import owner_fix
 import owner_token
 import recheck
 import replay
@@ -187,6 +188,9 @@ def overstated(r: core.Run, c: Candidate, found: dict, head: str) -> list[dict]:
     for row in found.get("extra", []):
         if row["result"] == "FAIL":
             false("extra", row["cmd"], f"exit {row['exit']}")
+    for row in found.get("reproductions", []):
+        if row.get("refuted"):
+            false("reproduction", f"fix {row['fix']}", row["why"])
     for row in found.get("gates", []):
         if row.get("refuted"):
             false("gate", row["gate"], row["why"])
@@ -467,8 +471,12 @@ def check_claim(r: core.Run, store: Path, dismissed: bool) -> int:
             print(f"BASE moved {stale_base.count(moved.commits)} since the run left it, no overlap")
         c = Candidate(r, config, store)
         found, own, ci = decide_head(r, c, pr, base, base_sha, body)
+        found["reproductions"], unseen = owner_fix.verify(r, c, pr["url"], head)
+        own += unseen
         false_claims = overstated(r, c, {**found, "base_sha": base_sha}, head)
         own += replay.body_problems(body, found["proofs"])
+        own += owner_fix.body_problems(body, {row["fix"]: row["result"] for row in found["reproductions"]
+                                              if row["result"] in owner_fix.SAY})
         reviews, filed, errors = verifier_reviews.review_head(r, c, head, base_sha)
         own += filed
     results, proofs, gates = found.get("checks", []), found.get("proofs", []), found.get("gates", [])
@@ -478,17 +486,23 @@ def check_claim(r: core.Run, store: Path, dismissed: bool) -> int:
         "config_differs": differs, "ci": ci,
         "base_moved": {"commits": moved.commits, "overlap": moved.overlap, "conflicts": moved.conflicts} if moved else {},
         "claim": {"status": status, "checks": said}, "overstated": false_claims, "checks": results, "proofs": proofs,
+        "reproductions": found.get("reproductions", []),
         "test_count": found.get("test_count", {}), "extra": found.get("extra", []), "gates": gates,
         "run_attested": [row.get("item") or row["gate"] for row in proofs + gates if row["result"] == replay.ATTESTED],
         "reviews": reviews, "spent": verifier_reviews.bill(verification.history(r.main, r.key), head, [] if stale else reviews),
         "problems": problems, "result": verification.FAIL if problems else verification.PASS, "at": core.now()}
     path = verification.save(r.main, record)
+    if not problems:
+        owner_fix.close(r, record["reproductions"], head)
     for res in results:
         why = f" ({res['why']})" if res["why"] else ""
         print(f"{res['result']} {res['name']}{why}" + (f"  → tail -50 {res['log']}" if res["result"] == "FAIL" else ""))
     for row in proofs:
         why = f": {row['why']}" if row["why"] else ""
         print(f"{row['result']} {row['item']}{' companion' if row.get('companion') else ''} [{row['method']}]{why}"
+              + (f"  → tail -50 {row['log']}" if row["result"] == "FAIL" and row["log"] else ""))
+    for row in record["reproductions"]:
+        print(f"{row['result']} fix {row['fix']} Reproduction{': ' + row['why'] if row['why'] else ''}"
               + (f"  → tail -50 {row['log']}" if row["result"] == "FAIL" and row["log"] else ""))
     print_gates(record)
     if not stale:

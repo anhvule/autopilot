@@ -33,7 +33,18 @@ class Scorecard(LifecycleBase):
         self.assertEqual(r.owner("fix", "fee rounds wrong")[0], 2)  # an escape needs its layer
         self.assertIn("grade now C", r.owner("fix", "fee rounds wrong", "--layer", "review")[1])
         self.assertIn("status: work", r.h("state", "ABC-1")[1])  # the fix round is an active run again
-        self.assertEqual(r.h("done", "ABC-1")[0], 0)
+        code, out = r.h("done", "ABC-1")
+        self.assertEqual(code, 1, out)
+        self.assertIn("fix 1: no Reproduction proof", out)
+        self.assertEqual(r.h("prove", "ABC-1", "A1", "--method", "unit", "--reproduction", "--result", "not-verified",
+                             "--note", "rounding is the bank's")[0], 0)
+        said = "- The Reproduction of fix 1 is not-verified: rounding is the bank's\n"
+        body, handoff = r.run_dir / "pr-body.md", r.run_dir / "handoff.md"
+        body.write_text(body.read_text().replace("\n## Notes", f"{said}\n## Notes"))
+        handoff.write_text(handoff.read_text() + said)
+        self.assertEqual(r.h("pr", "ABC-1", "--title", "t", "--body-file", str(body))[0], 0)
+        code, out = r.h("done", "ABC-1")
+        self.assertEqual(code, 0, out)
         self.assertIn("grade now D", r.owner("fix", "again", "--layer", "verify")[1])
         # owner events still land after cleanup archives the run
         gh = json.loads(r.gh_state.read_text())

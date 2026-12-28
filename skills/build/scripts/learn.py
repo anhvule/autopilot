@@ -15,6 +15,7 @@ from pathlib import Path
 import core
 import diagnosis
 import flaky
+import owner_fix
 import owner_token
 import review_rounds
 import risk
@@ -228,6 +229,8 @@ def with_token(a, given: dict) -> int:
             blocked = diagnosis.answer(r, a.kind, said["words"], said.get("base", ""))  # a refused `go` records nothing
         if a.kind == "another-round":
             review_rounds.allow_round(r)
+        if a.kind == "fix":
+            owner_fix.record(r, said)
     return record_event(a.key, a.kind, said, blocked)
 
 

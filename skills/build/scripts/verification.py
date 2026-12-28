@@ -207,6 +207,51 @@ def waived(main: Path, ticket: str) -> dict[str, dict]:
     return record["items"] if record and (record.get("repo"), record.get("ticket"), record.get("kind")) == about else {}
 
 
+# ---------------------------------------------------------------- the owner's fixes
+
+FIXES = "fixes"
+
+
+class Untrusted(Exception):
+    """A file of this store is there, and its keyed hash does not match."""
+
+
+def _fixes_path(main: Path, ticket: str) -> Path:
+    store = folder(main, ticket)
+    return store.parent / "_fixes" / f"{store.name}.json"
+
+
+def fixes(main: Path, ticket: str) -> list[dict]:
+    """Every fix the owner reported on a PR of this ticket: `n`, `pr`, `head`, `words`, and `closed` once verified.
+
+    A file that cannot be trusted raises: read as empty, it would say that no fix has to be reproduced.
+    """
+    path = _fixes_path(main, ticket)
+    if not path.exists():
+        return []
+    record = _read(path)
+    if not record or (record.get("repo"), record.get("ticket"), record.get("kind")) != (repo_id(main), ticket, FIXES):
+        raise Untrusted(f"{path} was changed by hand and cannot be trusted: it says which fixes have to be reproduced")
+    return record["fixes"]
+
+
+def _save_fixes(main: Path, ticket: str, found: list[dict]) -> None:
+    _write(main, _fixes_path(main, ticket), {"kind": FIXES, "ticket": ticket, "fixes": found})
+
+
+def add_fix(main: Path, ticket: str, pr: str, head: str, words: str) -> dict:
+    """Pin one fix to the PR head the owner saw. Fixes of a ticket are numbered from 1."""
+    found = fixes(main, ticket)
+    fix = {"n": len(found) + 1, "pr": pr, "head": head, "words": words}
+    _save_fixes(main, ticket, [*found, fix])
+    return fix
+
+
+def close_fixes(main: Path, ticket: str, numbers: list[int], head: str) -> None:
+    """A Verification of `head` passed with these fixes in it."""
+    _save_fixes(main, ticket, [{**fix, "closed": head} if fix["n"] in numbers else fix for fix in fixes(main, ticket)])
+
+
 # ---------------------------------------------------------------- Owner tokens
 
 TOKEN = "owner-token"

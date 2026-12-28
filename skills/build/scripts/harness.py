@@ -38,6 +38,7 @@ try:
     import forward_port
     import hotfix
     import known_red
+    import owner_fix
     import owner_token
     import probes
     import replay
@@ -64,7 +65,7 @@ except Exception as e:  # an adapter that cannot load is an environment error, n
 TICKET_RE = re.compile(r"^[A-Za-z][A-Za-z0-9]*-[0-9]+$")
 SLUG_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+){0,3}$")
 # Files the harness itself writes in `verify/`: never evidence for an item.
-HARNESS_RECORDS = {"proofs.jsonl", "INDEX.md", "checks.json", "flaky.jsonl", "forward-port.jsonl"}
+HARNESS_RECORDS = {"proofs.jsonl", "INDEX.md", "checks.json", "flaky.jsonl", "forward-port.jsonl", "owner-fix.jsonl"}
 EVIDENCE_METHODS = {"sim", "mock", "tx", "device"}  # a pass needs an evidence file
 NEEDS_TAGS = ("[device]", "[product]", "[approval]", "[risk]")
 
@@ -1095,6 +1096,8 @@ def cmd_prove(a) -> int:
     items = {i["id"]: i for i in core.parse_intent(r.dir / "intent.md")}
     if a.item not in items:
         raise core.Usage(f"{a.item} is not an acceptance item in intent.md ({', '.join(items)})")
+    if a.owner_fix is not None or (a.reproduction and not diagnosis.investigates(r.state())):
+        return owner_fix.prove(r, a, observe_flaky)
     planned = items[a.item]["method"]
     companion = bool(getattr(a, "companion", False))
     base_planned = planned.split(":")[0]
@@ -1562,6 +1565,7 @@ def handoff_problems(r: core.Run) -> list[str]:
             problems.append(
                 f"{finding['id']} is pre-existing: name it under ## Needs you as a [risk] item")
     problems += diagnosis.disclosure_problems(r, text)
+    problems += owner_fix.disclosure_problems(r, text)
     problems += forward_port.disclosure_problems(r, text)
     problems += probes.cap_disclosure_problems(r, text)
     problems += probes.pasted_problems(r, text, "the handoff")
@@ -1803,6 +1807,9 @@ def cmd_done(a) -> int:
     if diagnosis.investigates(r.state()):
         gate("diagnosis gate", lambda: diagnosis.build_problems(r))
         gate("Reproduction", lambda: diagnosis.reproduction_problems(r))
+    fixes = owner_fix.open_fixes(r)
+    if fixes:
+        gate("owner fix reproduced", lambda: owner_fix.problems(r))
     gate("tree clean", tree)
     gate("checks on final tree", checks)
     gate("test count", lambda: test_count_problems(r))
@@ -1833,7 +1840,8 @@ def cmd_done(a) -> int:
     if failed:
         print("NOT DONE")
         return 1
-    verified = verification.passing(r.main, r.key, r.head())
+    # A pass from before the owner reported a fix says nothing about the fix.
+    verified = None if fixes else verification.passing(r.main, r.key, r.head())
     card = close_run(r, "done checker passed: claimed done", "delivered" if verified else core.CLAIMED)
     print(f"DONE {r.key} {r.state().pr} · scorecard grade {card['grade']}")
     for line in unapproved_declarations(r):
@@ -1984,7 +1992,10 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--forward-port", action="store_true",
                    help="with --reproduction: prove it on a Hotfix's Forward-port, red on main before it")
     s.add_argument("--reproduction", action="store_true",
-                   help="investigate runs: --cmd must fail on the deployed ref and pass on this tree")
+                   help="--cmd must fail on the deployed ref (an Incident) or on the PR head before an owner fix, "
+                        "and pass on this tree")
+    s.add_argument("--owner-fix", type=int, metavar="N",
+                   help="with --reproduction: which open owner fix (default: the oldest with no Reproduction)")
     s.add_argument("--retry-blocked", action="store_true",
                    help="run an item that stopped as ENV_BLOCKED again, once its cause is gone")
     s.add_argument("--result", choices=["pass", "fail", "not-verified"])

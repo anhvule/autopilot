@@ -11,6 +11,7 @@ import flaky
 import forward_port
 import hotfix
 import learn
+import owner_fix
 import probes
 import review_rounds
 import risk
@@ -65,6 +66,7 @@ def pr_body_problems(r: core.Run, body: str, forward: bool = False) -> list[str]
             problems.append(f"`## Proof` shows {i['id']} as PASS; the index holds it as {state}")
     if not forward:
         problems += verify_index.undisclosed(proof, verify_index.run_attested(r))
+        problems += owner_fix.body_problems(body, owner_fix.states(r))
     problems += risk.problems(r, body)
     notes = sec.get("notes", "")
     for finding in review_rounds.pre_existing_of(core.load_reviews(r), ("P3",)):
