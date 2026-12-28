@@ -152,6 +152,8 @@ def parse_config(text: str, where: str, check_adapter: bool = True) -> dict:
     cfg = json.loads(json.dumps(DEFAULT_CONFIG))
     try:
         for section, values in tomllib.loads(text).items():
+            if not isinstance(values, dict):
+                raise Usage(f"`{section}` in {where} must be a table: write it as `[{section}]`")
             cfg.setdefault(section, {}).update(values)
     except tomllib.TOMLDecodeError as e:
         raise Usage(f"{where} is not valid TOML: {e}")

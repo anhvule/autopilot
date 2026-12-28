@@ -4,11 +4,41 @@
 
 **Blocked by:** 06 (docs pass gate)
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Repo inspection reports candidate watch rules when it finds docs next to public surfaces
-- [ ] `harness-init` offers them and writes the section only after the owner agrees
-- [ ] `doctor` fails on a glob that matches nothing at base, naming it
-- [ ] `doctor` fails on a doc path that does not exist, naming it
-- [ ] A repo with no docs section passes `doctor` as before
-- [ ] Selftests cover suggestion, both doctor failures and the absent section; `python3 selftest.py` passes; plugin version bumped
+**Decided by the owner, 2026-12-28:**
+
+- Only a clear match is suggested: an OpenAPI/Swagger file, a schema folder or a CLI folder (`bin/`, `cli/`), each with a doc about it, or a README with a heading about it. `README.md` is never the fallback. No clear doc: no suggestion.
+- `doctor` fails on any unknown key under `[docs]` and names it: `wach` for `watch` would switch the check off without a word.
+
+**Settled by the overseer's brief, 2026-12-28:**
+
+- `inspect` prints the suggestions under `docs_watch`. `bootstrap --set "docs.watch.<glob>=<doc path>"` writes one rule and an empty value removes it. Any other `docs.` key is a usage error.
+- `doctor` checks against the tracked files of the configured remote base, or of the local base branch when the remote one is not here. It uses the gate's own matching (`docs_pass.split`), so case does not count and `./docs/api.md` fails.
+- A section that is no table (`docs = 1`, `[[docs]]`) was a traceback, for every section. It is a usage error that names the section and the file.
+- `<!--` in a code span or a fence is no comment (from 06's review).
+
+**Choices the brief left open:**
+
+- A doc is about the code when every word of its name is the topic or a neutral word: `api-reference.md` is, `api-roadmap.md` and `capital.md` are not. A README or an index in a folder goes by the folder's name. A README heading is read the same way (`## Commands`, not `## API keys`), outside fences and comments.
+- The doc must be in the root, in `docs/` or in the code's own folder. Two docs about the same code give no suggestion: only the owner can say which. A doc of its own comes before a README heading.
+- A folder that holds docs too gets one rule for each file type in it (`schema/**/*.sql`), so no suggestion covers a doc.
+- A glob that matches only its own doc fails `doctor`: the gate would never ask.
+- `[docs]` with an empty `watch` table gets a PASS row. An empty `[docs]` gets no row.
+- `docs_pass.visible` is no Markdown parser. Where it cannot be sure what is code, `<!--` counts as a comment, so a waiver the owner cannot see is refused rather than counted.
+- From #88 (`482ee3e`, `e817c66`): `docs_watch`, the `--set` form and the two doctor messages. Not ported: its matcher, matching a doc by a part of a word (`client.md` for the CLI), and the fallback to `README.md`.
+
+**Known limits:**
+
+- Schema and CLI folders are found in the root and in `src/` only, and an OpenAPI file by its name. The owner can name any other rule.
+- `doctor` does not fetch: it reads the remote base as last fetched.
+- A waiver is refused, though the owner sees it, below a `<!--` quoted in a span over two lines, in a fence nested four spaces or deeper, or in indented code.
+- A glob that contains `=` can be written only by hand.
+
+
+- [x] Repo inspection reports candidate watch rules when it finds docs next to public surfaces
+- [x] `harness-init` offers them and writes the section only after the owner agrees
+- [x] `doctor` fails on a glob that matches nothing at base, naming it
+- [x] `doctor` fails on a doc path that does not exist, naming it
+- [x] A repo with no docs section passes `doctor` as before
+- [x] Selftests cover suggestion, both doctor failures and the absent section; `python3 selftest.py` passes; plugin version bumped

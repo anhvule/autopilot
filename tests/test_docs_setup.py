@@ -176,7 +176,7 @@ class Doctor(Setup):
         self.assertNotIn("README.md", line)
 
     def test_a_glob_that_matches_only_its_own_doc_never_asks(self):
-        self.fails('\n[docs]\nwatch = { "README.md" = "README.md" }\n', "glob `README.md` matches no file at base")
+        self.fails('\n[docs]\nwatch = { "README.md" = "README.md" }\n', "glob `README.md` matches no file at base but its own doc")
 
     def test_a_doc_that_does_not_exist(self):
         line = self.fails('\n[docs]\nwatch = { "tickets/*" = "GONE.md" }\n', "doc `GONE.md` does not exist at base")
@@ -252,7 +252,7 @@ class Comments(Run):
     def test_one_quoted_in_code_hides_nothing(self):
         self.start()
         for quoted in ("Strips `<!--` from the body.", "Strips ``a ` <!--`` too.", "```html\n<!-- open\n```",
-                       "~~~\n<!--\n```\n~~~", "- a list\n- ```\n  <!--\n  ```", "Text \\<!-- escaped.",
+                       "~~~\n<!--\n```\n~~~", "- a list\n- ```\n  <!--\n  ```", "Text \\<!-- escaped.", "One ` span <!-- on ` a line.",
                        "<!-- real --> gone, then:\n\n`<!--`", "````\n```\n<!--\n````"):
             for lines, what in (((quoted, "", WAIVER), ""), ((WAIVER,), f"Adds greet().\n\n{quoted}\n")):
                 code, out = self.ask(*lines, what=what)
@@ -272,7 +272,6 @@ class Comments(Run):
         self.start()
         for hidden in (("<!--", WAIVER, "-->"), ("<!--", WAIVER), ("Text <!-- a", WAIVER),
                        ("`code` <!--", WAIVER, "-->"),
-                       ("A lone ` here <!-- and `", WAIVER, "-->"),       # the first two make the span: not sure, so hidden
                        ("\\`<!--\\`", WAIVER, "-->"),                      # escaped: no code
                        ("a ` tick", "<!-- ` -->", "<!--", WAIVER, "-->"),
                        ("one ` two", "three ` <!-- `", WAIVER, "-->"),     # the span ends on the second line

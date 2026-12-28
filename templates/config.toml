@@ -28,6 +28,7 @@ full_if = ["public-schema", "migration", "auth", "keys", "value-transfer", "user
 # `**` crosses folders. `harness pr`, `done` and the Verifier refuse a run that changed a matching file and
 # not its doc, unless the PR's `## Notes` has this line, one for each such doc:
 #   Docs: none needed for <doc path> — <reason>
+# `harness-init` suggests rules. `doctor` fails on a glob or a doc that is not on the base, and on any other key here.
 # watch = { "api/**" = "docs/api.md", "bin/*" = "README.md" }
 
 [done]
