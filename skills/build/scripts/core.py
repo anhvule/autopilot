@@ -109,6 +109,14 @@ def git(cwd: Path, *args: str, check: bool = True) -> str:
     return p.stdout.strip()
 
 
+def fetch(main: Path, remote: str, branch: str) -> str:
+    """The remote branch's commit, freshly fetched. '' when the remote does not have it."""
+    ref = f"refs/remotes/{remote}/{branch}"
+    if git_run(main, "fetch", "--quiet", "--no-tags", remote, f"+refs/heads/{branch}:{ref}").returncode:
+        return ""
+    return git(main, "rev-parse", ref)
+
+
 def main_root(start: Path | None = None) -> Path:
     """The main checkout. Derived from --git-common-dir: --show-toplevel returns a worktree."""
     start = start or Path.cwd()

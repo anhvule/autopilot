@@ -142,7 +142,7 @@ A changed path the owner always wants to read, matched by a glob from a short bu
 _Avoid_: risky file, protected path
 
 **Review round**:
-One pass of every required reviewer over one commit. The first reads the whole diff. Each later one reads only what changed since that reviewer last covered a commit. Fresh is required in the quick lane. Code and fresh are required in the full lane. One full-lane pass counts as one round. The round count is the most commits any one required reviewer has covered, plus one for each claim the Verifier sent back.
+One pass of every required reviewer over one commit. The first reads the whole diff. Each later one reads only what changed since that reviewer last covered a commit. Fresh is required in the quick lane. Code and fresh are required in the full lane. One full-lane pass counts as one round. The round count is the most commits any one required reviewer has covered, plus one for each claim the Verifier sent back, except for a Stale base.
 _Avoid_: review (for the round), iteration
 
 **Pre-existing finding**:
@@ -157,12 +157,16 @@ _Avoid_: review grade, confidence
 The checker that decides when a run is finished; a goal-first run ends only when it exits 0. That exit is the run's claim, not a delivery.
 _Avoid_: definition of done (as prose)
 
+**Stale base**:
+A base that has moved since the change left it, where what is new touches a file the change touches, or does not merge cleanly. `done` and the Verifier both refuse one. The run catches up by merging the base in, never by a rebase. A base that moved only elsewhere is not stale. A Hotfix is not asked.
+_Avoid_: out of date, behind (that is a reviewer that has not covered HEAD)
+
 **Verifier**:
-The harness process, not started by the run, that decides whether a run is delivered. Autopilot starts it when a run claims done; the owner starts it with `harness verify`. It takes the tree from the PR head and the check commands from the base (or from the Approved config when the base has none), runs each Proof's command again there, decides the test count, `[done] extra` and the adapter's done gates again, dispatches the reviewers the Lane requires itself, and reads the run folder only for the claim it is checking.
+The harness process, not started by the run, that decides whether a run is delivered. Autopilot starts it when a run claims done; the owner starts it with `harness verify`. It takes the tree from the PR head and the check commands from the base (or from the Approved config when the base has none), runs each Proof's command again there, decides the test count, `[done] extra` and the adapter's done gates again, dispatches the reviewers the Lane requires itself, and reads the run folder only for the claim it is checking. It refuses a Stale base before all of that.
 _Avoid_: auditor, second run
 
 **Verification**:
-The Verifier's record for one PR head: what the checks did there, what each replayed Proof did, how many tests ran there and on the base, what each adapter gate said, which items and gates are Run-attested, what the Verifier's own reviewers found, and pass or fail. The run's own reviews and its rejections do not count in it: only the owner dismisses a finding. It is kept under the owner's home, never in the repo. One that is missing, altered or about another head is never a pass.
+The Verifier's record for one PR head: how far the base had moved, what the checks did there, what each replayed Proof did, how many tests ran there and on the base, what each adapter gate said, which items and gates are Run-attested, what the Verifier's own reviewers found, and pass or fail. The run's own reviews and its rejections do not count in it: only the owner dismisses a finding. It is kept under the owner's home, never in the repo. One that is missing, altered or about another head is never a pass.
 _Avoid_: verdict (that is a Diagnosis's conclusion), attestation
 
 **CI pass**:
@@ -316,7 +320,7 @@ Per-run metrics record used to grade runs and compare them within one harness ve
 A defect the owner caught that the harness should have caught. An Overstatement is the one Escape the Verifier catches.
 
 **Overstatement**:
-A result the run claimed as passed that the Verifier found false on the PR head: a check, a Proof, the test count, a `[done] extra` command or an adapter gate. It is an Escape of layer `run`, kept in the Verification and listed apart in the Scorecard, and it lowers no Grade. A reviewer's finding, the PR's wording, a contract the owner has not approved, and something the Verifier's machine could not run are not Overstatements.
+A result the run claimed as passed that the Verifier found false on the PR head: a check, a Proof, the test count, a `[done] extra` command or an adapter gate. It is an Escape of layer `run`, kept in the Verification and listed apart in the Scorecard, and it lowers no Grade. A reviewer's finding, the PR's wording, a contract the owner has not approved, a Stale base, and something the Verifier's machine could not run are not Overstatements.
 _Avoid_: false claim, lie
 
 **Grade**:

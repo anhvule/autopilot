@@ -46,6 +46,7 @@ try:
     import core
     import same_command
     import session
+    import stale_base
     import suite_count
     import reality
     import recheck
@@ -1792,6 +1793,9 @@ def cmd_done(a) -> int:
     ended = diagnosis.ending(r)
     if ended:
         return finish_without_pr(r, ended, gate, gates, tree, questions)
+    # First, because it fetches the base that the other gates compare with.
+    if stale_base.asked(r):
+        gate("base is not stale", lambda: stale_base.done_problems(r))
     if diagnosis.investigates(r.state()):
         gate("diagnosis gate", lambda: diagnosis.build_problems(r))
         gate("Reproduction", lambda: diagnosis.reproduction_problems(r))
