@@ -16,6 +16,7 @@ import approval
 import core
 import diagnosis
 import flaky
+import owner_fix
 import review_rounds
 import session
 import verification
@@ -120,6 +121,8 @@ def _bound(r: core.Run, verb: str, d: dict) -> dict:
         raise core.Usage("--base goes with a `go` that builds")
     if verb == "fix" and not d.get("layer"):
         raise core.Usage(f"a fix is an escape: {command(r.key, verb)}")
+    if verb == "fix":
+        return owner_fix.pin(r)
     if verb in ("another-round", CLEAR):
         asked = question(state, verb)
         if not asked:

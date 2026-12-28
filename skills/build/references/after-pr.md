@@ -4,9 +4,17 @@
 
 **`--fix`** (the owner reported a problem after the PR):
 1. The owner runs `harness owner-token <T> fix "<the report>" --layer <plan|review|verify|spec|tooling|unknown>`; suggest the layer. Then record it with `harness owner <T> fix`, and append it to `inputs.md`.
-2. Reproduce it as a failing proof where you can.
-3. Fix it, then review the delta.
-4. Re-prove, re-run `harness pr` (which updates the body), then run `done`.
+2. When that prints `FIX <n> pinned at <sha>`, the fix needs a Reproduction: a check that fails on `<sha>`, the PR head the owner saw, and passes on your tree. Write that check first, before you fix anything.
+3. Fix it, commit, and review the delta.
+4. Prove the Reproduction: `harness prove <T> A<k> --method <unit|e2e|api> --reproduction --cmd "<the check>"`. `A<k>` is the item the bug is about, and its own Proof stays as it is. The harness runs the command on `<sha>` with your new test files copied in, then on your tree.
+   - **It passed on `<sha>`, or could not run there:** it is recorded `not-verified`, with the reason. A check that imports something only the fix adds cannot run there: test through what was there before.
+   - **No command can show the bug:** `--reproduction --result not-verified --note "<why>"`. Try first. A bug that needs a running server needs a command that starts it under `{root}`; `{port}` is refused, because it reaches the fixed code.
+   - **Say each `not-verified` one** on one line, in the PR's `## Proof` and in the handoff: `The Reproduction of fix <n> is not-verified: <why>`. When `prove` or the Verifier calls it Run-attested, say that in `## Proof`: `The Reproduction of fix <n> is Run-attested: <why>`.
+   - **Several fixes** each have their own pin and need their own check: add `--owner-fix <n>`. Without it, the oldest fix with none is meant.
+   - **A later commit or `harness sync`** makes it stale: prove it again. The pinned commit never moves.
+5. Prove the items again, re-run `harness pr` (which updates the body), then run `done`. The Verifier runs each Reproduction on both commits itself, and a fix stays open until it passes.
+
+A `fix` that prints no `FIX` line needs none of this: the run has no PR yet, is an Incident (its Reproduction is the one in [investigate.md](investigate.md)), or recorded the fix with an older version.
 
 ## `--returned`
 

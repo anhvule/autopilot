@@ -138,7 +138,7 @@ Four gates in the build harness, built now, and two Autopilot behaviors, built w
 
 ### B. Reproduction for `--fix`
 
-- Recording an owner `fix` stores the PR head at that moment in run state (proposed key `fix_from_sha`), one per fix event.
+- Minting an owner `fix` token pins the PR head at that moment, one per fix, in the Verification store and not in run state (ticket 03, 2026-12-28). The Verifier runs each Reproduction on both commits.
 - The reproduction argument check, today limited to investigate runs, also accepts a run with an open owner fix. Its "before" tree is the pinned head instead of the deployed ref; test files are carried onto it by the existing carry mechanism.
 - Outcomes reuse the Incident rules: fails before and passes after → pass; passes before → `not-verified` ("did not reproduce before the fix"); no command → `not-verified` with a note.
 - A new done gate: every open owner fix has a reproduction proof or a `not-verified` with a note, and the Handoff names each `not-verified` one on one line.

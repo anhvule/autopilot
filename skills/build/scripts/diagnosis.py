@@ -360,6 +360,11 @@ def check_reproduction_args(r, a, method: str) -> None:
         refused.append(f"no deployed ref: `harness init {r.key} --deployed <ref>`")
     if refused:
         raise core.Fail("; ".join(refused))
+    check_command(a, method, "the deployed ref")
+
+
+def check_command(a, method: str, where: str) -> None:
+    """Refuse a Reproduction whose command cannot run on two trees. `where`: the older one."""
     if a.companion:
         raise core.Usage("--reproduction and --companion are different proofs; pass one")
     if not a.cmd:
@@ -370,7 +375,7 @@ def check_reproduction_args(r, a, method: str) -> None:
         raise core.Usage(f"--reproduction --cmd needs a unit, e2e or api item, not [{method}]")
     for placeholder in ("{port}", "{inspector}"):
         if placeholder in a.cmd:
-            raise core.Usage(f"{placeholder} reaches the server of the run's tree, not the deployed ref: "
+            raise core.Usage(f"{placeholder} reaches the server of the run's tree, not {where}: "
                           "the command must start what it tests under {root}")
 
 
@@ -392,13 +397,13 @@ def carry_tests(r, into, tree=None, since: str = "") -> list[str]:
 
 def run_on_deployed(r, a, log, regex: str, ad, step: str, redact) -> tuple[dict, str]:
     """Run the Reproduction on the deployed ref. Returns (what ran, why it showed no failure or '')."""
-    ran, why = run_on_ref(r, a, log, regex, ad, step, redact, sha=r.state().must(core.State.deployed_sha),
+    ran, why = run_on_ref(r, a.cmd, log, regex, ad, step, redact, sha=r.state().must(core.State.deployed_sha),
                           label="deployed", where="the deployed ref")
     ran.pop("passed")
     return ran, why
 
 
-def run_on_ref(r, a, log, regex: str, ad, step: str, redact, *, sha: str, label: str, where: str,
+def run_on_ref(r, cmd: str, log, regex: str, ad, step: str, redact, *, sha: str, label: str, where: str,
                tests_from=None) -> tuple[dict, str]:
     """Run the Reproduction on a scratch worktree of `sha`, where it should fail.
 
@@ -408,7 +413,7 @@ def run_on_ref(r, a, log, regex: str, ad, step: str, redact, *, sha: str, label:
     notes: list[str] = []
     with core.worktree_at(r, sha, label, notes) as root:
         carried = carry_tests(r, root, tests_from, sha if tests_from else "")
-        res = core.run_command(core._expand_at(a.cmd, r, root), root, log, regex, ad.count_tests, redact=redact)
+        res = core.run_command(core._expand_at(cmd, r, root), root, log, regex, ad.count_tests, redact=redact)
     ran = {"sha": sha, "exit": res["raw_exit"], "log": str(log), "carried": carried}
     short = sha[:12]
     output = log.read_text()

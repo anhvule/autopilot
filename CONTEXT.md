@@ -88,7 +88,7 @@ What a run's investigation produces from an Incident: the cause, the evidence th
 _Avoid_: RCA, investigation report, findings
 
 **Reproduction**:
-The acceptance item that captures an Incident as a check, proven only when it fails on the deployed ref and passes on the fixed tree; one that never failed is not verified.
+The acceptance item that captures an Incident as a check, proven only when it fails on the deployed ref and passes on the fixed tree; one that never failed is not verified. An owner `fix` has one too, for each fix: a check that fails on the PR head the owner saw when they minted the token, and passes after the fix. The Verifier runs that one again on both commits. An Incident's earlier failure is still the run's word.
 _Avoid_: repro test, regression test
 
 **Verdict**:
