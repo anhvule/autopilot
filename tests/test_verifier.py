@@ -569,11 +569,12 @@ class Proofs(Claimed):
     def test_a_proof_this_machine_could_not_run_is_no_false_claim(self):
         self.claim()
         for cmd, words in (("test -n \"$NOT_SET_ANYWHERE\" && echo Ran 3 tests", "not set where the Verifier runs"),
-                           ("curl http://127.0.0.1:{port}/", "")):
+                           ("python3 -c \"print('Ran 3 tests'); print('failure-class: ENV_BLOCKED'); exit(1)\"", "exit 1")):
             self.forge("A1", cmd=cmd, replay=cmd)
             self.verify()
             self.assertEqual(self.overstated(), [])
             self.assertIn(words, self.proof("A1")["why"])
+            self.assertEqual(self.proof("A1")["result"], "FAIL")
             self.assertTrue(self.proof("A1")["log"])
             self.reclaim()
 
