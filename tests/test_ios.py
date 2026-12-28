@@ -219,6 +219,39 @@ class Gates(unittest.TestCase):
         self.assertEqual(r.h("ios", "design", "ABC-1", "--file", str(review))[0], 0)
         self.assertNotIn("design review", r.h("done", "ABC-1")[1])
 
+    def test_a_design_review_goes_through_the_guard_from_the_reviewer_to_done(self):
+        """The path is the one `ios.md` gives the reviewer, and each step is asked of the real hook first (ticket 25)."""
+        r = self.r
+        steps = (HARNESS.parents[1] / "references" / "ios.md").read_text().split("## Design review", 1)[1]
+        out = r.main / re.search(r"OUT=(\S+?)`", steps)[1].replace("<T>", "ABC-1")
+        recorded = r.run_dir / "reports" / "design.json"
+        self.assertNotEqual(out, recorded)
+        record = f"python3 {HARNESS} ios design ABC-1 --file {out}"
+
+        def review(verdict, diffs, code):
+            text = json.dumps({"verdict": verdict, "head": r.sh("git", "-C", str(r.root), "rev-parse", "HEAD"), "diffs": diffs})
+            self.assertEqual(r.guard("Write", {"file_path": str(out), "content": text}), (0, ""))
+            out.write_text(text)
+            self.assertEqual(r.guard("Bash", {"command": record}), (0, ""))
+            self.assertEqual(r.h("ios", "design", "ABC-1", "--file", str(out))[0], code)
+            self.assertEqual(json.loads(recorded.read_text()), json.loads(text))
+
+        review("MISMATCH", [{"what": "fee color"}], 1)
+        self.assertIn("design review says MISMATCH", r.h("done", "ABC-1")[1])
+        # The verdict changes by a new review only, not by hand.
+        for tool, inp in (("Write", {"file_path": str(recorded)}), ("Edit", {"file_path": str(recorded)}),
+                          ("Bash", {"command": f"sed -i s/MISMATCH/MATCH/ {recorded}"}),
+                          ("Bash", {"command": f"cp {out} {recorded}"})):
+            code, err = r.guard(tool, inp)
+            self.assertEqual(code, 2, inp)
+            self.assertIn("harness ios design ABC-1 --file task/ABC-1/reports/design-review.json", err)
+        self.assertEqual(r.guard("Read", {"file_path": str(recorded)}), (0, ""))
+        r.write("App/Fee.swift", "struct Fee {}\n")
+        r.commit("App/Fee.swift")
+        self.assertIn("design review does not cover HEAD", r.h("done", "ABC-1")[1])
+        review("MATCH", [], 0)
+        self.assertNotIn("design review", r.h("done", "ABC-1")[1])
+
     def test_ui_diff_needs_a_screenshot_and_media_goes_to_its_own_branch(self):
         r = self.r
         r.write("App/BuyView.swift", "struct BuyView {}\n")

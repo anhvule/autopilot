@@ -94,6 +94,8 @@ class Adapter(NamedTuple):
     redact: Callable[[str, Any], str] | None = None   # (text, run) -> the text that may be kept
     secret_values: Callable[[Any], list[str]] = lambda r: []  # secrets this adapter's config names
     gates: tuple[Gate, ...] = ()
+    gate_files: Mapping[str, str] = MappingProxyType({})  # a file in the run folder that `gates` read and only the harness
+    # writes -> what writes it, with `{key}` for the run. The guard keeps every adapter's in every harness repo
     guard: GuardRules = GuardRules()
 
     # The Verifier's own servers

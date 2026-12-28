@@ -14,11 +14,12 @@ import glob
 import os
 import re
 from pathlib import Path
-from typing import Callable, Iterator
+from typing import Callable, Iterable, Iterator
 
 import core
+from shell_words import join_continuations, take_balanced
 
-# Each gate file of a run, and what writes it.
+# Each gate file of a run that the core reads, and what writes it. An adapter names its own in `Adapter.gate_files`.
 GATE_FILES = {
     "state.yaml": "`harness state {key} --set <key>=<value>`, or the command that owns the key (`--set` names it)",
     "reports/reviews.json": "`harness review {key} record --file <findings>`, or `harness review {key} resolve <finding>`",
@@ -65,9 +66,7 @@ def file_problem(main: Path, path: Path) -> str:
         return ""
     if target.is_relative_to(main / "task"):
         key, _, rel = target.relative_to(main / "task").as_posix().partition("/")
-        if rel in GATE_FILES:
-            return f"{target} is a gate file: only the harness writes it. Use {GATE_FILES[rel].format(key=key)}."
-        return ""
+        return _gate_file(target, key, GATE_FILES[rel]) if rel in GATE_FILES else ""
     if target.name != Path(core.CONFIG_PATH).name:
         return ""
     runs = list(_runs(main))
@@ -78,6 +77,10 @@ def file_problem(main: Path, path: Path) -> str:
         if root and target == _resolved(root / core.CONFIG_PATH):
             return _worktree_config(main, target, key, root)
     return ""
+
+
+def _gate_file(target: Path | str, key: str, how: str) -> str:
+    return f"{target} is a gate file: only the harness writes it. Use {how.format(key=key)}."
 
 
 def _tracked(root: Path) -> bool:
@@ -120,14 +123,47 @@ def _removal_problem(main: Path, path: Path) -> str:
     if found or target is None or not target.is_dir():
         return found
     main = main.resolve()
-    for folder in sorted(p.parent for p in (main / "task").glob("*/state.yaml")):
-        held = [rel for rel in GATE_FILES if (folder / rel).exists() and (folder / rel).is_relative_to(target)]
-        if held:
-            return (f"{target} holds gate files of {folder.name} ({held[0]}). Leave the run folder alone: "
-                    f"`harness cleanup {folder.name}` archives it after the merge.")
+    if held := _held(main, target, GATE_FILES):
+        return held
     if (target / Path(core.CONFIG_PATH).name).exists():  # `.harness` itself. A whole worktree may go
         return file_problem(main, target / Path(core.CONFIG_PATH).name)
     return ""
+
+
+def _held(main: Path, target: Path, files: Iterable[str]) -> str:
+    """Why this folder may not go: a run's gate file is in it."""
+    for folder in sorted(p.parent for p in (main / "task").glob("*/state.yaml")):
+        held = [rel for rel in files if (folder / rel).exists() and (folder / rel).is_relative_to(target)]
+        if held:
+            return (f"{target} holds gate files of {folder.name} ({held[0]}). Leave the run folder alone: "
+                    f"`harness cleanup {folder.name}` archives it after the merge.")
+    return ""
+
+
+# ---------------------------------------------------------------- the adapters' gate files
+
+def adapter_files() -> dict[str, str]:
+    """Every adapter's gate files, whichever the repo uses, and what writes each."""
+    return {rel: how for ad in core.all_adapters() for rel, how in ad.gate_files.items()}
+
+
+def adapter_file_problem(main: Path, path: Path, removed: bool = False) -> str:
+    """Why a run may not write this file of an adapter by hand, or delete or move it. '' when it may.
+
+    Only for a call every other rule lets through, so that an adapter's file never changes which refusal a run reads.
+    """
+    main, target, files = main.resolve(), _resolved(path), adapter_files()
+    if target is None:
+        return ""
+    if target.is_relative_to(main / "task"):
+        key, _, rel = target.relative_to(main / "task").as_posix().partition("/")
+        if rel in files:
+            return _gate_file(target, key, files[rel])
+    # `$(pwd)/task/ABC-1/…`: the guard cannot read the start, and the rest is a run of this repo.
+    unread = re.search(r"[$`].*/task/([^/$`]+)/([^$`]+)$", str(path))
+    if unread and unread[2] in files and (main / "task" / unread[1] / "state.yaml").is_file():
+        return _gate_file(f"task/{unread[1]}/{unread[2]}", unread[1], files[unread[2]])
+    return _held(main, target, files) if removed and target.is_dir() else ""
 
 
 # ---------------------------------------------------------------- reading a shell line
@@ -409,7 +445,99 @@ def shell_problem(main: Path, cwd: str, cmd: str, simple_commands: Parse, substi
             if name:
                 return (f"`{raw}` ends like a gate file, and the guard cannot read where it is. Only the harness writes "
                         f"`{name}`. For another file of that name, write its path out.")
+    if wanted:  # the line writes something, and no other rule minds
+        for folder, raw, removed in _placed(text, Path(cwd), simple_commands, substitutions):
+            for path in _paths(_from(folder, raw), raw):
+                if found := adapter_file_problem(main, path, removed):
+                    return found
     return ""
+
+
+_OPENS, _CLOSES = {"{", "if", "while", "until", "for", "case", "select"}, {"}", "fi", "done", "esac"}
+_BETWEEN = {"then", "do", "else", "elif", "!", "time"}
+
+
+def _from(folder: Path, raw: str) -> Path:
+    """The folder a path starts in. One that starts with a variable nobody can read may be absolute, so it starts nowhere."""
+    return Path("/") if raw.startswith("$") else folder
+
+
+def _placed(text: str, cwd: Path, simple_commands: Parse, substitutions: Parse, depth: int = 0) -> Iterator[tuple[Path, str, bool]]:
+    """(the folder it is in, path, whether it is deleted or moved away) of every file this line writes.
+
+    It follows each `cd` to where it holds, so an ordinary `reports/design.json` elsewhere is not taken for a run's.
+    """
+    if depth > 4:  # as deep as `simple_commands` reads
+        return
+    here = before = [cwd]  # more than one folder after `cd a || cd b`
+    outer: list[tuple[list[Path], list[Path]]] = []
+    groups: list[list[Path]] = []
+    for joined, part, end in _parts(re.sub(r"(?<!\\)`([^`]*)`", r"$(\1)", join_continuations(text))):
+        for body in substitutions(part):
+            for folder in here:
+                yield from _placed(body, folder, simple_commands, substitutions, depth + 1)
+            # `$_/task/…` is one word, and still a path nobody can read. `$(pwd)` is one the guard can.
+            part = part.replace(f"$({body})", str(here[0]), 1) if body.strip() == "pwd" else part.replace(f"({body})", "_", 1)
+        whole = here  # `{ cd a; } > f` opens `f` where the group began
+        for word in part.split():
+            if word in _OPENS:
+                groups.append(here)
+            elif word in _CLOSES:
+                whole = groups.pop() if groups else here
+            elif word not in _BETWEEN:
+                break
+        for folder in whole:
+            yield from ((folder, raw, False) for raw in _redirects(part, lambda _: []))
+        for tokens in filter(None, map(_plain, simple_commands(part))):
+            if tokens[0] in ("cd", "pushd", "popd"):
+                if "|" in (joined, end):  # it moves its own end of the pipe only
+                    continue
+                to = next((t for t in tokens[1:] if t == "-" or not t.startswith("-")), "~")
+                back = to == "-" or tokens[0] == "popd"
+                start = before if joined == "||" else here  # it runs when the `cd` before it failed
+                there = before if back else [_from(folder, to) / os.path.expanduser(to) for folder in start]
+                here, before = (there + here)[:3] if joined == "||" else there, here
+                continue
+            written, removed = _writes(tokens)
+            for folder in here:
+                yield from ((folder, raw, False) for raw in written)
+                yield from ((folder, raw, True) for raw in removed)
+        if end == "(":
+            outer.append((here, before))
+        elif end == ")" and outer:
+            here, before = outer.pop()
+
+
+def _parts(text: str) -> Iterator[tuple[str, str, str]]:
+    """(what joins it to the one before, one command as written, what ends it) for each command. `(` and `)` are a subshell's."""
+    part, joined, quote, i = "", "", "", 0
+    while i < len(text):
+        c, after = text[i], text[i + 1:i + 2]
+        end = i + 1
+        if c == "\\" and quote != "'":
+            end = i + 2
+        elif quote == "'" or c == quote:
+            quote = "" if c == quote else quote
+        elif after == "(" and (c == "$" or not quote and c in "<>="):  # `$(…)`, `<(…)` or an array
+            end = take_balanced(text, i + 2)[1]
+        elif quote:
+            pass
+        elif c in "'\"":
+            quote = c
+        elif c == "#" and (not part or part[-1].isspace()):
+            end = text.find("\n", i)
+            if end < 0:
+                break
+            i = end
+            continue
+        elif c in "();\n" or c in "&|" and not part.endswith((">", "<")) and not (c == "&" and after == ">"):
+            stop = c + after if c in "&|" and after == c else c
+            yield joined, part, stop
+            part, joined, i = "", stop, i + len(stop)
+            continue
+        part += text[i:end]
+        i = end
+    yield joined, part, ""
 
 
 def _paths(folder: Path, raw: str) -> list[Path]:

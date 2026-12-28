@@ -19,9 +19,9 @@
   secret and is refused. Any other shell use of axe or `idb ui` stays refused.
 - draft only: marking a PR ready, merging it or changing its base is the owner's, through `gh pr`, `gh api`,
   GraphQL, curl to GitHub, or a GitHub MCP tool. A write whose request the guard cannot read is refused.
-- gate files: the state file, review records, Proof rows, the checks result and the rest of `gate_guard.GATE_FILES`
-  are refused to Edit, Write and the common shell writes. So is the main checkout's config while a run is active, and
-  the run's own copy unless a contract the owner approved lists it. `gate_guard.py` holds this and the next two rules.
+- gate files: the state file, review records, Proof rows, the checks result, the rest of `gate_guard.GATE_FILES`
+  and every adapter's `gate_files` are refused to Edit, Write and the common shell writes. So is the main checkout's
+  config while a run is active, and the run's own copy unless a contract the owner approved lists it. `gate_guard.py` holds this and the next two rules.
 - owner verbs: `owner-token` and the approvals are refused. A verb that needs an Owner token is refused until one waits.
 - base branch: while a run is active, a `git push` straight to its base is refused.
 - phase 0: while an investigate run has not had the owner's go, raw network and production clients, production

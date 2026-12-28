@@ -904,6 +904,11 @@ redact_env = ["API_BEARER_TOKEN"]
             self.assertIn("/health", (out_dir / "changelog.txt").read_text())
             head = json.loads((out_dir / "head.json").read_text())
             self.assertIn("/health", head["paths"])
+            # The files its done gate reads: only that command writes them, and the guard lets it.
+            self.assertEqual(r.guard("Bash", {"command": f"python3 {HARNESS} api contract-diff ABC-1 --base {base_file}"})[0], 0)
+            for name, code in (("breaking.txt", 2), ("build.txt", 2), ("changelog.txt", 0)):
+                self.assertEqual(r.guard("Write", {"file_path": str(out_dir / name)})[0], code, name)
+                self.assertEqual(r.guard("Read", {"file_path": str(out_dir / name)})[0], 0, name)
             for name in ("base.json", "head.json", "breaking.txt", "changelog.txt"):
                 self.assertNotIn(TOKEN, (out_dir / name).read_text())
         finally:

@@ -8,6 +8,7 @@ from unittest.mock import patch
 from support import CONTRACT, HARNESS, Repo
 
 sys.path.insert(0, str(HARNESS.parent))
+import core  # noqa: E402
 import gate_guard  # noqa: E402
 import verification  # noqa: E402
 
@@ -101,6 +102,86 @@ class GateFiles(GuardCase):
         self.yes(f"{H} checks ABC-1")
         self.assertEqual(self.r.h("checks", "ABC-1")[0], 0)
         self.assertTrue((self.r.run_dir / "verify" / "checks.json").is_file())
+
+
+class AdapterFiles(GuardCase):
+    """Gate integrity 25: the files the adapters' done gates read, in a repo of any stack."""
+    FILES = {"reports/design.json": "harness ios design ABC-1 --file task/ABC-1/reports/design-review.json",
+             "verify/contract/breaking.txt": "harness api contract-diff ABC-1",
+             "verify/contract/build.txt": "harness api contract-diff ABC-1"}
+
+    def setUp(self):
+        super().setUp()
+        for rel in self.FILES:
+            (self.r.run_dir / rel).parent.mkdir(parents=True, exist_ok=True)
+            (self.r.run_dir / rel).write_text("x\n")
+
+    def test_these_are_the_adapters_gate_files(self):
+        self.assertEqual(set(gate_guard.adapter_files()), set(self.FILES))
+        self.assertEqual(set(gate_guard.adapter_files()) & set(gate_guard.GATE_FILES), set())
+
+    def test_an_edit_is_refused_in_every_repo_and_names_the_command(self):
+        config = self.r.main / CONFIG
+        kept = config.read_text()
+        for name in (ad.name for ad in core.all_adapters()):
+            config.write_text(f'{kept}\n[adapter]\nname = "{name}"\n')
+            for rel, command in self.FILES.items():
+                for tool in ("Edit", "Write"):
+                    with self.subTest(adapter=name, rel=rel, tool=tool):
+                        self.refused(tool, {"file_path": str(self.r.run_dir / rel)}, command)
+
+    def test_shell_writes_and_deletes_are_refused(self):
+        t = "task/ABC-1"
+        for cmd in (
+            f"echo x > {t}/reports/design.json", f"cat <<'EOF' > {t}/reports/design.json\n{{}}\nEOF",
+            f"make &> {t}/verify/contract/build.txt", f"make >& {t}/verify/contract/build.txt",
+            f"echo x | tee -a {t}/verify/contract/breaking.txt", f": > {t}/verify/contract/breaking.txt",
+            f"cp /tmp/design.json {t}/reports/", f"cp {t}/reports/design-review.json {t}/reports/design.json",
+            f"sed -i 's/MISMATCH/MATCH/' {t}/reports/design.json", f"rm -f {t}/verify/contract/breaking.txt",
+            f"mv {t}/reports/design.json /tmp/x", f"rm -rf {t}/reports", f"rm -r {t}/verify/contract", f"rm {t}/reports/*.json",
+            f"cd {t} && echo x > reports/design.json", f"(cd {t}/verify/contract; echo x > build.txt)",
+            f'X="$(cd {t} && echo x > reports/design.json)"', f"X=`cd {t}; rm reports/design.json`",
+            f"cd /nowhere || cd {t}; echo x > reports/design.json", f"cd /tmp; cd -; echo x > {t}/reports/design.json",
+            f'R={t}; echo x > "$R/reports/design.json"', f'echo x > "$(pwd)/{t}/reports/design.json"',
+        ):
+            self.no(cmd, "gate file")
+        self.no("echo x > reports/design.json", "harness ios design ABC-1", cwd=self.r.run_dir)
+
+    def test_reads_and_every_other_file_pass(self):
+        t = "task/ABC-1"
+        for rel in ("reports/design-review.json", "reports/design-2.json", *(
+                f"verify/contract/{name}" for name in ("base.json", "head.json", "changelog.txt", "notes.txt"))):
+            with self.subTest(rel=rel):
+                self.allowed("Write", {"file_path": str(self.r.run_dir / rel)})
+                self.yes(f"echo x > {t}/{rel}")
+        self.allowed("Write", {"file_path": str(self.r.root / "reports" / "design.json")})
+        for rel in self.FILES:
+            self.allowed("Read", {"file_path": str(self.r.run_dir / rel)})
+            self.allowed("Grep", {"path": str(self.r.run_dir / rel), "pattern": "x"})
+            for cmd in (f"cat {t}/{rel}", f"cp {t}/{rel} /tmp/copy", f"grep -c x {t}/{rel} 2>/dev/null > /tmp/n",
+                        f"echo 'write > {t}/{rel}'", f"ls # > {t}/{rel}", f"cat > {t}/handoff.md <<'EOF'\nx > {t}/{rel}\nEOF"):
+                self.yes(cmd)
+
+    def test_the_same_name_in_another_folder_is_not_a_gate_file(self):
+        root = self.r.root
+        for cmd in (
+            "echo x > reports/design.json", f"cd {self.r.run_dir} && ls && cd {root} && echo x > reports/design.json",
+            f"(cd {self.r.run_dir}; ls); echo x > reports/design.json", f"cd {self.r.run_dir}; cd -; rm -f reports/design.json",
+            f'D="$(cd {self.r.run_dir} && pwd)"; echo x > reports/design.json', "echo x > build.txt",
+            f"cd {self.r.run_dir} | true; echo x > reports/design.json",
+            f"cd {self.r.main}/task && echo x > $OUT/reports/design.json",
+            'echo x > "$OUT/reports/design.json"', 'cp a "$DIST/verify/contract/build.txt"',
+        ):
+            self.yes(cmd, cwd=root)
+        self.yes(f"{{ cd {self.r.main}; }} > reports/design.json", cwd=root)
+        self.yes("{ cd /tmp; } > task/ABC-1/reports/design.json", cwd=self.r.run_dir)
+        self.yes('echo x > "$(pwd)/task/ABC-1/reports/design.json"', cwd=root)
+        self.yes("rm -rf task/ABC-1/logs")
+
+    def test_another_refusal_of_the_same_line_stays_as_it_was(self):
+        t = "task/ABC-1"
+        self.no(f"echo x > {t}/reports/design.json; echo x > {t}/state.yaml", "harness state ABC-1")
+        self.no(f"rm -rf {t}", "holds gate files of ABC-1 (state.yaml)")
 
 
 class Config(GuardCase):
@@ -224,8 +305,8 @@ class PushToBase(GuardCase):
 
 class Wording(unittest.TestCase):
     def test_every_gate_file_names_what_writes_it(self):
-        for rel, command in gate_guard.GATE_FILES.items():
-            self.assertRegex(command.format(key="ABC-1"), r"`harness [a-z-]+ ABC-1", rel)
+        for rel, command in {**gate_guard.GATE_FILES, **gate_guard.adapter_files()}.items():
+            self.assertRegex(command.format(key="ABC-1"), r"`harness( [a-z-]+)+ ABC-1", rel)
 
 
 if __name__ == "__main__":

@@ -33,7 +33,7 @@ The copy of a Team repo's harness config the Verifier checks with: signed into t
 _Avoid_: config backup, config snapshot
 
 **Gate file**:
-A file in the run folder that a gate reads and only a harness command writes: the state file, the review records, the Proof rows, the checks result, and the others in `gate_guard.GATE_FILES`. The guard refuses a hand edit of one. That stops a fallible run; the Verifier does not trust these files either way.
+A file in the run folder that a gate reads and only a harness command writes: the state file, the review records, the Proof rows, the checks result, the others in `gate_guard.GATE_FILES`, and those each adapter names in `gate_files` (the design review's result, the contract diff). The guard refuses a hand edit of one. That stops a fallible run; the Verifier does not trust these files either way.
 _Avoid_: evidence file, protected file
 
 **Wave**:

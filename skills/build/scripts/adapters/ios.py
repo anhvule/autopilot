@@ -1144,6 +1144,8 @@ ADAPTER = Adapter(
     test_notes=test_notes,
     claimed_sim_problem=claimed_sim_problem,
     gates=GATES,
+    gate_files={"reports/design.json": "`harness ios design {key} --file task/{key}/reports/design-review.json`, "
+                                       "the file the design reviewer writes"},
     guard=RULES,
     serves=serves,
     server=server,
