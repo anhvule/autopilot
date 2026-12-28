@@ -15,19 +15,19 @@ Read this, then `spec.md`, then only the tickets in your batch. Work a small bat
 | 12 | done, one commit and a handoff note |
 | 14 | done, one commit and a handoff note |
 | 15 | done, one commit and a handoff note |
-| 16 | code done and merged; the baseline scores are the owner's step (see below) |
+| 16 | open: the code is done and merged, and the owner postponed the baseline scores (see below) |
 | 17 | done, one commit and a handoff note |
 | 21 | done in two PRs, both merged |
 | 22 | done in three PRs; the last two reached the base through a fourth, #113 (see below) |
-| 25 | done in two PRs: #114, and a follow-up from the same branch (see below) |
+| 25 | done in two PRs, both merged: #114 and #115 (see below) |
 
 18 and 19 came first because neither is blocked and both help the rest: a faster suite, and a core module for new code to import.
 
-Milestones M1 and M2 are finished. M3 waits only for 16's scores, and M4 ends with 25. 08 (PR #95), 09 (PR #96), 10 (PR #98), 24 (PR #99), 23 (PR #100), 11 (PR #101), 13 (PR #102), 12 (PR #103), 14 (PR #104), 15 (PR #105), 16 (PR #106), 17 (PR #107), 21 (PRs #108 and #109) and 22 (PRs #110 and #113) are merged into `setup/matt-pocock-skills`.
+Milestones M1 and M2 are finished. M3 waits only for 16's scores. M4 is finished. 08 (PR #95), 09 (PR #96), 10 (PR #98), 24 (PR #99), 23 (PR #100), 11 (PR #101), 13 (PR #102), 12 (PR #103), 14 (PR #104), 15 (PR #105), 16 (PR #106), 17 (PR #107), 21 (PRs #108 and #109), 22 (PRs #110 and #113) and 25 (PRs #114 and #115) are merged into `setup/matt-pocock-skills`.
 
 Tickets 23 (a Team repo's config) and 24 (the done gates nobody rechecks) were added on 2026-12-26, for two gaps 08 left.
 
-**16 has one box open.** PR #106 was merged without `evals/scores.json`: on 2026-12-27 the file was not on `setup/matt-pocock-skills`, and it was still missing after #113 on 2026-12-28, on that branch and on every other. `eval check` therefore fails when run by hand, and CI lets the missing file through until it exists. The owner runs the scoring and commits the file. Then run `eval check`, tick the ticket's last box and set it to done.
+**16 has one box open, and the PR into `main` does not wait for it.** The owner decided that on 2026-12-28. There is still no `evals/scores.json` on any branch, so nobody knows how many planted bugs the three reviewers catch. Until the file exists, `eval check` fails when run by hand, CI lets the missing file through, and nothing notices when an edit makes a reviewer worse. To close 16, the owner runs the three commands below from a checkout of this repo and commits the file. The command saves into the plugin copy that ran it, and always scores this repo's own cases, so running it from another project is no different. Then run `eval check`, tick the ticket's last box, set it to done, and put the scores here.
 
 21 was two pull requests, as the owner decided, and both were merged on 2026-12-27: #108 (the protocol, the registry, and everything outside the guard's rules), then #109 (the guard is a plain module, with its iOS and API rules in their adapters).
 
@@ -41,11 +41,11 @@ Tickets 23 (a Team repo's config) and 24 (the done gates nobody rechecks) were a
 
 **The reviewers can be scored now that 22 is merged.** 25 changes none of the files the scores cover. 22's first PR changed line 104 of `run-files.md`, which the code and security scores cover (28 of the 42 runs). The owner chose that because no scores existed yet. The fresh-eyes score does not cover that file.
 
-25 is two pull requests from `gate-integrity/25-adapter-gate-files`. #114 was merged on 2026-12-28 with only the branch's first commit, `09236f8`. The follow-up has the rest: the rule that a gate file needs a real run, the faster hook, this handoff and the ticket, and it removes three empty files (`build.txt`, `checks.json`, `handoff.md`) that #114 left at the repo root by mistake.
+25 is two pull requests from `gate-integrity/25-adapter-gate-files`. #114 was merged on 2026-12-28 with only the branch's first commit, `09236f8`. The follow-up, #115, was merged the same day (merge commit `ebddaac`) and has the rest: the rule that a gate file needs a real run, the faster hook, this handoff and the ticket, and it removes three empty files (`build.txt`, `checks.json`, `handoff.md`) that #114 left at the repo root by mistake.
 
 25 (adapters name their gate files) was added on 2026-12-27. The owner kept it out of 21, which had to leave every answer of the guard as it was.
 
-The three scoring commands, run one after another from a checkout of `setup/matt-pocock-skills` (14 reviewer runs each, 42 in all):
+The three scoring commands, run one after another from an up-to-date checkout of this repo (14 reviewer runs each, 42 in all):
 
 ```bash
 python3 skills/build/scripts/harness.py eval --reviewer code-reviewer
@@ -53,7 +53,7 @@ python3 skills/build/scripts/harness.py eval --reviewer fresh-eyes-reviewer
 python3 skills/build/scripts/harness.py eval --reviewer security-reviewer
 ```
 
-**Next batch:** none. 25 is the last ticket. What is left before `main`: merge 25's follow-up PR, the owner's scoring for 16, then one PR from `setup/matt-pocock-skills` into `main`. A ticket that edits one of the three reviewers' agent files, `run-files.md` or an eval case makes scores out of date, and scoring again is the owner's step.
+**Next batch:** none. 25 is the last ticket. What is left is one PR from `setup/matt-pocock-skills` into `main`, after a review of the whole diff. The owner's scoring for 16 can come later, in a small PR of its own. A ticket that edits one of the three reviewers' agent files, `run-files.md` or an eval case makes scores out of date, and scoring again is the owner's step.
 
 ## What the next session can rely on
 
