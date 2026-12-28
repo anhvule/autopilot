@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 
 from support import HARNESS, PLUGIN
+from test_ci import WithCI
 from test_harness import HANDOFF, PASSING_TEST, PR_BODY
 from test_stale_base import move_base
 from test_verifier import Claimed
@@ -398,6 +399,37 @@ class Verified(Fixes):
         code, out = self.judged()
         self.assertEqual(code, 1, out)
         self.assertIn("fix 1: the run recorded no Reproduction", out)
+
+
+class CountedCI(Fixes, WithCI):
+    """CI has no pins: its pass replaces the checks and the replay, and not the Reproduction."""
+
+    def judged(self):
+        code, log = self.ci()
+        self.assertEqual(code, 0, log)
+        self.published(log)
+        code, out = super().judged()
+        self.assertIn("its checks and replay count", out)
+        return code, out
+
+    def test_the_reproduction_still_runs_here(self):
+        self.report()
+        self.change("hello", (1, check("hello")))
+        self.assertEqual(self.reproduce()[0], 0)
+        self.assertEqual(self.redeliver()[0], 0)
+        code, out = self.judged()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.record()["reproductions"][0]["result"], "PASS")
+
+    def test_a_forged_one_is_still_sent_back(self):
+        self.report()
+        self.change("hi there", (1, check("hi")))
+        self.assertEqual(self.reproduce()[0], 0)
+        self.forge(result="pass", note="")
+        self.assertEqual(self.redeliver()[0], 0)
+        code, out = self.judged()
+        self.assertEqual(code, 1, out)
+        self.assertIn("the Reproduction passes on the head before the fix", out)
 
 
 class Texts(unittest.TestCase):
