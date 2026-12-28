@@ -204,6 +204,14 @@ class Hotfix(Port):
         code, out = self.pr()
         self.assertEqual(code, 1, out)
         self.assertIn("`Docs: none needed for GUIDE.md — <reason>`", out)
+        waived = PR_BODY.replace("\n## Notes\n", f"\n## Notes\n{WAIVER}\n")
+        (self.r.run_dir / "pr-body.md").write_text(waived)
+        self.assertEqual(self.pr()[0], 0)
+        self.assertEqual(self.port()[0], 0)
+        self.assertEqual(self.prove_port()[0], 0)
+        code, out = self.port_pr()  # the same change, and no line for its doc
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("GUIDE.md", out)
 
 
 class Verify(Claimed):
