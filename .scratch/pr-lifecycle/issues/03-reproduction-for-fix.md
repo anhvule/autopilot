@@ -26,6 +26,8 @@
 - Two open fixes cannot rest on the same command. `prove` refuses it, and so does the Verifier.
 - After a commit or a `harness sync` the Reproduction is proven again on the new tree. The pin stays.
 - With an open fix `done` always ends as a claim, even on a head that was verified before the fix was reported.
+- An `api` Reproduction is run by the Verifier in every repo, also where the adapter has no server: the command starts its own.
+- A damaged row in `verify/owner-fix.jsonl` counts as none, and the fix is proven again.
 - A pin file that was changed by hand stops the run instead of reading as "no fix".
 - From #86 (`436d512`, `34c5db4`): the flow, the gate, the one-line rule, the shared-command rule and its tests. Not ported: the state keys and closing at `done`.
 
@@ -36,6 +38,7 @@
 - Only test files are copied to the pinned head. A check that needs another new file fails or cannot load there.
 - Nothing stops a run that gives up on a Reproduction too early. The PR and the handoff say so.
 - Deleting the pin file removes the pins, as with every file of that store (ADR 0007).
+- A `fix` token cannot be minted when the PR's head commit is not here and its branch is deleted on the remote. Restore the branch first.
 - A failing Reproduction does not count toward the Retry cap.
 - CI has no pins, so the Verifier runs the Reproductions even when a CI pass counts. That takes a worktree of the PR head and one of each pinned head.
 

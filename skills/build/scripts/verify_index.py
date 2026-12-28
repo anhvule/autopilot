@@ -145,8 +145,11 @@ def proofs_on_build(r: core.Run) -> tuple[dict, dict]:
 _HARNESS_COMMAND = re.compile(r"""(?:^|[\s'"`/;|&(])harness(?:\.py)?['"]?\s+\w""")
 
 
-def why_not_replayed(row: dict, config: dict, ad) -> str:
-    """Why the Verifier cannot replay this passed Proof, or '' when it can. What it cannot is Run-attested."""
+def why_not_replayed(row: dict, config: dict, ad, *, own_server: bool = False) -> str:
+    """Why the Verifier cannot replay this passed Proof, or '' when it can. What it cannot is Run-attested.
+
+    `own_server`: the command starts what it calls, so it needs no server of the Verifier's.
+    """
     method = str(row.get("method", ""))
     base = method.split(":")[0]
     if not core.REPLAYS.get(base):
@@ -158,7 +161,7 @@ def why_not_replayed(row: dict, config: dict, ad) -> str:
         return "its command held a secret, which was not kept"
     if _HARNESS_COMMAND.search(cmd):
         return "it is a live probe: the command goes through the harness, against the run's own server"
-    if (base in ("api", "mock") or core.server_slots(cmd)) and not ad.serves(config, method):
+    if not own_server and (base in ("api", "mock") or core.server_slots(cmd)) and not ad.serves(config, method):
         return "the Verifier has no server of its own for it"
     return ""
 

@@ -69,8 +69,22 @@ def open_fixes(r: core.Run, *prs: str) -> dict[int, dict]:
 # ---------------------------------------------------------------- the run's side
 
 def _rows(r: core.Run) -> list[dict]:
-    path = r.dir / "verify" / "owner-fix.jsonl"
-    return [json.loads(line) for line in path.read_text().splitlines() if line.strip()] if path.exists() else []
+    """The rows that are whole. A damaged one counts as none, so its fix has to be proven again."""
+    path, out = r.dir / "verify" / "owner-fix.jsonl", []
+    for line in path.read_text(errors="replace").splitlines() if path.exists() else []:
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict) and isinstance(row.get("fix"), int) and all(
+                isinstance(row.get(k), str) for k in ("build", "result", "method", "cmd", "note")):
+            out.append(row)
+    return out
+
+
+def _why_not_replayed(row: dict, config: dict, ad) -> str:
+    """A Reproduction runs on two trees, so it never uses a server of the harness: `{port}` is refused."""
+    return verify_index.why_not_replayed(row, config, ad, own_server=True)
 
 
 def latest(r: core.Run) -> dict[int, dict]:
@@ -166,7 +180,7 @@ def _states(r: core.Run, rows: dict[int, dict]) -> dict[int, str]:
     for n, row in rows.items():
         if row["result"] == "not-verified":
             out[n] = replay.UNVERIFIED
-        elif row["result"] == "pass" and verify_index.why_not_replayed(row, r.config, ad):
+        elif row["result"] == "pass" and _why_not_replayed(row, r.config, ad):
             out[n] = replay.ATTESTED
     return out
 
@@ -206,12 +220,9 @@ def verify(claimed: core.Run, c: core.Run, pr: str, head: str) -> tuple[list[dic
     opened = open_fixes(claimed, pr)
     if not opened:
         return [], []
-    try:
-        last = {row["fix"]: row for row in _rows(claimed)}
-        for row in last.values():
-            row["replay"] = replay.template(claimed, row.get("replay") or row["cmd"])
-    except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
-        return [], [f"the Reproductions of the owner's fixes cannot be read: {e}"]
+    last = {row["fix"]: row for row in _rows(claimed)}
+    for row in last.values():
+        row["replay"] = replay.template(claimed, str(row.get("replay") or row["cmd"]))
     ad, rows = core.adapter(c), []
     with core.worktree_at(c, head, "verify") as root:
         c.at(root)
@@ -245,7 +256,7 @@ def _judge(c: core.Run, ad, root, fix: dict, row: dict | None) -> dict:
     if same_command.checks_nothing(cmd):
         return {**out, "refuted": True, "why": "the Reproduction checks nothing"}
     regex = c.config["commands"].get("tests_ran_regex", "") if base in ("unit", "e2e") else ""
-    why = verify_index.why_not_replayed(row, c.config, ad)
+    why = _why_not_replayed(row, c.config, ad)
     if not why and base in ("unit", "e2e") and not regex:
         why = "the base sets no tests_ran_regex, so nothing shows that a test ran"
     if why:

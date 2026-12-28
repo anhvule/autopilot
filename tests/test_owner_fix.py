@@ -390,6 +390,39 @@ class Verified(Fixes):
         self.assertEqual(code, 0, out)
         self.assertEqual(self.record()["reproductions"][0]["result"], "RUN-ATTESTED")
 
+    def test_an_api_check_is_run_here_though_the_adapter_has_no_server(self):
+        self.report()
+        self.change("hello", (1, check("hello")))
+        code, out = self.reproduce(method="api")
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("Run-attested", out)
+        code, out = self.redeliver()
+        self.assertEqual(code, 0, out)
+        code, out = self.judged()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.record()["reproductions"][0]["result"], "PASS")
+
+    def test_a_forged_api_pass_is_sent_back(self):
+        code, out = self.claimed(check("hi"), method="api", said="- The Reproduction of fix 1 is Run-attested: api\n")
+        self.assertEqual(code, 1, out)
+        self.assertIn("fix 1: the Reproduction passes on the head before the fix", out)
+        self.assertEqual(self.overstated(), [("reproduction", "fix 1")])
+
+    def test_damaged_rows_count_as_none_and_can_be_proven_again(self):
+        self.report()
+        self.change("hello", (1, check("hello")))
+        self.assertEqual(self.reproduce()[0], 0)
+        good = self.rows()[-1]
+        path = self.r.run_dir / "verify" / "owner-fix.jsonl"
+        path.write_text("not json\n[1]\n" + json.dumps({k: v for k, v in good.items() if k != "build"}) + "\n"
+                        + json.dumps({**good, "fix": [1]}) + "\n")
+        code, out = self.redeliver()
+        self.assertEqual(code, 1, out)
+        self.assertIn("fix 1: no Reproduction proof", out)
+        self.assertEqual(self.reproduce()[0], 0)
+        self.assertEqual(self.redeliver()[0], 0)
+        self.assertEqual(self.judged()[0], 0)
+
     def test_a_missing_row_is_sent_back(self):
         self.report()
         self.change("hello", (1, check("hello")))
