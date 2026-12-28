@@ -19,7 +19,7 @@ Read this, then `spec.md`, then only the tickets in your batch. Work a small bat
 | 17 | done, one commit and a handoff note |
 | 21 | done in two PRs, both merged |
 | 22 | done in three PRs; the last two reached the base through a fourth, #113 (see below) |
-| 25 | done, in one PR into `setup/matt-pocock-skills` |
+| 25 | done in two PRs: #114, and a follow-up from the same branch (see below) |
 
 18 and 19 came first because neither is blocked and both help the rest: a faster suite, and a core module for new code to import.
 
@@ -41,6 +41,8 @@ Tickets 23 (a Team repo's config) and 24 (the done gates nobody rechecks) were a
 
 **The reviewers can be scored now that 22 is merged.** 25 changes none of the files the scores cover. 22's first PR changed line 104 of `run-files.md`, which the code and security scores cover (28 of the 42 runs). The owner chose that because no scores existed yet. The fresh-eyes score does not cover that file.
 
+25 is two pull requests from `gate-integrity/25-adapter-gate-files`. #114 was merged on 2026-12-28 with only the branch's first commit, `09236f8`. The follow-up has the rest: the rule that a gate file needs a real run, the faster hook, this handoff and the ticket, and it removes three empty files (`build.txt`, `checks.json`, `handoff.md`) that #114 left at the repo root by mistake.
+
 25 (adapters name their gate files) was added on 2026-12-27. The owner kept it out of 21, which had to leave every answer of the guard as it was.
 
 The three scoring commands, run one after another from a checkout of `setup/matt-pocock-skills` (14 reviewer runs each, 42 in all):
@@ -51,7 +53,7 @@ python3 skills/build/scripts/harness.py eval --reviewer fresh-eyes-reviewer
 python3 skills/build/scripts/harness.py eval --reviewer security-reviewer
 ```
 
-**Next batch:** none. 25 is the last ticket. What is left before `main`: merge 25's PR, the owner's scoring for 16, then one PR from `setup/matt-pocock-skills` into `main`. A ticket that edits one of the three reviewers' agent files, `run-files.md` or an eval case makes scores out of date, and scoring again is the owner's step.
+**Next batch:** none. 25 is the last ticket. What is left before `main`: merge 25's follow-up PR, the owner's scoring for 16, then one PR from `setup/matt-pocock-skills` into `main`. A ticket that edits one of the three reviewers' agent files, `run-files.md` or an eval case makes scores out of date, and scoring again is the owner's step.
 
 ## What the next session can rely on
 
