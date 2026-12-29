@@ -4,9 +4,9 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-human (built; not scored)
+**Status:** ready-for-human (built and scored; the PR has to show the run)
 
-**Missing (checked 2026-12-28):** the one real run of `fresh-eyes-reviewer`. No reviewer has ever been scored. PR #92 says the proof run is not in it.
+**Scored on 2026-12-29** through [live-proving 02](../../live-proving/issues/02-reviewer-baseline-scores.md): `fresh-eyes-reviewer` ran on all 14 cases, 10 of 11 bugs caught and no false alarm. On this ticket's two cases, `amount-hint` was caught and the clean ones were clean. The last box stays open until that PR lists the result.
 
 The two cases: a hint that tells the user to type an amount in a way that saves 100× the value (the real JAC-6 miss, P2 or higher, `data-integrity`), and one clean diff.
 
