@@ -36,7 +36,7 @@
 **For ticket 10:**
 
 - A wait on the owner after a refused restart is recorded on a run whose status is still `claimed-done` or `delivered`. Autopilot looks at `waiting` only while `done` is false, so it will not see this one by itself.
-- A ticket that is blocked for red CI, whose run `ci-fix` has reopened, looks to `watch_open` like one answered from Tower: with an idle terminal it would type `--answered`.
+- A ticket blocked for red CI whose run `ci-fix` has reopened goes to running and is typed nothing: 08 drops the block first.
 
 **What `references/run-files.md` would need** (it is off limits here): the `ci-fix` event in `owner-events.jsonl`, with `text`, `problem`, `failing`, `head`, `at`, and for a restart `rerun` and `log`; and the Scorecard's `ci_fix`.
 
