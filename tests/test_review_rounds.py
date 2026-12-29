@@ -319,6 +319,7 @@ class RoundCap(LifecycleBase):
         rec = {"status": "running", "repo": "demo", "claimed_at": 0}
         events = []
         deps = SimpleNamespace(
+            has_folder=lambda path: True,
             harness_state=lambda path, tid: {
                 "done": False, "waiting": "owner", "waiting_reason": reason, "pr": ""},
             terminal=SimpleNamespace(status=lambda tid: "running"),
