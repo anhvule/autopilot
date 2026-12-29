@@ -1,0 +1,52 @@
+# Live proving: handoff between sessions
+
+Read this, then [the plan](../../docs/plans/2026-12-live-proving.md), then only the ticket you work on. Update this file when a ticket changes state.
+
+## Where it stands (2026-12-29)
+
+Every ticket that could be finished by coding alone is done. Eight are open:
+
+| Ticket | Waits for |
+|---|---|
+| live-proving [04](issues/04-live-trial-setup.md), setup for Live trial 1 | The owner. **Start here** |
+| live-proving [05](issues/05-live-trial-1.md), Live trial 1 | 04. Attended |
+| live-proving [06](issues/06-trial-1-findings-fixed.md), trial 1's findings | 05. Agent work |
+| live-proving [07](issues/07-trial-2-prerequisites.md), what trial 2 needs | 05, then the owner |
+| live-proving [08](issues/08-live-trial-2.md), Live trial 2 | 06 and 07. Attended |
+| live-proving [09](issues/09-trial-2-findings-fixed.md), trial 2's findings | 08. Agent work |
+| [harness-completion 13](../harness-completion/issues/13-first-live-run.md), first live run | Closes with 06 |
+| [tower-m3-m4 05](../tower-m3-m4/issues/05-tower-shadow-week-then-live-sends.md), Tower's shadow week | A week of real traffic. It starts with Live trial 1 |
+
+review-quality 05 closes with the PR that adds this file (#140): the owner kept the stricter rule for a review with no starting commit.
+
+## How far ticket 04 is
+
+Checked on the owner's Mac on 2026-12-29, reading only:
+
+- Done: the Linear key is in the Keychain, `~/.harness/autopilot/config.toml` is written, and `autopilot check` prints OK and exits 0. Each scratch ticket must name its repo, because both repos share one Linear team and the config gives neither a `team`.
+- Missing: `tower check` exits 1. There is no bot token under `harness-tower` in the Keychain, and `chat_id` is empty.
+- To settle: Spendly and `cosmos-transit-backend` are both on `main`, with 10 and 2 uncommitted files. Nobody has looked at what those files are.
+- Not checked: `doctor` on either repo, `doctor --full` on Spendly, the simulator pin, and `autopilot.py run --once --dry-run`. Both repos have a `.harness` folder; whether each is fully bootstrapped is for `doctor` to say.
+
+## Next steps
+
+1. Owner: the rest of ticket 04. Keys are typed by the owner, never by an agent.
+2. Agent or owner: `doctor` on both repos, then the dry run. Tick 04's boxes from what they print.
+3. Owner, attended: Live trial 1. First run the full suite on macOS on the commit the trial runs from, and name that commit in ticket 05.
+4. Agent: each P1 or P2 finding becomes a ticket here, from the first free number, now 11 (ticket 06).
+
+## Building the findings tickets with Gas Town
+
+Gas Town is set up on the owner's Mac in `~/gt`, with an `autopilot` rig. It built pr-lifecycle 06–12 and live-proving 01–03 and 10. It has nothing to build until Live trial 1 has findings.
+
+- Workers run Opus. They finish into a local mirror, `~/gt/autopilot-push.git`, not GitHub. A separate overseer session reviews the branch, pushes it and opens the PR.
+- The rules for a worker are in `~/gt/tickets-live-proving/WORKER.md`, with one brief for each ticket beside it. Step 1 there names a base branch and commit from before live-proving 01–03 and 10 merged: **give each new brief a new base**, as the brief for 10 did.
+- Two tickets may run at once only when their briefs name separate files. No worker uses more than 4 test jobs.
+- An edit to `agents/`, `skills/build/references/run-files.md` or `evals/cases/` makes reviewer scores out of date, and CI then fails until they are run again. Ask the owner first: a full scoring is 42 reviewer runs.
+- When a ticket closes or changes a rule, search `.scratch/` and `docs/` for the old wording. #140 first missed a line in review-quality's spec that way.
+
+## Loose ends
+
+- `.scratch/deferred-capabilities/spec.md` is uncommitted in the dev checkout. `main` never had it, and the owner has not decided what happens to it.
+- Two boxes are open on tickets that are `done`: the macOS suite in gap-closure 01 and harness-completion 01. live-proving 01 has since shown it. A third, in pr-lifecycle 11, differs from what was built, and its ticket says why.
+- Older branches, stashes and worktrees wait for the owner: see "Owner actions" in the plan.
