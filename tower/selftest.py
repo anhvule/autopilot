@@ -1,6 +1,7 @@
 """Rule filter, dedupe and the chat-id guard on fakes. Run via `python3 selftest.py` at the plugin root."""
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -12,6 +13,9 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import tower as tw  # noqa: E402
 import verification  # noqa: E402
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "autopilot"))
+import autopilot  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
 from support import Repo  # noqa: E402
@@ -1147,6 +1151,31 @@ class AnswerTap(unittest.TestCase):
         self.wait("diagnosis")
         self.r.force_state(kind="investigate")
         self.assertEqual(self.buttons(), [])
+
+    def test_a_run_cap_is_an_owner_wait_the_run_cannot_lift_and_a_tap_can(self):
+        real = autopilot.Real.__new__(autopilot.Real)
+        self.assertEqual(real.wait_on_owner(str(self.r.main), "ABC-1", "run cap: tokens"), "")
+        self.assertEqual((self.state("waiting"), self.state("waiting_reason")), ("owner", "run cap: tokens"))
+        code, said = self.r.h("wait", "ABC-1", "clear")
+        self.assertEqual(code, 1)
+        self.assertIn("needs an Owner token", said)
+        [(label, data)] = self.buttons(detail="ABC-1 needs you: run cap: tokens · 1,200,000 of 1,000,000 tokens")
+        self.assertEqual(label, "Clear the wait")
+        self.assertEqual(self.tap(data), "ABC-1: wait cleared")
+        self.assertEqual(self.state("waiting"), "")
+        self.assertIn("NOPE-9", real.wait_on_owner(str(self.r.main), "NOPE-9", "run cap: tokens"))  # why it was refused
+
+    def test_autopilot_counts_the_tokens_of_a_real_run(self):
+        real = autopilot.Real.__new__(autopilot.Real)
+        self.assertIsNone(real.run_tokens(str(self.r.main), "ABC-1"))
+        folder = Path(self.r.env["HARNESS_TRANSCRIPTS"]) / re.sub(r"[^A-Za-z0-9]", "-", str(self.r.main))
+        folder.mkdir(parents=True)
+        (folder / "s1.jsonl").write_text("\n".join([
+            json.dumps({"type": "last-prompt", "lastPrompt": "/harness:build ABC-1 --unattended --contract c"}),
+            json.dumps({"message": {"id": "m1", "usage": {"input_tokens": 1, "output_tokens": 20,
+                                                          "cache_creation_input_tokens": 300,
+                                                          "cache_read_input_tokens": 4000}}})]))
+        self.assertEqual(real.run_tokens(str(self.r.main), "ABC-1"), 321)
 
     def test_a_tap_whose_verb_fails_leaves_no_token(self):
         self.wait()
