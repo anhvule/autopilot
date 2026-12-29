@@ -1,4 +1,6 @@
 """Loop logic on fakes: no Linear, no tmux, no gh. Run via `python3 selftest.py` at the plugin root."""
+import contextlib
+import io
 import os
 import re
 import subprocess
@@ -64,6 +66,9 @@ class Fake:
         self.used = {}  # when a session last held the run
         self.sends_back = {}  # what a failing Verifier run writes into the run's own state
         self.health, self.health_reads = {}, []  # what differs from a green PR; None: GitHub cannot be read
+        self.tokens, self.token_reads = {}, []  # what each run has used; none here is "unknown"
+        self.waits, self.refuses_wait = [], ""  # owner waits recorded through the harness, and why it refuses one
+        self.asks_meanwhile = {}  # what the run writes into its own state while its tokens are counted
 
     def candidates(self): return self.tickets
     def harness_state(self, path, t): return self.states.get(t)
@@ -82,6 +87,17 @@ class Fake:
         return None if self.health is None else {
             "health": "green", "failing": [], "state": self.pr_state(path, pr), "head": self.pr_head(path, pr),
             "base": "main", "checks": 3, **self.health}
+
+    def run_tokens(self, path, t):
+        self.token_reads.append(t)
+        self.states[t] = {**self.states[t], **self.asks_meanwhile}
+        return self.tokens.get(t)
+
+    def wait_on_owner(self, path, t, reason):
+        self.waits.append((t, reason))
+        if not self.refuses_wait:
+            self.states[t] = {**self.states[t], "waiting": "owner", "waiting_reason": reason}
+        return self.refuses_wait
 
     def approve_contract(self, path, t, text): self.approved[t] = (path, text, list(self.terminal.sent))
 
@@ -744,6 +760,262 @@ class Loop(unittest.TestCase):
         with mock.patch.object(ap.pr_health, "read", return_value={"health": "green"}) as read:
             self.assertEqual(real.pr_health("/r/ios", "https://x/7"), {"health": "green"})
         read.assert_called_once_with(Path("/r/ios"), "https://x/7")
+
+    def test_a_red_pr_that_did_not_change_is_not_saved_again(self):
+        self.deliver()
+        self.turn(self.RED)
+        with mock.patch.object(ap.Ledger, "save", autospec=True, side_effect=ap.Ledger.save) as save:
+            self.turn(self.RED)
+            same = save.call_count
+            self.turn({"health": "red", "failing": ["docs"]})
+        self.assertEqual((same, save.call_count - same), (1, 2))  # every pass saves once at its end
+
+    # run caps: a run that has used too much is told to stop, and waits on the owner
+    ANSWERED = ("IOS-1", "/harness:build IOS-1 --unattended --answered")
+
+    def work(self, **caps):
+        """A run that is working, in a repo with these caps, 5 minutes after its dispatch."""
+        self.cfg["interval"] = 300
+        self.cfg["repos"]["ios"].update(caps)
+        self.d.tickets = [ticket(1)]
+        self.go()
+        self.d.states["IOS-1"] = self.state()
+        self.later(5)
+        self.assertEqual(self.status("IOS-1"), "running")
+        self.d.terminal.sent.clear()
+
+    def later(self, minutes):
+        """A pass every 5 minutes, each on a Ledger read again from disk. Gives what the owner was told."""
+        told = len(self.d.notes)
+        for _ in range(minutes // 5):
+            self.d.t += 300
+            self.go()
+        return self.d.notes[told:]
+
+    def clear(self):
+        """The owner's answer, by a tap or a token."""
+        self.d.states["IOS-1"].update(waiting="", waiting_reason="")
+
+    def assert_stopped(self, told, *said):
+        """Blocked, told once, and one message in the window, which is still there."""
+        self.assertEqual((self.status("IOS-1"), len(told), len(self.d.terminal.sent)), ("blocked", 1, 1), told)
+        for text in said:
+            self.assertIn(text, told[0])
+        self.assertIn("IOS-1", self.d.terminal.windows)
+        self.assertEqual((self.d.terminal.closed, self.d.terminal.started), ([], ["IOS-1"]))
+
+    def test_at_the_token_cap_the_run_is_told_to_stop_and_waits_on_the_owner(self):
+        self.work(token_cap=1_000_000)
+        self.d.tokens["IOS-1"] = 999_999
+        self.assertEqual(self.later(5), [])
+        self.d.tokens["IOS-1"] = 1_200_000
+        told = self.later(30)  # five more passes say and type nothing more
+        self.assert_stopped(told, "IOS-1 needs you: run cap: tokens", "1,200,000 of 1,000,000 tokens")
+        self.assertEqual(self.d.waits, [("IOS-1", "run cap: tokens")])
+        message = self.d.terminal.sent[0][1]
+        for text in ("1,200,000 of 1,000,000 tokens", "Stop now", "start nothing new", "wait for the owner"):
+            self.assertIn(text, message)
+        self.assertNotIn("\n", message)  # a line break would send half of it
+        self.assertIn("blocked (run cap: tokens)", ap.board(ap.Ledger(self.path)))
+        self.assertIn("run cap: tokens", self.record()["detail"])  # Tower ties its button to the reason in it
+        self.assertEqual(ap.Ledger(self.path).live("ios"), 1)  # it is not over, so it keeps its slot
+
+    def test_at_the_hours_cap_the_same_happens_with_its_own_reason(self):
+        self.work(hours_cap=2)
+        self.assertEqual(self.later(110), [])
+        self.assert_stopped(self.later(30), "IOS-1 needs you: run cap: hours", "2.0 of 2 hours")
+        self.assertEqual((self.d.waits, self.d.token_reads), ([("IOS-1", "run cap: hours")], []))
+
+    def test_both_caps_at_once_are_one_notice_and_one_answer(self):
+        self.work(token_cap=1000, hours_cap=2)
+        self.later(110)
+        self.d.tokens["IOS-1"] = 1500
+        told = self.later(15)
+        self.assert_stopped(told, "run cap: tokens", "1,500 of 1,000 tokens", "2.0 of 2 hours")
+        self.assertEqual(self.d.waits, [("IOS-1", "run cap: tokens")])
+        self.clear()
+        self.assertEqual(self.later(60), [])
+        self.assertEqual((self.status("IOS-1"), len(self.d.waits)), ("running", 1))
+
+    def test_with_no_cap_nothing_is_read_or_kept(self):
+        self.work()
+        self.d.tokens["IOS-1"] = 10 ** 12
+        before = self.record()
+        self.assertEqual(self.later(600), [])
+        self.assertEqual((self.record(), self.d.token_reads, self.d.waits, self.d.terminal.sent), (before, [], [], []))
+
+    def test_unknown_tokens_are_never_a_cap_reached(self):
+        self.work(token_cap=1)
+        self.assertEqual(self.later(60), [])
+        self.assertEqual((self.status("IOS-1"), self.d.waits), ("running", []))
+        self.assertTrue(self.d.token_reads)
+
+    def test_tokens_are_read_once_per_pass_and_only_of_a_run_that_works(self):
+        self.work(token_cap=1000)
+        self.d.token_reads.clear()
+        self.later(5)
+        self.assertEqual(self.d.token_reads, ["IOS-1"])
+        self.d.states["IOS-1"].update(waiting="owner", waiting_reason="pick a colour")
+        self.later(10)
+        self.d.states["IOS-1"].update(waiting="", waiting_reason="", status="claimed-done", pr="https://x/7", done=True)
+        self.later(10)
+        self.assertEqual((self.status("IOS-1"), self.d.token_reads), ("delivered", ["IOS-1"]))
+
+    def test_an_adopted_run_is_counted_on_the_board_and_never_capped(self):
+        self.cfg["repos"]["ios"].update(token_cap=1000, hours_cap=1)
+        self.d.existing_map["IOS-1"] = "run folder"
+        self.d.tickets, self.d.states["IOS-1"], self.d.tokens["IOS-1"] = [ticket(1)], self.state(), 5000
+        self.assertEqual([n for n in self.later(125) if "cap" in n], [])
+        self.assertEqual((self.status("IOS-1"), self.d.waits, self.d.terminal.sent), ("adopted", [], []))
+        self.assertIn("5,000 tokens · 1.9 h", ap.board(ap.Ledger(self.path)))
+
+    def test_time_spent_waiting_on_the_owner_or_delivered_is_not_run_time(self):
+        self.work(hours_cap=2)
+        self.later(55)  # one hour of work
+        self.d.states["IOS-1"].update(waiting="owner", waiting_reason="pick a colour")
+        self.later(600)
+        self.clear()
+        self.later(30)
+        self.d.states["IOS-1"].update(status="claimed-done", pr="https://x/7", done=True)
+        self.later(600)
+        self.d.states["IOS-1"].update(status="work", done=False)  # the owner's `--fix`, or `--ci`
+        self.assertEqual(self.later(20), [])
+        self.assertEqual((self.status("IOS-1"), self.d.waits), ("running", []))
+        self.d.terminal.sent.clear()
+        self.assert_stopped(self.later(60), "run cap: hours")
+
+    def test_time_when_autopilot_was_off_hardly_counts(self):
+        """Nobody can say what the run did then, so it never caps a run: at most two passes' worth is counted."""
+        self.work(hours_cap=2)
+        self.d.t += 20 * 3600
+        self.assertEqual(self.later(5), [])
+        self.assertAlmostEqual(self.record()["usage"]["seconds"], 300 + 600)
+        self.d.t -= 3600  # a clock set back takes nothing away
+        self.assertEqual(self.later(5), [])
+        self.assertAlmostEqual(self.record()["usage"]["seconds"], 300 + 600)
+
+    def test_a_run_that_waits_already_is_not_capped_until_it_goes_on(self):
+        self.work(token_cap=1000)
+        self.d.states["IOS-1"].update(waiting="owner", waiting_reason="pick a colour")
+        self.d.tokens["IOS-1"] = 5000
+        self.assertEqual(self.later(10), ["IOS-1 needs you: pick a colour"])
+        self.assertEqual((self.d.waits, self.d.terminal.sent), ([], []))
+        self.clear()
+        self.assert_stopped(self.later(10), "run cap: tokens")  # and it was not told to go on first
+
+    def test_a_question_the_run_asks_meanwhile_is_not_overwritten(self):
+        self.work(token_cap=1000)
+        self.d.tokens["IOS-1"] = 5000
+        self.d.asks_meanwhile = {"waiting": "owner", "waiting_reason": "pick a colour"}
+        self.assertEqual(self.later(10), ["IOS-1 needs you: pick a colour"])
+        self.assertEqual((self.d.waits, self.d.terminal.sent), ([], []))
+
+    def test_the_owners_answer_lets_the_run_go_on_past_this_cap_and_the_other_still_holds(self):
+        self.work(token_cap=1000, hours_cap=2)
+        self.d.tokens["IOS-1"] = 1500
+        self.later(5)
+        self.d.terminal.sent.clear()
+        self.clear()
+        self.assertEqual(self.later(100), [])
+        self.assertEqual((self.status("IOS-1"), self.d.terminal.sent), ("running", [self.ANSWERED]))
+        self.assertNotIn("run cap", ap.board(ap.Ledger(self.path)))
+        self.d.terminal.sent.clear()
+        self.assert_stopped(self.later(30), "run cap: hours")
+        self.assertEqual(self.d.waits, [("IOS-1", "run cap: tokens"), ("IOS-1", "run cap: hours")])
+
+    def test_a_higher_cap_set_after_the_answer_holds_again(self):
+        self.work(token_cap=1000)
+        self.d.tokens["IOS-1"] = 1500
+        self.later(5)
+        self.clear()
+        self.cfg["repos"]["ios"]["token_cap"] = 2000
+        self.assertEqual(self.later(10), [])
+        self.d.terminal.sent.clear()
+        self.d.tokens["IOS-1"] = 2000
+        self.assert_stopped(self.later(5), "2,000 of 2,000 tokens")
+
+    def test_a_busy_window_gets_the_same_one_message_and_hears_the_answer(self):
+        self.work(token_cap=1000)
+        self.d.terminal.windows["IOS-1"]["status"] = "busy"
+        self.d.tokens["IOS-1"] = 1500
+        self.assert_stopped(self.later(10), "run cap: tokens")
+        self.clear()  # answered before it read the message: that one is still queued, and would stop it for good
+        self.later(10)
+        self.assertEqual((self.status("IOS-1"), self.d.terminal.sent[1:]), ("running", [self.ANSWERED]))
+
+    def test_a_run_whose_agent_is_gone_is_not_capped(self):
+        for window in ("dead", "missing"):
+            with self.subTest(window):
+                self.setUp()
+                self.work(token_cap=1000, hours_cap=1)
+                self.d.states["IOS-1"]["pr"], self.d.tokens["IOS-1"] = "https://x/7", 5000
+                if window == "dead":
+                    self.d.terminal.windows["IOS-1"]["status"] = window
+                else:
+                    self.d.terminal.windows.clear()
+                self.assertEqual(self.later(120), [])
+                self.assertEqual((self.d.waits, self.d.terminal.sent), ([], []))
+
+    def test_a_harness_that_refuses_the_wait_is_named_once_and_not_asked_again(self):
+        self.work(token_cap=1000)
+        self.d.refuses_wait, self.d.tokens["IOS-1"] = "ERROR no run folder", 1500
+        told = self.later(30)
+        self.assertEqual((len(told), len(self.d.waits), len(self.d.terminal.sent)), (1, 1, 1))
+        for text in ("run cap: tokens", "ERROR no run folder", "its window"):
+            self.assertIn(text, told[0])
+        # Blocked with no wait would read as answered on the next pass, and the run would be told to go on.
+        self.assertEqual((self.status("IOS-1"), self.d.terminal.closed), ("running", []))
+
+    def test_a_claim_sent_back_over_the_cap_stops_first_and_is_told_after_the_answer(self):
+        self.work(token_cap=1000)
+        self.d.verdict, self.d.sends_back, self.d.tokens["IOS-1"] = self.FAILED, self.BACK, 1500
+        self.d.states["IOS-1"].update(status="claimed-done", pr="https://x/7", done=True)
+        self.assert_stopped(self.later(5), "run cap: tokens")
+        self.clear()
+        self.later(10)
+        self.assertEqual((self.status("IOS-1"), self.d.terminal.sent[1:]), ("running", [self.TOLD]))
+
+    def test_a_dry_run_says_what_a_cap_would_do_and_changes_nothing(self):
+        self.work(token_cap=1000, hours_cap=1)
+        self.d.tokens["IOS-1"] = 1500
+        files = {p: p.read_bytes() for p in ap.home().rglob("*") if p.is_file()}
+        told, out = list(self.d.notes), io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.go(dry=True)
+        self.assertIn("would tell IOS-1 to stop: run cap: tokens", out.getvalue())
+        self.assertEqual({p: p.read_bytes() for p in ap.home().rglob("*") if p.is_file()}, files)
+        self.assertEqual((self.d.notes, self.d.waits, self.d.terminal.sent), (told, [], []))
+
+    def configured(self, lines, *argv):
+        """`autopilot.py <argv>` on a config file whose one repo has these lines. Gives (exit, output)."""
+        repo = ap.home().parent / "repo"
+        (repo / ".git").mkdir(parents=True, exist_ok=True)
+        ap.home().mkdir(parents=True, exist_ok=True)
+        (ap.home() / "config.toml").write_text(f'owner = "me"\n[repos.ios]\npath = "{repo}"\nteam = "IOS"\n{lines}\n')
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            return ap.main(list(argv), self.d), out.getvalue()
+
+    def test_a_cap_that_is_no_positive_number_is_named_and_nothing_starts(self):
+        self.d.tickets = [ticket(1)]
+        for name in ("token_cap", "hours_cap"):
+            for value in ("0", "-1", '"4"', "true", "nan", "inf", "[4]"):
+                for command in (["check"], ["run", "--once"], ["run", "--dry-run"]):
+                    with self.subTest(name=name, value=value, command=command):
+                        code, said = self.configured(f"{name} = {value}", *command)
+                        self.assertEqual(code, 1)
+                        self.assertIn(f"[repos.ios] {name}", said)
+        self.assertEqual((self.path.exists(), self.d.terminal.started), (False, []))
+        self.assertEqual(self.configured("token_cap = 2_000_000\nhours_cap = 0.5", "check"), (0, "OK\n"))
+        self.assertEqual(self.configured("token_cap = 2e6", "run", "--once")[0], 0)
+        self.assertEqual(self.d.terminal.started, ["IOS-1"])
+
+    def test_the_real_token_count_leaves_out_cache_reads_and_keeps_unknown(self):
+        real = ap.Real.__new__(ap.Real)
+        count = {"input": 1, "output": 20, "cache_write": 300, "cache_read": 4000, "sessions": 1}
+        for given, want in ((count, 321), ("unknown", None)):
+            with mock.patch.object(ap.core, "Run"), mock.patch.object(ap.learn, "transcript_tokens", return_value=given):
+                self.assertEqual(real.run_tokens("/r/ios", "IOS-1"), want)
 
     def test_cleanup_that_returns_without_archiving_is_blocked_and_nothing_is_closed(self):
         self.d.tickets = [ticket(1)]
