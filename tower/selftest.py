@@ -100,6 +100,24 @@ class Tower(unittest.TestCase):
                          ["PR ready · https://x/3", "needs you · A-1 needs you: pick a colour"])
         self.assertEqual({c for c, *_ in self.s.sent}, {42})
 
+    def test_a_red_or_conflicted_pr_reaches_the_owner_with_its_reason_and_no_button(self):
+        """Autopilot changes `detail` once per change of state, so other failing names in `pr_health` send nothing."""
+        repo = Path(os.environ["HARNESS_HOME"]) / "repos" / "ios"
+        run = repo / "task" / "A-1"
+        run.mkdir(parents=True)
+        (run / "state.yaml").write_text("ticket: A-1\nstatus: claimed-done\n")
+        self.write_autopilot_repo("ios", repo)
+        red = {"status": "blocked", "repo": "ios", "detail": "A-1 CI red: unit https://x/1",
+               "pr_health": {"health": "red", "failing": ["unit"], "reason": "CI red: unit"}}
+        self.set_ledger(**{"A-1": red})
+        self.passed()
+        self.set_ledger(**{"A-1": {**red, "pr_health": {"health": "red", "failing": ["lint"], "reason": "CI red: lint"}}})
+        self.passed()
+        self.set_ledger(**{"A-1": {**red, "detail": "A-1 conflicts with main https://x/1"}})
+        self.passed()
+        self.assertEqual(self.s.sent, [(42, "needs you · A-1 CI red: unit https://x/1", []),
+                                       (42, "needs you · A-1 conflicts with main https://x/1", [])])
+
     def test_delivered_pr_ready_includes_title_needs_you_and_link(self):
         repo = Path(os.environ["HARNESS_HOME"]) / "repos" / "ios"
         self.write_handoff(repo, "A-3", "Nothing needs you. Good to ship.")

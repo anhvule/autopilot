@@ -6,6 +6,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import autopilot as ap  # noqa: E402
@@ -62,6 +63,7 @@ class Fake:
         self.approved = {}  # contracts signed at pickup: (repo, text, what terminals had been sent by then)
         self.used = {}  # when a session last held the run
         self.sends_back = {}  # what a failing Verifier run writes into the run's own state
+        self.health, self.health_reads = {}, []  # what differs from a green PR; None: GitHub cannot be read
 
     def candidates(self): return self.tickets
     def harness_state(self, path, t): return self.states.get(t)
@@ -74,6 +76,12 @@ class Fake:
     def pr_state(self, path, pr): return self.prs.get(pr, "OPEN")
     def pr_head(self, path, pr): return self.heads.get(pr, "a" * 40)
     def verification(self, path, t, head): return self.found.get((t, head))
+
+    def pr_health(self, path, pr):
+        self.health_reads.append(pr)
+        return None if self.health is None else {
+            "health": "green", "failing": [], "state": self.pr_state(path, pr), "head": self.pr_head(path, pr),
+            "base": "main", "checks": 3, **self.health}
 
     def approve_contract(self, path, t, text): self.approved[t] = (path, text, list(self.terminal.sent))
 
@@ -498,6 +506,244 @@ class Loop(unittest.TestCase):
         self.claim(pr="", verdict="not-code")
         self.go()
         self.assertEqual((self.status("IOS-1"), self.d.verified), ("blocked", []))
+
+    # PR watch: the checks and the mergeability of a delivered PR
+    RED = {"health": "red", "failing": ["unit"]}
+    CONFLICT = {"health": "conflicted", "failing": []}
+    PENDING = {"health": "pending", "failing": []}
+
+    def deliver(self):
+        self.claim()
+        self.go()
+        self.assertEqual(self.status("IOS-1"), "delivered")
+        self.d.notes.clear()
+
+    def turn(self, health):
+        """One whole pass, on a Ledger read again from disk. Gives the status and what the owner was told in it."""
+        told = len(self.d.notes)
+        self.d.health = health
+        self.go()
+        return self.status("IOS-1"), self.d.notes[told:]
+
+    def record(self): return ap.Ledger(self.path).tickets["IOS-1"]
+
+    def test_a_delivered_pr_that_goes_red_is_blocked_and_told_once_until_it_is_green(self):
+        self.deliver()
+        status, told = self.turn({"health": "red", "failing": ["lint", "unit"]})
+        self.assertEqual((status, len(told)), ("blocked", 1))
+        self.assertIn("CI red: lint, unit", told[0])
+        self.assertIn("https://x/7", told[0])
+        self.assertEqual(self.turn({"health": "red", "failing": ["lint", "unit"]}), ("blocked", []))
+        status, told = self.turn({})
+        self.assertEqual((status, len(told)), ("delivered", 1))
+        self.assertIn("delivered https://x/7", told[0])
+        self.assertNotIn("pr_health", self.record())
+        self.assertEqual(self.turn({}), ("delivered", []))
+        self.assertEqual((len(self.d.verified), len(self.d.terminal.sent)), (1, 1))  # nothing was sent to the run
+
+    def test_a_delivered_pr_that_conflicts_is_blocked_with_its_base_named(self):
+        self.deliver()
+        status, told = self.turn({**self.CONFLICT, "base": "develop"})
+        self.assertEqual((status, len(told)), ("blocked", 1))
+        self.assertIn("conflicts with develop", told[0])
+        self.assertEqual(self.turn({**self.CONFLICT, "base": "develop"}), ("blocked", []))
+        self.assertEqual(self.turn({})[0], "delivered")
+
+    def test_red_to_conflicted_and_back_is_told_each_time(self):
+        self.deliver()
+        for health, said in ((self.RED, "CI red: unit"), (self.CONFLICT, "conflicts with main"), (self.RED, "CI red: unit")):
+            status, told = self.turn(health)
+            self.assertEqual((status, len(told)), ("blocked", 1), health)
+            self.assertIn(said, told[0])
+
+    def test_other_failing_names_change_the_board_and_tell_nobody(self):
+        self.deliver()
+        self.turn(self.RED)
+        detail = self.record()["detail"]
+        self.assertEqual(self.turn({"health": "red", "failing": ["docs", "lint"]}), ("blocked", []))
+        board = ap.board(ap.Ledger(self.path))
+        self.assertIn("blocked (CI red: docs, lint)", board)
+        self.assertNotIn("unit", board)
+        self.assertEqual(self.record()["detail"], detail)  # Tower sends a new `detail` as a new notice
+
+    def test_pending_or_unreadable_changes_nothing_and_says_nothing(self):
+        other_head, closed = {**self.RED, "head": "c" * 40}, {**self.RED, "state": "CLOSED"}
+        for before, want in (({}, "delivered"), (self.RED, "blocked"), (self.CONFLICT, "blocked")):
+            for unknown in (self.PENDING, None, other_head, closed, {"head": "c" * 40}):
+                with self.subTest(before=before, unknown=unknown):
+                    self.setUp()
+                    self.deliver()
+                    self.turn(before)
+                    had = self.record()
+                    self.assertEqual(self.turn(unknown), (want, []))
+                    self.assertEqual(self.record(), had)
+                    self.assertEqual(self.turn(before), (want, []))
+
+    def test_a_first_delivery_waits_for_no_check(self):
+        for unknown in (self.PENDING, None, {"checks": 0}):
+            with self.subTest(unknown):
+                self.setUp()
+                self.claim()
+                self.assertEqual(self.turn(unknown), ("delivered", ["IOS-1 delivered https://x/7"]))
+
+    def test_a_first_delivery_that_is_red_or_conflicts_says_both_in_one_notice(self):
+        for health, said in ((self.RED, "CI red: unit"), (self.CONFLICT, "conflicts with main")):
+            with self.subTest(said):
+                self.setUp()
+                self.claim()
+                status, told = self.turn(health)
+                self.assertEqual((status, len(told)), ("blocked", 1))
+                self.assertIn("IOS-1 delivered https://x/7", told[0])
+                self.assertIn(said, told[0])
+                self.assertEqual(self.turn(health), ("blocked", []))
+
+    def test_no_checks_yet_after_a_push_does_not_end_a_red(self):
+        for path in ((self.RED,), ({**self.CONFLICT, "failing": ["unit"]},),
+                     (self.RED, {**self.CONFLICT, "checks": 0})):  # GitHub runs no check on a conflict
+            with self.subTest(path):
+                self.setUp()
+                self.deliver()
+                for health in path:
+                    self.turn(health)
+                self.d.heads["https://x/7"] = "b" * 40
+                self.assertEqual(self.turn({"checks": 0}), ("blocked", []))
+                self.assertEqual(self.turn(self.PENDING), ("blocked", []))
+                status, told = self.turn({})
+                self.assertEqual((status, len(told)), ("delivered", 1))
+
+    def test_a_repo_with_no_ci_is_green_as_ever(self):
+        self.deliver()
+        self.assertEqual(self.turn({"checks": 0}), ("delivered", []))
+        self.turn({**self.CONFLICT, "checks": 0})
+        self.assertEqual(self.turn({"checks": 0})[0], "delivered")
+
+    def test_a_failed_verification_comes_before_the_health_and_is_told(self):
+        self.deliver()
+        self.turn(self.RED)
+        self.d.heads["https://x/7"], self.d.verdict = "b" * 40, self.FAILED
+        reads = len(self.d.health_reads)
+        status, told = self.turn(self.RED)
+        self.assertEqual((status, len(told)), ("blocked", 1))
+        self.assertIn("test failed on the PR head", told[0])
+        self.assertNotIn("CI red", told[0])
+        self.assertNotIn("pr_health", self.record())
+        self.assertEqual(self.turn({}), ("blocked", []))
+        self.assertEqual(len(self.d.health_reads), reads)
+
+    def test_a_verification_the_owner_ran_again_that_fails_on_the_same_head_is_told(self):
+        self.deliver()
+        self.turn(self.RED)
+        self.d.found["IOS-1", "a" * 40] = self.FAILED
+        status, told = self.turn(self.RED)
+        self.assertEqual((status, len(told)), ("blocked", 1))
+        self.assertIn("test failed on the PR head", told[0])
+        self.assertEqual(self.turn(self.RED), ("blocked", []))
+
+    def test_a_run_the_owner_reopens_while_ci_is_red_is_never_told_it_was_answered(self):
+        for window in ("idle", "busy"):
+            for health in (self.RED, self.CONFLICT):
+                with self.subTest(window=window, health=health):
+                    self.setUp()
+                    self.deliver()
+                    self.turn(health)
+                    self.d.states["IOS-1"].update(status="work", done=False)  # the owner's `--fix`
+                    self.d.terminal.windows["IOS-1"]["status"] = window
+                    self.assertEqual(self.turn(health), ("running", []))
+                    self.assertEqual(len(self.d.terminal.sent), 1)
+                    self.assertNotIn("pr_health", self.record())
+                    self.d.states["IOS-1"].update(status="claimed-done", done=True)
+                    self.assertEqual(self.turn({}), ("delivered", ["IOS-1 delivered https://x/7"]))
+
+    def test_a_reopened_run_that_asks_the_owner_something_is_told_as_any_other(self):
+        self.deliver()
+        self.turn(self.RED)
+        self.d.states["IOS-1"].update(status="work", done=False, waiting="owner", waiting_reason="pick a colour")
+        status, told = self.turn(self.RED)
+        self.assertEqual((status, told), ("blocked", ["IOS-1 needs you: pick a colour"]))
+        self.assertNotIn("pr_health", self.record())
+        self.d.states["IOS-1"].update(waiting="", waiting_reason="")
+        self.go()  # this one was an answer
+        self.assertEqual(self.d.terminal.sent[1:], [("IOS-1", "/harness:build IOS-1 --unattended --answered")])
+
+    def test_a_claim_sent_back_while_ci_is_red_gets_its_own_notice_or_command(self):
+        for waiting in ("", "owner"):
+            with self.subTest(waiting):
+                self.setUp()
+                self.deliver()
+                self.turn(self.RED)
+                self.d.heads["https://x/7"], self.d.verdict = "b" * 40, self.FAILED
+                self.d.sends_back = {**self.BACK, "waiting": waiting, "waiting_reason": "Review round 3 ended"}
+                status, told = self.turn(self.RED)
+                self.assertEqual((status, told, self.d.terminal.sent[1:]),
+                                 ("blocked", ["IOS-1 needs you: Review round 3 ended"], []) if waiting else
+                                 ("running", [], [self.TOLD]))
+                self.assertNotIn("pr_health", self.record())
+
+    def test_a_merged_pr_that_was_red_is_cleaned_up_as_before(self):
+        self.deliver()
+        self.turn(self.RED)
+        reads = len(self.d.health_reads)
+        self.d.prs["https://x/7"] = "MERGED"
+        self.d.terminal.windows["IOS-1"]["status"] = "busy"
+        self.assertEqual(self.turn(self.RED), ("blocked", []))
+        self.d.terminal.windows["IOS-1"]["status"] = "idle"
+        self.assertEqual(self.turn(self.RED), ("cleaning", []))
+        self.assertEqual(self.d.terminal.sent[-1], ("IOS-1", "/harness:build-cleanup IOS-1"))
+        self.assertNotIn("pr_health", self.record())
+        self.assertEqual(len(self.d.health_reads), reads)
+
+    def test_a_merged_pr_that_was_red_and_has_no_window_ends(self):
+        self.deliver()
+        self.turn(self.RED)
+        self.d.prs["https://x/7"] = "MERGED"
+        self.d.terminal.windows.clear()
+        self.assertEqual(self.turn(self.RED), ("adopted", []))
+        self.assertNotIn("pr_health", self.record())
+
+    def test_only_a_verified_claim_of_its_own_is_watched_and_once_per_pass(self):
+        self.d.existing_map["IOS-1"] = "open PR"
+        self.claim()
+        self.go()
+        self.assertEqual((self.status("IOS-1"), self.d.health_reads), ("adopted", []))
+        self.setUp()
+        self.d.verdict = self.FAILED
+        self.claim()
+        self.go()
+        self.assertEqual((self.status("IOS-1"), self.d.health_reads), ("blocked", []))
+        self.setUp()
+        self.deliver()
+        for health in ({}, self.RED, self.CONFLICT, {}):
+            self.d.health_reads.clear()
+            self.turn(health)
+            self.assertEqual(self.d.health_reads, ["https://x/7"])
+
+    def test_a_red_pr_holds_no_cap_slot(self):
+        """Its run is over, as with any delivered ticket, so a red PR stops no other ticket."""
+        self.deliver()
+        self.turn(self.RED)
+        self.assertEqual(ap.Ledger(self.path).live("ios"), 0)
+        self.d.states["IOS-1"].update(status="work", done=False)
+        self.go()
+        self.assertEqual(ap.Ledger(self.path).live("ios"), 1)
+
+    def test_a_dry_run_reads_the_health_and_changes_nothing(self):
+        for before, health in (({}, self.RED), (self.RED, {}), (self.RED, self.CONFLICT),
+                               (self.RED, {"health": "red", "failing": ["docs"]})):
+            with self.subTest(before=before, health=health):
+                self.setUp()
+                self.deliver()
+                self.turn(before)
+                files = {p: p.read_bytes() for p in ap.home().rglob("*") if p.is_file()}
+                told, self.d.health = list(self.d.notes), health
+                self.go(dry=True)
+                self.assertEqual({p: p.read_bytes() for p in ap.home().rglob("*") if p.is_file()}, files)
+                self.assertEqual((self.d.notes, len(self.d.terminal.sent)), (told, 1))
+
+    def test_the_real_health_is_read_by_the_shared_reader(self):
+        real = ap.Real.__new__(ap.Real)
+        with mock.patch.object(ap.pr_health, "read", return_value={"health": "green"}) as read:
+            self.assertEqual(real.pr_health("/r/ios", "https://x/7"), {"health": "green"})
+        read.assert_called_once_with(Path("/r/ios"), "https://x/7")
 
     def test_cleanup_that_returns_without_archiving_is_blocked_and_nothing_is_closed(self):
         self.d.tickets = [ticket(1)]
