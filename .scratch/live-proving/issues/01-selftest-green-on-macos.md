@@ -8,7 +8,7 @@ CI stays on Ubuntu (plan Q11). No macOS job is added.
 
 **Blocked by:** None.
 
-**Status:** ready-for-human (built; the two open boxes need the PR's CI run on Linux)
+**Status:** done
 
 **Result, 2026-12-29,** on macOS 26.7.1 (25G241), Xcode 27.3 (27C47), Python 3.15.3, with `python3 selftest.py --jobs 4`:
 
@@ -31,11 +31,11 @@ CI stays on Ubuntu (plan Q11). No macOS job is added.
 
 **Known limits:**
 
-- Nothing was run on Linux here. Both shapes were tried under `/bin/dash`, bash and zsh on this Mac, with the same statuses.
+- Nothing was run on Linux while this was built; [CI run 52480858258](https://github.com/anhvule/autopilot/actions/runs/52480858258) on the PR did that later. Both shapes were tried under `/bin/dash`, bash and zsh on this Mac, with the same statuses.
 - Other files an OS or editor makes (`Thumbs.db`, `*.swp`) still count as a plugin change.
 - The hook's fast path had a median of 41.0 ms in the first run and 36.7 ms in the second, with a target under 40 ms. It is printed, not checked.
 
 - [x] The full suite passes on macOS from `main`, and the count is recorded here
-- [ ] The `otp_cmd` exit is right for a killed command on macOS and on Linux, with a selftest for each shape (shown on macOS; CI shows Linux)
+- [x] The `otp_cmd` exit is right for a killed command on macOS and on Linux, with a selftest for each shape (Linux: [CI run 52480858258](https://github.com/anhvule/autopilot/actions/runs/52480858258))
 - [x] Any failure not fixed here has a ticket in this folder (there is none)
-- [ ] `python3 selftest.py` passes in CI; plugin version bumped when `skills/`, `hooks/` or `agents/` change (none did; the overseer ticks this from the PR)
+- [x] `python3 selftest.py` passes in CI ([CI run 52480858258](https://github.com/anhvule/autopilot/actions/runs/52480858258)); plugin version bumped when `skills/`, `hooks/` or `agents/` change (none did)
