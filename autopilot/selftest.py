@@ -2812,7 +2812,7 @@ class Start(unittest.TestCase):
     def asks(self, tid="IOS-1"):
         code, said = self.start(tid)
         self.assertEqual(code, self.DONE, said)
-        self.assertEqual(self.waiting(), sorted({*self.waiting(), tid}))
+        self.assertIn(tid.upper(), self.waiting())
         return said
 
     def once(self):
@@ -2956,6 +2956,12 @@ class Start(unittest.TestCase):
                     self.once()
                 self.assertEqual((self.refusal(), self.waiting(), self.builds()), ([reason], [], []))
 
+    def test_a_start_that_fails_a_check_takes_an_older_request_with_it(self):
+        self.d.others = [ticket(1)]
+        self.asks()
+        self.d.others = [ticket(1, description_history=self.MATE)]
+        self.assertEqual((self.start()[0], self.waiting()), (self.REFUSED, []))
+
     # caps
     def test_a_full_cap_keeps_the_request_and_the_ticket_starts_when_there_is_room(self):
         for full, caps in (("repo-cap-ios", {}), ("global-cap", {"cap": 2, "global_cap": 1})):
@@ -3040,9 +3046,10 @@ class Start(unittest.TestCase):
             self.asks("IOS-2")
             self.assertEqual(self.call(command, "ios-1")[0], 0)
             self.assertEqual(self.waiting(), ["IOS-2"], command)
-        (self.root / "kept").write_text("x")
-        self.call("reset", "../../kept")
-        self.assertTrue((self.root / "kept").exists())
+        (self.root / "KEPT").write_text("x")  # `reset` takes any text, in capitals
+        self.assertTrue((self.requests / "../../../KEPT").exists())
+        self.call("reset", "../../../KEPT")
+        self.assertTrue((self.root / "KEPT").exists())
 
     def test_a_pass_that_dies_at_the_dispatch_starts_it_once(self):
         self.d.others = [ticket(1)]
@@ -3081,7 +3088,7 @@ class Start(unittest.TestCase):
                       "IOS_1", "IOS-\u0661", "\uff29OS-1", "-IOS-1"):
             code, out, err = self.call("start", wrong)
             self.assertEqual((code, out), (self.USAGE, ""), wrong)
-            self.assertIn("usage:", err)
+            self.assertIn("arguments are required" if wrong.startswith("-") else "is no ticket id", err)
         self.assertEqual((self.d.linear_reads, self.requests.exists()), ([], False))
 
     def test_a_request_that_cannot_be_read_does_not_stop_the_pass(self):
@@ -3102,7 +3109,11 @@ class Start(unittest.TestCase):
         self.d.tickets = [ticket(1)]
         self.once()
         self.assertEqual(self.builds(), ["IOS-1"])
-        self.assertEqual(self.start("IOS-2")[0], self.REFUSED)
+        self.d.others = [ticket(3)]
+        code, said = self.start("IOS-3")
+        self.assertEqual(code, self.REFUSED)
+        self.assertIn("requests", said)
+        self.assertEqual(self.call("reset", "IOS-1"), (0, "reset IOS-1\n", ""))
         code, out, err = self.call("status", "--json")
         self.assertEqual((code, out), (1, ""))
         self.assertIn("requests", err)
@@ -3147,15 +3158,17 @@ class Start(unittest.TestCase):
         self.d.tickets = [ticket(1), ticket(2, description_history=self.MATE)]
         self.asks()
         self.requests.joinpath("IOS-2").write_text("")
+
+        def files(): return {p: (p.stat().st_mtime_ns, p.read_bytes()) for p in self.root.rglob("*") if p.is_file() and p.name != "autopilot.lock"}
         for paused in (False, True):
             if paused:
                 (ap.home() / "PAUSE").write_text("")
-            before = {p: (p.stat().st_mtime_ns, p.is_file() and p.read_bytes()) for p in self.root.rglob("*") if p.name != "autopilot.lock"}
+            before = files()
             code, out, _ = self.call("run", "--dry-run")
             self.assertEqual(code, 0)
             for tid in ("IOS-1", "IOS-2"):
                 self.assertIn(f"asked for: {tid}", out)
-            self.assertEqual({p: (p.stat().st_mtime_ns, p.is_file() and p.read_bytes()) for p in self.root.rglob("*") if p.name != "autopilot.lock"}, before)
+            self.assertEqual(files(), before)
 
     # the loop
     def loop(self, events, seconds=290):

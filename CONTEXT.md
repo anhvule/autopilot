@@ -324,6 +324,10 @@ _Avoid_: flag, label
 The autopilot's own record of every ticket it knows about, claimed before any terminal opens, so a ticket never has two runs. A run the owner started by hand is adopted into it, never started again.
 _Avoid_: queue, state file
 
+**Request**:
+One ticket the owner asked for with `autopilot start`, kept in a file of its own until a pass takes it. It skips the wait for the next look at Linear and none of the ready checks: the Owner's edit still decides. A full cap, a pause or an outage keeps it waiting. A failed check ends it with the reason.
+_Avoid_: order, job, trigger (that is the Owner's edit)
+
 **Port ledger**:
 The API adapter's on-disk table (`.harness/ports.ledger`) that assigns a localhost **port pair** per run (server from 8800, inspector from 9300) so parallel API runs never share a default. Each row also records the owner session id used by SessionEnd shutdown. Not the Autopilot ticket ledger.
 _Avoid_: ports file, port map

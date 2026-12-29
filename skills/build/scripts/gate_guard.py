@@ -330,9 +330,12 @@ def _positional(args: list[str], *with_value: str) -> list[str]:
 
 
 def _autopilot_problem(args: list[str]) -> str:
-    """The same for a command of the Autopilot. Its other commands are not the owner's answer."""
-    if args[:1] != ["answer"] or {"-h", "--help"} & set(args):
+    """The same for a command of the Autopilot, and why a run may not ask it for another run. Its other commands pass."""
+    if args[:1] not in (["answer"], ["start"]) or {"-h", "--help"} & set(args):
         return ""
+    if args[0] == "start":
+        return ("a run does not start other runs: `autopilot start` is for the owner and the program that carries their word. "
+                "When this ticket needs another one, put that under Needs you in the handoff.")
     import owner_token
     key = (_positional(args[1:], "--question", "--via") or ["<T>"])[0]
     return ("a run cannot answer for the owner, and `autopilot answer` is for the program that carries their answer. Give them "
