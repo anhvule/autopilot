@@ -6,6 +6,8 @@ or about something else is never a pass.
 """
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import hashlib
 import hmac
 import json
@@ -268,6 +270,16 @@ def add_token(main: Path, ticket: str, verb: str, details: dict, by: str) -> dic
     token = {"kind": TOKEN, "ticket": ticket, "id": secrets.token_hex(8), "verb": verb, "details": details, "by": by}
     _write(main, _tokens(main, ticket) / f"{token['id']}.json", token)
     return token
+
+
+@contextlib.contextmanager
+def one_answer(main: Path, ticket: str):
+    """One answer to this ticket at a time: the next waits here until this one is over. A process that dies lets go."""
+    path = _tokens(main, ticket) / "answering.lock"
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with path.open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
 
 
 def live_tokens(main: Path, ticket: str, verb: str) -> list[dict]:

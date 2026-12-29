@@ -6,7 +6,7 @@
 
 ## Waiting
 
-**Waiting on the owner** (an approval, a device step, a decision): run `harness wait <T> owner "<reason>"`. That ends the turn. The owner ends it with `harness owner-token <T> clear "<their answer>"` or a tap in Tower; after the token, run `harness wait <T> clear`. `done` refuses while the wait is open.
+**Waiting on the owner** (an approval, a device step, a decision): run `harness wait <T> owner "<reason>"`. That ends the turn. The owner ends it with `harness owner-token <T> clear "<their answer>"` or a tap in Roci or Tower; after the token, run `harness wait <T> clear`. `done` refuses while the wait is open.
 
 ## Tests the run removed (I6)
 

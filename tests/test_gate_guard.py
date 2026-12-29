@@ -259,6 +259,8 @@ class OwnerVerbs(GuardCase):
             f"autopilot {says}",
             f"cd {AUTOPILOT.parent} && python3 -m autopilot {says}",
             f"{A} answer --via roci --question=3f9a1c0b7d2e ABC-1",
+            f"{A} -- {says}",
+            f"cd {PLUGIN} && python3 -m autopilot.autopilot {says}",
         ):
             self.no(cmd, "terminal", "`harness owner-token ABC-1 ")
         self.no(f"{A} answer", "`harness owner-token <T> ")

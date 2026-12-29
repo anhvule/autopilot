@@ -1,8 +1,9 @@
 """The Owner token: what an owner verb must carry to be accepted (ADR 0007).
 
-The owner mints one with `harness owner-token`, from a terminal that is not the run's, or by a tap in Tower. It
-holds one verb on one ticket and everything the owner said with it: the words, the item, the base. The run may
-then apply the verb, and only as the token says. It works once, for 15 minutes.
+The owner mints one with `harness owner-token`, from a terminal that is not the run's, by a tap in Tower, or by an
+answer that reaches `autopilot answer` (ADR 0008). It holds one verb on one ticket and everything the owner said with
+it: the words, the item, the base. The run may then apply the verb, and only as the token says. It works once, for 15
+minutes. A tap and `autopilot answer` apply it at once, through `answer` here.
 
 It stops a fallible run. A process that runs as the owner can still read the key and sign one (ADR 0007).
 """
@@ -12,6 +13,8 @@ import contextlib
 import hashlib
 import re
 import shlex
+import subprocess
+import sys
 from pathlib import Path
 
 import approval
@@ -125,6 +128,38 @@ def open_question(key: str, rec: dict, repos: dict) -> dict:
     return {"mark": question(state, verb), "verb": verb, "label": label} if verb else {}
 
 
+# ---------------------------------------------------------------- answering at once
+
+class Closed(core.Fail):
+    """Too late: the question was answered, or the run asks something else by now."""
+
+
+def answer(r: core.Run, verb: str, mark: str, words: str, by: str, harness: Path, run=subprocess.run) -> str:
+    """Give the owner's answer to the question with this mark: mint its token and apply the verb. Says what that did.
+
+    Raises Closed when that question is not open, and core.Fail when the verb was refused. Either way no token is left.
+    It asks the run and not the Ledger: a pass that has not caught up does not make an answer to an open question wrong.
+    """
+    def is_open() -> bool:
+        state = r.state()
+        return tappable(state)[0] == verb and question(state, verb) == mark
+
+    with verification.one_answer(r.main, r.key):
+        if not is_open():
+            raise Closed("already answered or no longer open")
+        token = mint(r, verb, {"words": words}, by)
+        command = ["wait", r.key, "clear"] if verb == CLEAR else ["owner", r.key, verb]
+        try:
+            p = run([sys.executable, str(harness), *command], cwd=r.main, capture_output=True, text=True)
+        finally:
+            unused = verification.spend(r.main, token)  # the answer is over, so nothing may use its token later
+        if unused and not is_open():  # it was answered elsewhere in between: `wait clear` then succeeds and does nothing
+            raise Closed("already answered or no longer open")
+        if p.returncode or unused:
+            raise core.Fail((p.stdout or p.stderr or "").strip())
+    return "one more round allowed" if verb == "another-round" else "wait cleared"
+
+
 # ---------------------------------------------------------------- minting
 
 def mint(r: core.Run, verb: str, details: dict, by: str) -> dict:
@@ -206,7 +241,7 @@ def use(r: core.Run, verb: str, given: dict | None = None, now: dict | None = No
                       "the token's own is used" if wrong else
                       "what the owner answered has changed since the token was minted" if stale else "")
     else:
-        why = why or "it comes from the owner's own terminal or a tap in Tower"
+        why = why or "it comes from the owner's own terminal, a tap in Tower or `autopilot answer`"
         raise core.Fail(f"`{verb}` on {r.key} needs an Owner token: {why}. The owner runs `{command(r.key, verb)}`")
     try:
         yield details
