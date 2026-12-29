@@ -1,10 +1,16 @@
 """Shared fixture: a temp main checkout with a bare origin, a harness config and one contract."""
+import copy
+import functools
+import hashlib
 import json
 import os
 import shlex
+import shutil
+import stat
 import subprocess
 import sys
 import tempfile
+import unittest
 import textwrap
 from pathlib import Path
 
@@ -61,9 +67,103 @@ none
 """ + REPO_REALITY
 
 
+KEPT = tempfile.TemporaryDirectory(prefix="harness-tests-")  # every Repo of this process, and what `remembered` keeps
+
+
+class Folder:
+    """One Repo's temp folder. A closed one's path goes to the next Repo: a run's files hold absolute paths, so what
+    a step made can be copied back only to where it was made."""
+    free: list[str] = []
+    made = 0
+
+    def __init__(self):
+        if not Folder.free:
+            Folder.made += 1
+            Folder.free.append(str(Path(KEPT.name) / f"repo{Folder.made}"))
+        self.name, self.open = Folder.free.pop(), True
+        os.mkdir(self.name)
+
+    def cleanup(self):
+        if self.open:
+            self.open = False
+            try:
+                shutil.rmtree(self.name)
+            except OSError:
+                return  # something still writes there: no other Repo gets this path
+            Folder.free.append(self.name)
+
+
+def digest(folder: str) -> str:
+    """Every name, mode and byte under a folder."""
+    found = hashlib.sha256()
+    for at, dirs, names in os.walk(folder):
+        dirs.sort()
+        for name in sorted(dirs + names):
+            path = os.path.join(at, name)
+            mode = os.lstat(path).st_mode
+            data = b""
+            if stat.S_ISLNK(mode):
+                data = os.fsencode(os.readlink(path))
+            elif stat.S_ISREG(mode):
+                data = Path(path).read_bytes()
+            found.update(f"{os.path.relpath(path, folder)}\0{mode}\0{len(data)}\0".encode() + data)
+    return found.hexdigest()
+
+
+PLAIN = (str, bytes, int, float, tuple, list, dict, set, Path, type(None))
+
+
+def inputs(self) -> tuple[list, list]:
+    """What a step can read apart from files, environment and arguments: its class's attributes and helpers, and the
+    object's own attributes. A name with `_` is not compared. An attribute that cannot be compared is refused."""
+    skip = set(dir(unittest.TestCase))
+    names = {name for cls in type(self).__mro__[:-1] for name in vars(cls)
+             if name not in skip and not name.startswith("__")
+             and not (name.startswith("test") and callable(getattr(cls, name)))}
+    shared = [(name, repr(getattr(type(self), name, None))) for name in sorted(names)]
+    own = []
+    for name, value in sorted(vars(self).items()):
+        if name.startswith("_") or isinstance(value, (Repo, Folder)):
+            continue
+        if not isinstance(value, PLAIN):
+            raise AssertionError(f"a remembered step cannot compare {name}: start its name with _ if no step reads it")
+        own.append((name, value))
+    return shared, own
+
+
+def remembered(step):
+    """A set-up step on a Repo that leaves only files. It runs once in this process for the same files, environment and
+    arguments; after that, what it left is copied, and it returns what it returned. Anything else runs it.
+
+    What the step can read from the test and its class is compared too: see `inputs`."""
+    made = {}
+
+    @functools.wraps(step)
+    def run(self, *args, **kwargs):
+        repo = self if isinstance(self, Repo) else self.r
+        folder = repo.tmp.name
+        read = inputs(self)
+        key = repr((folder, digest(folder), sorted(repo.env.items()), read, args, sorted(kwargs.items())))
+        if key in made:
+            kept, result = made[key]
+            shutil.rmtree(folder)
+            shutil.copytree(kept, folder, symlinks=True)
+            return result
+        cleanups = getattr(self, "_cleanups", ())
+        before = dict(repo.env), dict(vars(self)), len(cleanups), copy.deepcopy(read)
+        result = step(self, *args, **kwargs)
+        if before != (repo.env, vars(self), len(cleanups), inputs(self)):
+            raise AssertionError(f"{step.__name__} is remembered, so it may change only files")
+        kept = tempfile.mkdtemp(dir=KEPT.name)
+        shutil.copytree(folder, kept, symlinks=True, dirs_exist_ok=True)
+        made[key] = kept, result
+        return result
+    return run
+
+
 class Repo:
     def __init__(self, tests_ran: int = 3, contract: str = CONTRACT, test_cmd: str = "", files: dict | None = None):
-        self.tmp = tempfile.TemporaryDirectory()
+        self.tmp = Folder()
         base = Path(self.tmp.name).resolve()
         self.origin, self.main = base / "origin.git", base / "main"
         self.gh_state = base / "gh.json"
@@ -75,18 +175,22 @@ class Repo:
         (fake / "security").write_text("#!/bin/sh\nexit 44\n")  # a Mac's real Keychain is never touched
         (fake / "security").chmod(0o755)
         self.env.update(HARNESS_HOME=str(base / "home"), PATH=f"{fake}{os.pathsep}{self.env['PATH']}")
+        self._make(test_cmd or f"python3 -c \"print('Ran {tests_ran} tests')\"", contract, files or {})
+
+    @remembered
+    def _make(self, test_cmd: str, contract: str, files: dict):
+        base = self.origin.parent
         self.sh("git", "init", "-q", "--bare", "-b", "main", str(self.origin), cwd=base)
         self.sh("git", "clone", "-q", str(self.origin), str(self.main), cwd=base)
         (self.main / "README.md").write_text("demo\n")
         (self.main / ".harness").mkdir()
-        test_cmd = test_cmd or f"python3 -c \"print('Ran {tests_ran} tests')\""
         (self.main / ".harness" / "config.toml").write_text(CONFIG.replace("{test}", json.dumps(test_cmd)))
-        for rel, text in (files or {}).items():
+        for rel, text in files.items():
             (self.main / rel).write_text(text)
         (self.main / ".harness" / "review-checks.md").write_text("### RC-1 Errors carry a code\n")
         (self.main / "tickets").mkdir()
         (self.main / "tickets" / "ABC-1.md").write_text(contract)
-        self.sh("git", "add", "README.md", ".harness", "tickets", *(files or {}))
+        self.sh("git", "add", "README.md", ".harness", "tickets", *files)
         self.sh("git", "commit", "-q", "-m", "init")
         self.sh("git", "push", "-q", "origin", "main")
 

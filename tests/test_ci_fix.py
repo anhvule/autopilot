@@ -10,7 +10,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from support import HARNESS, PLUGIN
+from support import HARNESS, PLUGIN, remembered
 from test_gate_guard import GuardCase
 from test_harness import LifecycleBase
 from test_hotfix import Release
@@ -37,8 +37,15 @@ def job(name, run=77, conclusion="FAILURE"):
 class CiFix(Fixes):
     """A run whose `done` exited 0. `deliver_it` has the Verifier pass it too."""
 
+    @remembered
     def deliver_it(self):
-        code, out = self.judged()
+        proc = self.other_process()  # as `judged`, but it ends here
+        try:
+            code, out = self.verify()
+        finally:
+            proc.kill()
+            proc.wait()
+        self.mine()
         self.assertEqual(code, 0, out)
         self.assertEqual(self.state("status"), "delivered")
 
@@ -572,11 +579,11 @@ class Watched(CiFix):
         env = patch.dict(os.environ, {name: self.r.env[name] for name in ("HARNESS_GH", "FAKE_GH_STATE")})
         env.start()
         self.addCleanup(env.stop)
-        self.deps = autopilot.Real.__new__(autopilot.Real)
-        self.deps.terminal = SimpleNamespace(status=lambda ticket: "idle", send=lambda ticket, text: self.sent.append(text))
-        self.deps.notify = self.notes.append
-        self.deps.pr_state = lambda path, pr: pr_health.read(self.r.main, pr)["state"]
-        self.deps.pr_head = lambda path, pr: pr_health.read(self.r.main, pr)["head"]
+        self._deps = autopilot.Real.__new__(autopilot.Real)
+        self._deps.terminal = SimpleNamespace(status=lambda ticket: "idle", send=lambda ticket, text: self.sent.append(text))
+        self._deps.notify = self.notes.append
+        self._deps.pr_state = lambda path, pr: pr_health.read(self.r.main, pr)["state"]
+        self._deps.pr_head = lambda path, pr: pr_health.read(self.r.main, pr)["head"]
         self.ledger = autopilot.home() / "ledger.json"
         ledger = autopilot.Ledger(self.ledger)
         ledger.tickets["ABC-1"] = {"status": "delivered", "repo": "demo", "claimed_at": 0}
@@ -588,7 +595,7 @@ class Watched(CiFix):
         self.notes.clear()
         cfg = {"interval": 300, "repos": {"demo": {"path": str(self.r.main), "token_cap": 0, "hours_cap": 0}}}
         with contextlib.redirect_stdout(io.StringIO()):
-            autopilot.Pass(cfg, autopilot.Ledger(self.ledger), self.deps).watch()
+            autopilot.Pass(cfg, autopilot.Ledger(self.ledger), self._deps).watch()
         return autopilot.Ledger(self.ledger).tickets["ABC-1"]["status"], list(self.sent), list(self.notes)
 
     TURN = "/harness:build ABC-1 --unattended --ci"

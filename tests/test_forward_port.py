@@ -3,6 +3,7 @@ import json
 import unittest
 from pathlib import Path
 
+from support import remembered
 from test_hotfix import Release
 from test_investigate import FIXED, HANDOFF, INTENT, PR_BODY, REPRO, TEST_GREET
 
@@ -22,6 +23,10 @@ class Port(Release):
     """A Hotfix past the gate, with its fix committed and proven."""
 
     def hotfix(self):
+        self.head = self.fixed()
+
+    @remembered
+    def fixed(self):
         self.release_branch()
         self.to_gate()
         self.assertEqual(self.go()[0], 0)
@@ -29,9 +34,10 @@ class Port(Release):
         self.r.write("greet.py", FIXED)
         self.r.write("test_greet.py", TEST_GREET)
         self.r.write("README.md", "demo\nSee greet.\n")
-        self.head = self.r.commit("greet.py", "test_greet.py", "README.md")
+        head = self.r.commit("greet.py", "test_greet.py", "README.md")
         code, out = self.r.h("prove", "ABC-1", "A1", "--method", "unit", "--reproduction", "--cmd", REPRO)
         self.assertEqual(code, 0, out)
+        return head
 
     def move_main(self, rel, text):
         (self.r.main / rel).write_text(text)
@@ -65,6 +71,7 @@ class Port(Release):
         code, out = self.pr()
         self.assertEqual(code, 0, out)
 
+    @remembered
     def finish_the_hotfix(self):
         """Everything `done` wants apart from the Forward-port."""
         r = self.r

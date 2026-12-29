@@ -6,7 +6,7 @@ import sys
 import unittest
 from pathlib import Path
 
-from support import CONTRACT, HARNESS, PLUGIN, REPO_REALITY, Repo
+from support import CONTRACT, HARNESS, PLUGIN, REPO_REALITY, Repo, remembered
 
 INTENT = """\
 # ABC-1 intent
@@ -48,6 +48,7 @@ class LifecycleBase(unittest.TestCase):
         self.r = Repo()
         self.addCleanup(self.r.close)
 
+    @remembered
     def start(self):
         code, out = self.r.h("init", "abc-1")
         self.assertEqual(code, 0, out)
@@ -59,6 +60,7 @@ class LifecycleBase(unittest.TestCase):
         self.assertEqual(code, 0, out)
         return self.r.commit("greet.py", "README.md")
 
+    @remembered
     def deliver(self, head, body: str = ""):
         """Everything `done` needs. `head` None: the test has recorded its own reviews."""
         r = self.r
@@ -76,6 +78,7 @@ class LifecycleBase(unittest.TestCase):
 
 
 class PrBodyFile(LifecycleBase):
+    @remembered
     def ready(self):
         r = self.r
         head = self.start()

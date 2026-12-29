@@ -202,7 +202,7 @@ After every change:
 python3 selftest.py
 ```
 
-[`selftest.py`](../selftest.py) discovers `tests/` (harness, hub, iOS adapter, guard, bootstrap, spec, learn, trigger fixtures, etc.) and loads `autopilot/selftest.py` and `tower/selftest.py` by path so names do not collide. Run the full suite after plugin edits; component-only checks can target individual modules under `tests/`.
+[`selftest.py`](../selftest.py) discovers `tests/` (harness, hub, iOS adapter, guard, bootstrap, spec, learn, trigger fixtures, etc.) and loads `autopilot/selftest.py` and `tower/selftest.py` by path so names do not collide. CI splits the same files over three machines with `--shard K/N`, and `--total` checks that none was left out. Run the full suite after plugin edits; component-only checks can target individual modules under `tests/`.
 
 ## 11. Deferred by design
 

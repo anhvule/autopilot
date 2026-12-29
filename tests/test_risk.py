@@ -2,10 +2,12 @@
 import json
 import unittest
 
+from support import remembered
 from test_harness import HANDOFF, INTENT, PASSING_TEST, PR_BODY, LifecycleBase
 
 
 class Risk(LifecycleBase):
+    @remembered
     def ready(self, areas="none", touches=None, extra=()):
         r = self.r
         self.start()

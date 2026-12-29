@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-from support import PLUGIN, Repo
+from support import PLUGIN, Repo, remembered
 
 sys.path.insert(0, str(PLUGIN / "autopilot"))
 import autopilot  # noqa: E402
@@ -109,6 +109,7 @@ class Investigation(unittest.TestCase):
         self.sha = self.r.sh("git", "rev-parse", "HEAD")
         self.r.sh("git", "tag", "deployed")
 
+    @remembered
     def start(self, *extra):
         code, out = self.r.h("init", "ABC-1", "--investigate", *(extra or ("--deployed", "deployed")))
         self.assertEqual(code, 0, out)
@@ -133,6 +134,7 @@ class Investigation(unittest.TestCase):
     def owner(self, kind, words="yes, go"):
         return self.r.owner(kind, words)
 
+    @remembered
     def to_gate(self):
         self.start()
         self.diagnose()
@@ -670,6 +672,7 @@ class DeployedRef(Investigation):
 class Reproducing(Investigation):
     """A run past the gate, with its fix and the test for it committed."""
 
+    @remembered
     def approve(self, verdict="fix"):
         self.start()
         self.diagnose(DIAGNOSIS.replace("Verdict: fix", f"Verdict: {verdict}"))

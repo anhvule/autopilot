@@ -6,7 +6,7 @@ import sys
 import unittest
 from pathlib import Path
 
-from support import CONFIG, HARNESS, PLUGIN, Repo
+from support import CONFIG, HARNESS, PLUGIN, Repo, remembered
 from test_harness import PASSING_TEST, PR_BODY
 from test_verifier import SERVER, Claimed
 
@@ -29,15 +29,19 @@ class WithCI(Claimed):
 
     def setUp(self):
         super().setUp()
+        self.r.env["HARNESS_CI_WAIT"] = "0"
+        self.installed(self.config, self.adapter())
+
+    @remembered
+    def installed(self, config, adapter):
         r = self.r
-        r.env["HARNESS_CI_WAIT"] = "0"
         r.sh("git", "config", "remote.origin.url", "https://github.com/acme/repo.git")
         r.sh("git", "config", f"url.{r.origin}.insteadOf", "https://github.com/acme/repo.git")
-        if self.config:
+        if config:
             path = r.main / ".harness" / "config.toml"
-            path.write_text(self.config + path.read_text())
+            path.write_text(config + path.read_text())
         self.api(**{"repos/acme/harness": "false"})
-        code, out = r.h("bootstrap", "--policy", "solo", "--adapter", self.adapter(), "--ci", PIN)
+        code, out = r.h("bootstrap", "--policy", "solo", "--adapter", adapter, "--ci", PIN)
         self.assertEqual(code, 0, out)
         r.sh("git", "add", ".harness", ".github")
         r.sh("git", "commit", "-q", "-m", "harness")

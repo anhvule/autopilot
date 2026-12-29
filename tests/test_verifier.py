@@ -9,7 +9,7 @@ import urllib.request
 from pathlib import Path
 from unittest.mock import patch
 
-from support import AGENT_ENVS, CONFIG, FAKE_CLAUDE, HARNESS, Repo
+from support import AGENT_ENVS, CONFIG, FAKE_CLAUDE, HARNESS, Repo, remembered
 from test_harness import PASSING_TEST, LifecycleBase
 
 sys.path.insert(0, str(HARNESS.parent))
@@ -40,21 +40,30 @@ class Claimed(LifecycleBase):
         self.addCleanup(env.stop)
 
     def claim(self):
+        out = self.claimed_done()
+        self.held_elsewhere()
+        return out
+
+    @remembered
+    def claimed_done(self):
         self.deliver(self.start())
         code, out = self.r.h("done", "ABC-1")
         self.assertEqual(code, 0, out)
-        self.held_elsewhere()
         return out
 
     def held_elsewhere(self):
         """The run belongs to another live process, as when Autopilot or the owner starts the Verifier."""
-        proc = subprocess.Popen(["sleep", "300"])
+        proc = self.other_process()
         self.addCleanup(proc.wait)
         self.addCleanup(proc.kill)
+
+    def other_process(self):
+        proc = subprocess.Popen(["sleep", "300"])
         started = subprocess.run(["ps", "-o", "lstart=", "-p", str(proc.pid)], capture_output=True, text=True,
                                  env={**os.environ, "LC_ALL": "C"}).stdout.strip()
         (self.r.run_dir / ".lock").write_text(
             f"pid: {proc.pid}\nstarted: {started}\nsession_pid: {proc.pid}\nsession_started: {started}\n")
+        return proc
 
     def verify(self, *args):
         return self.r.h("verify", "ABC-1", *args)
@@ -312,14 +321,19 @@ class TeamRepo(Claimed):
     def setUp(self):
         super().setUp()
         self.config = self.r.main / ".harness" / "config.toml"
+        self.team()
+        self.good = self.config.read_text()
+        self.easy = CONFIG.replace("{test}", json.dumps("python3 -c \"print('Ran 3 tests')\""))
+
+    @remembered
+    def team(self):
         self.r.sh("git", "rm", "-rq", "--cached", ".harness")
         self.r.sh("git", "commit", "-q", "-m", "team repo")
         self.r.sh("git", "push", "-q", "origin", "main")
         with (self.r.main / ".git" / "info" / "exclude").open("a") as f:
             f.write(".harness/\n")
-        self.good = self.config.read_text()
-        self.easy = CONFIG.replace("{test}", json.dumps("python3 -c \"print('Ran 3 tests')\""))
 
+    @remembered
     def approve(self):
         code, out = self.r.h("approve-config")
         self.assertEqual(code, 0, out)

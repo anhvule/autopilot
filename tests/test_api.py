@@ -13,7 +13,7 @@ import unittest
 import urllib.request
 from pathlib import Path
 
-from support import CONTRACT, HARNESS, REPO_REALITY, Repo
+from support import CONTRACT, HARNESS, REPO_REALITY, Repo, remembered
 from test_harness import INTENT, PASSING_TEST, PR_BODY
 
 sys.path.insert(0, str(HARNESS.parent))
@@ -56,9 +56,13 @@ class ApiRepo(Repo):
     def __init__(self, **kwargs):
         kwargs.setdefault("test_cmd", _localhost_cmd())
         super().__init__(**kwargs)
+        self.env = {**self.env, "API_BEARER_TOKEN": TOKEN}
+        self.started()
+
+    @remembered
+    def started(self):
         cfg = self.main / ".harness" / "config.toml"
         cfg.write_text(cfg.read_text().replace("[repo]", API_CONFIG + "\n[repo]"))
-        self.env = {**self.env, "API_BEARER_TOKEN": TOKEN}
         self.h("init", "ABC-1")
 
 
