@@ -71,6 +71,7 @@ class Fake:
     def __init__(self):
         self.terminal, self.linear = FakeTerminal(), FakeLinear()
         self.tickets, self.states, self.existing_map, self.prs = [], {}, {}, {}
+        self.others, self.linear_reads = [], []  # tickets a pass's own query does not list; what Linear was asked
         self.archived, self.notes, self.t = set(), [], 1000.0
         self.heads, self.found, self.verified = {}, {}, []  # PR heads, stored Verifications, Verifier runs
         self.verdict = {"result": "pass", "problems": []}   # what the next Verifier run stores; None stores nothing
@@ -85,9 +86,16 @@ class Fake:
         self.finished, self.card_reads = [], []  # tokens in the Scorecards of finished runs, or why they cannot be read
 
     def candidates(self):
+        self.linear_reads.append("all")
         if self.linear_fails:
             raise self.linear_fails
         return self.tickets
+
+    def candidate(self, t):
+        self.linear_reads.append(t)
+        if self.linear_fails:
+            raise self.linear_fails
+        return next((found for found in self.tickets + self.others if found["id"] == t), None)
 
     def has_folder(self, path): return path not in self.no_folder
 
@@ -2760,6 +2768,566 @@ class Answer(unittest.TestCase):
         self.assertIn("`autopilot answer <T> --question <mark> --via <name>`", doc)
         for code in (self.APPLIED, self.FAILED, self.USAGE, self.LATE):
             self.assertRegex(doc, rf"(?m)^ +- `{code}`: ")
+
+
+class Start(unittest.TestCase):
+    """`autopilot start` asks for one ticket, and a pass takes the request (ADR 0008)."""
+    DONE, REFUSED, USAGE = 0, 1, 2  # as `answer` has them
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        env = mock.patch.dict(os.environ, {"HARNESS_HOME": str(self.root / "home")})
+        env.start()
+        self.addCleanup(env.stop)
+        self.path, self.requests = ap.home() / "ledger.json", ap.home() / "requests"
+        ap.home().mkdir(parents=True)
+        self.configure()
+        self.d = Fake()
+
+    def configure(self, cap=1, global_cap=3, interval=300):
+        (ap.home() / "config.toml").write_text(
+            f'owner = "me"\nglobal_cap = {global_cap}\ninterval = {interval}\n'
+            f'[repos.ios]\npath = "/r/ios"\nteam = "IOS"\ncap = {cap}\n[repos.api]\npath = "/r/api"\nprefix = "API"\n')
+
+    def call(self, *argv, deps=None):
+        """(exit code, stdout, stderr) of one `autopilot.py` command."""
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                code = ap.main(list(argv), deps or self.d)
+            except SystemExit as stop:  # argparse
+                code = stop.code
+        return code, out.getvalue(), err.getvalue()
+
+    def start(self, tid="IOS-1", deps=None):
+        """(exit code, its one line). The line is on stdout exactly when the exit is 0."""
+        code, out, err = self.call("start", tid, deps=deps)
+        said, silent = (out, err) if code == 0 else (err, out)
+        self.assertEqual(silent, "")
+        self.assertRegex(said, r"\A[^\n]+\n\Z")
+        return code, said.strip()
+
+    def asks(self, tid="IOS-1"):
+        code, said = self.start(tid)
+        self.assertEqual(code, self.DONE, said)
+        self.assertEqual(self.waiting(), sorted({*self.waiting(), tid}))
+        return said
+
+    def once(self):
+        code, out, err = self.call("run", "--once")
+        self.assertEqual((code, err), (0, ""))
+        return out
+
+    def waiting(self): return sorted(p.name for p in self.requests.iterdir()) if self.requests.exists() else []
+
+    def shown(self):
+        code, out, err = self.call("status", "--json")
+        self.assertEqual((code, err), (0, ""))
+        found = json.loads(out)
+        self.assertEqual(found["version"], 1)
+        return found
+
+    def shown_request(self, tid="IOS-1"):
+        """What `status --json` has on this waiting request, which is then nowhere else in it."""
+        found = self.shown()
+        self.assertNotIn(tid, [t["id"] for t in found["tickets"] + found["refusals"]])
+        [request] = [r for r in found.get("requests", []) if r["id"] == tid]
+        return request
+
+    def refusal(self, tid="IOS-1"):
+        found = self.shown()
+        self.assertNotIn("requests", found)
+        return next((r["reasons"] for r in found["refusals"] if r["id"] == tid), None)
+
+    def ledger(self, tickets, **more): self.path.write_text(json.dumps({"tickets": tickets, **more}))
+    def status(self, tid="IOS-1"): return ap.Ledger(self.path).tickets[tid]["status"]
+
+    def builds(self): return [t for t, text in self.d.terminal.sent if text.startswith("/harness:build ")]
+
+    MATE = [{"at": "2026-11-01", "editor": "me"}, {"at": "2026-11-02", "editor": "mate"}]
+
+    # a request and the pass that takes it
+    def test_a_ready_ticket_that_was_asked_for_is_picked_up_by_the_next_pass_once(self):
+        self.d.tickets = [ticket(1)]
+        said = self.asks("ios-1")
+        self.assertIn("IOS-1", said)
+        self.assertFalse(self.path.exists())
+        self.assertEqual(self.builds(), [])
+        self.assertRegex(self.shown_request()["asked_at"], r"^\d{4}-\d\d-\d\dT")
+        self.assertNotIn("waits_for", self.shown_request())  # no pass has looked yet
+        self.once()
+        self.assertEqual((self.status(), self.waiting()), ("dispatched", []))
+        self.assertNotIn("requests", self.shown())
+        self.once()
+        self.assertEqual((self.builds(), self.d.linear.started), (["IOS-1"], ["IOS-1"]))
+
+    def test_a_ticket_the_pass_does_not_list_is_read_and_picked_up(self):
+        """Linear lists at most 50 of the owner's tickets."""
+        self.d.others = [ticket(1)]
+        self.asks()
+        self.once()
+        self.assertEqual((self.status(), self.waiting()), ("dispatched", []))
+
+    def test_what_was_asked_for_goes_before_the_other_ready_tickets(self):
+        self.d.tickets = [ticket(1), ticket(2), ticket(3)]
+        self.asks("IOS-3")
+        self.asks("IOS-2")
+        self.configure(cap=2)
+        self.once()
+        self.assertEqual(sorted(self.builds()), ["IOS-2", "IOS-3"])
+
+    def test_a_request_holds_only_when_it_was_made(self):
+        self.d.tickets = [ticket(1, title="secret-title", description=ticket(1)["description"] + "- mc: secret-hub\n")]
+        self.asks()
+        self.assertRegex((self.requests / "IOS-1").read_text(), r"\A\d{4}-\d\d-\d\dT[0-9:]+[+-]\d\d:\d\d\Z")
+
+    # one set of checks
+    CHECKS = {
+        "not-assigned-to-owner": {"assignee": "mate"}, "ticket-closed": {"state_type": "completed"},
+        "state-is-triage": {"state_type": "triage"}, "state-is-duplicate": {"state_type": "duplicate"},
+        "ticket-archived": {"archived": True}, "no-ready-marker": {"description": READY_BODY},
+        "marker-is-later": {"description": READY_BODY + "\nOwner's notes\n- agent: later\n"},
+        "no-edit-history": {"description_history": []}, "last-edit-not-owner": {"description_history": MATE},
+        "no ## Repo reality table": {"description": "x\n\nOwner's notes\n- agent: ready\n"},
+        "no-repo": {"team": "ZZZ"}, "no-folder-api": {"team": "", "description": READY_BODY + "\nOwner's notes\n- agent: ready\n- repo: api\n"},
+        "blocked-by-IOS-9": {"blocked_by": [{"id": "IOS-9", "state_type": "started"}]}}
+
+    def test_each_failed_check_prints_its_reason_and_leaves_no_request(self):
+        self.d.no_folder = {"/r/api"}
+        for reason, wrong in self.CHECKS.items():
+            with self.subTest(reason):
+                self.d.others = [ticket(1, **wrong)]
+                code, said = self.start()
+                self.assertEqual(code, self.REFUSED)
+                self.assertIn(f"[{reason}]", said)
+                self.assertEqual(self.waiting(), [])
+        self.assertFalse(self.path.exists())
+
+    def test_the_pass_checks_a_request_again_with_the_same_answers(self):
+        self.d.no_folder = {"/r/api"}
+        for listed in (False, True):
+            for reason, wrong in self.CHECKS.items():
+                with self.subTest(reason, listed=listed):
+                    self.d.tickets, self.d.others, self.d.notes = [], [ticket(1)], []
+                    self.ledger({})
+                    self.asks()
+                    self.d.tickets, self.d.others = [[], [ticket(1, **wrong)]][::-1 if listed else 1]
+                    self.once()
+                    self.assertEqual((self.builds(), self.refusal(), self.waiting()), ([], [reason], []))
+                    self.assertEqual(self.d.notes, [f"not picked up IOS-1 [{reason}]"])
+
+    def test_a_pass_stays_silent_about_a_ticket_nobody_asked_for(self):
+        for reason in ("not-assigned-to-owner", "ticket-closed", "no-ready-marker"):
+            self.d.tickets = [ticket(1, **self.CHECKS[reason])]
+            self.once()
+            self.assertEqual((self.d.notes, self.refusal()), ([], None), reason)
+
+    def test_a_ticket_somebody_else_edited_since_is_told_also_when_it_was_refused_for_that_before(self):
+        self.d.tickets = [ticket(1, description_history=self.MATE)]
+        self.once()
+        self.d.tickets = [ticket(1, description=READY_BODY)]
+        self.ledger({}, refusals={"IOS-1": ["last-edit-not-owner", "no-repo"]})
+        self.d.tickets = [ticket(1)]
+        self.asks()
+        self.shown_request()  # the old reasons are not about this request
+        self.d.tickets, self.d.notes = [ticket(1, description_history=self.MATE)], []
+        self.once()
+        self.assertEqual((self.refusal(), self.builds()), (["last-edit-not-owner"], []))
+        self.assertEqual(self.d.notes, ["not picked up IOS-1 [last-edit-not-owner]"])
+
+    def test_work_that_is_there_already_is_adopted_before_the_blockers_are_looked_at(self):
+        self.d.tickets = [ticket(1, blocked_by=[{"id": "IOS-9", "state_type": "started"}])]
+        self.d.existing_map["IOS-1"] = "open PR"
+        self.once()
+        self.assertEqual(self.status(), "adopted")
+
+    def test_a_ticket_that_is_gone_or_has_another_id_now(self):
+        for now, reason in ((None, "no-such-ticket"), (ticket(7, id="API-7"), "is-now-API-7")):
+            with self.subTest(reason):
+                with mock.patch.object(self.d, "candidate", lambda t: now):
+                    code, said = self.start()
+                self.assertEqual((code, self.waiting()), (self.REFUSED, []))
+                self.assertIn(f"[{reason}]", said)
+                self.d.others = [ticket(1)]
+                self.asks()
+                with mock.patch.object(self.d, "candidate", lambda t: now):
+                    self.once()
+                self.assertEqual((self.refusal(), self.waiting(), self.builds()), ([reason], [], []))
+
+    # caps
+    def test_a_full_cap_keeps_the_request_and_the_ticket_starts_when_there_is_room(self):
+        for full, caps in (("repo-cap-ios", {}), ("global-cap", {"cap": 2, "global_cap": 1})):
+            with self.subTest(full):
+                self.d = Fake()
+                self.configure(**caps)
+                self.ledger({"IOS-9": {"status": "adopted", "repo": "ios", "active": True}})
+                self.d.states["IOS-9"] = {"done": False, "waiting": "", "pr": ""}
+                self.d.tickets = [ticket(1)]
+                self.assertIn(f"[{full}]", self.asks())
+                for _ in range(2):  # each is a new process, as after a restart
+                    self.once()
+                    self.assertEqual((self.waiting(), self.builds(), self.d.notes), (["IOS-1"], [], []))
+                    self.assertEqual(self.shown_request()["waits_for"], full)
+                self.d.states["IOS-9"]["done"] = True
+                self.once()
+                self.assertEqual((self.waiting(), self.builds()), ([], ["IOS-1"]))
+
+    def test_a_waiting_request_whose_ticket_fails_a_check_later_is_dropped_with_the_reason(self):
+        self.ledger({"IOS-9": {"status": "adopted", "repo": "ios", "active": True}})
+        self.d.states["IOS-9"] = {"done": False, "waiting": "", "pr": ""}
+        self.d.tickets = [ticket(1)]
+        self.asks()
+        self.once()
+        self.d.tickets = [ticket(1, description_history=self.MATE)]
+        self.once()
+        self.assertEqual((self.refusal(), self.waiting()), (["last-edit-not-owner"], []))
+
+    # a ticket Autopilot has
+    def test_asking_twice_starts_nothing_more(self):
+        self.d.tickets = [ticket(1)]
+        self.asks()
+        self.asks()
+        self.assertEqual(self.waiting(), ["IOS-1"])
+        self.once()
+        code, said = self.start()
+        self.assertEqual(code, self.DONE)
+        self.assertIn("dispatched", said)
+        self.once()
+        self.assertEqual((self.builds(), self.waiting()), (["IOS-1"], []))
+
+    def test_a_ticket_it_has_gets_its_status_and_linear_is_not_asked(self):
+        for status in sorted(STATUSES - ap.RETRYABLE):
+            self.ledger({"IOS-1": {"status": status, "repo": "ios", "detail": "what was\nsaid last"}})
+            code, said = self.start()
+            self.assertEqual((code, self.waiting()), (self.DONE, []), status)
+            self.assertIn(status, said)
+            self.assertIn("what was said last", said)
+        self.ledger({"IOS-1": {"status": "adopted", "repo": "ios", "verdict": "not-code"}})
+        self.assertIn("delivered (not-code)", self.start()[1])
+        self.assertEqual(self.d.linear_reads, [])
+
+    def test_a_failed_or_lost_ticket_needs_the_owners_reset(self):
+        self.d.tickets = [ticket(1)]
+        for status in sorted(ap.RETRYABLE):
+            self.ledger({"IOS-1": {"status": status, "repo": "ios", "detail": f"IOS-1 {status}: tmux down"}})
+            code, said = self.start()
+            self.assertEqual((code, self.waiting()), (self.REFUSED, []))
+            for part in (status, "tmux down", "autopilot reset IOS-1"):
+                self.assertIn(part, said)
+
+    def test_a_request_for_a_ticket_it_got_meanwhile_is_dropped(self):
+        self.d.tickets = [ticket(1)]
+        self.asks()
+        self.ledger({"IOS-1": {"status": "delivered", "repo": "ios", "verdict": "x"}})
+        self.d.states["IOS-1"] = {"done": True, "waiting": "", "pr": "p"}
+        self.assertNotIn("requests", self.shown())
+        self.once()
+        self.assertEqual((self.waiting(), self.builds()), ([], []))
+
+    def test_a_request_for_a_ticket_somebody_works_on_ends_in_an_adoption(self):
+        self.d.tickets = [ticket(1)]
+        self.asks()
+        self.d.existing_map["IOS-1"] = "open PR"
+        self.once()
+        self.assertEqual((self.status(), self.waiting(), self.builds()), ("adopted", [], []))
+
+    def test_reset_and_adopt_drop_the_request(self):
+        self.d.tickets = [ticket(1), ticket(2)]
+        for command in ("reset", "adopt"):
+            self.asks()
+            self.asks("IOS-2")
+            self.assertEqual(self.call(command, "ios-1")[0], 0)
+            self.assertEqual(self.waiting(), ["IOS-2"], command)
+        (self.root / "kept").write_text("x")
+        self.call("reset", "../../kept")
+        self.assertTrue((self.root / "kept").exists())
+
+    def test_a_pass_that_dies_at_the_dispatch_starts_it_once(self):
+        self.d.others = [ticket(1)]
+        for at, status in (("before send", "claimed"), ("prompt", "claimed")):
+            with self.subTest(at):
+                self.d.terminal = FakeTerminal()
+                self.ledger({})
+                self.asks()
+                self.d.terminal.die_at = at
+                with self.assertRaises(Killed):
+                    self.call("run", "--once")
+                self.assertEqual(self.status(), status)
+                self.d.terminal.die_at = None
+                self.d.terminal.windows.clear()
+                self.once()
+                self.once()
+                self.assertEqual((self.status(), self.builds(), self.waiting()), ("dispatched", ["IOS-1"], []))
+
+    def test_what_is_asked_again_during_the_pass_is_not_lost(self):
+        self.d.tickets = [ticket(1)]
+        self.asks()
+        self.d.tickets = [ticket(1, description_history=self.MATE)]
+
+        def fixed_and_asked_again(message):
+            self.d.tickets = [ticket(1)]
+            self.asks()
+        self.d.notify = fixed_and_asked_again  # after the check, and before the request is dropped
+        self.once()
+        self.assertEqual(self.waiting(), ["IOS-1"])
+        self.once()
+        self.assertEqual((self.builds(), self.waiting()), (["IOS-1"], []))
+
+    # what cannot be read
+    def test_an_id_that_is_no_plain_ticket_id_is_a_wrong_command_line(self):
+        for wrong in ("", "IOS", "7", "IOS-", "IOS-1 ", "IOS-1\n", "../IOS-1", "IOS-1/../../x", "/tmp/IOS-1", ".IOS-1", "IOS-1.json",
+                      "IOS_1", "IOS-\u0661", "\uff29OS-1", "-IOS-1"):
+            code, out, err = self.call("start", wrong)
+            self.assertEqual((code, out), (self.USAGE, ""), wrong)
+            self.assertIn("usage:", err)
+        self.assertEqual((self.d.linear_reads, self.requests.exists()), ([], False))
+
+    def test_a_request_that_cannot_be_read_does_not_stop_the_pass(self):
+        self.d.tickets = [ticket(1), ticket(2), ticket(3)]
+        self.configure(cap=3)
+        self.asks("IOS-2")
+        (self.requests / "IOS-1").write_bytes(b"\xff\xfe half")
+        (self.requests / "IOS-3").mkdir()
+        for name in (".IOS-4.123", "notes.txt", "ios-5", ".DS_Store"):
+            (self.requests / name).write_text("x")
+        self.assertEqual([sorted(r) for r in self.shown()["requests"]], [["id"], ["asked_at", "id"]])
+        self.once()
+        self.assertEqual(sorted(self.builds()), ["IOS-1", "IOS-2", "IOS-3"])
+        self.assertNotIn("requests", self.shown())
+
+    def test_a_requests_folder_that_cannot_be_read_does_not_stop_the_pass(self):
+        self.requests.write_text("no folder")
+        self.d.tickets = [ticket(1)]
+        self.once()
+        self.assertEqual(self.builds(), ["IOS-1"])
+        self.assertEqual(self.start("IOS-2")[0], self.REFUSED)
+        code, out, err = self.call("status", "--json")
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("requests", err)
+
+    def test_linear_out_of_reach_is_reported_and_leaves_no_request(self):
+        for error in (urllib.error.URLError("no network"), RuntimeError("authentication\nfailed"), ValueError("no JSON"), KeyError("state")):
+            self.d.linear_fails = error
+            code, said = self.start()
+            self.assertEqual((code, self.waiting()), (self.REFUSED, []))
+            self.assertIn("Linear cannot be read", said)
+
+    def test_linear_out_of_reach_keeps_the_requests_that_wait(self):
+        self.d.others = [ticket(1)]
+        self.asks()
+        self.d.linear_fails = urllib.error.URLError("no network")
+        self.assertEqual((self.start()[0], self.waiting()), (self.REFUSED, ["IOS-1"]))
+        self.d.linear_reads.clear()
+        self.once()
+        self.assertEqual((self.waiting(), self.d.linear_reads), (["IOS-1"], ["all"]))
+        self.assertEqual(self.shown_request()["waits_for"], "linear-cannot-be-read")
+        self.d.linear_fails = None
+        self.once()
+        self.assertEqual((self.waiting(), self.builds()), ([], ["IOS-1"]))
+
+    def test_one_ticket_that_cannot_be_read_costs_only_itself(self):
+        self.d.others, self.d.tickets = [ticket(1)], [ticket(2)]
+        self.asks()
+        with mock.patch.object(self.d, "candidate", side_effect=TimeoutError("slow")):
+            self.once()
+        self.assertEqual((self.waiting(), self.builds()), (["IOS-1"], ["IOS-2"]))
+        self.assertEqual(self.shown_request()["waits_for"], "linear-cannot-be-read")
+
+    def test_a_ledger_that_cannot_be_read_is_an_error_and_leaves_no_request(self):
+        self.d.tickets = [ticket(1)]
+        for text in ("", "[]", '{"tickets": []}', '{"tickets": {}, "requests": 5}'):
+            self.path.write_text(text)
+            code, said = self.start()
+            self.assertEqual((code, self.waiting()), (self.REFUSED, []), text)
+            self.assertIn("ledger.json", said)
+
+    def test_a_dry_run_names_a_waiting_request_and_leaves_it(self):
+        self.d.tickets = [ticket(1), ticket(2, description_history=self.MATE)]
+        self.asks()
+        self.requests.joinpath("IOS-2").write_text("")
+        for paused in (False, True):
+            if paused:
+                (ap.home() / "PAUSE").write_text("")
+            before = {p: (p.stat().st_mtime_ns, p.is_file() and p.read_bytes()) for p in self.root.rglob("*") if p.name != "autopilot.lock"}
+            code, out, _ = self.call("run", "--dry-run")
+            self.assertEqual(code, 0)
+            for tid in ("IOS-1", "IOS-2"):
+                self.assertIn(f"asked for: {tid}", out)
+            self.assertEqual({p: (p.stat().st_mtime_ns, p.is_file() and p.read_bytes()) for p in self.root.rglob("*") if p.name != "autopilot.lock"}, before)
+
+    # the loop
+    def loop(self, events, seconds=290):
+        """Let `run` loop on a clock of its own. `events` is {second: what happens then}. Gives when each pass began."""
+        passes, clock, left = [], [0.0], dict(events)
+        real = ap.Pass.run
+
+        def watched(this):
+            passes.append(clock[0])
+            real(this)
+
+        def sleep(n):
+            self.assertGreater(n, 0)
+            for at in sorted(at for at in left if at <= clock[0] + n):
+                clock[0] = max(clock[0], at)
+                left.pop(at)()
+            clock[0] += n
+            if clock[0] >= seconds:
+                raise Killed
+        with mock.patch.object(ap.Pass, "run", watched), mock.patch.object(ap.time, "sleep", sleep), self.assertRaises(Killed):
+            self.call("run")
+        return passes
+
+    def test_a_looping_run_takes_a_request_within_seconds_and_asks_linear_only_then(self):
+        self.d.others = [ticket(1)]
+        said = []
+        passes = self.loop({100: lambda: said.append(self.asks())})
+        self.assertEqual(len(passes), 2)
+        self.assertLess(passes[1] - 100, 10)
+        self.assertEqual((self.builds(), self.waiting()), (["IOS-1"], []))
+        self.assertEqual(self.d.linear_reads, ["all", "IOS-1", "all", "IOS-1"])  # the first IOS-1 is `start` itself
+        self.assertNotIn("waits", said[0])
+
+    def test_the_interval_holds_for_everything_else(self):
+        self.assertEqual(self.loop({}, seconds=950), [0, 300, 600, 900])
+        self.configure(interval=2)
+        self.assertEqual(self.loop({}, seconds=7), [0, 2, 4, 6])
+
+    def test_a_request_that_waits_for_a_cap_makes_one_pass_and_not_one_every_few_seconds(self):
+        self.ledger({"IOS-9": {"status": "adopted", "repo": "ios", "active": True}})
+        self.d.states["IOS-9"] = {"done": False, "waiting": "", "pr": ""}
+        self.d.others = [ticket(1)]
+        passes = self.loop({100: self.asks}, seconds=650)
+        self.assertEqual(len(passes), 3, passes)
+        self.assertEqual((self.waiting(), self.builds()), (["IOS-1"], []))
+
+    def test_a_request_made_during_a_pass_is_seen_after_it(self):
+        self.d.others, self.d.tickets = [ticket(1, id="API-1")], [ticket(2, description_history=self.MATE)]
+        self.d.notify = lambda message: self.asks("API-1")  # the pass has read the requests by then
+        passes = self.loop({})
+        self.assertEqual(len(passes), 2, passes)
+        self.assertLess(passes[1], 10)
+        self.assertEqual(self.builds(), ["API-1"])
+
+    def test_paused_nothing_starts_and_there_is_no_pass_every_few_seconds(self):
+        (ap.home() / "PAUSE").write_text("")
+        self.d.others, said = [ticket(1)], []
+        passes = self.loop({100: lambda: said.append(self.asks())})
+        self.assertLessEqual(len(passes), 2)
+        self.assertIn("paused", said[0])
+        self.assertEqual((self.waiting(), self.builds()), (["IOS-1"], []))
+        self.assertEqual(self.shown_request()["waits_for"], "paused")
+        (ap.home() / "PAUSE").unlink()
+        self.once()
+        self.assertEqual((self.waiting(), self.builds()), ([], ["IOS-1"]))
+
+    def test_it_says_when_no_loop_is_running(self):
+        self.d.tickets = [ticket(1)]
+        self.assertIn("no `autopilot run` is looping", self.asks())
+        for left in ("999999999 Tue Dec 29 10:00:00 2026", f"{os.getpid()} Tue Dec 29 10:00:00 1998", str(os.getpid()), "x", ""):
+            (ap.home() / "loop").write_text(left)  # a loop that was killed, and maybe its pid is another process now
+            self.assertIn("no `autopilot run` is looping", self.asks(), left)
+        (ap.home() / "loop").unlink()
+        self.once()
+        self.assertFalse((ap.home() / "loop").exists())  # one pass is no loop
+        self.loop({})
+        self.assertFalse((ap.home() / "loop").exists())
+
+    def test_it_never_touches_the_lock(self):
+        """Even a lock tried for a moment would make a `run` that starts just then fail."""
+        import fcntl
+        self.d.tickets = [ticket(1)]
+        lock = ap.home() / "autopilot.lock"
+        with mock.patch.object(ap.fcntl, "flock", side_effect=AssertionError("the lock was asked for")):
+            self.asks()
+        self.assertFalse(lock.exists())
+        with lock.open("w") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            self.asks()
+
+    def test_two_processes_a_loop_with_an_interval_of_300_and_a_start(self):
+        """The real loop, with real sleeps and a real lock. Only Linear, the terminal and the harness are fakes."""
+        code = (f"import sys; sys.path.insert(0, {str(Path(__file__).resolve().parent)!r}); import selftest as s\n"
+                "d = s.Fake(); d.others = [s.ticket(1)]\ns.ap.main(['run'], d)")
+        loop = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        self.addCleanup(loop.communicate)
+        self.addCleanup(loop.kill)
+
+        def until(what, seconds):
+            end = ap.time.monotonic() + seconds
+            while not what():
+                self.assertIsNone(loop.poll(), "the loop ended")
+                self.assertLess(ap.time.monotonic(), end, "not in time")
+                ap.time.sleep(0.05)
+        until(self.path.exists, 30)  # its first pass is over
+        self.d.others = [ticket(1)]
+        code, said = self.start()
+        self.assertEqual(code, self.DONE)
+        self.assertNotIn("no `autopilot run`", said)
+        until(lambda: "IOS-1" in ap.Ledger(self.path).tickets and not self.waiting(), 10)
+
+    # on the shape Linear returns
+    def linear(self, pages=None, **wrong):
+        """Deps whose one ticket comes from Linear's own answer. A field the query does not ask for is not in it."""
+        def page(n):
+            return {"nodes": pages[n], "pageInfo": {"hasNextPage": n + 1 < len(pages), "endCursor": str(n + 1)}}
+
+        def q(query, variables):
+            if "after" in query:
+                return {"issue": {"history": page(int(variables["a"]))}}
+            self.assertEqual(variables, {"i": "IOS-1"})
+            return {"issue": {name: value for name, value in node.items() if re.search(rf"\b{name}\b", query)}}
+        pages = pages or [[{"createdAt": "2026-03-01", "updatedDescription": None, "descriptionUpdatedBy": None}]]
+        node = {"identifier": "IOS-1", "title": "t", "description": ticket(1)["description"], "createdAt": "2026-01-01",
+                "archivedAt": None, "creator": {"id": "me"}, "state": {"type": "unstarted"}, "assignee": {"id": "me"},
+                "team": {"key": "IOS"}, "history": page(0), "inverseRelations": {"nodes": []}, **wrong}
+        client, deps = ap.Linear(token="fake"), Fake()
+        client.q = q
+        deps.candidate = client.candidate
+        return deps
+
+    def test_the_issue_it_reads_from_linear_has_every_field_the_checks_need(self):
+        def edit(*who): return {"createdAt": "2026-02-01", "updatedDescription": True, "descriptionUpdatedBy": [{"id": w} for w in who]}
+        move = {"createdAt": "2026-03-01", "updatedDescription": None, "descriptionUpdatedBy": None}
+
+        def blocks(kind, state): return {"nodes": [{"type": kind, "issue": {"identifier": "IOS-9", "state": {"type": state}}}]}
+        for reason, how in {
+            "": {}, " ": {"pages": [[edit("me")]], "creator": {"id": "mate"}},
+            "  ": {"inverseRelations": blocks("blocks", "completed")}, "   ": {"inverseRelations": blocks("related", "started")},
+            "not-assigned-to-owner": {"assignee": None}, "ticket-closed": {"state": {"type": "canceled"}},
+            "state-is-triage": {"state": {"type": "triage"}}, "ticket-archived": {"archivedAt": "2026-03-01"},
+            "no-ready-marker": {"description": None}, "last-edit-not-owner": {"pages": [[edit("mate")]]},
+            "last-edit-not-owner ": {"pages": [[move] * 50, [move] * 50, [edit("mate")]]},
+            "last-edit-not-owner  ": {"pages": [[edit("me", "mate")]]}, "last-edit-not-owner   ": {"creator": None},
+            "no-repo": {"team": {"key": "ZZZ"}}, "blocked-by-IOS-9": {"inverseRelations": blocks("blocks", "started")},
+        }.items():
+            with self.subTest(reason, how=how):
+                code, said = self.start(deps=self.linear(**how))
+                if reason.strip():
+                    self.assertEqual((code, self.waiting()), (self.REFUSED, []), said)
+                    self.assertIn(f"[{reason.strip()}]", said)
+                else:
+                    self.assertEqual((code, self.waiting()), (self.DONE, ["IOS-1"]), said)
+
+    def test_a_ticket_linear_does_not_know(self):
+        """Linear answers that with an error, not with nothing. Any other error is no answer about the ticket."""
+        client = ap.Linear(token="fake")
+        for said in ("Entity not found: Issue", "Entity not found: Issue - Could not find referenced Issue."):
+            with mock.patch.object(client, "q", side_effect=RuntimeError(said)):
+                self.assertIsNone(client.candidate("IOS-1"))
+        with mock.patch.object(client, "q", return_value={"issue": None}):
+            self.assertIsNone(client.candidate("IOS-1"))
+        with mock.patch.object(client, "q", side_effect=RuntimeError("Authentication required")), self.assertRaises(RuntimeError):
+            client.candidate("IOS-1")
+
+    def test_the_skill_describes_it(self):
+        doc = (ap.PLUGIN / "skills" / "autopilot" / "SKILL.md").read_text()
+        part = doc.split("autopilot start <T>")[1].split("\n- **")[0]
+        for text in ("`0`", "`1`", "`2`", "reset", "`requests`", "PAUSE"):
+            self.assertIn(text, part)
+        for name in ("requests", "asked_at", "waits_for"):
+            self.assertIn(f"`{name}`", doc)
 
 
 if __name__ == "__main__":
