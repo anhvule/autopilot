@@ -181,7 +181,7 @@ Present in-tree (not only vocabulary). Machine config defaults under `~/.harness
 - Skill: [`/harness:autopilot`](../skills/autopilot/SKILL.md) → [`autopilot/autopilot.py`](../autopilot/autopilot.py).
 - State: `~/.harness/autopilot/` — `config.toml`, `ledger.json`, `events.log`, `autopilot.lock`, optional `PAUSE`.
 - CLI: `check` (config valid) · `run` [`--once`] [`--dry-run`] · `status` · `adopt <T>` · `reset <T>` · `ticket <T> --contract <file>` (read one Linear issue and write a contract).
-- Picks tickets only after `trigger.check` passes; claims in the ledger before opening a terminal (`claimed` → `dispatched` → `running` ⇄ `blocked` → `delivered` → `cleaning` → `cleaned`; hand-started runs become `adopted`). A delivered PR that goes red in CI or conflicts with its base is `blocked` until it is green again (PR watch).
+- Picks tickets only after `trigger.check` passes; claims in the ledger before opening a terminal (`claimed` → `dispatched` → `running` ⇄ `blocked` → `delivered` → `cleaning` → `cleaned`; hand-started runs become `adopted`). A delivered PR that goes red in CI or conflicts with its base is `blocked` until it is green again (PR watch). A run that reaches its repo's `token_cap` or `hours_cap` is told to stop and is `blocked` until the owner answers (Run cap).
 - Drives builds through [`autopilot/terminal.py`](../autopilot/terminal.py) (tmux first: one window per ticket id). Never writes into a run folder or decides product questions; one Linear write per ticket (move to “started”).
 
 ### Tower

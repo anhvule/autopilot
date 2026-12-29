@@ -7,7 +7,8 @@ Machine config and state live in ~/.harness/autopilot/ (override with $HARNESS_H
 config.toml · ledger.json · events.log · autopilot.lock · PAUSE. It never decides product questions, never
 writes into a run folder, and writes to Linear once per ticket: the move to "started". A run's `done` is only a
 claim: the Autopilot runs the Verifier on it, and calls the ticket delivered when the Verification passes. It watches
-a delivered PR until the merge, and says when a check fails or the PR conflicts with its base.
+a delivered PR until the merge, and says when a check fails or the PR conflicts with its base. A run that reaches
+its repo's token or hours cap is told to stop and waits on the owner; it is never killed.
 """
 from __future__ import annotations
 
@@ -22,6 +23,7 @@ py311.reexec()  # before any 3.11-only import (ADR 0004)
 import argparse
 import fcntl
 import json
+import math
 import re
 import subprocess
 import time
@@ -31,6 +33,8 @@ from pathlib import Path
 PLUGIN = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PLUGIN / "skills" / "build" / "scripts"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import core  # noqa: E402
+import learn  # noqa: E402
 import pr_health  # noqa: E402
 import tracker  # noqa: E402
 import trigger  # noqa: E402
@@ -41,6 +45,7 @@ LIVE = {"claimed", "dispatched", "running", "blocked", "cleaning"}
 RETRYABLE = {"failed", "lost"}  # these wait for the owner's `reset`, and only then start again
 GRACE_SECONDS = 600
 VERIFY_SECONDS = 2 * 60 * 60  # a pass waits for the Verifier, so one that hangs must end
+RUN_CAPS = {"tokens": "token_cap", "hours": "hours_cap"}  # each one's key in [repos.<name>], in the order they are told
 
 
 def home() -> Path:
@@ -62,6 +67,18 @@ def load_config(path: Path | None = None) -> dict:
         if not repo.get("path"):
             raise SystemExit(f"config: [repos.{name}] needs a path")
     return cfg
+
+
+def run_caps(cfg: dict, rec: dict) -> dict:
+    """The caps this ticket's run has: {"tokens": n, "hours": n}, without the ones that are not set."""
+    repo = cfg["repos"][rec["repo"]]
+    return {cap: repo[key] for cap, key in RUN_CAPS.items() if key in repo}
+
+
+def cap_problems(cfg: dict) -> list[str]:
+    return [f"[repos.{name}] {key} must be a positive number, not {repo[key]!r}"
+            for name, repo in cfg["repos"].items() for key in RUN_CAPS.values() if key in repo
+            and not (type(repo[key]) in (int, float) and math.isfinite(repo[key]) and repo[key] > 0)]
 
 
 class Ledger:
@@ -264,6 +281,25 @@ class Real:
         except subprocess.TimeoutExpired:
             return f"the Verifier ran for {VERIFY_SECONDS // 3600} hours and was stopped"
         return ((p.stdout + p.stderr).strip().splitlines() or ["the Verifier said nothing"])[-1]
+
+    def run_tokens(self, repo_path: str, ticket: str) -> int | None:
+        """Tokens this run has used in all its sessions; None when nobody can say.
+
+        cache_read is left out: it dwarfs the rest and costs a fraction. It reads every transcript of the repo,
+        about 0.2 s for 90 MB, so a pass asks once per run.
+        """
+        try:
+            run = core.Run(ticket, Path(repo_path))
+            found = learn.transcript_tokens(run, run.state())
+        except Exception:  # noqa: BLE001  a transcript that is gone or odd is unknown, and must not end the loop
+            return None
+        return found["input"] + found["output"] + found["cache_write"] if isinstance(found, dict) else None
+
+    def wait_on_owner(self, repo_path: str, ticket: str, reason: str) -> str:
+        """Record an owner wait on the run, through the harness. '' when it is recorded, or why it was refused."""
+        p = subprocess.run([sys.executable, str(HARNESS), "wait", ticket, "owner", reason], cwd=repo_path,
+                           capture_output=True, text=True)
+        return "" if p.returncode == 3 else ((p.stdout + p.stderr).strip().splitlines() or ["the harness said nothing"])[-1]
 
     def run_used_at(self, repo_path: str, ticket: str) -> float:
         """When a session last held this run: `init` and the heartbeat both write its lock file."""
@@ -510,6 +546,7 @@ class Pass:
         """An adopted run is never dispatched or driven, but while it is live it uses up a cap slot."""
         s = self.d.harness_state(self.cfg["repos"][rec["repo"]]["path"], tid)
         active = bool(s and not s["done"])
+        self.count_usage(tid, rec, working=active and not s["waiting"])  # for the board: it is never capped
         if rec.get("active") != active:
             rec["active"] = active
             self.save()
@@ -536,6 +573,7 @@ class Pass:
                 self.event(f"{tid}: no run state {GRACE_SECONDS // 60} min after dispatch", notify=True)
             return
         if s["done"]:
+            self.count_usage(tid, rec, working=False)
             state = self.d.pr_state(path, s["pr"]) if s["pr"] else ""
             if state == "UNKNOWN":
                 return print(f"{tid}: cannot read the state of {s['pr']}; trying again on the next pass")
@@ -557,17 +595,75 @@ class Pass:
         """A run that is not over: it waits on the owner, has a claim back from the Verifier, or is working."""
         if rec.pop("pr_health", None):
             rec["status"] = "delivered"  # blocked by the PR watch: it asked nothing, so this is no answer to it
+        working = not s["waiting"] and term in ("busy", "idle")
+        self.count_usage(tid, rec, working)
         if s["waiting"]:
             if rec["status"] != "blocked":
                 self.set_status(tid, rec, "blocked", f"{tid} needs you: {s['waiting_reason']}", notify=True)
+        elif working and self.stop_at_cap(tid, rec):
+            return
         elif s.get("returned") and rec.get("returned") != s["returned"]:
             self.hand_back(tid, rec, s, term)
         elif rec["status"] != "running":
-            if rec["status"] == "blocked" and term == "idle":  # answered from Tower: nobody has told the run
+            # Answered from Tower: nobody has told the run. A busy one was told in its window, but after a run cap
+            # the message to stop may still be queued there, and the run would obey it after the answer.
+            if rec["status"] == "blocked" and (term == "idle" or term == "busy" and rec.get("run_cap")):
                 if self.dry:
                     return print(f"would tell {tid} to go on")
                 self.d.terminal.send(tid, f"/harness:build {tid} --unattended --answered")
             self.set_status(tid, rec, "running", f"{tid} running")
+
+    def count_usage(self, tid: str, rec: dict, working: bool) -> None:
+        """Keep what the run has used on its record, as `usage`: `tokens`, and the `seconds` it was seen working.
+
+        `seen` is the last pass that saw it working; without one the clock stands still. Of a longer time between two
+        passes only two intervals count: Autopilot was off or busy, and nobody can say what the run did.
+        """
+        caps = run_caps(self.cfg, rec)
+        if not working or not caps:
+            rec.get("usage", {}).pop("seen", None)
+            return
+        now = self.d.now()
+        use = rec.setdefault("usage", {"seconds": 0, "seen": rec.get("claimed_at", now)})
+        most = 2 * self.cfg.get("interval", DEFAULTS["interval"])
+        use["seconds"] += min(max(now - use.get("seen", now), 0), most)
+        use["seen"] = now
+        tokens = self.d.run_tokens(self.cfg["repos"][rec["repo"]]["path"], tid) if "tokens" in caps else None
+        if tokens is not None:
+            use["tokens"] = tokens
+
+    def stop_at_cap(self, tid: str, rec: dict) -> bool:
+        """At a run cap: record an owner wait, tell the run once to stop, and tell the owner. True when it did.
+
+        Nothing is closed or interrupted. `capped` keeps the caps it was stopped at, so the owner's answer lets it go
+        on past them. A higher cap holds again.
+        """
+        caps, use, told = run_caps(self.cfg, rec), rec.get("usage", {}), rec.get("capped", {})
+        used = {"tokens": use.get("tokens", 0), "hours": use.get("seconds", 0) / 3600}
+        over = [cap for cap in caps if used[cap] >= caps[cap] > told.get(cap, 0)]
+        if not over:
+            return False
+        reason = f"run cap: {over[0]}"
+        shown = {"tokens": f"{used['tokens']:,}", "hours": f"{used['hours']:.1f}"}
+        amounts = " and ".join(f"{shown[cap]} of {f'{caps[cap]:,}'.removesuffix('.0')} {cap}" for cap in over)
+        if self.dry:
+            print(f"would tell {tid} to stop: {reason} · {amounts}")
+            return True
+        path = self.cfg["repos"][rec["repo"]]["path"]
+        now = self.d.harness_state(path, tid)
+        if not now or now["done"] or now["waiting"]:
+            return True  # it stopped by itself meanwhile, and its own question must not be overwritten
+        refused = self.d.wait_on_owner(path, tid, reason)
+        rec["capped"] = {**told, **{cap: caps[cap] for cap in over}}
+        self.d.terminal.send(tid, f"Autopilot: {tid} has reached its {reason} ({amounts}). Stop now, start nothing new, "
+                             "and wait for the owner. " + ("The harness could not record the wait." if refused else
+                                                           "The wait is already recorded: do not record or clear one."))
+        if refused:  # blocked with no wait would read as answered on the next pass
+            self.set_status(tid, rec, "running", f"{tid} {reason} · {amounts}. It was told to stop, but the harness "
+                            f"refused to record the wait ({refused}): answer it in its window", notify=True)
+        else:
+            self.set_status(tid, rec, "blocked", f"{tid} needs you: {reason} · {amounts}", notify=True, run_cap=reason)
+        return True
 
     def hand_back(self, tid: str, rec: dict, s: dict, term: str) -> None:
         """Tell the run, once, that its claim failed. The findings are in its run folder."""
@@ -643,8 +739,10 @@ class Pass:
                       else f"conflicts with {now['base']}")
             health = {"health": now["health"], "failing": now["failing"], "reason": reason}
             if kept.get("health") == now["health"]:
-                rec["pr_health"] = health
-                return self.save()
+                if kept != health:
+                    rec["pr_health"] = health
+                    self.save()
+                return
             text = (f"{reason} · {pr} at {head[:12]}" if kept or rec["status"] == "delivered"
                     else f"delivered {pr} but {reason}")
             self.set_status(tid, rec, "blocked", f"{tid} {text}", notify=True, health=health)
@@ -669,11 +767,13 @@ class Pass:
             self.set_status(tid, rec, "blocked", f"{tid} cleanup did not finish: look at its window", notify=True)
 
     def set_status(self, tid: str, rec: dict, status: str, text: str, notify: bool = False,
-                   health: dict | None = None) -> None:
+                   health: dict | None = None, run_cap: str = "") -> None:
+        """`health` and `run_cap` say why it is blocked, so they go with the next status."""
         rec["status"], rec["detail"] = status, text
-        rec.pop("pr_health", None)
-        if health:
-            rec["pr_health"] = health
+        for name, why in (("pr_health", health), ("run_cap", run_cap)):
+            rec.pop(name, None)
+            if why:
+                rec[name] = why
         self.save()
         self.event(text, notify=notify or status in ("lost", "failed"))
 
@@ -686,13 +786,20 @@ class Pass:
 
 # ---------------------------------------------------------------- CLI
 
+def usage_text(use: dict) -> str:
+    return " · ".join([f"{use['tokens']:,} tokens"] * ("tokens" in use) + [f"{use['seconds'] / 3600:.1f} h"]) if use else "-"
+
+
 def board(ledger: Ledger) -> str:
-    rows = [(t, r["repo"], r.get("ai", "-"), f"delivered ({r['verdict']})" if r.get("verdict") else
-             f"{r['status']} ({r['pr_health']['reason']})" if r.get("pr_health") else r["status"])
-            for t, r in sorted(ledger.tickets.items())]
-    w = [max(len(str(r[i])) for r in rows + [("ticket", "repo", "ai", "status")]) for i in range(4)]
-    fmt = "  ".join(f"{{:<{x}}}" for x in w)
-    return "\n".join([fmt.format("ticket", "repo", "ai", "status"), *(fmt.format(*r) for r in rows)])
+    rows = [("ticket", "repo", "ai", "status", "usage")]
+    for t, r in sorted(ledger.tickets.items()):
+        why = r["pr_health"]["reason"] if r.get("pr_health") else r.get("run_cap")
+        status = f"delivered ({r['verdict']})" if r.get("verdict") else f"{r['status']} ({why})" if why else r["status"]
+        rows.append((t, r["repo"], r.get("ai", "-"), status, usage_text(r.get("usage", {}))))
+    if all(r[4] == "-" for r in rows[1:]):  # usage is counted only in a repo with a cap
+        rows = [r[:4] for r in rows]
+    fmt = "  ".join(f"{{:<{max(len(str(cell)) for cell in column)}}}" for column in zip(*rows))
+    return "\n".join(fmt.format(*r) for r in rows)
 
 
 def cmd_ticket(ticket: str, dest: str, linear=None) -> int:
@@ -740,6 +847,7 @@ def main(argv: list[str] | None = None, deps=None) -> int:
     if a.cmd == "check":
         problems = [f"[repos.{n}] path {r['path']} is not a git checkout" for n, r in cfg["repos"].items()
                     if not (Path(r["path"]) / ".git").exists()]
+        problems += cap_problems(cfg)
         problems += [] if cfg["owner"] else ["config: owner (Linear user id) is empty"]
         problems += [] if cfg["repos"] else ["config: no [repos.*] defined"]
         print("\n".join(problems) or "OK")
@@ -764,6 +872,9 @@ def main(argv: list[str] | None = None, deps=None) -> int:
         print(f"{a.cmd} {t}")
         return 0
 
+    if problems := cap_problems(cfg):
+        print("\n".join(problems), file=sys.stderr)
+        return 1
     home().mkdir(parents=True, exist_ok=True)
     lock = (home() / "autopilot.lock").open("w")
     try:
