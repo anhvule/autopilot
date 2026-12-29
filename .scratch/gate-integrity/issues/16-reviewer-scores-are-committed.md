@@ -4,7 +4,7 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** done (closed by the owner without the baseline scores)
+**Status:** done (closed by the owner without the baseline scores; they were added on 2026-12-29)
 
 **Decided by the owner, 2026-12-27:**
 
@@ -17,7 +17,7 @@
 
 - The scoring is postponed. The PR into `main` does not wait for it, and this ticket stays open until `evals/scores.json` is committed.
 
-**Closed by the owner, later on 2026-12-28:** there is no machine to run the scoring on now, so the ticket closes with its scoring box open. The reviewers have still never been scored. The three commands in the handoff work whenever the owner wants the scores.
+**Closed by the owner, later on 2026-12-28:** there is no machine to run the scoring on now, so the ticket closes with its scoring box open. The reviewers had still never been scored then. The three commands in the handoff work whenever the owner wants the scores.
 
 **The scores came later, on 2026-12-29,** through [live-proving 02](../../live-proving/issues/02-reviewer-baseline-scores.md), which has the figures. `evals/scores.json` is committed, so CI now fails on a missing or out-of-date score, for as long as that file is there.
 

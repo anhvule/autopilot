@@ -36,7 +36,7 @@ Tickets 23 (a Team repo's config) and 24 (the done gates nobody rechecks) were a
 | `fresh-eyes-reviewer` | 10 of 11 | `old-bug` | none |
 | `security-reviewer` | 5 of 11 | six that are not security bugs | none |
 
-CI now fails when a score is out of date.
+CI now fails when a score is out of date. `main` has no branch protection, so a red check is seen but does not block a merge.
 
 21 was two pull requests, as the owner decided, and both were merged on 2026-12-27: #108 (the protocol, the registry, and everything outside the guard's rules), then #109 (the guard is a plain module, with its iOS and API rules in their adapters).
 

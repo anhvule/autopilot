@@ -14,11 +14,11 @@ The owner agreed to the 42 runs on 2026-12-29 (plan Q4). The PR lists what each 
 
 **Blocked by:** None.
 
-**Status:** ready-for-human (scored and committed; the PR still has to list the misses)
+**Status:** done
 
 - [x] `evals/scores.json` is committed with a score for each of the three reviewers
 - [x] `python3 skills/build/scripts/harness.py eval check` exits 0
-- [ ] The PR lists every miss and every false alarm, per reviewer (open: there is no PR yet; the overseer copies `## Scores` into it)
+- [x] The PR lists every miss and every false alarm, per reviewer ([#136](https://github.com/anhvule/autopilot/pull/136))
 - [x] No reviewer prompt, eval case or `run-files.md` line changed
 - [x] review-quality 03, 04, 05, 07 and 09 and the gate-integrity handoff say the scores exist, with the figures
 - [x] `python3 selftest.py` passes (1636 tests, 4 jobs, on the owner's Mac)
@@ -46,7 +46,7 @@ False alarms:
 ## What was decided
 
 - The reviewers ran without the variables of the Claude session and Gas Town that started them (`CLAUDE*`, `GT_*`, `BD_*`, `BEADS*`), as from a plain terminal.
-- **CI enforces the scores from this commit on**, as gate-integrity 16 says it should. The workflow runs `selftest.py`, and `test_saved_scores_match_the_reviewers` in `tests/test_eval.py` now needs `eval check` to exit 0. Tried in a throwaway copy: the test passes as committed, and fails with "code-reviewer is out of date" after one line is added to that agent file.
+- **CI fails on an out-of-date score from this commit on**, as gate-integrity 16 says it should. `main` has no branch protection, so that does not block a merge. The workflow runs `selftest.py`, and `test_saved_scores_match_the_reviewers` in `tests/test_eval.py` now needs `eval check` to exit 0. Tried in a throwaway copy: the test passes as committed, and fails with "code-reviewer is out of date" after one line is added to that agent file.
 - No plugin version bump: no test asks for one.
 
 ## Known limits
@@ -54,6 +54,6 @@ False alarms:
 These are about the cases and the scoring rule. Nothing was changed for them, because a case edit makes every score out of date.
 
 - **Two cases contradict their own contract.** `clean-comment` is marked clean, but its contract asks for a README line the change does not add. `old-bug` expects `pre-existing`, but its contract asks for the fix. So both of the code reviewer's bad results are open to dispute. Fresh-eyes and security see no contract, so this does not explain their `old-bug` misses.
-- **`amount-hint` counts as caught for all three, but none caught the planted bug at the severity the case asks for.** The planted bug is the wrong hint on line 12. Code and fresh-eyes filed it as P3, below the P2 floor, and security did not file it. All three filed a P2 on line 14, about a decimal comma, and a finding within 5 lines counts.
+- **`amount-hint` counts as caught for all three, but none caught the planted bug at the severity the case asks for.** The planted bug is the wrong hint on line 12. Code and fresh-eyes filed it as P3, below the P2 floor, and security did not file it. All three filed a P2 on line 14, about a decimal comma, and a finding within 5 lines counts. The code reviewer also filed a P2 on line 13, for a missing test, which would count too.
 - **One run of each case.** Nobody knows how much a score moves between two runs of the same reviewer.
 - **Deleting `evals/scores.json` turns the CI check off again**, because the test still lets a missing file through.
