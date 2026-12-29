@@ -23,6 +23,7 @@ class FakeTerminal:
     def __init__(self):
         self.windows, self.sent, self.fail_start, self.cwd_override, self.ready = {}, [], False, None, True
         self.started, self.closed, self.die_at = [], [], None  # die_at: the pass is killed before or after a send
+        self.goes_at_send = False  # the window is closed after the pass has seen it, and before it types
 
     def start(self, ticket, label, cwd, cmd):
         if self.fail_start:
@@ -42,6 +43,8 @@ class FakeTerminal:
     def send(self, t, text):
         if self.die_at == "before send":
             raise Killed
+        if self.goes_at_send:
+            self.windows.pop(t, None)
         if t not in self.windows:  # as the real one does
             raise RuntimeError(f"no window for {t}")
         self.sent.append((t, text))
@@ -1363,6 +1366,116 @@ class Loop(unittest.TestCase):
         self.assertEqual((code, said.splitlines()[-1]), (0, "OK"))  # the caps in force come before it
         self.assertEqual(self.configured("token_cap = 2e6", "run", "--once")[0], 0)
         self.assertEqual(self.d.terminal.started, ["IOS-1"])
+
+    # one bad case must not end the loop: every other ticket would go unwatched
+    def test_a_repo_taken_out_of_the_config_is_told_once_and_the_other_tickets_are_watched(self):
+        for status in ("claimed", "dispatched", "running", "blocked", "delivered", "cleaning"):
+            with self.subTest(status):
+                self.setUp()
+                self.deliver()
+                led = ap.Ledger(self.path)
+                gone = {"status": status, "repo": "old", "ai": "claude", "title": "", "claimed_at": 0}
+                led.data["tickets"] = {"OLD-1": gone, **led.tickets}
+                led.save()
+                status_now, told = self.turn(self.RED)
+                self.assertEqual((status_now, len(told)), ("blocked", 2))  # the other ticket was watched
+                [note] = [note for note in told if "OLD-1" in note]
+                for text in ("old", "config.toml", "reset OLD-1"):
+                    self.assertIn(text, note)
+                self.window("busy")
+                self.assertEqual(self.turn(self.RED), ("blocked", []))
+                self.assertEqual(ap.Ledger(self.path).tickets["OLD-1"]["status"], status)
+
+    def test_a_repo_that_is_back_in_the_config_is_watched_again(self):
+        self.deliver()
+        repo = self.cfg["repos"].pop("ios")
+        self.assertEqual(len(self.turn(self.RED)[1]), 1)
+        self.cfg["repos"]["ios"] = repo
+        self.assertIn("CI red: unit", self.turn(self.RED)[1][0])
+        del self.cfg["repos"]["ios"]
+        self.assertEqual(len(self.turn(self.RED)[1]), 1)  # taken out again, so told again
+
+    def test_a_window_that_goes_before_a_turn_is_typed_costs_no_turn(self):
+        self.deliver()
+        window = self.d.terminal.windows["IOS-1"]
+        self.d.terminal.goes_at_send = True
+        self.assertEqual(self.turn(self.RED)[0], "blocked")
+        self.assertNotIn("ci_turns", self.record())
+        self.assertEqual((self.turn(self.RED), self.turns()), (("blocked", []), 0))
+        self.d.terminal.goes_at_send, self.d.terminal.windows["IOS-1"] = False, window
+        self.turn(self.RED)
+        self.d.terminal.goes_at_send = True
+        self.turn(self.RED)
+        self.assertEqual((self.record()["ci_turns"]["sent"], self.turns()), (1, 1))
+
+    def test_a_window_that_goes_before_the_answer_is_typed(self):
+        self.work()
+        self.d.states["IOS-1"].update(waiting="owner", waiting_reason="pick a colour", pr="https://x/7")
+        self.later(5)
+        self.clear()
+        self.d.terminal.goes_at_send = True
+        self.assertEqual(self.later(10), [])
+        self.assertEqual((self.status("IOS-1"), self.d.terminal.sent), ("running", []))
+
+    def test_a_window_that_goes_before_a_cap_is_typed_still_waits_on_the_owner(self):
+        self.work(token_cap=1000)
+        self.d.states["IOS-1"]["pr"], self.d.tokens["IOS-1"] = "https://x/7", 1500
+        self.d.terminal.goes_at_send = True
+        told = self.later(10)
+        self.assertEqual((self.status("IOS-1"), len(told), self.d.terminal.sent), ("blocked", 1, []))
+        self.assertIn("run cap: tokens", told[0])
+
+    def test_a_window_that_goes_before_a_claim_is_sent_back(self):
+        self.claim()
+        self.d.verdict, self.d.sends_back = self.FAILED, self.BACK
+        self.d.terminal.goes_at_send = True
+        self.go()
+        self.d.notes.clear()
+        self.go()
+        self.assertEqual((self.status("IOS-1"), len(self.d.notes)), ("blocked", 1))
+        self.assertIn("its window is gone", self.d.notes[0])
+
+    def test_a_window_that_goes_before_the_cleanup_is_typed(self):
+        self.deliver()
+        self.d.prs["https://x/7"] = "MERGED"
+        self.d.terminal.goes_at_send = True
+        self.assertEqual(self.turn({}), ("delivered", []))
+        self.assertEqual(self.turn({}), ("delivered", []))
+
+    def test_green_with_only_the_first_checks_listed_does_not_start_the_turns_over(self):
+        """GitHub lists the checks of a new head one by one, and a quick one can pass before the others are there."""
+        self.deliver()
+        self.turn(self.RED)  # 3 checks
+        self.works(head="b")
+        self.turn({"checks": 1})
+        self.assertEqual(self.record()["ci_turns"]["sent"], 1)
+        self.turn({"checks": 2})  # still growing
+        self.assertEqual(self.record()["ci_turns"]["sent"], 1)
+        self.turn(self.RED)
+        self.assertEqual((self.record()["ci_turns"]["sent"], self.turns()), (2, 2))
+        self.assertIn("yours", self.turn(self.RED)[1][0])
+
+    def test_green_with_fewer_checks_counts_once_no_more_are_added(self):
+        self.deliver()
+        self.turn(self.RED)
+        self.works(head="b")
+        self.turn({"checks": 2})
+        self.assertIn("ci_turns", self.record())
+        self.assertEqual(self.turn({"checks": 2})[0], "delivered")
+        self.assertNotIn("ci_turns", self.record())
+        self.turn(self.RED)  # and a blocked ticket is not left red for good either
+        self.d.heads["https://x/7"] = "c" * 40
+        self.assertEqual(self.turn({"checks": 2})[0], "blocked")
+        self.assertEqual(self.turn({"checks": 2})[0], "delivered")
+
+    def test_a_ledger_that_kept_only_whether_there_are_checks_still_reads(self):
+        self.deliver()
+        self.turn(self.RED)
+        led = ap.Ledger(self.path)
+        led.tickets["IOS-1"]["ci_turns"]["checks"] = True
+        led.save()
+        self.assertEqual(self.turn({})[0], "delivered")
+        self.assertNotIn("ci_turns", self.record())
 
     # caps computed from the Scorecards of finished runs
     def test_with_no_cap_set_a_run_stops_at_three_times_the_median(self):

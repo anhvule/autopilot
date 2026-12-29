@@ -612,9 +612,27 @@ class Pass:
         if not self.dry and not s["done"] and not s["pr"]:
             self.mark_started(tid)
 
+    def tell(self, tid: str, text: str) -> bool:
+        """Type into the ticket's window. False when it is gone since this pass looked: nothing was typed, and the next
+        pass sees it as missing."""
+        try:
+            self.d.terminal.send(tid, text)
+        except RuntimeError as e:
+            self.event(f"{tid}: not typed, {e}")
+            return False
+        return True
+
     def watch(self) -> None:
         for tid, rec in list(self.ledger.tickets.items()):
-            if rec["status"] == "claimed" and rec.get("repo") in self.cfg["repos"]:
+            if rec["status"] in LIVE | {"delivered"} and rec.get("repo") not in self.cfg["repos"]:
+                if not rec.get("no_repo"):
+                    rec["no_repo"] = True
+                    self.save()
+                    self.event(f"{tid} is not watched: its repo {rec.get('repo')} is not in config.toml. Put it back, or run "
+                               f"`autopilot.py reset {tid}`", notify=True)
+                continue
+            rec.pop("no_repo", None)
+            if rec["status"] == "claimed":
                 self.recover(tid, rec)
             elif rec["status"] in ("dispatched", "running", "blocked", "delivered", "cleaning"):
                 self.watch_one(tid, rec)
@@ -702,7 +720,8 @@ class Pass:
             if rec["status"] == "blocked" and (term == "idle" or term == "busy" and rec.get("run_cap")):
                 if self.dry:
                     return print(f"would tell {tid} to go on")
-                self.d.terminal.send(tid, f"/harness:build {tid} --unattended --answered")
+                if not self.tell(tid, f"/harness:build {tid} --unattended --answered"):
+                    return
             self.set_status(tid, rec, "running", f"{tid} running")
 
     def count_usage(self, tid: str, rec: dict, working: bool) -> None:
@@ -747,11 +766,12 @@ class Pass:
             return True  # it stopped by itself meanwhile, and its own question must not be overwritten
         refused = self.d.wait_on_owner(path, tid, reason)
         rec["capped"] = {**told, **{cap: caps[cap] for cap in over}}
-        self.d.terminal.send(tid, f"Autopilot: {tid} has reached its {reason} ({amounts}). Stop now, start nothing new, "
-                             "and wait for the owner. " + ("The harness could not record the wait." if refused else
-                                                           "The wait is already recorded: do not record or clear one."))
+        # A window that is gone runs nothing, and the owner is told all the same.
+        typed = self.tell(tid, f"Autopilot: {tid} has reached its {reason} ({amounts}). Stop now, start nothing new, and wait "
+                          "for the owner. " + ("The harness could not record the wait." if refused else
+                                               "The wait is already recorded: do not record or clear one."))
         if refused:  # blocked with no wait would read as answered on the next pass
-            self.set_status(tid, rec, "running", f"{tid} {reason} · {amounts}. It was told to stop, but the harness "
+            self.set_status(tid, rec, "running", f"{tid} {reason} · {amounts}. It was {'' if typed else 'not '}told to stop, and the harness "
                             f"refused to record the wait ({refused}): answer it in its window", notify=True)
         else:
             self.set_status(tid, rec, "blocked", f"{tid} needs you: {reason} · {amounts}", notify=True, run_cap=reason)
@@ -765,7 +785,8 @@ class Pass:
             return
         if self.dry:
             return print(f"would send {tid} back to its run")
-        self.d.terminal.send(tid, f"/harness:build {tid} --unattended --returned")
+        if not self.tell(tid, f"/harness:build {tid} --unattended --returned"):
+            return
         rec["returned"] = s["returned"]
         self.set_status(tid, rec, "running", f"{tid} not verified {s['pr']}: sent back to the run")
 
@@ -830,6 +851,11 @@ class Pass:
             now = {**now, "failing": kept.get("failing", [])}
             known = now["health"] != pr_health.GREEN or not (now["failing"] or turns.get("checks"))
         green = known and now["health"] == pr_health.GREEN
+        if green and now["checks"] < turns.get("checks", 0) and turns.get("fewer") != [head, now["checks"]]:
+            # GitHub lists the checks of a new head one by one, so a quick one can pass before the others are there.
+            # The next pass believes it if no more were added: the repo has fewer checks now.
+            turns["fewer"] = [head, now["checks"]]
+            known = green = False
         if not kept and turns.get("head") == head and not green:
             # The run took the PR back and claimed the same head again: nothing is fixed, and nothing is new to the owner.
             kept = turns["health"]
@@ -872,8 +898,8 @@ class Pass:
         """Type `--ci` to the run. The count is saved first: a crash can cost a turn, and never adds one.
 
         `ci_turns` outlives `pr_health`, which goes when the run takes the PR back: the `pr`, how many were `sent`, the
-        `head` of the last one with its `health` and `detail`, whether that PR has `checks`, and whether the owner was
-        `told` that it is theirs.
+        `head` of the last one with its `health` and `detail`, how many `checks` the PR had (`true` before 0.7.84), and
+        whether the owner was `told` that it is theirs. `fewer` is a green that `watch_pr` did not believe yet.
         """
         turns, health = rec.get("ci_turns", {}), rec["pr_health"]
         which = f"{health['reason']} · --ci turn {turns.get('sent', 0) + 1} of {CI_TURNS}"
@@ -883,16 +909,20 @@ class Pass:
         if self.dry:
             return print(f"would send {tid} back to its run: {which}")
         rec["ci_turns"] = {"pr": pr, "sent": turns.get("sent", 0) + 1, "head": now["head"], "health": health,
-                           "detail": rec["detail"], "checks": bool(now["checks"] or now["failing"])}
+                           "detail": rec["detail"], "checks": max(now["checks"], len(now["failing"]))}
         self.save()
-        self.d.terminal.send(tid, f"/harness:build {tid} --unattended --ci")
+        if not self.tell(tid, f"/harness:build {tid} --unattended --ci"):
+            rec.pop("ci_turns")  # nothing was typed, so it is no turn
+            if turns:
+                rec["ci_turns"] = turns
+            return self.save()
         self.event(f"{tid} sent back to its run: {which}")
 
     def clean_up(self, tid: str, rec: dict) -> None:
         if self.dry:
             return print(f"would clean up {tid}")
-        self.d.terminal.send(tid, f"/harness:build-cleanup {tid}")
-        self.set_status(tid, rec, "cleaning", f"{tid} merged: cleaning up")
+        if self.tell(tid, f"/harness:build-cleanup {tid}"):
+            self.set_status(tid, rec, "cleaning", f"{tid} merged: cleaning up")
 
     def watch_cleanup(self, tid: str, rec: dict, path: str, term: str) -> None:
         if self.d.cleaned(path, tid):
