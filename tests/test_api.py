@@ -1667,8 +1667,8 @@ class SecretsCmpWarn(unittest.TestCase):
         r.h("api", "server", "stop", "ABC-1")
 
 
-class OpenApiHealthWait(unittest.TestCase):
-    """Ticket 11: wait for GET OpenAPI health after boot; abort or reuse accordingly."""
+class HealthWait(unittest.TestCase):
+    """After boot, wait for `[api] health`, else the OpenAPI path; abort or reuse accordingly."""
 
     def _repo(self, server_flags: str = "", *, openapi: str | None = None, health: str | None = None) -> Repo:
         r = Repo()
@@ -1783,6 +1783,24 @@ class OpenApiHealthWait(unittest.TestCase):
                 self.assertRegex(out, rf"http://127\.0\.0\.1:\d+{path} ")
                 self.assertIn("[api] health", out)
                 self.assertIn(".harness-dev.log", out)
+
+    def test_a_health_that_is_no_path_fails_the_start_and_leaves_no_server(self):
+        for value in ("true", "1", '"/a b"'):
+            with self.subTest(health=value):
+                r = self._repo()
+                cfg = r.main / ".harness" / "config.toml"
+                cfg.write_text(cfg.read_text().replace("[api]\n", f"[api]\nhealth = {value}\n", 1))
+                code, out = r.h("api", "server", "start", "ABC-1")
+                self.assertNotEqual(code, 0, out)
+                self.assertIn("[api] health", out)
+                self.assertNotIn("Traceback", out)
+                port = int(r.h("state", "ABC-1", "--get", "api_port")[1])
+                with self.assertRaises(ConnectionRefusedError):
+                    socket.create_connection(("127.0.0.1", port), timeout=2).close()
+
+    def test_a_blank_health_is_no_health(self):
+        self.assertEqual(api.ready_path({"api": {"health": " "}}), "/openapi.json")
+        self.assertEqual(api.ready_path({"api": {"health": "health?deep=1"}}), "/health?deep=1")
 
     def test_already_running_reuses_when_healthy(self):
         r = self._repo()
