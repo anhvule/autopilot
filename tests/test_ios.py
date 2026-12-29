@@ -1740,6 +1740,28 @@ class OtpTyping(unittest.TestCase):
         self.assertEqual(self.ran(), 2)
         self.assertFalse(self.typed.exists())
 
+    def killed_otp_cmd_exits_137(self, cmd: str, wait_status: int) -> None:
+        self.mode.write_text("signal\n")
+        self.show(axe_dump(secure_field()))
+        # First that the command has the shape this test is for, whatever /bin/sh is here.
+        self.assertEqual(subprocess.run(cmd, shell=True, capture_output=True).returncode, wait_status)
+        self.attempts.unlink()
+        self.set_otp_cmd(cmd)
+        code, out = self.type_otp()
+        self.assertEqual(code, 137, out)
+        self.assertIn("exit 137", out)
+        self.assertNotIn(OTP, out)
+        self.assertEqual(self.ran(), 2)
+        self.assertFalse(self.typed.exists())
+
+    def test_a_killed_otp_cmd_the_shell_execs_is_a_negative_wait_status_and_exits_137(self):
+        cmd = f"exec {shlex.quote(sys.executable)} {shlex.quote(str(self.script))}"
+        self.killed_otp_cmd_exits_137(cmd, -9)
+
+    def test_a_killed_otp_cmd_the_shell_waits_for_is_128_plus_signal_and_exits_137(self):
+        cmd = f"{shlex.quote(sys.executable)} {shlex.quote(str(self.script))}; exit $?"
+        self.killed_otp_cmd_exits_137(cmd, 137)
+
     def test_with_no_otp_cmd_type_fails_with_a_setup_message(self):
         self.show(axe_dump(secure_field()))
         for cmd in (None, "   "):
