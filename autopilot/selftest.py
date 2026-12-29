@@ -1,5 +1,6 @@
 """Loop logic on fakes: no Linear, no tmux, no gh. Run via `python3 selftest.py` at the plugin root."""
 import contextlib
+import gc
 import io
 import json
 import os
@@ -9,6 +10,7 @@ import sys
 import tempfile
 import unittest
 import urllib.error
+import warnings
 from pathlib import Path
 from unittest import mock
 
@@ -2956,11 +2958,66 @@ class Start(unittest.TestCase):
                     self.once()
                 self.assertEqual((self.refusal(), self.waiting(), self.builds()), ([reason], [], []))
 
-    def test_a_start_that_fails_a_check_takes_an_older_request_with_it(self):
+    def test_a_start_that_fails_a_check_leaves_an_older_request_for_the_pass_to_answer(self):
+        """Whoever asked first reads `status --json`, so their ticket never vanishes from it without a reason."""
         self.d.others = [ticket(1)]
         self.asks()
         self.d.others = [ticket(1, description_history=self.MATE)]
-        self.assertEqual((self.start()[0], self.waiting()), (self.REFUSED, []))
+        before = self.shown()
+        code, said = self.start()
+        self.assertEqual((code, self.waiting(), self.shown()), (self.REFUSED, ["IOS-1"], before))
+        for part in ("[last-edit-not-owner]", "earlier request", "status --json"):
+            self.assertIn(part, said)
+        self.once()
+        self.assertEqual((self.refusal(), self.waiting(), self.builds()), (["last-edit-not-owner"], [], []))
+        self.assertNotIn("earlier request", self.start()[1])
+
+    def test_a_request_that_cannot_be_removed_is_told_once_for_each_reason(self):
+        self.d.tickets = [ticket(1)]
+        self.asks()
+        self.requests.chmod(0o500)
+        self.addCleanup(self.requests.chmod, 0o700)
+
+        def passes():
+            for _ in range(3):
+                code, _, err = self.call("run", "--once")
+                self.assertEqual(code, 0)
+                self.assertIn("cannot remove the request", err)
+        self.d.tickets = [ticket(1, description_history=self.MATE)]
+        passes()
+        told = ["not picked up IOS-1 [last-edit-not-owner]"]
+        self.assertEqual((self.d.notes, self.waiting()), (told, ["IOS-1"]))
+        self.assertEqual(self.refusal(), ["last-edit-not-owner"])  # it has its answer, so it is not shown as waiting
+        self.d.tickets = [ticket(1, team="ZZZ")]
+        passes()
+        told.append("not picked up IOS-1 [no-repo]")
+        self.assertEqual(self.d.notes, told)
+        self.requests.chmod(0o700)
+        self.d.tickets = [ticket(1)]
+        self.asks()  # a new request, so its answer is told again
+        self.shown_request()
+        self.d.tickets = [ticket(1, team="ZZZ")]
+        self.once()
+        self.assertEqual((self.d.notes, self.refusal(), self.waiting()), ([*told, told[-1]], ["no-repo"], []))
+
+    def test_a_start_that_cannot_leave_its_request_leaves_no_other_file(self):
+        self.d.tickets = [ticket(1)]
+        (self.requests / "IOS-1").mkdir(parents=True)  # so the last step fails
+        self.assertEqual((self.start()[0], self.waiting()), (self.REFUSED, ["IOS-1"]))
+        self.assertTrue((self.requests / "IOS-1").is_dir())
+
+    def test_a_command_closes_the_lock_it_took(self):
+        with warnings.catch_warnings(record=True) as seen:
+            warnings.simplefilter("always")
+            for command in (["run", "--once"], ["reset", "IOS-1"], ["adopt", "IOS-1"]):
+                self.assertEqual(self.call(*command)[0], 0)
+            import fcntl
+            with (ap.home() / "autopilot.lock").open("w") as held:
+                fcntl.flock(held, fcntl.LOCK_EX)
+                for command in (["run", "--once"], ["reset", "IOS-1"]):
+                    self.assertEqual(self.call(*command)[0], 1)
+            gc.collect()
+        self.assertEqual([str(w.message) for w in seen if w.category is ResourceWarning], [])
 
     # caps
     def test_a_full_cap_keeps_the_request_and_the_ticket_starts_when_there_is_room(self):
@@ -3215,6 +3272,53 @@ class Start(unittest.TestCase):
         self.assertEqual(len(passes), 3, passes)
         self.assertEqual((self.waiting(), self.builds()), (["IOS-1"], []))
 
+    def test_a_ticket_the_last_pass_left_waiting_wakes_no_loop_however_often_it_is_asked_for(self):
+        def every_ten_seconds(): return {at: self.asks for at in range(100, 650, 10)}
+
+        def linear_down(): self.d.candidates = mock.Mock(side_effect=TimeoutError("slow"))
+        for why, prepare in (("repo-cap-ios", lambda: None), ("paused", (ap.home() / "PAUSE").touch), ("linear-cannot-be-read", linear_down)):
+            with self.subTest(why):
+                (ap.home() / "PAUSE").unlink(missing_ok=True)
+                self.d = Fake()
+                self.ledger({} if why != "repo-cap-ios" else {"IOS-9": {"status": "adopted", "repo": "ios", "active": True}})
+                self.d.states["IOS-9"] = {"done": False, "waiting": "", "pr": ""}
+                self.d.others = [ticket(1)]
+                prepare()
+                passes = self.loop(every_ten_seconds(), seconds=650)
+                self.assertEqual(len(passes), 3, passes)
+                self.assertLess(passes[1] - 100, 10)
+                self.assertGreaterEqual(passes[2] - passes[1], 300)
+                self.assertEqual((self.waiting(), self.builds(), self.shown_request()["waits_for"]), (["IOS-1"], [], why))
+                self.ask_away()
+
+    def ask_away(self):
+        for path in self.requests.iterdir():
+            path.unlink()
+
+    def test_the_line_says_that_a_ticket_the_last_pass_left_waits_for_the_next_one(self):
+        self.d.tickets = [ticket(1)]
+        for why in ("paused", "linear-cannot-be-read"):  # over by now, but this wakes no loop
+            self.ledger({}, requests={"IOS-1": why})
+            said = self.asks()
+            self.assertIn(f"[{why}]", said)
+            self.assertNotIn("within seconds", said)
+
+    def test_what_is_asked_again_while_a_pass_refuses_it_is_answered_within_seconds(self):
+        self.d.others, again = [ticket(1)], []
+
+        def spoiled_after_the_request():
+            self.asks()
+            self.d.others = [ticket(1, description_history=self.MATE)]
+
+        def fixed_and_asked_again(message):
+            self.d.others = [ticket(1)]
+            again.append(self.asks())
+        self.d.notify = fixed_and_asked_again  # after the check, and before the request is dropped
+        passes = self.loop({100: spoiled_after_the_request})
+        self.assertEqual((len(passes), len(again)), (3, 1), passes)
+        self.assertLess(passes[2] - passes[1], 10)
+        self.assertEqual((self.builds(), self.waiting()), (["IOS-1"], []))
+
     def test_a_request_made_during_a_pass_is_seen_after_it(self):
         self.d.others, self.d.tickets = [ticket(1, id="API-1")], [ticket(2, description_history=self.MATE)]
         self.d.notify = lambda message: self.asks("API-1")  # the pass has read the requests by then
@@ -3316,6 +3420,8 @@ class Start(unittest.TestCase):
             "no-repo": {"team": {"key": "ZZZ"}}, "blocked-by-IOS-9": {"inverseRelations": blocks("blocks", "started")},
         }.items():
             with self.subTest(reason, how=how):
+                if self.requests.exists():
+                    self.ask_away()
                 code, said = self.start(deps=self.linear(**how))
                 if reason.strip():
                     self.assertEqual((code, self.waiting()), (self.REFUSED, []), said)
