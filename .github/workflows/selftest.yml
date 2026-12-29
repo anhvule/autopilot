@@ -33,6 +33,7 @@ jobs:
         with:
           name: shard-${{ matrix.shard }}
           path: shard-${{ matrix.shard }}.json
+          overwrite: true  # a shard that is run again replaces its report
   # The one check to require. It passes only when every shard passed and together they ran every test file.
   selftest:
     needs: shard
