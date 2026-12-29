@@ -161,6 +161,10 @@ _Avoid_: definition of done (as prose)
 A base that has moved since the change left it, where what is new touches a file the change touches, or does not merge cleanly. `done` and the Verifier both refuse one. The run catches up with `harness sync`, which merges the base in and records it as the run's base, never by a rebase. A conflict in a file the run changed is the run's to resolve. One in any other file waits on the owner, and nothing is merged. A base that moved only elsewhere is not stale. A Hotfix is not asked.
 _Avoid_: out of date, behind (that is a reviewer that has not covered HEAD)
 
+**CI fix**:
+A delivered PR that the run takes back because its CI is red or it conflicts with its base (`harness ci-fix`, `/harness:build <T> --ci`). The harness reads that from GitHub, never from the run. The usual route and a new Verification follow, and the Review rounds start over only when a Verification had passed. It lowers no Grade and is no Escape; the Scorecard counts it. After an outage CI is restarted instead, once for each commit, on a line the harness found in the failed log. That is counted apart, and the run stays as it was.
+_Avoid_: owner fix (that is what the owner reported), retry
+
 **Docs pass**:
 The rule, in a repo that opts in with `[docs] watch`, that a change to watched code changes its doc too, or the PR's `## Notes` say for that doc why none is needed. `pr`, `done` and the Verifier each refuse otherwise.
 _Avoid_: docs waiver (a Waiver is about a risk item)

@@ -33,11 +33,11 @@ class PrHealth(unittest.TestCase):
             return pr_health.read(self.r.main, PR)
 
     def test_green(self):
-        got = self.read(run("unit", "SUCCESS"), run("docs", "SKIPPED"), run("old", "CANCELLED"), run("n", "NEUTRAL"),
+        got = self.read(run("unit", "SUCCESS"), run("docs", "SKIPPED"), run("n", "NEUTRAL"),
                         status("ci/x", "SUCCESS"))
         head = self.r.sh("git", "rev-parse", "origin/main")
         self.assertEqual(got, {"health": "green", "failing": [], "state": "OPEN", "head": getattr(head, "stdout", head).strip(),
-                               "base": "main", "checks": 5})
+                               "base": "main", "checks": 4})
 
     def test_a_pr_with_no_checks_is_green_and_says_it_has_none(self):
         got = self.read()
@@ -54,6 +54,8 @@ class PrHealth(unittest.TestCase):
         for waiting in (run("unit", "", "QUEUED"), run("unit", "", "IN_PROGRESS"), status("unit", "PENDING"),
                         status("unit", "EXPECTED")):
             self.assertEqual(self.read(run("ok", "SUCCESS"), waiting)["health"], "pending", waiting)
+        for unsaid in ("CANCELLED", "ACTION_REQUIRED", "STALE", "SOMETHING_NEW"):  # it did not pass, so it is not green
+            self.assertEqual(self.read(run("ok", "SUCCESS"), run("unit", unsaid))["health"], "pending", unsaid)
         self.assertEqual(self.read(run("ok", "SUCCESS"), mergeable="UNKNOWN")["health"], "pending")
 
     def test_a_conflict_comes_before_red(self):

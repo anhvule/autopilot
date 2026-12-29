@@ -33,6 +33,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))  # adapters/ package
 try:
     import approval
     import ci
+    import ci_fix
     import diagnosis
     import docs_pass
     import flaky
@@ -2039,6 +2040,7 @@ def parser() -> argparse.ArgumentParser:
     stale_base.register(sub)
     approval.register(sub)
     ci.register(sub)
+    ci_fix.register(sub)
     owner_token.register(sub)
     review_eval.register(sub)
     risk.register(sub)

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stand-in for `gh pr create|view|edit`, backed by the JSON file named in $FAKE_GH_STATE."""
+"""Stand-in for `gh pr create|view|edit` and `gh run view|rerun`, backed by the JSON file named in $FAKE_GH_STATE."""
 import json
 import os
 import subprocess
@@ -41,6 +41,15 @@ elif args[:2] == ["pr", "view"]:
                             capture_output=True, text=True).stdout.split()
     print(json.dumps({"headRefOid": listed[0] if listed else "", "headRefName": pr.get("head"),
                       "baseRefName": pr.get("base"), "mergeable": "MERGEABLE", "statusCheckRollup": [], **pr}))
+elif args[:2] == ["run", "view"]:
+    # `logs` in the state maps a run's id to its failed log.
+    if "--log-failed" not in args or args[2] not in state.get("logs", {}):
+        sys.exit(f"fake gh: no failed log for run {args[2]}")
+    print(state["logs"][args[2]])
+elif args[:2] == ["run", "rerun"]:
+    if "--failed" not in args or args[2] in state.get("rerun_refused", []):
+        sys.exit(f"fake gh: run {args[2]} cannot be rerun")
+    state.setdefault("reruns", []).append(args[2])
 elif args[:1] == ["api"]:
     # `api` in the state maps a part of the path to the answer: text as it is, anything else as JSON.
     state.setdefault("asked", []).append(args[1])
