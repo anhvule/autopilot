@@ -17,7 +17,7 @@ Four more things came out of the check:
 
 - **Almost nothing merged after JAC-6 has run live.** That is the gate-integrity set (merged as #118 without a trial on a Mac), pr-lifecycle 03–12, incident-investigation 01–09, and the Autopilot outage work (#133, #134). Their selftests use fakes.
 - **Tower's shadow week did not happen.** tower-m3-m4 05 was `resolved`, but on 2026-12-29 `~/.harness/` held only a `backups` folder: no Tower config, no `shadow.log`, no `cost.log`. This plan's PR opens that ticket again.
-- **CI runs on Ubuntu only**, and a macOS fix for the iOS adapter's `otp_cmd` exit sits uncommitted in a worktree. Nobody knows whether the suite passes on a Mac.
+- **CI runs on Ubuntu only**, so nobody knew whether the suite passes on a Mac. It does (ticket 01, 2026-12-29). The uncommitted `otp_cmd` fix in the `fix-selftest-macos` worktree, which this plan first took for an open bug, was on `main` already through #124.
 - **Neither target repo has a CI check**, and `cosmos-transit-backend` has no OpenAPI file.
 
 ## Settled decisions
@@ -95,6 +95,6 @@ Added to CONTEXT.md by this plan's PR: **Live trial**.
   - branches `feat/pr-lifecycle` (8 commits, in the `.worktrees/pr-lifecycle` worktree), `feat/pr-lifecycle-docs` (8), `feat/pr-lifecycle-stale` (5), `feat/pr-lifecycle-repro` (2), `ticket/03-api-secrets-out-of-model-context` (3) and `ticket/04-tower-new-work-slack-run-linear-notice` (1). They look like earlier copies of work that merged from other branches
   - the dev checkout's old branch, `ticket/04-api-localhost-prove-redacted-auth`
   - three stashes from the Tower work, and a fourth made on 2026-12-29 that holds the discarded `pyver` patch and old ticket copies
-  - the worktrees `01-tower-slack-check-once-ingest` and `ticket-02-tower-free-text-readonly-sonnet`, each with one uncommitted file, and `fix-selftest-macos`, which ticket 01 reads
+  - the worktrees `01-tower-slack-check-once-ingest` and `ticket-02-tower-free-text-readonly-sonnet`, each with one uncommitted file, and `fix-selftest-macos`, whose changes are on `main` already (ticket 01)
   - `.scratch/deferred-capabilities/spec.md` in the dev checkout, a spec that `main` never had
 - [ ] Create the release branch in `cosmos-transit-backend` (ticket 07).
