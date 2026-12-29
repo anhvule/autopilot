@@ -303,6 +303,20 @@ class DroppedDocument(Api):
         self.fails("undeclared breaking change: removed POST /items")
 
 
+class HealthPath(Api):
+    """No OpenAPI: the Verifier's servers are ready on `[api] health`, and there is no contract to diff."""
+    files = {**Api.files, "serve.py": SERVER.replace("/openapi.json", "/health")}
+    extra = Api.extra.replace('openapi = "/openapi.json"', 'health = "/health"')
+    test_a_check_on_port_runs_against_the_verifiers_servers = None
+    test_a_forged_contract_diff_fails = None
+    test_a_server_that_does_not_start_on_either_tree_fails = None
+    test_only_what_breaks_the_released_api_counts = None
+
+    def test_its_servers_start_and_the_diff_is_skipped(self):
+        self.assertIn("TESTS 5 on the PR head, 5 on the base", self.passes())
+        self.assertIsNone(self.gate("contract diff"))
+
+
 class Ios(UncountedBase):
     files = {"suite.txt": "Ran 5 tests\n"}
     test_cmd = "curl -fsS http://127.0.0.1:{mock_port}/count"
