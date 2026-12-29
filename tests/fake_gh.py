@@ -40,7 +40,7 @@ elif args[:2] == ["pr", "view"]:
     listed = subprocess.run(["git", "ls-remote", "origin", f"refs/heads/{pr.get('head', '')}"],
                             capture_output=True, text=True).stdout.split()
     print(json.dumps({"headRefOid": listed[0] if listed else "", "headRefName": pr.get("head"),
-                      "baseRefName": pr.get("base"), **pr}))
+                      "baseRefName": pr.get("base"), "mergeable": "MERGEABLE", "statusCheckRollup": [], **pr}))
 elif args[:1] == ["api"]:
     # `api` in the state maps a part of the path to the answer: text as it is, anything else as JSON.
     state.setdefault("asked", []).append(args[1])
