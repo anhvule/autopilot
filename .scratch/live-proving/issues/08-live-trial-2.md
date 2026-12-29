@@ -1,6 +1,6 @@
 # 08: Live trial 2
 
-**What to build:** One scripted scenario for each capability that merged after JAC-6 and has only run on fakes. Attended, in `cosmos-transit-backend` (plan Q20), with Tower still in shadow.
+**What to build:** One scripted scenario for each capability that merged after JAC-6 and has only run on fakes. Attended, in `cosmos-transit-backend` (plan Q20), with Roci as the owner channel (ADR 0008).
 
 | Scenario | How it is set off | It worked when |
 |---|---|---|

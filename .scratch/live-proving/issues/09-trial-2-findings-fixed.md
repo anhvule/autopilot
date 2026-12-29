@@ -2,7 +2,7 @@
 
 **What to build:** As ticket 06, for Live trial 2's rows. When its P1 and P2 tickets are merged, the plan's stop condition is checked and the plan is closed.
 
-A third Live trial, Unattended runs and Tower's live sends are not part of this plan. Each needs a new grilling (plan Q22).
+A third Live trial, Unattended runs and Tower's Slack and Linear notices are not part of this plan. Each needs a new grilling (plan Q22).
 
 **Blocked by:** 08 (Live trial 2).
 
