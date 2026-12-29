@@ -99,6 +99,47 @@ class Steps(unittest.TestCase):
     def changes(self, more):
         more()
 
+    @remembered
+    def makes_kind(self):
+        self.r.write("kind.txt", self.kind + self.helper(), root=self.r.main)
+
+    kind = "a"
+
+    def helper(self):
+        return ""
+
+    def made_by(self, **own):
+        """What the step makes for a class with these attributes of its own."""
+        case = type("Other", (type(self),), own)()
+        case.r = self.repo(contract="# five\n")
+        case.makes_kind()
+        text = (self.r.main / "kind.txt").read_text()
+        self.r.close()
+        return text
+
+    def test_a_class_with_an_attribute_or_helper_of_its_own_gets_its_own_result(self):
+        self.assertEqual(self.made_by(), "a")
+        self.assertEqual(self.made_by(kind="b"), "b")
+        self.assertEqual(self.made_by(helper=lambda self: "!"), "a!")
+        self.assertEqual(self.made_by(), "a")
+
+    def test_an_attribute_that_cannot_be_compared_is_refused_and_a_number_or_none_is_compared(self):
+        for value in (1.5, 2.5, None):
+            self.repo(contract="# six\n")
+            self.level = value
+            self.step()
+            self.r.close()
+        self.assertEqual(len(self._ran), 3)
+        self.repo(contract="# six\n")
+        self.level = object()
+        with self.assertRaisesRegex(AssertionError, "level"):
+            self.step()
+
+    def test_a_step_that_adds_to_a_list_of_the_test_is_refused(self):
+        self.seen, self.repo(contract="# seven\n").env["MORE"] = [], "2"
+        with self.assertRaisesRegex(AssertionError, "only files"):
+            self.changes(lambda: self.seen.append("x"))
+
     def test_two_open_repos_never_share_a_folder(self):
         one, two = self.repo(), self.repo()
         self.assertNotEqual(one.main, two.main)

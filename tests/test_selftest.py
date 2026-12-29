@@ -154,6 +154,18 @@ class Shards(Files):
         self.assertEqual(code, 1, out)
         self.assertIn("test_gone", out)
 
+    def test_a_file_that_ran_no_test_fails_the_total(self):
+        for k in (1, 2):
+            self.shard(k)
+        report = self.reports / "1.json"
+        found = json.loads(report.read_text())
+        name = next(iter(found["ran"]))
+        found["ran"][name] = 0
+        report.write_text(json.dumps(found))
+        code, out = self.total()
+        self.assertEqual(code, 1, out)
+        self.assertIn(f"{name} ran no test", out)
+
     def test_a_shard_that_cannot_be_is_refused(self):
         for bad in ("0/2", "3/2", "1/4", "1", "a/b"):
             code, out = self.run_it("--jobs", "1", "--shard", bad)
