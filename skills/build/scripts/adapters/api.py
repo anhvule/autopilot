@@ -314,7 +314,8 @@ def openapi_path(cfg: dict) -> str:
 
 def ready_path(cfg: dict) -> str:
     """The path that says the server is ready. `[api] health` says nothing about a contract."""
-    return api_cfg(cfg).get("health") or openapi_path(cfg)
+    path = str(api_cfg(cfg).get("health") or "").strip()
+    return "/" + path.removeprefix("/") if path else openapi_path(cfg)
 
 
 def openapi_url(port: int | str, path: str) -> str:
@@ -334,7 +335,8 @@ def bearer_headers(r) -> dict[str, str]:
 
 def probe_ready(port: int | str, path: str, headers: dict[str, str] | None = None) -> bool:
     """True when GET path returns 2xx (readiness only — not a schema parse)."""
-    import urllib.error  # here, because the guard loads this module on every call and never reaches a server
+    import http.client  # here, because the guard loads this module on every call and never reaches a server
+    import urllib.error
     import urllib.request
     req = urllib.request.Request(
         openapi_url(port, path),
@@ -350,7 +352,7 @@ def probe_ready(port: int | str, path: str, headers: dict[str, str] | None = Non
         except Exception:
             pass
         return False
-    except (urllib.error.URLError, TimeoutError, OSError):
+    except (urllib.error.URLError, OSError, http.client.HTTPException, ValueError):  # the last two: no valid path
         return False
 
 

@@ -1785,9 +1785,10 @@ class HealthWait(unittest.TestCase):
                 self.assertIn(".harness-dev.log", out)
 
     def test_a_health_that_is_no_path_fails_the_start_and_leaves_no_server(self):
-        for value in ("true", "1", '"/a b"'):
+        for value, asked in (("true", "/True"), ("1", "/1"), ('"/a b"', "/a b")):
             with self.subTest(health=value):
-                r = self._repo()
+                r = self._repo(f" --missing {shlex.quote(asked)}")
+                self.addCleanup(r.h, "api", "server", "stop", "ABC-1")
                 cfg = r.main / ".harness" / "config.toml"
                 cfg.write_text(cfg.read_text().replace("[api]\n", f"[api]\nhealth = {value}\n", 1))
                 code, out = r.h("api", "server", "start", "ABC-1")

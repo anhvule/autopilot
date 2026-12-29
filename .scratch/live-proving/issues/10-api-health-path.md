@@ -32,7 +32,7 @@ Add `[api] health`: the path that says the server is ready. Empty, the default, 
 
 ## Shown by
 
-- `test_api.OpenApiHealthWait`: the start and the reuse with 404 on `/openapi.json`, a running server that no longer counts as ready, `health` before `openapi`, and the message with and without `health`. The tests that were there show the default.
+- `test_api.HealthWait`: the start and the reuse with 404 on `/openapi.json`, a running server that no longer counts as ready, `health` before `openapi`, and the message with and without `health`. A `health` that is no path (`true`, `1`, a space in it) fails the start with that message and leaves no server running. The tests that were there show the default.
 - `test_api.ContractDoneGate`: `health` alone leaves the contract diff skipped; with both set the diff reads `openapi`.
 - `test_recheck.HealthPath`: the Verifier starts its servers on both trees and records no contract diff.
 - The fake server has a new option, `--missing PATH`, which gives 404 there. Its default is as it was.
@@ -41,4 +41,5 @@ Add `[api] health`: the path that says the server is ready. Empty, the default, 
 
 - The Verifier reads the config on the base, so `[api] health` has to be committed there before its servers use it.
 - A server that never opens its port still fails with `did not come up on port`: no address was asked, so none is named.
-- Not tried on `cosmos-transit-backend`: its config still has to set `health = "/health"` (ticket 04).
+- `cosmos-transit-backend` still has to set `health = "/health"` in its config (ticket 04). Tried on 2026-12-29 in a throwaway copy: without it the start fails and names the setting; with it the server starts, answers 200, is reused and stops.
+- A redirect from the readiness path is followed, with the bearer header, also to another host. It was so before this ticket, and `api probe` refuses it. The repo's own local server would have to send it. Not changed here.
