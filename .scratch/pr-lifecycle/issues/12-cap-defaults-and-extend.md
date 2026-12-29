@@ -41,6 +41,7 @@
 - `extend` needs the Autopilot stopped, as `adopt` and `reset` do. A pass that waits for a Verifier can hold the lock for long.
 - The hours `extend` compares with are those of the last pass.
 - A repo with one finished run gets its caps from that one.
+- `extend` on a computed cap fixes that ticket's number. It stays also when the median later rises above it.
 - One Scorecard that is no valid JSON leaves the repo without defaults, because the shared reader reads all or none.
 - A run that was told to stop while the harness refused the wait is not told to go on after `extend`: the owner answers in its window, as in 11.
 - A ticket still at claimed after a crash loses its own cap when the next pass releases it.

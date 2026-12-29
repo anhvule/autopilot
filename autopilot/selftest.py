@@ -1392,6 +1392,19 @@ class Loop(unittest.TestCase):
                 self.assertEqual(self.later(600), [])
                 self.assertEqual((self.status("IOS-1"), self.d.waits, self.d.token_reads), ("running", [], []))
 
+    def test_a_scorecard_with_an_odd_count_is_left_out_and_ends_no_pass(self):
+        """The harness writes no such count, but a Scorecard is a file anybody can edit."""
+        odd = [float("nan"), float("inf"), -3, 0, "12", [1], True]
+        for finished, cap in ((odd, 0), (odd + [200], 600)):
+            with self.subTest(finished):
+                self.setUp()
+                self.d.finished = finished
+                self.work()
+                self.d.tokens["IOS-1"] = 600
+                told = self.later(5)
+                self.assertEqual(self.status("IOS-1"), "blocked" if cap else "running", told)
+                self.assertEqual(ap.default_caps(self.d, "/r/ios")[0].get("tokens", 0), cap)
+
     def test_each_cap_is_filled_in_alone(self):
         for caps, tokens, reason in (({"token_cap": 5000}, 700, "4.0 of 4 hours"), ({"hours_cap": 9}, 700, "700 of 600 tokens"),
                                      ({"token_cap": 0}, 700, "4.0 of 4 hours"), ({"hours_cap": 0}, 700, "700 of 600 tokens")):
@@ -1621,6 +1634,16 @@ class Loop(unittest.TestCase):
         self.d.states["IOS-1"] = None
         refused("is over", "--tokens", "9000", status="delivered")
         self.assertEqual((self.d.terminal.sent, self.d.terminal.closed, len(self.d.waits)), ([], [], 1))
+
+    def test_extend_in_a_repo_whose_folder_is_gone_says_so(self):
+        self.work(token_cap=1000)
+        before = self.path.read_bytes()
+        (ap.home() / "config.toml").write_text('owner = "me"\n[repos.ios]\npath = "/nowhere/ios"\nteam = "IOS"\ntoken_cap = 1000\n')
+        out = io.StringIO()
+        with contextlib.redirect_stderr(out):
+            self.assertEqual(ap.main(["extend", "IOS-1", "--tokens", "3000"], self.d), 1)
+        self.assertIn("/nowhere/ios", out.getvalue())
+        self.assertEqual(self.path.read_bytes(), before)
 
     def test_extend_needs_a_number_and_says_it_is_the_new_total(self):
         self.work(token_cap=1000)

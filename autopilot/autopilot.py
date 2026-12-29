@@ -88,7 +88,7 @@ def default_caps(deps, repo_path: str) -> tuple[dict, str]:
     """The caps of a repo whose owner set none, from the Scorecards of its finished runs, and what they come from.
     With nothing to compute from there are none, and the text says why."""
     try:
-        found = deps.finished_tokens(repo_path)
+        found = [n for n in deps.finished_tokens(repo_path) if positive(n)]
     except Exception as e:  # noqa: BLE001  a Scorecard that cannot be read must not end the loop
         return {}, f"its Scorecards cannot be read: {e!r}"
     if not found:
@@ -953,6 +953,8 @@ def cmd_extend(cfg: dict, ledger: Ledger, deps, tid: str, asked: dict) -> int:
         problems = [f"{tid} is adopted: it is yours, and has no run cap"]
     elif rec["repo"] not in cfg["repos"]:
         problems = [f"the repo of {tid}, {rec['repo']}, is not in config.toml"]
+    elif not Path(cfg["repos"][rec["repo"]]["path"]).is_dir():
+        problems = [f"the folder of {rec['repo']} is gone: {cfg['repos'][rec['repo']]['path']}"]
     else:
         path = cfg["repos"][rec["repo"]]["path"]
         state = deps.harness_state(path, tid)
