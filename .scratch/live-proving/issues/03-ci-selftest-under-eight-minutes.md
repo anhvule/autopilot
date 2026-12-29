@@ -8,14 +8,14 @@ It touches none of the files the Reviewer scores cover, so it can run beside tic
 
 **Blocked by:** None.
 
-**Status:** ready-for-human (built; the overseer runs CI three times on the PR)
+**Status:** done
 
 - [x] The ticket records the ten slowest tests before and after
-- [ ] Three CI runs in a row on the PR finish the `selftest` job in under 8 minutes
+- [x] Three CI runs in a row on the PR finish the `selftest` job in under 8 minutes
 - [x] The number of tests that ran is the same as before, or higher
 - [x] `python3 selftest.py` passes on macOS too
 
-The CI box is open: this was built where CI cannot be run.
+Three attempts of [CI run 52488247197](https://github.com/anhvule/autopilot/actions/runs/52488247197), one after another on `b14e22f`, all passed. The whole run took 3 min 22 s, 4 min 14 s and 4 min 1 s; the slowest shard took 167 s, 231 s and 219 s. Each ran 1657 tests: the 1654 here, and the three that ticket 01 had put on `main`.
 
 ## Where the time went
 
@@ -38,13 +38,14 @@ All on the same Mac (10 cores, Python 3.15.3), with 4 jobs and `PYTHONDONTWRITEB
 |---|---|---|---|
 | Before, full suite (`81a0cd7`) | 1636 | 1710.5 s | 21 and 63 |
 | After, full suite | 1650 | 872.4 s | 64 and 13 |
+| After the review's fixes, full suite (`b14e22f`) | 1654 | 729.2 s | not noted |
 | After, shard 1 of 3 | 537 | 247.3 s | 11 at the start |
 | After, shard 2 of 3 | 589 | 311.7 s | 11 at the start |
 | After, shard 3 of 3 | 524 | 192.8 s | 9 at the start |
 
 Old and new at the same moment, 2 jobs each, so under the same load: `test_ci_fix` 381.1 s and 143.6 s, `test_sync` 266.6 s and 96.3 s.
 
-Expected in CI, from the last run on `main` (52459548692, 837.5 s): the shards were expected to take about 2 to 3 minutes. The first run took 3 to 4 (see below). If the faster set-up gained nothing there, the slowest would take 321 s. Both leave out checkout, Python and the last job, which were not measured.
+Expected in CI, from the last run on `main` (52459548692, 837.5 s): the shards were expected to take about 2 to 3 minutes. They took 2 to 4 (see the CI box above). If the faster set-up gained nothing there, the slowest would take 321 s. Both leave out checkout, Python and the last job, which were not measured.
 
 The ten slowest tests on this Mac, in seconds:
 
