@@ -32,7 +32,7 @@ Add `[api] health`: the path that says the server is ready. Empty, the default, 
 
 ## Shown by
 
-- `test_api.HealthWait`: the start and the reuse with 404 on `/openapi.json`, a running server that no longer counts as ready, `health` before `openapi`, and the message with and without `health`. A `health` that is no path (`true`, `1`, a space in it) fails the start with that message and leaves no server running. The tests that were there show the default.
+- `test_api.HealthWait`: the start and the reuse with 404 on `/openapi.json`, a running server that no longer counts as ready, `health` before `openapi`, and the message with and without `health`. A `health` that is no text is asked as a path (`true` as `/True`). When that does not answer, or the path is not valid (a space in it), the start fails with that message and leaves no server running. The tests that were there show the default.
 - `test_api.ContractDoneGate`: `health` alone leaves the contract diff skipped; with both set the diff reads `openapi`.
 - `test_recheck.HealthPath`: the Verifier starts its servers on both trees and records no contract diff.
 - The fake server has a new option, `--missing PATH`, which gives 404 there. Its default is as it was.
