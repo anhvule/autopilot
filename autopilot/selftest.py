@@ -1,6 +1,7 @@
 """Loop logic on fakes: no Linear, no tmux, no gh. Run via `python3 selftest.py` at the plugin root."""
 import contextlib
 import io
+import json
 import os
 import re
 import subprocess
@@ -71,6 +72,7 @@ class Fake:
         self.tokens, self.token_reads = {}, []  # what each run has used; none here is "unknown"
         self.waits, self.refuses_wait = [], ""  # owner waits recorded through the harness, and why it refuses one
         self.asks_meanwhile = {}  # what the run writes into its own state while its tokens are counted
+        self.finished, self.card_reads = [], []  # tokens in the Scorecards of finished runs, or why they cannot be read
 
     def candidates(self): return self.tickets
     def harness_state(self, path, t): return self.states.get(t)
@@ -94,6 +96,12 @@ class Fake:
         self.token_reads.append(t)
         self.states[t] = {**self.states[t], **self.asks_meanwhile}
         return self.tokens.get(t)
+
+    def finished_tokens(self, path):
+        self.card_reads.append(path)
+        if isinstance(self.finished, Exception):
+            raise self.finished
+        return self.finished
 
     def wait_on_owner(self, path, t, reason):
         self.waits.append((t, reason))
@@ -1016,18 +1024,296 @@ class Loop(unittest.TestCase):
             return ap.main(list(argv), self.d), out.getvalue()
 
     def test_a_cap_that_is_no_positive_number_is_named_and_nothing_starts(self):
+        """0 is not in the list: it switches a cap off, which it has to since a repo with none set gets defaults."""
         self.d.tickets = [ticket(1)]
         for name in ("token_cap", "hours_cap"):
-            for value in ("0", "-1", '"4"', "true", "nan", "inf", "[4]"):
+            for value in ("-1", '"4"', "true", "nan", "inf", "[4]"):
                 for command in (["check"], ["run", "--once"], ["run", "--dry-run"]):
                     with self.subTest(name=name, value=value, command=command):
                         code, said = self.configured(f"{name} = {value}", *command)
                         self.assertEqual(code, 1)
                         self.assertIn(f"[repos.ios] {name}", said)
         self.assertEqual((self.path.exists(), self.d.terminal.started), (False, []))
-        self.assertEqual(self.configured("token_cap = 2_000_000\nhours_cap = 0.5", "check"), (0, "OK\n"))
+        code, said = self.configured("token_cap = 2_000_000\nhours_cap = 0.5", "check")
+        self.assertEqual((code, said.splitlines()[-1]), (0, "OK"))  # the caps in force come before it
         self.assertEqual(self.configured("token_cap = 2e6", "run", "--once")[0], 0)
         self.assertEqual(self.d.terminal.started, ["IOS-1"])
+
+    # caps computed from the Scorecards of finished runs
+    def test_with_no_cap_set_a_run_stops_at_three_times_the_median(self):
+        for finished, cap in (([100, 900, 200], 600), ([400, 100, 200, 300], 750), ([7], 21)):
+            with self.subTest(finished):
+                self.setUp()
+                self.d.finished = finished
+                self.work()
+                self.d.tokens["IOS-1"] = cap - 1
+                self.assertEqual(self.later(10), [])
+                self.d.tokens["IOS-1"] = cap
+                self.assert_stopped(self.later(10), "run cap: tokens", f"{cap} of {cap} tokens")
+
+    def test_with_no_cap_set_a_run_stops_after_four_hours(self):
+        self.d.finished = [100]
+        self.work()
+        self.assertEqual(self.later(230), [])
+        self.assert_stopped(self.later(30), "run cap: hours", "4.0 of 4 hours")
+
+    def test_with_no_scorecard_to_compute_from_no_cap_applies(self):
+        for finished in ([], ValueError("half a file")):
+            with self.subTest(finished):
+                self.setUp()
+                self.d.finished = finished
+                self.work()
+                self.d.tokens["IOS-1"] = 10 ** 12
+                self.assertEqual(self.later(600), [])
+                self.assertEqual((self.status("IOS-1"), self.d.waits, self.d.token_reads), ("running", [], []))
+
+    def test_each_cap_is_filled_in_alone(self):
+        for caps, tokens, reason in (({"token_cap": 5000}, 700, "4.0 of 4 hours"), ({"hours_cap": 9}, 700, "700 of 600 tokens"),
+                                     ({"token_cap": 0}, 700, "4.0 of 4 hours"), ({"hours_cap": 0}, 700, "700 of 600 tokens")):
+            with self.subTest(caps):
+                self.setUp()
+                self.d.finished = [200]
+                self.work(**caps)
+                self.d.tokens["IOS-1"] = tokens
+                self.assert_stopped(self.later(300), reason)
+
+    def test_zero_means_no_cap_and_no_default(self):
+        self.d.finished = [200]
+        self.work(token_cap=0, hours_cap=0)
+        self.d.tokens["IOS-1"] = 10 ** 12
+        self.assertEqual(self.later(600), [])
+        self.assertEqual((self.status("IOS-1"), self.d.waits, self.d.token_reads, self.d.card_reads),
+                         ("running", [], [], []))
+
+    def test_scorecards_are_read_once_per_pass_and_repo_and_only_when_a_cap_is_not_set(self):
+        self.d.finished = [200]
+        self.d.tickets = [ticket(n, id=f"API-{n}", team="") for n in (1, 2)]
+        self.go()
+        self.d.states.update({t: self.state() for t in ("API-1", "API-2")})
+        self.d.card_reads.clear()
+        self.go()
+        self.assertEqual(self.d.card_reads, ["/r/api"])
+        self.go()
+        self.assertEqual(self.d.card_reads, ["/r/api"] * 2)
+        self.cfg["repos"]["api"].update(token_cap=5000, hours_cap=5)
+        self.go()
+        self.assertEqual(self.d.card_reads, ["/r/api"] * 2)
+
+    def test_a_default_that_moves_after_the_answer_does_not_stop_the_run_again(self):
+        """Only the owner sets a higher cap. A median that moved with another finished run is not their word."""
+        self.d.finished = [200]
+        self.work()
+        self.d.tokens["IOS-1"] = 600
+        self.later(5)
+        self.clear()
+        self.d.finished, self.d.tokens["IOS-1"] = [200, 240], 5000
+        self.assertEqual(self.later(30), [])
+        self.assertEqual((self.status("IOS-1"), len(self.d.waits)), ("running", 1))
+        self.assertEqual(self.record()["usage"]["tokens"], 5000)  # still counted, so `extend` knows it
+
+    def test_check_shows_each_cap_and_where_it_comes_from(self):
+        def lines(config):
+            code, said = self.configured(config, "check")
+            self.assertEqual((code, said.splitlines()[-1]), (0, "OK"))
+            tokens, hours = said.splitlines()[:-1]
+            self.assertTrue(tokens.startswith("[repos.ios] token_cap ") and hours.startswith("[repos.ios] hours_cap "), said)
+            return tokens, hours
+
+        tokens, hours = lines("token_cap = 2_000_000\nhours_cap = 1.5")
+        self.assertIn("2,000,000 (configured", tokens)
+        self.assertIn("1.5 (configured", hours)
+        self.assertEqual(self.d.card_reads, [])
+        for line in lines(""):
+            self.assertIn("no default can be computed", line)
+            self.assertIn("no cap applies", line)
+        self.d.finished = [100_000, 300_000, 400_000_000]
+        self.d.card_reads.clear()
+        tokens, hours = lines("")
+        self.assertIn("900,000 (computed", tokens)
+        self.assertIn("4 (computed", hours)
+        for line, name in ((tokens, "token_cap"), (hours, "hours_cap")):
+            self.assertIn("3 Scorecards", line)
+            self.assertIn(f"{name} = 0", line)  # the way out
+        self.assertEqual(len(self.d.card_reads), 1)
+        tokens, hours = lines("token_cap = 0")
+        self.assertIn("off", tokens)
+        self.assertIn("4 (computed", hours)
+        self.d.finished = ValueError("half a file")
+        self.assertIn("half a file", lines("")[0])
+
+    def test_check_and_extend_need_no_linear_key(self):
+        self.work()
+        with mock.patch.object(ap, "Linear", side_effect=RuntimeError("no key")):
+            self.d, fake = None, self.d
+            self.assertEqual(self.configured("token_cap = 5", "check")[0], 0)
+            code, said = self.configured("token_cap = 5", "extend", "NOPE-9", "--tokens", "9")
+            self.d = fake
+        self.assertEqual(code, 1)
+        self.assertIn("NOPE-9", said)
+
+    def test_the_real_scorecards_give_the_tokens_of_finished_runs_as_a_running_one_is_counted(self):
+        count = {"input": 1, "output": 20, "cache_write": 300, "cache_read": 4000, "sessions": 1}
+        none = {**count, "input": 0, "output": 0, "cache_write": 0}
+        rows = {"_archive/A-1": {"claimed": "2026-12-01", "tokens": count},
+                "_archive/A-2": {"delivered": "2026-12-01", "tokens": {**count, "output": 0}},  # from before claims
+                "_archive/A-3": {"claimed": "2026-12-01", "tokens": "unknown"}, "_archive/A-4": {"claimed": "2026-12-01"},
+                "_archive/A-5": {"claimed": "2026-12-01", "tokens": none},  # a session with nothing in it: not known
+                "A-6": {"claimed": "", "delivered": "", "tokens": count}, "A-7": {"claimed": "2026-12-02", "tokens": count}}
+        with tempfile.TemporaryDirectory() as repo:
+            subprocess.run(["git", "init", "-q", repo], check=True)
+            for name, card in rows.items():
+                folder = Path(repo) / "task" / name
+                folder.mkdir(parents=True)
+                (folder / "state.yaml").write_text("")
+                (folder / "scorecard.json").write_text(json.dumps(card))
+            real = ap.Real.__new__(ap.Real)
+            self.assertEqual(sorted(real.finished_tokens(repo)), [301, 321, 321])
+
+    # `autopilot extend`
+    def extend(self, *argv, config="token_cap = 1000\nhours_cap = 2"):
+        """`autopilot.py extend IOS-1 <argv>` on this config. Gives (exit, output)."""
+        return self.configured(config, "extend", "ios-1", *argv)
+
+    def capped(self, tokens=1500):
+        self.work(token_cap=1000, hours_cap=2)
+        self.d.tokens["IOS-1"] = tokens
+        self.assert_stopped(self.later(5), "run cap: tokens")
+        self.d.terminal.sent.clear()
+
+    def goes_on_and_stops_at(self, cap):
+        """After both the new cap and the owner's answer: told once to go on, and stopped again only at the new cap."""
+        self.assertEqual(self.later(10), [])
+        self.assertEqual((self.status("IOS-1"), self.d.terminal.sent), ("running", [self.ANSWERED]))
+        self.d.tokens["IOS-1"] = cap - 1
+        self.assertEqual(self.later(10), [])
+        self.d.terminal.sent.clear()
+        self.d.tokens["IOS-1"] = cap
+        self.assert_stopped(self.later(10), f"{cap:,} of {cap:,} tokens")
+        self.assertEqual(self.d.waits, [("IOS-1", "run cap: tokens")] * 2)
+
+    def test_extend_then_clear(self):
+        self.capped()
+        code, said = self.extend("--tokens", "3000")
+        self.assertEqual(code, 0)
+        for text in ("3,000", "harness owner-token IOS-1 clear", "harness wait IOS-1 clear", "Tower"):  # the next step
+            self.assertIn(text, said)
+        self.assertEqual(self.later(10), [])  # the wait is the owner's to clear, so nothing moves before that
+        self.assertEqual((self.status("IOS-1"), self.d.states["IOS-1"]["waiting"]), ("blocked", "owner"))
+        self.clear()
+        self.goes_on_and_stops_at(3000)
+
+    def test_clear_then_extend_before_the_next_pass(self):
+        self.capped()
+        self.clear()
+        code, said = self.extend("--tokens", "3000")
+        self.assertEqual(code, 0)
+        self.assertNotIn("owner-token", said)
+        self.goes_on_and_stops_at(3000)
+
+    def test_clear_then_extend_after_the_run_went_on(self):
+        self.capped()
+        self.clear()
+        self.later(10)
+        self.assertEqual(self.extend("--tokens", "3000")[0], 0)
+        self.goes_on_and_stops_at(3000)
+
+    def test_extend_raises_the_hours_and_both_at_once(self):
+        self.work(token_cap=1000, hours_cap=2)
+        self.d.tokens["IOS-1"] = 10
+        self.later(110)
+        self.assertEqual(self.extend("--hours", "3")[0], 0)
+        self.assertEqual(self.later(55), [])
+        self.assertEqual(self.extend("--hours", "3.5", "--tokens", "2_000")[0], 0)
+        self.assertEqual(self.later(30), [])
+        self.assert_stopped(self.later(15), "3.5 of 3.5 hours")
+
+    def test_extend_raises_a_computed_cap_and_the_ticket_keeps_its_own(self):
+        self.d.finished = [200]
+        self.work()
+        self.d.tokens["IOS-1"] = 600
+        self.later(5)
+        self.assertEqual(self.extend("--tokens", "600", config="")[0], 1)
+        self.assertEqual(self.extend("--tokens", "700", config="")[0], 0)
+        self.d.terminal.sent.clear()
+        self.clear()
+        self.d.finished = [9000]  # the owner's number holds, whatever the median does
+        self.assertEqual(self.later(10), [])
+        self.d.terminal.sent.clear()
+        self.d.tokens["IOS-1"] = 700
+        self.assert_stopped(self.later(5), "700 of 700 tokens")
+
+    def test_a_higher_or_switched_off_cap_of_the_repo_wins_over_an_extended_one(self):
+        for cap in (9000, 0):
+            with self.subTest(cap):
+                self.setUp()
+                self.work(token_cap=1000, hours_cap=0)
+                self.assertEqual(self.extend("--tokens", "2000")[0], 0)
+                self.cfg["repos"]["ios"]["token_cap"] = cap
+                self.d.tokens["IOS-1"] = 8999
+                self.assertEqual(self.later(10), [])
+                self.assertEqual(self.d.waits, [])
+
+    def test_each_refusal_of_extend_says_why_and_changes_nothing(self):
+        self.capped()
+        self.d.tokens["IOS-1"] = 1800  # it went on after it was told to stop, and no pass has counted that
+        saved = ap.Ledger(self.path)
+
+        def refused(want, *argv, config="token_cap = 1000\nhours_cap = 2", **rec):
+            with self.subTest(want=want, argv=argv, rec=rec):
+                led = ap.Ledger(self.path)
+                led.data["tickets"] = {"IOS-1": {**saved.tickets["IOS-1"], **rec}} if "gone" not in rec else {}
+                led.save()
+                before = {p: p.read_bytes() for p in ap.home().rglob("*") if p.is_file() and p.name != "config.toml"}
+                code, said = self.extend(*argv, config=config)
+                self.assertEqual(code, 1, said)
+                self.assertIn(want, said)
+                after = {p: p.read_bytes() for p in ap.home().rglob("*") if p.is_file() and p.name != "config.toml"}
+                after.pop(ap.home() / "autopilot.lock", None)
+                before.pop(ap.home() / "autopilot.lock", None)
+                self.assertEqual(after, before)
+
+        for value in ("0", "-5", "nan", "inf", "many", "", "5M"):
+            refused("positive number", "--tokens", value)
+            refused("positive number", "--hours", value)
+        refused("does not know", "--tokens", "9000", gone=True)
+        refused("adopted", "--tokens", "9000", status="adopted")
+        refused("cap in force is 1,000", "--tokens", "1000")
+        refused("cap in force is 1,000", "--tokens", "999")
+        refused("cap in force is 2", "--hours", "2")
+        refused("has used 1,800", "--tokens", "1700")
+        refused("has used 1,800", "--tokens", "1800")  # the next pass would stop it at once
+        refused("has used 2.5", "--hours", "2.5", usage={"seconds": 9000})
+        refused("has used 1,800", "--hours", "9", "--tokens", "1700")  # one refused: neither is written
+        refused("no token cap", "--tokens", "9000", config="token_cap = 0")
+        refused("no hours cap", "--hours", "9", config="token_cap = 1000")
+        refused("not in config.toml", "--tokens", "9000", repo="gone")
+        refused("[repos.ios] hours_cap", "--tokens", "9000", config="hours_cap = -1")
+        for status in ("failed", "lost", "cleaning", "cleaned"):
+            refused("is over", "--tokens", "9000", status=status)
+        self.d.states["IOS-1"].update(status="claimed-done", waiting="", done=True)
+        for status in ("running", "blocked", "delivered"):
+            refused("is over", "--tokens", "9000", status=status)
+        self.d.states["IOS-1"] = None
+        refused("is over", "--tokens", "9000", status="delivered")
+        self.assertEqual((self.d.terminal.sent, self.d.terminal.closed, len(self.d.waits)), ([], [], 1))
+
+    def test_extend_needs_a_number_and_says_it_is_the_new_total(self):
+        self.work(token_cap=1000)
+        with self.assertRaises(SystemExit) as e:
+            self.extend()
+        self.assertEqual(e.exception.code, 2)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), self.assertRaises(SystemExit):
+            ap.main(["extend", "--help"])
+        self.assertIn("new total", out.getvalue())
+
+    def test_a_delivered_run_the_owner_took_back_can_be_extended_at_once(self):
+        self.work(token_cap=1000)
+        self.d.states["IOS-1"].update(status="claimed-done", pr="https://x/7", done=True)
+        self.later(5)
+        self.assertEqual(self.status("IOS-1"), "delivered")
+        self.d.states["IOS-1"].update(status="work", done=False)
+        self.assertEqual(self.extend("--tokens", "3000")[0], 0)
 
     def test_the_real_token_count_leaves_out_cache_reads_and_keeps_unknown(self):
         real = ap.Real.__new__(ap.Real)
@@ -1117,6 +1403,7 @@ class Loop(unittest.TestCase):
             try:
                 self.assertEqual(ap.main(["reset", "IOS-1"]), 1)
                 self.assertEqual(ap.main(["adopt", "IOS-1"]), 1)
+                self.assertEqual(ap.main(["extend", "IOS-1", "--tokens", "5"]), 1)
             finally:
                 ap.load_config = real_cfg
 
