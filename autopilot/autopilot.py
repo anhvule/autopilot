@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The Autopilot: picks up tickets the owner made ready, starts one run each, watches it, cleans up.
 
-  autopilot.py run [--once] [--dry-run] | status | check | reset <T> | adopt <T> | ticket <T> --contract <file>
+  autopilot.py run [--once] [--dry-run] | status [--json] | check | reset <T> | adopt <T> | ticket <T> --contract <file>
   autopilot.py extend <T> --tokens <n> | --hours <n>
 
 Machine config and state live in ~/.harness/autopilot/ (override with $HARNESS_HOME):
@@ -39,6 +39,7 @@ sys.path.insert(0, str(PLUGIN / "skills" / "build" / "scripts"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import core  # noqa: E402
 import learn  # noqa: E402
+import owner_token  # noqa: E402
 import pr_health  # noqa: E402
 import tracker  # noqa: E402
 import trigger  # noqa: E402
@@ -52,6 +53,7 @@ VERIFY_SECONDS = 2 * 60 * 60  # a pass waits for the Verifier, so one that hangs
 RUN_CAPS = {"tokens": "token_cap", "hours": "hours_cap"}  # each one's key in [repos.<name>], in the order they are told
 DEFAULT_TIMES, DEFAULT_HOURS = 3, 4  # a cap nobody set: this many times the median tokens per run, and these hours
 OVER = RETRYABLE | {"cleaning", "cleaned"}  # no run is left to work on
+STATUS_VERSION = 1  # of `status --json`
 CI_TURNS = 2  # how often a red or conflicted PR goes back to its run without being green in between
 
 
@@ -571,10 +573,7 @@ class Pass:
             self.save()
             self.d.terminal.send(tid, build_command(tid, rec))
         except Exception as e:  # noqa: BLE001
-            rec["status"] = "failed"
-            self.save()
-            self.event(f"{tid} failed at dispatch: {e}", notify=True)
-            return
+            return self.set_status(tid, rec, "failed", f"{tid} failed at dispatch: {e}")
         rec["status"] = "dispatched"
         self.save()
         self.event(f"dispatched {tid} → {rec['repo']}")
@@ -674,6 +673,7 @@ class Pass:
         """An adopted run is never dispatched or driven, but while it is live it uses up a cap slot."""
         s = self.d.harness_state(self.cfg["repos"][rec["repo"]]["path"], tid)
         active = bool(s and not s["done"])
+        self.keep_pr(rec, s)
         self.count_usage(tid, rec, working=active and not s["waiting"])  # for the board: it is never capped
         if rec.get("active") != active:
             rec["active"] = active
@@ -686,12 +686,18 @@ class Pass:
             if rec["verdict"]:
                 self.event(f"{tid} delivered · Verdict {rec['verdict']}", notify=True)
 
+    def keep_pr(self, rec: dict, s: dict | None) -> None:
+        """For `status --json`, which has the PR also when the run folder is gone. The pass saves it with the rest."""
+        if s and s.get("pr"):
+            rec["pr"] = s["pr"]
+
     def watch_one(self, tid: str, rec: dict) -> None:
         path = self.cfg["repos"][rec["repo"]]["path"]
         term = self.d.terminal.status(tid)
         if rec["status"] == "cleaning":
             return self.watch_cleanup(tid, rec, path, term)
         s = self.d.harness_state(path, tid)
+        self.keep_pr(rec, s)
         if s is None:
             if term in ("missing", "dead"):
                 return self.set_status(tid, rec, "lost", f"{tid} lost: agent gone before a run folder existed")
@@ -1032,6 +1038,27 @@ def board(ledger: Ledger) -> str:
     return "\n".join(fmt.format(*r) for r in rows)
 
 
+def status_json(ledger: Ledger, repos: dict) -> dict:
+    """Where every ticket stands, for another program (ADR 0008). `skills/autopilot/SKILL.md` describes the fields.
+
+    A field with no value is left out. A change that breaks a reader needs a new STATUS_VERSION.
+    """
+    tickets = []
+    for tid, rec in sorted(ledger.tickets.items()):
+        use = rec.get("usage") or {}
+        repo = rec.get("repo")
+        fields = {"id": tid, "repo": None if repo == "-" else repo,  # "-": the owner adopted it by hand
+                  "title": rec.get("title"),
+                  "status": "delivered" if rec.get("verdict") else rec["status"],  # as on the board
+                  "detail": rec.get("detail"), "pr": rec.get("pr"), "verdict": rec.get("verdict"),
+                  "usage": {name: round(use[name]) for name in ("tokens", "seconds") if name in use},
+                  "question": owner_token.open_question(tid, rec, repos)}
+        tickets.append({name: value for name, value in fields.items() if value})
+    refusals = [{"id": tid, "reasons": reasons} for tid, reasons in sorted(ledger.data["refusals"].items())
+                if tid not in ledger.tickets]  # one adopted since keeps its old refusal in the Ledger
+    return {"version": STATUS_VERSION, "tickets": tickets, "refusals": refusals}
+
+
 def cmd_extend(cfg: dict, ledger: Ledger, deps, tid: str, asked: dict) -> int:
     """Raise this ticket's own caps to new totals, in the Ledger only. When one is refused, none is raised."""
     rec, state, problems, new, before = ledger.tickets.get(tid), None, [], {}, {}
@@ -1111,7 +1138,8 @@ def main(argv: list[str] | None = None, deps=None) -> int:
     s = sub.add_parser("run")
     s.add_argument("--once", action="store_true")
     s.add_argument("--dry-run", action="store_true")
-    sub.add_parser("status")
+    s = sub.add_parser("status")
+    s.add_argument("--json", action="store_true", help="one JSON object for another program, instead of the board")
     sub.add_parser("check")
     for name in ("reset", "adopt"):
         sub.add_parser(name).add_argument("ticket")
@@ -1131,6 +1159,14 @@ def main(argv: list[str] | None = None, deps=None) -> int:
     cfg = load_config()
     ledger_path = home() / "ledger.json"
 
+    if a.cmd == "status" and a.json:
+        try:
+            ledger = Ledger(ledger_path)
+        except (OSError, ValueError) as e:  # never "no tickets"
+            print(f"cannot read {ledger_path}: {e}", file=sys.stderr)
+            return 1
+        print(json.dumps(status_json(ledger, cfg["repos"]), indent=2))
+        return 0
     if a.cmd == "status":
         print(board(Ledger(ledger_path)))
         return 0

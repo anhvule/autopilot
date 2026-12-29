@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import re
 import shlex
+from pathlib import Path
 
 import approval
 import core
@@ -35,6 +37,7 @@ USAGE = {
 }
 # A second token for the same one of these replaces the first.
 SUBJECT = ("item", "finding", "row")
+SAFE_KEY = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")  # a ticket id that names a run folder and nothing outside it
 
 
 def squash(text) -> str:
@@ -92,6 +95,34 @@ def tappable(state: core.State) -> tuple[str, str]:
     if state.kind == diagnosis.KIND and state.gate not in ("go", "stop"):
         return "", ""  # the diagnosis gate takes go, redirect or stop, in the owner's words
     return CLEAR, "Allow one more try" if state.waiting_cap else "Clear the wait"
+
+
+def waiting_run(key: str, rec: dict, repos: dict) -> tuple[core.Run | None, core.State]:
+    """The run behind a ticket in Autopilot's Ledger, and its state. (None, an empty state) when either cannot be read.
+
+    `rec` is the ticket's record there, and `repos` the `[repos]` of Autopilot's config.
+    """
+    path = Path((repos.get(rec.get("repo", "")) or {}).get("path") or "").expanduser()
+    try:
+        if SAFE_KEY.match(key) and path.is_absolute() and (path / "task" / key / "state.yaml").exists():
+            run = core.Run(key, path)
+            return run, run.state()
+    except (core.Fail, core.Usage, OSError, ValueError):  # a repo or run folder that is gone, closed or no text
+        pass
+    return None, core.State()
+
+
+def open_question(key: str, rec: dict, repos: dict) -> dict:
+    """What one tap can answer for a blocked ticket: {"mark", "verb", "label"}, or {}. Tower and Autopilot both ask here.
+
+    The mark ties the answer to that question. There is none when the run asks something newer than the ticket's
+    `detail` says: the owner would answer what they have not read.
+    """
+    state = waiting_run(key, rec, repos)[1] if rec.get("status") == "blocked" else core.State()
+    if not state.waiting_reason or state.waiting_reason not in rec.get("detail", ""):
+        return {}
+    verb, label = tappable(state)
+    return {"mark": question(state, verb), "verb": verb, "label": label} if verb else {}
 
 
 # ---------------------------------------------------------------- minting
