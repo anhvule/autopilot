@@ -21,6 +21,7 @@ class _Handler(BaseHTTPRequestHandler):
     started_at = 0.0
     redirect_to = ""
     body_lines = 0
+    missing = ""
 
     def _read_body(self) -> bytes:
         length = int(self.headers.get("Content-Length") or 0)
@@ -42,6 +43,10 @@ class _Handler(BaseHTTPRequestHandler):
             return
         auth = self.headers.get("Authorization", "")
         path = self.path.split("?", 1)[0]
+        if self.missing and path == self.missing:
+            self.send_response(404)
+            self.end_headers()
+            return
         if self.redirect_to and path == "/redirect":
             self.send_response(302)
             self.send_header("Location", self.redirect_to)
@@ -131,6 +136,8 @@ def main() -> int:
                    help="302 Location for GET /redirect (selftests; probe must not follow)")
     p.add_argument("--body-lines", type=int, default=0,
                    help="GET /long returns this many text lines (selftests)")
+    p.add_argument("--missing", default="",
+                   help="404 on GET of this path (selftests)")
     args = p.parse_args()
     _Handler.echo_auth = args.echo_auth
     _Handler.require_auth = args.require_auth
@@ -139,6 +146,7 @@ def main() -> int:
     _Handler.ready_after = args.ready_after
     _Handler.redirect_to = args.redirect
     _Handler.body_lines = args.body_lines
+    _Handler.missing = args.missing
     _Handler.started_at = time.time()
     if args.openapi_file:
         _Handler.openapi_body = Path(args.openapi_file).read_bytes()

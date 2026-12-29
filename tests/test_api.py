@@ -1667,10 +1667,10 @@ class SecretsCmpWarn(unittest.TestCase):
         r.h("api", "server", "stop", "ABC-1")
 
 
-class OpenApiHealthWait(unittest.TestCase):
-    """Ticket 11: wait for GET OpenAPI health after boot; abort or reuse accordingly."""
+class HealthWait(unittest.TestCase):
+    """After boot, wait for `[api] health`, else the OpenAPI path; abort or reuse accordingly."""
 
-    def _repo(self, server_flags: str = "", *, openapi: str | None = None) -> Repo:
+    def _repo(self, server_flags: str = "", *, openapi: str | None = None, health: str | None = None) -> Repo:
         r = Repo()
         self.addCleanup(r.close)
         server = (
@@ -1680,6 +1680,8 @@ class OpenApiHealthWait(unittest.TestCase):
         sets = [f"api.server={server}"]
         if openapi is not None:
             sets.append(f"api.openapi={openapi}")
+        if health is not None:
+            sets.append(f"api.health={health}")
         code, out = r.h(
             "bootstrap", "--policy", "solo", "--adapter", "api", "--set", *sets,
         )
@@ -1743,6 +1745,63 @@ class OpenApiHealthWait(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertIn("SERVER up", out)
         r.h("api", "server", "stop", "ABC-1")
+
+    def test_health_path_is_enough_without_openapi(self):
+        r = self._repo(" --missing /openapi.json --require-auth", health="/health")
+        self.addCleanup(r.h, "api", "server", "stop", "ABC-1")
+        code, out = r.h("api", "server", "start", "ABC-1")
+        self.assertEqual(code, 0, out)
+        self.assertIn("SERVER up", out)
+        code, out = r.h("api", "server", "start", "ABC-1")
+        self.assertEqual(code, 0, out)
+        self.assertIn("already running", out)
+
+    def test_health_wins_over_openapi_for_readiness(self):
+        r = self._repo(" --openapi-path /v1/spec.json --openapi-fail", openapi="/v1/spec.json", health="/health")
+        self.addCleanup(r.h, "api", "server", "stop", "ABC-1")
+        code, out = r.h("api", "server", "start", "ABC-1")
+        self.assertEqual(code, 0, out)
+
+    def test_a_running_server_is_asked_on_the_health_path(self):
+        r = self._repo(" --missing /health")
+        self.addCleanup(r.h, "api", "server", "stop", "ABC-1")
+        self.assertEqual(r.h("api", "server", "start", "ABC-1")[0], 0)
+        cfg = r.main / ".harness" / "config.toml"
+        cfg.write_text(cfg.read_text().replace("[api]\n", '[api]\nhealth = "/health"\n', 1))
+        code, out = r.h("api", "server", "start", "ABC-1")  # it still answers on /openapi.json
+        self.assertNotEqual(code, 0, out)
+        self.assertNotIn("already running", out)
+
+    def test_a_failed_start_names_the_address_and_the_setting(self):
+        for flags, health, path in ((" --missing /openapi.json", None, "/openapi.json"),
+                                    (" --missing /health", "health", "/health")):
+            with self.subTest(path=path):
+                r = self._repo(flags, health=health)
+                self.addCleanup(r.h, "api", "server", "stop", "ABC-1")
+                code, out = r.h("api", "server", "start", "ABC-1")
+                self.assertNotEqual(code, 0, out)
+                self.assertRegex(out, rf"http://127\.0\.0\.1:\d+{path} ")
+                self.assertIn("[api] health", out)
+                self.assertIn(".harness-dev.log", out)
+
+    def test_a_health_that_is_no_path_fails_the_start_and_leaves_no_server(self):
+        for value, asked in (("true", "/True"), ("1", "/1"), ('"/a b"', "/a b")):
+            with self.subTest(health=value):
+                r = self._repo(f" --missing {shlex.quote(asked)}")
+                self.addCleanup(r.h, "api", "server", "stop", "ABC-1")
+                cfg = r.main / ".harness" / "config.toml"
+                cfg.write_text(cfg.read_text().replace("[api]\n", f"[api]\nhealth = {value}\n", 1))
+                code, out = r.h("api", "server", "start", "ABC-1")
+                self.assertNotEqual(code, 0, out)
+                self.assertIn("[api] health", out)
+                self.assertNotIn("Traceback", out)
+                port = int(r.h("state", "ABC-1", "--get", "api_port")[1])
+                with self.assertRaises(ConnectionRefusedError):
+                    socket.create_connection(("127.0.0.1", port), timeout=2).close()
+
+    def test_a_blank_health_is_no_health(self):
+        self.assertEqual(api.ready_path({"api": {"health": " "}}), "/openapi.json")
+        self.assertEqual(api.ready_path({"api": {"health": "health?deep=1"}}), "/health?deep=1")
 
     def test_already_running_reuses_when_healthy(self):
         r = self._repo()
@@ -2860,6 +2919,7 @@ class ContractDoneGate(unittest.TestCase):
 
     def _openapi_repo(
         self, head_spec: dict, *, configure_openapi: bool = True, declarations: tuple[str, ...] = (),
+        health: str = "",
     ) -> Repo:
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -2884,6 +2944,8 @@ class ContractDoneGate(unittest.TestCase):
         ]
         if configure_openapi:
             lines.append('openapi = "/openapi.json"')
+        if health:
+            lines.append(f"health = {json.dumps(health)}")
         block = "\n".join(lines) + "\n"
         cfg = r.main / ".harness" / "config.toml"
         cfg.write_text(cfg.read_text().replace("[repo]", block + "\n[repo]"))
@@ -3078,6 +3140,18 @@ class ContractDoneGate(unittest.TestCase):
         self.assertIn("PASS api adapter gates", out)
         self.assertNotIn("FAIL api adapter gates", out)
         self.assertNotIn("contract-diff", out)
+
+    def test_a_health_path_is_not_a_contract(self):
+        r = self._openapi_repo(HEAD_COMPATIBLE, configure_openapi=False, health="/health")
+        out = r.h("done", "ABC-1")[1]
+        self.assertIn("contract diff skipped: no OpenAPI configured", out)
+        self.assertIn("PASS api adapter gates", out)
+
+    def test_with_a_health_path_the_diff_still_reads_openapi(self):
+        r = self._openapi_repo(HEAD_BREAKING, health="/health")
+        code, out = self._diff(r, BASE_OPENAPI)
+        self.assertEqual(code, 1, out)
+        self.assertIn("removed POST /items", (r.run_dir / "verify" / "contract" / "breaking.txt").read_text())
 
     def test_openapi_file_in_the_worktree_counts_as_configured(self):
         r = self._openapi_repo(HEAD_COMPATIBLE, configure_openapi=False)

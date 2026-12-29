@@ -14,7 +14,7 @@ Core hooks: detect · count_tests · cleanup · register · redact (prove/checks
   optional `--schema` JSON body validation; optional `--negatives` auth/validation
   companions gated by the diff)
 · secrets-cmp warn (worktree vs main; never auto-resync)
-· OpenAPI health wait after boot (GET [api] openapi)
+· health wait after boot (GET [api] health, else [api] openapi)
 · boot log at worktree `.harness-dev.log` (cleared on stop / SessionEnd shutdown / cleanup)
 """
 from __future__ import annotations
@@ -67,6 +67,7 @@ def api_cfg(cfg: dict) -> dict:
         "e2e": "vitest",
         "e2e_config": "e2e/vitest.config.ts",
         "redact_env": [],
+        "health": "",
         "openapi": "/openapi.json",
         "contract_base": "",
         **cfg.get("api", {}),
@@ -311,6 +312,12 @@ def openapi_path(cfg: dict) -> str:
     return path if str(path).startswith("/") else f"/{path}"
 
 
+def ready_path(cfg: dict) -> str:
+    """The path that says the server is ready. `[api] health` says nothing about a contract."""
+    path = str(api_cfg(cfg).get("health") or "").strip()
+    return "/" + path.removeprefix("/") if path else openapi_path(cfg)
+
+
 def openapi_url(port: int | str, path: str) -> str:
     return f"http://127.0.0.1:{port}{path if str(path).startswith('/') else '/' + path}"
 
@@ -326,9 +333,10 @@ def bearer_headers(r) -> dict[str, str]:
     return headers
 
 
-def probe_openapi(port: int | str, path: str, headers: dict[str, str] | None = None) -> bool:
-    """True when GET openapi returns 2xx (readiness only — not a schema parse)."""
-    import urllib.error  # here, because the guard loads this module on every call and never reaches a server
+def probe_ready(port: int | str, path: str, headers: dict[str, str] | None = None) -> bool:
+    """True when GET path returns 2xx (readiness only — not a schema parse)."""
+    import http.client  # here, because the guard loads this module on every call and never reaches a server
+    import urllib.error
     import urllib.request
     req = urllib.request.Request(
         openapi_url(port, path),
@@ -344,22 +352,22 @@ def probe_openapi(port: int | str, path: str, headers: dict[str, str] | None = N
         except Exception:
             pass
         return False
-    except (urllib.error.URLError, TimeoutError, OSError):
+    except (urllib.error.URLError, OSError, http.client.HTTPException, ValueError):  # the last two: no valid path
         return False
 
 
-def wait_openapi_health(r, port: int | str, *, proc=None, timeout_s: float = HEALTH_TIMEOUT_S) -> None:
-    """Poll GET [api] openapi until 2xx or timeout. Raises h.Fail on failure."""
-    path = openapi_path(r.config)
+def wait_ready(r, port: int | str, *, proc=None, timeout_s: float = HEALTH_TIMEOUT_S) -> None:
+    """Poll GET ready_path until 2xx or timeout. Raises h.Fail on failure."""
+    path = ready_path(r.config)
     headers = bearer_headers(r)
     deadline = time.time() + timeout_s
     while time.time() < deadline:
-        if probe_openapi(port, path, headers):
+        if probe_ready(port, path, headers):
             return
         if proc is not None and proc.poll() is not None:
             break
         time.sleep(0.1)
-    raise core.Fail(f"api OpenAPI health check failed on {openapi_url(port, path)}")
+    raise core.Fail(f"api health check failed on {openapi_url(port, path)} (`[api] health` sets the path)")
 
 
 def _port_listening(port: int) -> bool:
@@ -1215,18 +1223,15 @@ def _boot(r, server: str, port: int, may_move: bool) -> subprocess.Popen | None:
             return None
         raise core.Fail(f"api server did not come up on port {port} → {log_path}")
     try:
-        wait_openapi_health(r, port, proc=proc)
-    except core.Fail:
+        wait_ready(r, port, proc=proc)
+    except core.Fail as e:
         lost = lost_port()  # it answered before our server had tried to bind it
         if proc.poll() is None:
             _kill_pid(str(proc.pid))
         clear_harness_port(r.root)
         if lost:
             return None
-        raise core.Fail(
-            f"api OpenAPI health check failed on {openapi_url(port, openapi_path(r.config))} "
-            f"→ {log_path}"
-        )
+        raise core.Fail(f"{e} → {log_path}")
     return proc
 
 
@@ -1249,10 +1254,10 @@ def start_server(r, session: str = "", tries: int = 10) -> list[str]:
     if s.api_pid and _pid_alive(s.api_pid) and s.api_port:
         # Refresh session ownership when the same process is reused mid-session.
         # Also upgrade a pre-inspector binding so .harness-port never lacks the pair.
-        # Only reuse when OpenAPI health still passes — otherwise fall through and restart.
+        # Only reuse when the health path still answers — otherwise fall through and restart.
         port, inspector = claim_port(r.main, r.key, r.root, session=session)
         r.set(api_port=str(port), api_inspector=str(inspector))
-        if probe_openapi(port, openapi_path(r.config), bearer_headers(r)):
+        if probe_ready(port, ready_path(r.config), bearer_headers(r)):
             if session:
                 update_ledger_pid(r.main, r.key, s.api_pid, session=session)
             write_harness_port(r.root, port, inspector, s.api_pid)
