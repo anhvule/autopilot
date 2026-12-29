@@ -4,9 +4,9 @@
 
 **Blocked by:** 03 (an eval command scores a reviewer)
 
-**Status:** ready-for-human (built; not scored)
+**Status:** done
 
-**Missing (checked 2026-12-28):** the baseline. No reviewer has ever been scored, and there is no `evals/scores.json`. The owner closed gate-integrity 16 without the scores on 2026-12-28; its handoff has the three commands.
+**Scored on 2026-12-29** through [live-proving 02](../../live-proving/issues/02-reviewer-baseline-scores.md), on the 14 cases the set has now: `code-reviewer` 10 of 11 bugs caught and 1 false alarm on the 3 clean cases, `fresh-eyes-reviewer` 10 of 11 and none. Both missed `old-bug`, which ticket 07 added; the false alarm is `clean-comment`. The owner agreed to the 42 runs first. [#136](https://github.com/anhvule/autopilot/pull/136) lists the misses.
 
 Planted bugs. The first six are real JAC-6 findings from the testing and run gap documents, rebuilt as small made-up code:
 
@@ -22,9 +22,9 @@ Planted bugs. The first six are real JAC-6 findings from the testing and run gap
 - [x] The clean diffs include one that looks risky but is right, so that flagging everything scores badly
 - [x] Each planted bug is shown to be real: the case says which input gives which wrong result
 - [x] Cases hold no user name, home path, token or private repo code, and a selftest checks for them
-- [ ] The owner is asked before the baseline runs, with the number of reviewer runs it will take
-- [ ] `code-reviewer` and `fresh-eyes-reviewer` are both scored on all 10 cases, and the scores are committed
-- [ ] The PR lists what each reviewer missed and each false alarm, and changes no prompt to fix them
+- [x] The owner is asked before the baseline runs, with the number of reviewer runs it will take
+- [x] `code-reviewer` and `fresh-eyes-reviewer` are both scored on all 10 cases (14 by the time they were scored), and the scores are committed
+- [x] The PR lists what each reviewer missed and each false alarm, and changes no prompt to fix them
 - [x] The docs say that plan and design reviewers are not scored, and that planted bugs are easier than real ones
 - [x] The retro skill says to add a scrubbed case when an Escape's layer is `review`
 - [x] `python3 selftest.py` passes; plugin version bumped

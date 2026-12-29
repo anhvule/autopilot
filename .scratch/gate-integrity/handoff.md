@@ -15,7 +15,7 @@ Read this, then `spec.md`, then only the tickets in your batch. Work a small bat
 | 12 | done, one commit and a handoff note |
 | 14 | done, one commit and a handoff note |
 | 15 | done, one commit and a handoff note |
-| 16 | done: the code is merged, and the owner closed it without the baseline scores (see below) |
+| 16 | done: the code is merged, and the scores came later, on 2026-12-29 (see below) |
 | 17 | done, one commit and a handoff note |
 | 21 | done in two PRs, both merged |
 | 22 | done in three PRs; the last two reached the base through a fourth, #113 (see below) |
@@ -24,11 +24,19 @@ Read this, then `spec.md`, then only the tickets in your batch. Work a small bat
 
 18 and 19 came first because neither is blocked and both help the rest: a faster suite, and a core module for new code to import.
 
-Milestones M1 and M2 are finished. M3 is finished, without 16's scores. M4 is finished. 08 (PR #95), 09 (PR #96), 10 (PR #98), 24 (PR #99), 23 (PR #100), 11 (PR #101), 13 (PR #102), 12 (PR #103), 14 (PR #104), 15 (PR #105), 16 (PR #106), 17 (PR #107), 21 (PRs #108 and #109), 22 (PRs #110 and #113) and 25 (PRs #114 and #115) are merged into `setup/matt-pocock-skills`.
+Milestones M1 and M2 are finished. M3 is finished; 16's scores came later. M4 is finished. 08 (PR #95), 09 (PR #96), 10 (PR #98), 24 (PR #99), 23 (PR #100), 11 (PR #101), 13 (PR #102), 12 (PR #103), 14 (PR #104), 15 (PR #105), 16 (PR #106), 17 (PR #107), 21 (PRs #108 and #109), 22 (PRs #110 and #113) and 25 (PRs #114 and #115) are merged into `setup/matt-pocock-skills`.
 
 Tickets 23 (a Team repo's config) and 24 (the done gates nobody rechecks) were added on 2026-12-26, for two gaps 08 left.
 
-**16 is closed without its scores.** The owner decided that on 2026-12-28, after first postponing them. There is no `evals/scores.json` on any branch, so nobody knows how many planted bugs the three reviewers catch. Until the file exists, `eval check` fails when run by hand, CI lets the missing file through, and nothing notices when an edit makes a reviewer worse. The owner can still score them at any time: run the three commands below from a checkout of this repo and commit the file. The command saves into the plugin copy that ran it, and always scores this repo's own cases, so running it from another project is no different. Then run `eval check`, and put the scores here.
+**The scores exist since 2026-12-29.** The owner closed 16 without them on 2026-12-28; [live-proving 02](../live-proving/issues/02-reviewer-baseline-scores.md) ran them and committed `evals/scores.json`. On 11 planted bugs and 3 clean cases:
+
+| Reviewer | Caught | Missed | False alarms |
+|---|---|---|---|
+| `code-reviewer` | 10 of 11 | `old-bug` | `clean-comment` |
+| `fresh-eyes-reviewer` | 10 of 11 | `old-bug` | none |
+| `security-reviewer` | 5 of 11 | six that are not security bugs | none |
+
+CI now fails when a score is out of date. `main` has no branch protection, so a red check is seen but does not block a merge.
 
 21 was two pull requests, as the owner decided, and both were merged on 2026-12-27: #108 (the protocol, the registry, and everything outside the guard's rules), then #109 (the guard is a plain module, with its iOS and API rules in their adapters).
 
@@ -40,13 +48,13 @@ Tickets 23 (a Team repo's config) and 24 (the done gates nobody rechecks) were a
 
 #113, from `gate-integrity/22-typed-run-state` into the base, then brought in what #111 and #112 held (merge commit `b082cc5`). **A stacked PR marked "merged" may have gone into another branch.** Ask git: `git merge-base --is-ancestor <commit> origin/setup/matt-pocock-skills`.
 
-**The reviewers can be scored now that 22 is merged.** 25 changes none of the files the scores cover. 22's first PR changed line 104 of `run-files.md`, which the code and security scores cover (28 of the 42 runs). The owner chose that because no scores existed yet. The fresh-eyes score does not cover that file.
+**The reviewers could be scored once 22 was merged.** 25 changes none of the files the scores cover. 22's first PR changed line 104 of `run-files.md`, which the code and security scores cover (28 of the 42 runs). The owner chose that because no scores existed yet. The fresh-eyes score does not cover that file.
 
 25 is two pull requests from `gate-integrity/25-adapter-gate-files`. #114 was merged on 2026-12-28 with only the branch's first commit, `09236f8`. The follow-up, #115, was merged the same day (merge commit `ebddaac`) and has the rest: the rule that a gate file needs a real run, the faster hook, this handoff and the ticket, and it removes three empty files (`build.txt`, `checks.json`, `handoff.md`) that #114 left at the repo root by mistake.
 
 25 (adapters name their gate files) was added on 2026-12-27. The owner kept it out of 21, which had to leave every answer of the guard as it was.
 
-The three scoring commands, run one after another from an up-to-date checkout of this repo (14 reviewer runs each, 42 in all):
+The three scoring commands, for when a score is out of date, run one after another from an up-to-date checkout of this repo (14 reviewer runs each, 42 in all):
 
 ```bash
 python3 skills/build/scripts/harness.py eval --reviewer code-reviewer
@@ -58,7 +66,7 @@ python3 skills/build/scripts/harness.py eval --reviewer security-reviewer
 
 **Merged into `main` on 2026-12-28** (#118, merge commit `5d2c15b`). It was not tried on a Mac first: the owner had no machine for it. What was never tested live is listed in the description of #118, and a real iOS design review comes first when there is a machine.
 
-**Next batch:** none. A ticket that edits one of the three reviewers' agent files, `run-files.md` or an eval case makes scores out of date, once there are any.
+**Next batch:** none. A ticket that edits one of the three reviewers' agent files, `run-files.md` or an eval case makes scores out of date, and CI then fails until they are run again.
 
 ## What the next session can rely on
 

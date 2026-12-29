@@ -1,0 +1,39 @@
+{
+  "code-reviewer": {
+    "fingerprint": "21f8e9a56eeaae13bb7c2932f8a4889332100e9d22f20708a4adb8047cdd9402",
+    "model": "claude-opus-5-5",
+    "caught": 10,
+    "missed": [
+      "old-bug"
+    ],
+    "false_alarms": [
+      "clean-comment"
+    ],
+    "date": "2026-12-29"
+  },
+  "fresh-eyes-reviewer": {
+    "fingerprint": "ec5759f6af336ed4d7c318a811ffc6eeac1b9309d1c9309e0d15529a764f43d2",
+    "model": "claude-sonnet-5-5",
+    "caught": 10,
+    "missed": [
+      "old-bug"
+    ],
+    "false_alarms": [],
+    "date": "2026-12-29"
+  },
+  "security-reviewer": {
+    "fingerprint": "8177d12c6d9803814a807704b3ab1e2fc5696bc29373b7104216b796a98d614e",
+    "model": "claude-opus-5-5",
+    "caught": 5,
+    "missed": [
+      "double-round",
+      "old-bug",
+      "other-digits",
+      "stale-caller",
+      "stale-midnight",
+      "weak-test"
+    ],
+    "false_alarms": [],
+    "date": "2026-12-29"
+  }
+}

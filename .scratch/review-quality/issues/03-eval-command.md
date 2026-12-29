@@ -4,9 +4,9 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-human (built; not scored)
+**Status:** done
 
-**Missing (checked 2026-12-28):** the one real run of `fresh-eyes-reviewer`. No reviewer has ever been scored. PR #92 says the proof run is not in it.
+**Scored on 2026-12-29** through [live-proving 02](../../live-proving/issues/02-reviewer-baseline-scores.md): `fresh-eyes-reviewer` ran on all 14 cases, 10 of 11 bugs caught and no false alarm. On this ticket's two cases, the clean one was clean, and `amount-hint` counts as caught by the 5-line rule only: the wrong hint itself was filed as P3, below the P2 this ticket asks for (see live-proving 02, Known limits). [#136](https://github.com/anhvule/autopilot/pull/136) lists the result.
 
 The two cases: a hint that tells the user to type an amount in a way that saves 100× the value (the real JAC-6 miss, P2 or higher, `data-integrity`), and one clean diff.
 
@@ -21,6 +21,6 @@ The two cases: a hint that tells the user to type an amount in a way that saves 
 - [x] `selftest.py` fails when a scored reviewer's fingerprint is out of date, naming the reviewer and the command to run
 - [x] A score worse than the saved one is refused unless a written reason is given, and the reason is stored with it
 - [x] The command reaches the model through the harness's existing override for the model program, so tests can replace it
-- [ ] One real run of `fresh-eyes-reviewer` on both cases is in the PR as proof; ask the owner before running it
+- [x] One real run of `fresh-eyes-reviewer` on both cases is in the PR as proof; ask the owner before running it
 - [x] "Reviewer score" is added to CONTEXT.md, and the README names the command
 - [x] Selftests use a fake reviewer for caught, missed, false alarm, crash, broken output, an out-of-date fingerprint, and a worse score with and without a reason; `python3 selftest.py` passes; plugin version bumped

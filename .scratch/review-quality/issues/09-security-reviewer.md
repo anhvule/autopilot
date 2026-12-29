@@ -4,9 +4,9 @@
 
 **Blocked by:** 02 (Sensitive paths), 04 (full eval set and baseline), 05 (every required reviewer covers HEAD)
 
-**Status:** ready-for-human (built; not scored)
+**Status:** done
 
-**Missing (checked 2026-12-28):** the score. The three planted security bugs are in `evals/cases/` (`ownership`, `injection`, `logged-token`), but `security-reviewer` has never been scored.
+**Scored on 2026-12-29** through [live-proving 02](../../live-proving/issues/02-reviewer-baseline-scores.md): `security-reviewer` caught all three planted security bugs (`ownership`, `injection`, `logged-token`) and raised no false alarm on the 3 clean cases. Over the whole set it caught 5 of 11; the 6 it missed are not security bugs.
 
 - [x] The agent starts cold and gets the worktree, the range, the triggers that fired and an output path; it uses the code reviewer's model and effort
 - [x] It hunts for: missing or wrong authentication and authorization, injection, secrets in code, logs or errors, unsafe handling of input, files and URLs, weak crypto or token handling, and weakened CI, release or permission settings
@@ -18,7 +18,7 @@
 - [x] With no trigger, nothing is required and nothing changes
 - [x] A trigger that first fires in a later commit requires a security review of the whole diff, not just the delta
 - [x] The list of reviewers and ranges that `review` status prints includes the security reviewer when a trigger fired, and names the trigger
-- [ ] The eval set gains three planted security bugs: a missing ownership check, an injection, and a token written to a log; the new reviewer is scored on them and the clean cases, and its score is committed; ask the owner before running it
+- [x] The eval set gains three planted security bugs: a missing ownership check, an injection, and a token written to a log; the new reviewer is scored on them and the clean cases, and its score is committed; ask the owner before running it
 - [x] The build skill covers the dispatch, including running it without the plugin; the README and `docs/REPO_OVERVIEW.md` list the agent
 - [x] The scorecard counts its findings and rejections like the other reviewers
 - [x] Selftests cover each trigger in the quick lane, no trigger, a late trigger and a stale security review; `python3 selftest.py` passes; plugin version bumped
