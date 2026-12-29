@@ -17,7 +17,7 @@ Four more things came out of the check:
 
 - **Almost nothing merged after JAC-6 has run live.** That is the gate-integrity set (merged as #118 without a trial on a Mac), pr-lifecycle 03–12, incident-investigation 01–09, and the Autopilot outage work (#133, #134). Their selftests use fakes.
 - **Tower's shadow week did not happen.** tower-m3-m4 05 was `resolved`, but on 2026-12-29 `~/.harness/` held only a `backups` folder: no Tower config, no `shadow.log`, no `cost.log`. This plan's PR opens that ticket again.
-- **CI runs on Ubuntu only**, so nobody knew whether the suite passes on a Mac. It does (ticket 01, 2026-12-29). The uncommitted `otp_cmd` fix in the `fix-selftest-macos` worktree, which this plan first took for an open bug, was on `main` already through #124.
+- **CI runs on Ubuntu only**, so nobody knew whether the suite passes on a Mac. It does (ticket 01, 2026-12-29). The uncommitted `otp_cmd` fix in the `fix-selftest-macos` worktree, which this plan first took for an open bug, was on `main` already through #78.
 - **Neither target repo has a CI check**, and `cosmos-transit-backend` has no OpenAPI file.
 
 ## Settled decisions

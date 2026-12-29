@@ -19,7 +19,7 @@ CI stays on Ubuntu (plan Q11). No macOS job is added.
 
 **What was found:**
 
-- The known failure was fixed on `main` already. #124 brought all three parts of the uncommitted fix: the exit (now in `_fetch_otp`), the comment and `root.resolve()`. Nothing was taken from the `fix-selftest-macos` worktree.
+- The known failure was fixed on `main` already. #78 brought all three parts of the uncommitted fix: the exit (now in `_fetch_otp`), the comment and `root.resolve()`. Nothing was taken from the `fix-selftest-macos` worktree.
 - What was missing is a test for each shape. The one test there saw only the shape the system's own shell gives.
 - The overseer's run in the dev checkout failed `test_this_checkout_bumps_the_version_when_plugin_trees_differ`: an untracked `skills/.DS_Store` from Finder counted as a plugin change. A clean worktree does not show this.
 
