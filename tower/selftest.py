@@ -1096,9 +1096,9 @@ class AnswerTap(unittest.TestCase):
         [event] = tw.ledger_events(self.ledger)
         return event["buttons"]
 
-    def tap(self, data, sender=42):
+    def tap(self, data, sender=42, run=subprocess.run):
         return tw.handle_update({"update_id": 1, "callback_query": {
-            "data": data, "from": {"id": sender}, "message": {"chat": {"id": 42}}}}, self.cfg)
+            "data": data, "from": {"id": sender}, "message": {"chat": {"id": 42}}}}, self.cfg, run)
 
     def state(self, key):
         return self.r.h("state", "ABC-1", "--get", key)[1].strip()
@@ -1201,6 +1201,49 @@ class AnswerTap(unittest.TestCase):
                                                           "cache_creation_input_tokens": 300,
                                                           "cache_read_input_tokens": 4000}}})]))
         self.assertEqual(real.run_tokens(str(self.r.main), "ABC-1"), 321)
+
+    CLOSED = "ABC-1: already answered or no longer open"
+
+    def test_a_tap_for_a_run_that_cannot_be_found_is_no_longer_open(self):
+        self.wait()
+        [(_, data)] = self.buttons()
+        self.ledger.write_text('{"tickets": {}}')  # the owner's `reset`
+        self.assertEqual(self.tap(data), self.CLOSED)
+        self.buttons()
+        (self.r.run_dir / "state.yaml").unlink()
+        self.assertEqual(self.tap(data), self.CLOSED)
+
+    def test_a_tap_whose_wait_ended_elsewhere_does_not_say_it_cleared_it(self):
+        self.wait()
+        [(_, data)] = self.buttons()
+
+        def run(*args, **kwargs):
+            self.r.force_state(waiting="", waiting_reason="", waiting_since="")
+            return subprocess.run(*args, **kwargs)
+
+        self.assertEqual(self.tap(data, run=run), self.CLOSED)
+        self.assertTrue(self.spent())
+
+    def test_a_tap_does_not_answer_a_question_asked_while_its_token_is_made(self):
+        self.wait("may I rename the column?")
+        [(_, data)] = self.buttons()
+        mint = tw.owner_token.mint
+
+        def slow(*args):
+            self.wait("may I DROP THE TABLE?")
+            return mint(*args)
+
+        with patch.object(tw.owner_token, "mint", slow):
+            self.assertEqual(self.tap(data), self.CLOSED)
+        self.assertEqual((self.state("waiting"), self.state("waiting_reason")), ("owner", "may I DROP THE TABLE?"))
+        self.assertTrue(self.spent())
+
+    def test_a_tap_gives_up_when_another_answer_hangs(self):
+        self.wait()
+        [(_, data)] = self.buttons()
+        with verification.one_answer(self.r.main, "ABC-1"), patch.object(verification, "ANSWER_WAIT", 0.2):
+            self.assertEqual(self.tap(data), "ABC-1: failed: another answer to this ticket is being given")
+        self.assertEqual(self.tap(data), "ABC-1: wait cleared")
 
     def test_a_tap_whose_verb_fails_leaves_no_token(self):
         self.wait()

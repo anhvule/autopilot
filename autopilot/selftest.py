@@ -2695,6 +2695,59 @@ class Answer(unittest.TestCase):
                 after = (self.r.run_dir / "journal.md").read_text().count("answered through roci")
                 self.assertEqual((after - before, self.tokens(), self.state()), (1, [], ""))
 
+    def test_a_question_that_changes_while_the_token_is_made_is_not_answered(self):
+        mint = owner_token.mint
+        for when in ("before", "after"):
+            with self.subTest(when):
+                mark = self.asks("may I rename the column?")
+
+                def slow(*args):
+                    made = mint(*args) if when == "after" else None
+                    self.r.h("wait", "ABC-1", "owner", "may I DROP THE TABLE?")
+                    return made or mint(*args)
+
+                with mock.patch.object(owner_token, "mint", slow):
+                    code, said = self.answer(mark)
+                self.assertEqual((code, self.state(), self.state("waiting_reason"), self.tokens()),
+                                 (self.LATE, "owner", "may I DROP THE TABLE?", []), said)
+
+    def test_it_gives_up_when_another_answer_to_the_ticket_hangs(self):
+        mark = self.asks()
+        with verification.one_answer(self.r.main, "ABC-1"), mock.patch.object(verification, "ANSWER_WAIT", 0.2):
+            self.changes_nothing(self.FAILED, mark, "another answer to this ticket is being given")
+        self.assertEqual(self.answer(mark)[0], self.APPLIED)
+
+    def test_an_empty_mark_is_a_wrong_command_line(self):
+        self.asks()
+        for mark in ("", " "):
+            self.changes_nothing(self.USAGE, mark, "--question")
+
+    def test_a_mark_that_never_existed_is_too_late(self):
+        self.asks()
+        self.changes_nothing(self.LATE, "0123456789ab")
+
+    def test_a_ledger_of_the_wrong_shape_cannot_be_read(self):
+        mark, path = self.asks(), ap.home() / "ledger.json"
+        good = json.loads(path.read_text())["tickets"]["ABC-1"]
+        ticket = [None, [], "x", {}, {**good, "status": 1}, {**good, "status": None}, {**good, "repo": ["ios"]},
+                  {**good, "detail": 5}, {**good, "usage": [1]}, {**good, "usage": {"tokens": "many"}},
+                  {**good, "usage": {"seconds": float("nan")}}]
+        for wrong in ([], None, 3, "x", {"tickets": []}, {"tickets": None}, {"tickets": {}, "refusals": []},
+                      {"tickets": {}, "refusals": {"ABC-1": "no-repo"}}, *({"tickets": {"ABC-1": rec}} for rec in ticket)):
+            with self.subTest(wrong=wrong):
+                path.write_text(json.dumps(wrong))
+                self.changes_nothing(self.FAILED, mark, "cannot read", "ledger.json")
+                out, err = io.StringIO(), io.StringIO()
+                with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                    self.assertEqual(ap.main(["status", "--json"]), 1)
+                self.assertEqual(out.getvalue(), "")
+                self.assertRegex(err.getvalue(), r"\Acannot read [^\n]*ledger\.json[^\n]*\n\Z")
+
+    def test_a_ledger_field_that_is_null_is_a_field_without_a_value(self):
+        self.asks()
+        self.ledger(status="blocked", detail=None, title=None, usage=None)
+        self.assertEqual(self.shown(), {"id": "ABC-1", "repo": "ios", "status": "blocked"})
+
     def test_it_works_while_a_pass_holds_the_lock(self):
         import fcntl
         mark = self.asks()

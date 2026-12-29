@@ -216,6 +216,45 @@ class AnswerAtOnce(unittest.TestCase):
             self.answer(lambda: self.r.h("wait", "ABC-1", "owner", "may I drop the table?"))
         self.assertEqual(self.run_.state().waiting_reason, "may I drop the table?")
 
+    def test_a_verb_refuses_the_token_of_a_question_that_is_no_longer_open(self):
+        for verb, asks, newer in (
+                ("clear", {"waiting_reason": "pick a colour"}, {"waiting_reason": "may I drop the table?"}),
+                ("another-round", {"waiting_reason": "Review round 3 ended", "review_cap_head": "abc", "review_cap_round": "3"},
+                 {"waiting_reason": "Review round 4 ended", "review_cap_head": "def", "review_cap_round": "4"})):
+            with self.subTest(verb):
+                self.r.force_state(waiting="owner", **asks)
+                owner_token.mint(self.run_, verb, {"words": "yes"}, "test")
+                self.r.force_state(**newer)
+                before = (self.r.run_dir / "state.yaml").read_text()
+                code, out = self.r.h(*(("wait", "ABC-1", "clear") if verb == "clear" else ("owner", "ABC-1", verb)))
+                self.assertEqual(code, 1, out)
+                self.assertIn("what the owner answered has changed", out)
+                self.assertEqual((self.r.run_dir / "state.yaml").read_text(), before)
+
+    def test_a_round_allowed_while_the_run_asks_something_else_leaves_that_question_open(self):
+        self.r.force_state(waiting_reason="Review round 3 ended", review_cap_head="abc", review_cap_round="3")
+        mark, mint = owner_token.question(self.run_.state(), "another-round"), owner_token.mint
+
+        def slow(*args):
+            self.r.h("wait", "ABC-1", "owner", "may I drop the table?")
+            return mint(*args)
+
+        with patch.object(owner_token, "mint", slow):
+            owner_token.answer(self.run_, "another-round", mark, "tapped", "test", HARNESS)
+        state = self.run_.state()
+        self.assertEqual((state.waiting, state.waiting_reason, bool(state.review_extra)),
+                         ("owner", "may I drop the table?", True))
+
+    def test_a_wait_that_ends_while_the_token_is_made_is_closed(self):
+        mark, mint = owner_token.question(self.run_.state(), "clear"), owner_token.mint
+
+        def slow(*args):
+            self.r.force_state(waiting="", waiting_reason="", waiting_since="")
+            return mint(*args)
+
+        with patch.object(owner_token, "mint", slow), self.assertRaises(owner_token.Closed):
+            owner_token.answer(self.run_, "clear", mark, "tapped", "test", HARNESS)
+
     def test_a_command_that_cannot_start_leaves_no_token(self):
         def fails():
             raise OSError("no such program")
