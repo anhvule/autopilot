@@ -2,13 +2,13 @@
 
 Source: grilling session (2026-12-29) against every ticket under `.scratch/` on `main` @ `3e9e217`. Vocabulary: [CONTEXT.md](../../CONTEXT.md). This plan finishes the [harness-completion](2026-12-harness-completion.md) plan's M2, whose ticket 13 is half done, and then tries live what merged after it.
 
-House rules stay: a rule that matters is a checker that exits non-zero, and every ticket ends with `python3 selftest.py` passing. No new ADR: nothing here is hard to reverse.
+House rules stay: a rule that matters is a checker that exits non-zero, and every ticket that changes the harness ends with `python3 selftest.py` passing. No new ADR: nothing here is hard to reverse.
 
 Tickets live in [`.scratch/live-proving/issues/`](../../.scratch/live-proving/issues/). There is no separate spec: the section below is the problem statement.
 
 ## Where main stands
 
-125 tickets in nine sets. All are `done` or `resolved` except these:
+122 tickets in nine sets. All are `done` or `resolved` except these:
 
 - **harness-completion 13, the first live run.** The iOS half ran as JAC-6 on Spendly. The API repo, Autopilot dispatching from Linear and Tower in shadow never ran.
 - **review-quality 03, 04, 05, 07, 09 and gate-integrity 16.** Built, never scored. There is no `evals/scores.json`.
@@ -35,12 +35,12 @@ Four more things came out of the check:
 | Q9 | This plan, plus numbered tickets under `.scratch/live-proving/`, landed by its own PR. Ticket 13 keeps Live trial 1's checklist |
 | Q10 | One of the API scratch tickets adds an OpenAPI spec for a few routes, so Live trial 2 can use contract-diff. Every PR in a target repo stays a draft |
 | Q11 | The full suite runs on macOS from `main` before anything else, and again on the commit each Live trial runs from. CI stays on Ubuntu; no macOS job |
-| Q12 | `feat/pr-lifecycle`, three older stashes and four other local branches hold commits that are not in `main`. They are left as they are (see Owner actions) |
-| Q13 | Scratch tickets go in the Linear team JAC-6 came from. Keys are the owner's to enter; `autopilot check` passes before a trial starts |
+| Q12 | `feat/pr-lifecycle`, three older stashes and five other local branches hold commits that are not in `main`. They are left as they are (see Owner actions) |
+| Q13 | Scratch tickets go in the Linear team JAC-6 came from. Keys are the owner's to enter; `autopilot check` passes and a dry run reads Linear before a trial starts |
 | Q14 | Live trial 1: four tickets, two for each repo, attended, dispatched by Autopilot from Linear |
 | Q15 | Tower stays in shadow through both trials. The cost review and live sends stay with tower-m3-m4 05, outside this plan |
 | Q16 | Every failure, stall or manual rescue is a row in `live-run-findings.md`. P1 and P2 rows become tickets here and are fixed before the next trial. P3 rows are parked. Opus builds the tickets and Fable reviews them |
-| Q17 | One improvement ticket now: the CI selftest under 8 minutes, down from 11–15, with no test removed or weakened. It runs beside the baseline |
+| Q17 | One improvement ticket now: the CI selftest under 8 minutes, down from about 11–15, with no test removed or weakened. It runs beside the baseline |
 | Q18 | New glossary term: **Live trial** |
 | Q19 | One Spendly ticket in Live trial 1 is a visible UI change, for the iOS design review #118 owes. The other is logic only |
 | Q20 | Live trial 2 runs in `cosmos-transit-backend`. Its Incident is planted on a tagged commit unless trial 1 turns up a real one. Evidence is pasted unless the owner adds a key for Render's logs. The owner creates the release branch |
@@ -62,7 +62,7 @@ Four more things came out of the check:
 | 08 | [Live trial 2](../../.scratch/live-proving/issues/08-live-trial-2.md) | owner, attended | 06, 07 |
 | 09 | [Live trial 2's findings are fixed, and the plan stops](../../.scratch/live-proving/issues/09-trial-2-findings-fixed.md) | agent | 08 |
 
-Tickets that 06 and 09 open for findings are numbered from 10.
+Tickets that 01, 06 and 09 open for findings take the first free number from 10.
 
 ## Stop condition
 
@@ -90,11 +90,11 @@ Added to CONTEXT.md by this plan's PR: **Live trial**.
 
 ## Owner actions
 
-- [ ] Enter the Linear key and the Telegram bot token in the Keychain, and write Tower's `chat_id` (ticket 04).
+- [ ] Enter the Linear key and the Telegram bot token in the Keychain, and write Autopilot's config and Tower's `chat_id` (ticket 04).
 - [ ] Decide what happens to the local work that is not in `main`. Nothing here was changed:
   - branches `feat/pr-lifecycle` (8 commits, in the `.worktrees/pr-lifecycle` worktree), `feat/pr-lifecycle-docs` (8), `feat/pr-lifecycle-stale` (5), `feat/pr-lifecycle-repro` (2), `ticket/03-api-secrets-out-of-model-context` (3) and `ticket/04-tower-new-work-slack-run-linear-notice` (1). They look like earlier copies of work that merged from other branches
   - the dev checkout's old branch, `ticket/04-api-localhost-prove-redacted-auth`
   - three stashes from the Tower work, and a fourth made on 2026-12-29 that holds the discarded `pyver` patch and old ticket copies
   - the worktrees `01-tower-slack-check-once-ingest` and `ticket-02-tower-free-text-readonly-sonnet`, each with one uncommitted file, and `fix-selftest-macos`, which ticket 01 reads
   - `.scratch/deferred-capabilities/spec.md` in the dev checkout, a spec that `main` never had
-- [ ] Create the release branch in `cosmos-transit-backend` (ticket 07).
+- [ ] Find out whether Render deploys `cosmos-transit-backend` on a merge, then create the release branch and, if one is needed, plant the bug (ticket 07).

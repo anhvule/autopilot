@@ -5,9 +5,9 @@
 From an up-to-date checkout of this repo, one after another (14 reviewer runs each, 42 in all):
 
 ```bash
-python3 skills/build/scripts/harness.py eval --reviewer code-reviewer
-python3 skills/build/scripts/harness.py eval --reviewer fresh-eyes-reviewer
-python3 skills/build/scripts/harness.py eval --reviewer security-reviewer
+python3 skills/build/scripts/harness.py eval --reviewer code-reviewer --yes
+python3 skills/build/scripts/harness.py eval --reviewer fresh-eyes-reviewer --yes
+python3 skills/build/scripts/harness.py eval --reviewer security-reviewer --yes
 ```
 
 The owner agreed to the 42 runs on 2026-12-29 (plan Q4). The PR lists what each reviewer missed and each false alarm. It changes no prompt, no agent file, no eval case and not `run-files.md` (plan Q21). It runs before any ticket that edits one of those, because such an edit makes scores out of date.
