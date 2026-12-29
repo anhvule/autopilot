@@ -10,7 +10,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from support import HARNESS, PLUGIN
+from support import HARNESS, PLUGIN, remembered
 from test_gate_guard import GuardCase
 from test_harness import LifecycleBase
 from test_hotfix import Release
@@ -37,8 +37,15 @@ def job(name, run=77, conclusion="FAILURE"):
 class CiFix(Fixes):
     """A run whose `done` exited 0. `deliver_it` has the Verifier pass it too."""
 
+    @remembered
     def deliver_it(self):
-        code, out = self.judged()
+        proc = self.other_process()  # as `judged`, but it ends here
+        try:
+            code, out = self.verify()
+        finally:
+            proc.kill()
+            proc.wait()
+        self.mine()
         self.assertEqual(code, 0, out)
         self.assertEqual(self.state("status"), "delivered")
 

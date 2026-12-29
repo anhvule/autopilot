@@ -7,10 +7,10 @@ from support import Repo, remembered
 
 
 class Steps(unittest.TestCase):
-    """`ran` counts how often the step really ran."""
+    """`_ran` counts how often the step really ran; a name with `_` is not compared."""
 
     def setUp(self):
-        self.ran = []
+        self._ran = []
 
     def repo(self, **kwargs):
         self.r = Repo(**kwargs)
@@ -19,7 +19,7 @@ class Steps(unittest.TestCase):
 
     @remembered
     def step(self, text="made"):
-        self.ran.append(text)
+        self._ran.append(text)
         self.r.write("made/by.txt", text, root=self.r.main)
         (self.r.main / "link").symlink_to("made")
         (self.r.main / "README.md").unlink()
@@ -39,7 +39,7 @@ class Steps(unittest.TestCase):
         self.repo(contract="# one\n")
         self.assertTrue((self.r.main / "README.md").exists())
         self.assertEqual(self.step(), made)
-        self.assertEqual(self.ran, ["made"])
+        self.assertEqual(self._ran, ["made"])
         self.assertEqual(self.tree(), tree)
         self.assertEqual(self.r.sh("git", "status", "--porcelain"), "")
         self.assertEqual(self.r.sh("git", "rev-parse", "HEAD"), made)
@@ -54,7 +54,7 @@ class Steps(unittest.TestCase):
             (self.r.main / "made" / "by.txt").write_text("changed")
             (self.r.main / "left.txt").write_text("left")
             self.r.close()
-        self.assertEqual(self.ran, ["made"])
+        self.assertEqual(self._ran, ["made"])
 
     def test_another_file_mode_variable_or_argument_runs_it_again(self):
         def changed(change, *args):
@@ -62,7 +62,7 @@ class Steps(unittest.TestCase):
             change()
             self.step(*args)
             self.r.close()
-            return len(self.ran)
+            return len(self._ran)
 
         readme = lambda: self.r.main / "README.md"  # noqa: E731
         self.assertEqual(changed(lambda: None), 1)
@@ -79,11 +79,11 @@ class Steps(unittest.TestCase):
             with self.assertRaises(AssertionError):
                 self.fails()
             self.r.close()
-        self.assertEqual(self.ran, ["fails", "fails"])
+        self.assertEqual(self._ran, ["fails", "fails"])
 
     @remembered
     def fails(self):
-        self.ran.append("fails")
+        self._ran.append("fails")
         self.fail("no")
 
     def test_a_step_that_changes_more_than_files_is_refused(self):

@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from support import CONFIG, CONTRACT, HARNESS
+from support import CONFIG, CONTRACT, HARNESS, remembered
 from test_verifier import Claimed
 
 sys.path.insert(0, str(HARNESS.parent))
@@ -45,10 +45,13 @@ class Base(Claimed):
 
     def setUp(self):
         super().setUp()
-        config = self.r.main / ".harness" / "config.toml"
-        config.write_text(CONFIG.replace("{test}", json.dumps(self.test_cmd)) + self.extra)
-        self.base_commit("config")
+        self.configured(CONFIG.replace("{test}", json.dumps(self.test_cmd)) + self.extra)
         self.prepare()
+
+    @remembered
+    def configured(self, text):
+        (self.r.main / ".harness" / "config.toml").write_text(text)
+        self.base_commit("config")
 
     def prepare(self):
         self.deliver(self.start())
@@ -307,9 +310,13 @@ class Ios(UncountedBase):
     test_a_base_that_cannot_be_counted_is_not_zero = None
 
     def prepare(self):
+        self.packed()
+        Api.prepare(self)
+
+    @remembered
+    def packed(self):
         self.pack("low", "Ran 5 tests")
         self.base_commit("pack")
-        Api.prepare(self)
 
     def pack(self, name, said):
         folder = self.r.main / ".harness" / "mock" / name

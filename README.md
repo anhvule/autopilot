@@ -76,5 +76,9 @@ CI runs the selftest on every pull request and every push to `main`. Run it loca
 
 ```bash
 python3 selftest.py            # one process, in order
-python3 selftest.py --jobs 4   # one process per test file, and the slowest tests; this is what CI runs
+python3 selftest.py --jobs 4   # one process per test file, and the slowest tests
 ```
+
+CI runs the same files on three machines (`--jobs 4 --shard K/3`). Its `selftest` check passes only when every shard passed and their reports together hold every test file once. A new test file needs no change there: `selftest.py` finds the files and splits them.
+
+A set-up step that many tests share can be marked `@remembered` (`tests/support.py`): it runs once for each test file, and after that its result is copied.

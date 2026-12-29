@@ -2,7 +2,7 @@
 import json
 import unittest
 
-from support import PLUGIN, Repo
+from support import PLUGIN, Repo, remembered
 from test_forward_port import Port
 from test_harness import LifecycleBase
 from test_review_rounds import P2
@@ -21,12 +21,16 @@ class Synced(LifecycleBase):
     def setUp(self):
         self.r = Repo(files={"lib.txt": LINES})
         self.addCleanup(self.r.close)
+        self.first, self.base = self.delivered()
+
+    @remembered
+    def delivered(self):
         self.start()
         self.r.write("lib.txt", MINE)
-        self.first = self.r.commit("lib.txt")
-        self.base = self.state("base_sha")
-        self.assertEqual(self.record("fresh", self.first, self.base)[0], 0)
+        first, base = self.r.commit("lib.txt"), self.state("base_sha")
+        self.assertEqual(self.record("fresh", first, base)[0], 0)
         self.deliver(None)
+        return first, base
 
     def git(self, *args):
         return self.r.sh("git", "-C", str(self.r.root), *args)

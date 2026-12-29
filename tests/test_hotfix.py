@@ -2,6 +2,7 @@
 import json
 import unittest
 
+from support import remembered
 from test_investigate import CONTRACT, DIAGNOSIS, FIXED, INTENT, PR_BODY, Investigation
 
 HOTFIX = DIAGNOSIS.replace("Verdict: fix\n", "Verdict: fix\nBase: hotfix\n")
@@ -15,18 +16,23 @@ class Release(Investigation):
 
     def setUp(self):
         super().setUp()
+        self.main_sha = self.released(self.template)
+
+    @remembered
+    def released(self, template):
         config = self.r.main / ".harness" / "config.toml"
-        config.write_text(config.read_text() + self.template)
+        config.write_text(config.read_text() + template)
         self.r.sh("git", "tag", "v1.4.2")
         (self.r.main / "later.txt").write_text("unreleased work\n")
         self.r.sh("git", "add", "later.txt", ".harness")
         self.r.sh("git", "commit", "-q", "-m", "later")
         self.r.sh("git", "push", "-q", "origin", "main")
-        self.main_sha = self.r.sh("git", "rev-parse", "HEAD")
+        return self.r.sh("git", "rev-parse", "HEAD")
 
     def release_branch(self, name="release/1.4", at="v1.4.2"):
         self.r.sh("git", "push", "-q", "origin", f"{at}^{{commit}}:refs/heads/{name}")
 
+    @remembered
     def to_gate(self, text=HOTFIX, deployed="v1.4.2"):
         self.start("--deployed", deployed)
         self.diagnose(text)
