@@ -279,8 +279,12 @@ A run-state key that only a harness command may change: status, Lane, review and
 ## Operating
 
 **Autopilot**:
-The loop that picks up tickets the owner has made ready, starts one run per ticket, watches each run, and cleans up after the merge. It never decides product questions.
+The loop that picks up tickets the owner has made ready, starts one run per ticket, watches each run and then its delivered PR, and cleans up after the merge. It never decides product questions, marks a PR ready or merges one.
 _Avoid_: mc-autopilot, scheduler, dispatcher
+
+**PR watch**:
+Autopilot's watch over a delivered PR until the merge. When a check fails, required or not, or the PR conflicts with its base, the ticket is blocked and the owner is told once. When the PR is green again, it is delivered again. Checks that still run say nothing. It watches only a PR whose current head has a passing Verification, never an adopted ticket's, and it sends the run nothing.
+_Avoid_: CI monitor, babysitting
 
 **Tower**:
 The owner's phone channel. It carries Needs-you items, clarify questions and PR-ready notices to the owner, and it spots new work in chat and trackers. It starts nothing without the owner's tap. A blocked notice may carry one button, to allow one more Review round or to clear the wait; the tap mints an Owner token and applies it at once. The only outward write is a drafted Slack reply posted after an explicit Send tap (see `docs/adr/0003-tower-first-outward-slack-write.md`); Don't send drops the draft. One Tower runs at a time, and it takes taps only from the owner, in a private chat.
@@ -309,7 +313,7 @@ The API adapter's on-disk table (`.harness/ports.ledger`) that assigns a localho
 _Avoid_: ports file, port map
 
 **Run status**:
-A ticket's place in the ledger: claimed → dispatched → running ⇄ blocked → delivered → cleaning → cleaned. Blocked means the run is waiting on the owner or a step failed. A failed Verification the run can fix sends the ticket back to running; one it cannot, such as a reviewer that crashed, blocks it. Delivered means a passing Verification exists for the PR's head as it is now; a run whose `done` exited 0 has only claimed it (`claimed-done` in its own state). A run that ends without a PR has no head to verify, so the owner's answer at the Diagnosis gate closes it. Three statuses are outside that line. Failed means the dispatch went wrong and no build command was sent. Lost means the agent was gone before the run had a PR. Both wait for the owner's `reset`, and nothing retries them. Adopted means somebody else started the run, or the owner took it over: the Autopilot watches it, counts it against the caps while it is live, and never drives it. A ticket still claimed when a pass starts was left by a crash. It is released (taken out of the ledger, so the ready checks run on it again) when no run can exist, and is never dispatched a second time.
+A ticket's place in the ledger: claimed → dispatched → running ⇄ blocked → delivered → cleaning → cleaned. Blocked means the run is waiting on the owner, a step failed, or the PR watch found a delivered PR red or in conflict. That last one goes back to delivered when the PR is green, and its run is over, so it waits for no answer and holds no cap slot. A failed Verification the run can fix sends the ticket back to running; one it cannot, such as a reviewer that crashed, blocks it. Delivered means a passing Verification exists for the PR's head as it is now; a run whose `done` exited 0 has only claimed it (`claimed-done` in its own state). A run that ends without a PR has no head to verify, so the owner's answer at the Diagnosis gate closes it. Three statuses are outside that line. Failed means the dispatch went wrong and no build command was sent. Lost means the agent was gone before the run had a PR. Both wait for the owner's `reset`, and nothing retries them. Adopted means somebody else started the run, or the owner took it over: the Autopilot watches it, counts it against the caps while it is live, and never drives it. A ticket still claimed when a pass starts was left by a crash. It is released (taken out of the ledger, so the ready checks run on it again) when no run can exist, and is never dispatched a second time.
 _Avoid_: phase, stage
 
 **Live run**:

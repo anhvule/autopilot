@@ -6,7 +6,8 @@
 Machine config and state live in ~/.harness/autopilot/ (override with $HARNESS_HOME):
 config.toml · ledger.json · events.log · autopilot.lock · PAUSE. It never decides product questions, never
 writes into a run folder, and writes to Linear once per ticket: the move to "started". A run's `done` is only a
-claim: the Autopilot runs the Verifier on it, and calls the ticket delivered when the Verification passes.
+claim: the Autopilot runs the Verifier on it, and calls the ticket delivered when the Verification passes. It watches
+a delivered PR until the merge, and says when a check fails or the PR conflicts with its base.
 """
 from __future__ import annotations
 
@@ -30,6 +31,7 @@ from pathlib import Path
 PLUGIN = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PLUGIN / "skills" / "build" / "scripts"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import pr_health  # noqa: E402
 import tracker  # noqa: E402
 import trigger  # noqa: E402
 import verification  # noqa: E402
@@ -104,8 +106,9 @@ class Ledger:
         os.replace(tmp, self.path)
 
     def live(self, repo: str | None = None) -> int:
+        """A ticket blocked by the PR watch does not count: its run is over, as when it was delivered."""
         return sum(1 for t in self.tickets.values()
-                   if (t["status"] in LIVE or (t["status"] == "adopted" and t.get("active")))
+                   if ((t["status"] in LIVE and not t.get("pr_health")) or (t["status"] == "adopted" and t.get("active")))
                    and (repo is None or t["repo"] == repo))
 
 
@@ -242,6 +245,9 @@ class Real:
         p = subprocess.run(["gh", "pr", "view", pr, "--json", "headRefOid", "-q", ".headRefOid"], cwd=repo_path,
                            capture_output=True, text=True)
         return p.stdout.strip() if p.returncode == 0 else ""
+
+    def pr_health(self, repo_path: str, pr: str) -> dict | None:
+        return pr_health.read(Path(repo_path), pr)
 
     def verification(self, repo_path: str, ticket: str, head: str) -> dict | None:
         return verification.load(Path(repo_path), ticket, head)
@@ -549,6 +555,8 @@ class Pass:
 
     def watch_open(self, tid: str, rec: dict, s: dict, term: str) -> None:
         """A run that is not over: it waits on the owner, has a claim back from the Verifier, or is working."""
+        if rec.pop("pr_health", None):
+            rec["status"] = "delivered"  # blocked by the PR watch: it asked nothing, so this is no answer to it
         if s["waiting"]:
             if rec["status"] != "blocked":
                 self.set_status(tid, rec, "blocked", f"{tid} needs you: {s['waiting_reason']}", notify=True)
@@ -613,11 +621,37 @@ class Pass:
                 self.event(f"{tid} not verified {pr}: {'; '.join(found['problems']) if found else said}")
                 return self.watch_open(tid, rec, now, self.d.terminal.status(tid))
         if passed(found):
-            if rec["status"] != "delivered":
-                self.set_status(tid, rec, "delivered", f"{tid} delivered {pr}", notify=True)
-        elif said or rec["status"] != "blocked":  # told once
+            self.watch_pr(tid, rec, path, pr, head)
+        elif said or rec["status"] != "blocked" or rec.get("pr_health"):  # told once
             why = "; ".join(found["problems"]) if found else said or "no Verification"
             self.set_status(tid, rec, "blocked", f"{tid} not verified {pr}: {why}", notify=True)
+
+    def watch_pr(self, tid: str, rec: dict, path: str, pr: str, head: str) -> None:
+        """A verified PR is delivered, and blocked while a check fails or it conflicts with its base.
+
+        `pr_health` in the record is what the owner was last told, so a restart tells nothing twice: `health` (red or
+        conflicted), `failing` (the checks) and `reason` (for the board). It is there only while the PR is so.
+        `detail` keeps the notice as it was sent: Tower sends one for each new `detail`.
+        """
+        kept, now = rec.get("pr_health") or {}, self.d.pr_health(path, pr)
+        known = bool(now) and now["state"] == "OPEN" and now["head"] == head and now["health"] != pr_health.PENDING
+        if known and not now["checks"]:  # none listed yet after a push, or none can run on a conflict
+            now = {**now, "failing": kept.get("failing", [])}
+            known = now["health"] != pr_health.GREEN or not now["failing"]
+        if known and now["health"] != pr_health.GREEN:
+            reason = (f"CI red: {', '.join(now['failing'])}" if now["health"] == pr_health.RED
+                      else f"conflicts with {now['base']}")
+            health = {"health": now["health"], "failing": now["failing"], "reason": reason}
+            if kept.get("health") == now["health"]:
+                rec["pr_health"] = health
+                return self.save()
+            text = (f"{reason} · {pr} at {head[:12]}" if kept or rec["status"] == "delivered"
+                    else f"delivered {pr} but {reason}")
+            self.set_status(tid, rec, "blocked", f"{tid} {text}", notify=True, health=health)
+        elif kept and known:
+            self.set_status(tid, rec, "delivered", f"{tid} green again at {head[:12]}: delivered {pr}", notify=True)
+        elif not kept and rec["status"] != "delivered":  # it does not wait for checks that still run
+            self.set_status(tid, rec, "delivered", f"{tid} delivered {pr}", notify=True)
 
     def clean_up(self, tid: str, rec: dict) -> None:
         if self.dry:
@@ -634,8 +668,12 @@ class Pass:
         if term in ("idle", "dead", "missing"):  # the command returned or the agent is gone, nothing archived
             self.set_status(tid, rec, "blocked", f"{tid} cleanup did not finish: look at its window", notify=True)
 
-    def set_status(self, tid: str, rec: dict, status: str, text: str, notify: bool = False) -> None:
+    def set_status(self, tid: str, rec: dict, status: str, text: str, notify: bool = False,
+                   health: dict | None = None) -> None:
         rec["status"], rec["detail"] = status, text
+        rec.pop("pr_health", None)
+        if health:
+            rec["pr_health"] = health
         self.save()
         self.event(text, notify=notify or status in ("lost", "failed"))
 
@@ -649,8 +687,9 @@ class Pass:
 # ---------------------------------------------------------------- CLI
 
 def board(ledger: Ledger) -> str:
-    rows = [(t, r["repo"], r.get("ai", "-"),
-             f"delivered ({r['verdict']})" if r.get("verdict") else r["status"]) for t, r in sorted(ledger.tickets.items())]
+    rows = [(t, r["repo"], r.get("ai", "-"), f"delivered ({r['verdict']})" if r.get("verdict") else
+             f"{r['status']} ({r['pr_health']['reason']})" if r.get("pr_health") else r["status"])
+            for t, r in sorted(ledger.tickets.items())]
     w = [max(len(str(r[i])) for r in rows + [("ticket", "repo", "ai", "status")]) for i in range(4)]
     fmt = "  ".join(f"{{:<{x}}}" for x in w)
     return "\n".join([fmt.format("ticket", "repo", "ai", "status"), *(fmt.format(*r) for r in rows)])
