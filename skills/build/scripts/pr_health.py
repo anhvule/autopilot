@@ -12,8 +12,8 @@ import core
 
 GREEN, RED, CONFLICTED, PENDING = "green", "red", "conflicted", "pending"
 FIELDS = "state,headRefOid,baseRefName,mergeable,statusCheckRollup"
-FAILED = {"FAILURE", "TIMED_OUT", "STARTUP_FAILURE", "ERROR"}  # a cancelled or skipped check says nothing
-UNFINISHED = {"", "PENDING", "EXPECTED"}
+FAILED = {"FAILURE", "TIMED_OUT", "STARTUP_FAILURE", "ERROR"}
+PASSED = {"SUCCESS", "NEUTRAL", "SKIPPED"}  # any other one has not said yet: still running, cancelled, or waiting
 
 
 def outcome(check: dict) -> str:
@@ -30,8 +30,8 @@ def summarize(data: dict) -> dict:
         health = CONFLICTED
     elif failing:
         health = RED
-    elif data.get("mergeable") != "MERGEABLE" or any(outcome(c) in UNFINISHED for c in checks):
-        health = PENDING  # GitHub is still working it out
+    elif data.get("mergeable") != "MERGEABLE" or any(outcome(c) not in PASSED for c in checks):
+        health = PENDING  # nothing says yet that it is green
     else:
         health = GREEN
     return {"health": health, "failing": failing, "state": data.get("state") or "", "head": data.get("headRefOid") or "",
