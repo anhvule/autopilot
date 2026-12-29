@@ -177,7 +177,8 @@ class Ledger:
         """The owner's `reset`: the ticket goes through the ready checks again, and a stopped run may go on."""
         rec = self.tickets.pop(ticket, None)
         self.data["refusals"].pop(ticket, None)
-        self.data.get("requests", {}).pop(ticket, None)
+        for notes in ("requests", "answered"):
+            self.data.get(notes, {}).pop(ticket, None)
         if rec and (rec["status"] in RETRYABLE or rec["status"] == "claimed" or rec.get("unsure")):
             unused = rec["status"] == "failed" or rec.get("typing") is False
             self.restarts[ticket] = {"unused": unused, "resume": not unused or bool(rec.get("resume")),
@@ -214,7 +215,8 @@ def readable(path: Path) -> Ledger:
     except AttributeError:  # valid JSON, and no object
         raise ValueError("it is not a Ledger") from None
     refusals = ledger.data["refusals"]
-    if not all(isinstance(part, dict) for part in (ledger.tickets, refusals, ledger.data.get("requests", {}))):
+    if not all(isinstance(part, dict) for part in (ledger.tickets, refusals, ledger.data.get("requests", {}),
+                                                 ledger.data.get("answered", {}))):
         raise ValueError("it is not a Ledger")
     wrong = [tid for tid, rec in ledger.tickets.items() if not right(rec)]
     wrong += [tid for tid, reasons in refusals.items() if not isinstance(reasons, list)]
@@ -255,8 +257,11 @@ def ask_for(ticket: str) -> None:
     asked_at = requests().get(ticket, {}).get("asked_at") or core.now()
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{ticket}.{os.getpid()}")  # no ticket id, so nobody reads it as a request
-    tmp.write_text(asked_at)
-    os.replace(tmp, path)
+    try:
+        tmp.write_text(asked_at)
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def drop_request(ticket: str, request: dict | None = None) -> None:
@@ -287,14 +292,17 @@ def looping() -> bool:
         return False
 
 
-def sleep_until_asked(seconds: float, seen: dict) -> None:
-    """Sleep out the interval, or until there is a request that the last pass did not see. It asks nobody but the disk."""
+def sleep_until_asked(seconds: float, seen: dict, left: dict) -> None:
+    """Sleep out the interval, or until there is a request that the last pass did not see. It asks nobody but the disk.
+
+    A ticket which that pass `left` waiting ends no sleep, also when it is asked for again: it waits for the next one.
+    """
     known = {(ticket, request["stamp"]) for ticket, request in seen.items()}
     while seconds > 0:
         time.sleep(min(LOOK_SECONDS, seconds))
         seconds -= LOOK_SECONDS
         try:
-            if any((ticket, request["stamp"]) not in known for ticket, request in requests().items()):
+            if any(ticket not in left and (ticket, request["stamp"]) not in known for ticket, request in requests().items()):
                 return
         except OSError:  # the next pass says so
             pass
@@ -558,7 +566,11 @@ class Pass:
             self.d.notify(text)
 
     def refuse(self, ticket: str, reason: str) -> None:
-        if ticket in self.asked:  # an answer to this request, so it is told also when an older try ended the same way
+        answered = self.ledger.data.setdefault("answered", {}) if ticket in self.asked else {}
+        if ticket in self.asked and answered.get(ticket) != self.asked[ticket]["stamp"]:
+            # The first answer to this request, so it is told also when an older try ended the same way. A request whose
+            # file cannot be removed comes back at each pass, and is then told only a new reason.
+            answered[ticket] = self.asked[ticket]["stamp"]
             self.ledger.data["refusals"].pop(ticket, None)
         print(f"not picked up {ticket} [{reason}]")
         seen = self.ledger.data["refusals"].setdefault(ticket, [])
@@ -717,9 +729,6 @@ class Pass:
         for tid in self.asked:  # not at the claim: a pass that dies there may release the ticket again
             if tid in self.ledger.tickets:
                 self.drop(tid)
-        self.ledger.data.pop("requests", None)
-        if self.waits:
-            self.ledger.data["requests"] = self.waits
 
     def leftovers(self, tid: str, path: str) -> frozenset:
         """What the last try left that this pickup may take over. Anything else means the ticket is adopted.
@@ -1216,8 +1225,18 @@ class Pass:
         if self.dry:
             for tid in self.asked:
                 print(f"asked for: {tid}")
+        told = self.ledger.data.pop("answered", {})
+        if told := {tid: stamp for tid, stamp in told.items() if tid in self.asked}:
+            self.ledger.data["answered"] = told
         if not (home() / "PAUSE").exists():
             self.pick_up()
+        else:
+            for tid in self.asked:
+                if tid not in self.ledger.tickets:
+                    self.wait(tid, "paused")
+        self.ledger.data.pop("requests", None)
+        if self.waits:
+            self.ledger.data["requests"] = self.waits
         self.save()
 
 
@@ -1262,7 +1281,8 @@ def status_json(ledger: Ledger, repos: dict, asked: dict) -> dict:
                   "usage": {name: round(use[name]) for name in ("tokens", "seconds") if name in use},
                   "question": owner_token.open_question(tid, rec, repos)}
         tickets.append({name: value for name, value in fields.items() if value})
-    waiting, paused = [], (home() / "PAUSE").exists()
+    waiting, paused, answered = [], (home() / "PAUSE").exists(), ledger.data.get("answered", {})
+    asked = {tid: request for tid, request in asked.items() if answered.get(tid) != request["stamp"]}
     for tid, request in asked.items():
         if tid not in ledger.tickets:  # a pass has it, and drops the request
             fields = {"id": tid, "asked_at": request["asked_at"],
@@ -1403,17 +1423,18 @@ def cmd_start(cfg: dict, ledger: Ledger, deps, tid: str) -> int:
     repo = ""
     if t:
         why, repo, _ = look.ready(t)
-    if why:
-        drop_request(tid)  # an older one would wait for nothing
-        return refused(f"will not start [{why}]")
     try:
+        if why:  # the pass answers an older request, in the Ledger, where whoever made it looks
+            older = "" if tid not in requests() else ". The next pass ends the earlier request, and `status --json` then says why"
+            return refused(f"will not start [{why}]{older}")
         ask_for(tid)
     except OSError as e:
         return refused(f"not asked for, {home() / 'requests'} cannot be used: {e}")
-    full = look.full(repo)
-    waits = [text for text, so in (("the Autopilot is paused", (home() / "PAUSE").exists()),
+    paused, full, left = (home() / "PAUSE").exists(), look.full(repo), ledger.data.get("requests", {}).get(tid)
+    waits = [text for text, so in (("the Autopilot is paused", paused),
                                    ("no `autopilot run` is looping", not looping()),
-                                   (f"there is no room now [{full}]", full)) if so]
+                                   (f"there is no room now [{full}]", full),
+                                   (f"the last pass left it [{left}], and the next one looks again", left and not paused and not full)) if so]
     print(f"{tid}: asked for" + (f", and it waits: {', and '.join(waits)}" if waits else ". A pass takes it within seconds"))
     return 0
 
@@ -1507,49 +1528,49 @@ def main(argv: list[str] | None = None, deps=None) -> int:
         return 1
     if a.cmd in ("reset", "adopt", "extend"):
         home().mkdir(parents=True, exist_ok=True)
-        lock = (home() / "autopilot.lock").open("w")  # a running pass would save its own copy over ours
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
-            print("another autopilot is running: stop it (or wait for --once to finish) before changing the ledger",
-                  file=sys.stderr)
-            return 1
-        ledger = Ledger(ledger_path)
-        t = a.ticket.upper()
-        if a.cmd == "extend":
-            return cmd_extend(cfg, ledger, deps or Runs(), t, asked)
-        if a.cmd == "reset":
-            ledger.forget(t)
-        else:
-            ledger.restarts.pop(t, None)
-            ledger.tickets[t] = {"status": "adopted", "repo": "-", "adopted_from": "by hand"}
-        ledger.save()
-        drop_request(t)
-        print(f"{a.cmd} {t}")
-        return 0
+        with (home() / "autopilot.lock").open("w") as lock:  # a running pass would save its own copy over ours
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                print("another autopilot is running: stop it (or wait for --once to finish) before changing the ledger",
+                      file=sys.stderr)
+                return 1
+            ledger = Ledger(ledger_path)
+            t = a.ticket.upper()
+            if a.cmd == "extend":
+                return cmd_extend(cfg, ledger, deps or Runs(), t, asked)
+            if a.cmd == "reset":
+                ledger.forget(t)
+            else:
+                ledger.restarts.pop(t, None)
+                ledger.tickets[t] = {"status": "adopted", "repo": "-", "adopted_from": "by hand"}
+            ledger.save()
+            drop_request(t)
+            print(f"{a.cmd} {t}")
+            return 0
 
     if problems := cap_problems(cfg):
         print("\n".join(problems), file=sys.stderr)
         return 1
     home().mkdir(parents=True, exist_ok=True)
-    lock = (home() / "autopilot.lock").open("w")
-    try:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
-        print("another autopilot is running", file=sys.stderr)
-        return 1
-    deps = deps or Real(cfg)
-    if a.once or a.dry_run:
-        Pass(cfg, Ledger(ledger_path), deps, a.dry_run).run()
-        return 0
-    note_loop()
-    try:
-        while True:
-            now = Pass(cfg, Ledger(ledger_path), deps)
-            now.run()
-            sleep_until_asked(cfg["interval"], now.asked)
-    finally:
-        (home() / "loop").unlink(missing_ok=True)
+    with (home() / "autopilot.lock").open("w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            print("another autopilot is running", file=sys.stderr)
+            return 1
+        deps = deps or Real(cfg)
+        if a.once or a.dry_run:
+            Pass(cfg, Ledger(ledger_path), deps, a.dry_run).run()
+            return 0
+        note_loop()
+        try:
+            while True:
+                now = Pass(cfg, Ledger(ledger_path), deps)
+                now.run()
+                sleep_until_asked(cfg["interval"], now.asked, now.waits)
+        finally:
+            (home() / "loop").unlink(missing_ok=True)
 
 
 if __name__ == "__main__":

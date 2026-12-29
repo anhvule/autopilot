@@ -2992,6 +2992,8 @@ class Start(unittest.TestCase):
         passes()
         told.append("not picked up IOS-1 [no-repo]")
         self.assertEqual(self.d.notes, told)
+        self.assertEqual(self.call("reset", "IOS-1")[0], 0)  # its refusals are forgotten, and the request is still there
+        self.shown_request()
         self.requests.chmod(0o700)
         self.d.tickets = [ticket(1)]
         self.asks()  # a new request, so its answer is told again
