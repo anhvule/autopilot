@@ -901,7 +901,7 @@ def cmd_extend(cfg: dict, ledger: Ledger, deps, tid: str, asked: dict) -> int:
             try:
                 value = float(text)
             except ValueError:
-                value = 0
+                value = 0.0  # a float: an int has no is_integer before Python 3.12
             if not positive(value):
                 problems.append(f"--{cap} must be a positive number, not {text!r}")
             elif cap not in before:
