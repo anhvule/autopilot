@@ -867,7 +867,7 @@ class Loop(unittest.TestCase):
         for health in (self.RED, self.PENDING, None, self.RED):
             self.assertEqual(self.turn(health), ("blocked", []))
         self.assertEqual(self.turns(), 2)
-        self.assertRegex(ap.board(ap.Ledger(self.path)), r"blocked \(CI red: unit.*yours.*\)")
+        self.assertRegex(ap.board(ap.Ledger(self.path)), r"blocked \(CI red: unit\) · yours now, after 2 --ci turns")
 
     def test_the_owner_is_told_too_when_the_window_is_gone_after_the_last_turn(self):
         self.deliver()

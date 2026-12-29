@@ -360,6 +360,8 @@ class Counted(CiFix):
         self.red(logs={"77": LOG})
         self.assertEqual(self.rerun()[0], 0)
         self.fixed()
+        self.assertNotIn("CI-FIX", self.r.h("scoreboard", "--since-retro")[1])  # it works again, so it is not finished
+        self.assertEqual(self.r.h("done", "ABC-1")[0], 0)
         code, out = self.r.h("scoreboard", "--since-retro")
         self.assertEqual(code, 0, out)
         self.assertIn("CI fixes 1 · restarts 1", out)

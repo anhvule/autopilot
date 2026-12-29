@@ -14,6 +14,7 @@ GREEN, RED, CONFLICTED, PENDING = "green", "red", "conflicted", "pending"
 FIELDS = "state,headRefOid,baseRefName,mergeable,statusCheckRollup"
 FAILED = {"FAILURE", "TIMED_OUT", "STARTUP_FAILURE", "ERROR"}
 PASSED = {"SUCCESS", "NEUTRAL", "SKIPPED"}  # any other one has not said yet: still running, cancelled, or waiting
+RUNNING = {"", "PENDING", "EXPECTED"}  # of those, the ones that will still say
 
 
 def outcome(check: dict) -> str:
@@ -35,7 +36,7 @@ def summarize(data: dict) -> dict:
     else:
         health = GREEN
     return {"health": health, "failing": failing, "state": data.get("state") or "", "head": data.get("headRefOid") or "",
-            "base": data.get("baseRefName") or "", "checks": len(checks)}
+            "base": data.get("baseRefName") or "", "checks": len(checks), "running": sum(outcome(c) in RUNNING for c in checks)}
 
 
 def read(root: Path, pr: str) -> dict | None:
