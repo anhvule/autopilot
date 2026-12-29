@@ -41,6 +41,8 @@ class FakeTerminal:
     def send(self, t, text):
         if self.die_at == "before send":
             raise Killed
+        if t not in self.windows:  # as the real one does
+            raise RuntimeError(f"no window for {t}")
         self.sent.append((t, text))
         if self.die_at == "after send":
             raise Killed
@@ -942,6 +944,23 @@ class Loop(unittest.TestCase):
         self.clear()  # answered before it read the message: that one is still queued, and would stop it for good
         self.later(10)
         self.assertEqual((self.status("IOS-1"), self.d.terminal.sent[1:]), ("running", [self.ANSWERED]))
+
+    def test_an_answer_when_the_window_is_gone_types_nothing_and_the_loop_goes_on(self):
+        for window in ("dead", "missing"):
+            with self.subTest(window):
+                self.setUp()
+                self.work(token_cap=1000)
+                self.d.states["IOS-1"]["pr"], self.d.tokens["IOS-1"] = "https://x/7", 1500
+                self.later(5)
+                self.d.terminal.sent.clear()
+                if window == "dead":
+                    self.d.terminal.windows["IOS-1"]["status"] = window
+                else:
+                    self.d.terminal.windows.clear()
+                self.assertEqual((self.later(10), self.status("IOS-1")), ([], "blocked"))
+                self.clear()
+                self.assertEqual(self.later(10), [])
+                self.assertEqual((self.status("IOS-1"), self.d.terminal.sent), ("running", []))
 
     def test_a_run_whose_agent_is_gone_is_not_capped(self):
         for window in ("dead", "missing"):

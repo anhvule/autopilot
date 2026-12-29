@@ -54,6 +54,8 @@
 - The counter counts a whole session that names the run's build command, also one the owner used for other things in that repo.
 - A crash between the recorded wait and the saved Ledger leaves the ticket blocked with the right reason, but nothing is typed into the window, and after the answer the same cap stops the run once more.
 - `reset` forgets the hours and the answer. The tokens are counted from the transcripts, so a run over its token cap is stopped once more after it.
+- After a wait the harness refused, that cap is not tried again for this run.
+- When `run --once` runs less often than every two `interval`s, the hours are undercounted, and a cap may never be reached.
 - A cap set while a run is under way counts its hours from then on.
 - When a repo's passes often wait for a long Verifier, the hours are undercounted by that wait.
 - Tested on fakes, and the wait, the token and the count on a real harness run in a throwaway repo. Not yet on a live run.

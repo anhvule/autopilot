@@ -607,7 +607,7 @@ class Pass:
         elif rec["status"] != "running":
             # Answered from Tower: nobody has told the run. A busy one was told in its window, but after a run cap
             # the message to stop may still be queued there, and the run would obey it after the answer.
-            if rec["status"] == "blocked" and (term == "idle" or rec.get("run_cap")):
+            if rec["status"] == "blocked" and (term == "idle" or term == "busy" and rec.get("run_cap")):
                 if self.dry:
                     return print(f"would tell {tid} to go on")
                 self.d.terminal.send(tid, f"/harness:build {tid} --unattended --answered")
