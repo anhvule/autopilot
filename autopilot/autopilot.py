@@ -8,7 +8,8 @@ Machine config and state live in ~/.harness/autopilot/ (override with $HARNESS_H
 config.toml · ledger.json · events.log · autopilot.lock · PAUSE. It never decides product questions, never
 writes into a run folder, and writes to Linear once per ticket: the move to "started". A run's `done` is only a
 claim: the Autopilot runs the Verifier on it, and calls the ticket delivered when the Verification passes. It watches
-a delivered PR until the merge, and says when a check fails or the PR conflicts with its base. A run that reaches
+a delivered PR until the merge, and says when a check fails or the PR conflicts with its base. It sends such a PR back
+to its idle run, at most twice without green in between, and then it is the owner's. A run that reaches
 its repo's token or hours cap is told to stop and waits on the owner; it is never killed. A repo with no cap set gets
 one computed from its Scorecards; `check` shows the caps in force. `extend` is the owner's: it raises one ticket's cap.
 """
@@ -51,6 +52,7 @@ VERIFY_SECONDS = 2 * 60 * 60  # a pass waits for the Verifier, so one that hangs
 RUN_CAPS = {"tokens": "token_cap", "hours": "hours_cap"}  # each one's key in [repos.<name>], in the order they are told
 DEFAULT_TIMES, DEFAULT_HOURS = 3, 4  # a cap nobody set: this many times the median tokens per run, and these hours
 OVER = RETRYABLE | {"cleaning", "cleaned"}  # no run is left to work on
+CI_TURNS = 2  # how often a red or conflicted PR goes back to its run without being green in between
 
 
 def home() -> Path:
@@ -86,7 +88,7 @@ def default_caps(deps, repo_path: str) -> tuple[dict, str]:
     """The caps of a repo whose owner set none, from the Scorecards of its finished runs, and what they come from.
     With nothing to compute from there are none, and the text says why."""
     try:
-        found = deps.finished_tokens(repo_path)
+        found = [n for n in deps.finished_tokens(repo_path) if positive(n)]
     except Exception as e:  # noqa: BLE001  a Scorecard that cannot be read must not end the loop
         return {}, f"its Scorecards cannot be read: {e!r}"
     if not found:
@@ -176,9 +178,11 @@ class Ledger:
         os.replace(tmp, self.path)
 
     def live(self, repo: str | None = None) -> int:
-        """A ticket blocked by the PR watch does not count: its run is over, as when it was delivered."""
+        """A ticket blocked by the PR watch, or by what a finished run asks, does not count: its run is over, as when
+        it was delivered."""
         return sum(1 for t in self.tickets.values()
-                   if ((t["status"] in LIVE and not t.get("pr_health")) or (t["status"] == "adopted" and t.get("active")))
+                   if ((t["status"] in LIVE and not (t.get("pr_health") or t.get("asks")))
+                       or (t["status"] == "adopted" and t.get("active")))
                    and (repo is None or t["repo"] == repo))
 
 
@@ -654,6 +658,9 @@ class Pass:
                 return print(f"{tid}: cannot read the state of {s['pr']}; trying again on the next pass")
             if state == "MERGED":
                 return self.settle_merged(tid, rec, term)
+            if s["waiting"]:
+                return self.watch_question(tid, rec, s["waiting_reason"] or s["waiting"])
+            rec.pop("asks", None)
             return self.settle_claim(tid, rec, path, s["pr"])
         rec.pop("verified_head", None)  # working again: its next claim is a new one
         if term in ("missing", "dead") and not s["pr"]:
@@ -665,6 +672,16 @@ class Pass:
                 return
             self.found_started(tid, rec, s)
         self.watch_open(tid, rec, s, term)
+
+    def watch_question(self, tid: str, rec: dict, reason: str) -> None:
+        """A finished run waits on the owner, as after a CI restart that was refused. They are told once, and nothing is
+        sent or checked until they answer. `asks` is the question, and `pr_health` stays for the watch to go on from."""
+        if rec.get("asks") == reason:
+            return
+        sent = rec.get("ci_turns", {}).get("sent")  # so the same question after the next turn is a new notice in Tower
+        after = f" · after --ci turn {sent} of {CI_TURNS}" if sent else ""
+        self.set_status(tid, rec, "blocked", f"{tid} needs you: {reason}{after}", notify=True,
+                        health=rec.get("pr_health"), asks=reason)
 
     def watch_open(self, tid: str, rec: dict, s: dict, term: str) -> None:
         """A run that is not over: it waits on the owner, has a claim back from the Verifier, or is working."""
@@ -803,28 +820,73 @@ class Pass:
         `pr_health` in the record is what the owner was last told, so a restart tells nothing twice: `health` (red or
         conflicted), `failing` (the checks) and `reason` (for the board). It is there only while the PR is so.
         `detail` keeps the notice as it was sent: Tower sends one for each new `detail`.
+        `ci_turns` counts what was sent to the run for this PR since it was last green (`send_turn`).
         """
-        kept, now = rec.get("pr_health") or {}, self.d.pr_health(path, pr)
+        if rec.get("ci_turns", {}).get("pr") != pr:
+            rec.pop("ci_turns", None)
+        kept, turns, now = rec.get("pr_health") or {}, rec.get("ci_turns", {}), self.d.pr_health(path, pr)
         known = bool(now) and now["state"] == "OPEN" and now["head"] == head and now["health"] != pr_health.PENDING
         if known and not now["checks"]:  # none listed yet after a push, or none can run on a conflict
             now = {**now, "failing": kept.get("failing", [])}
-            known = now["health"] != pr_health.GREEN or not now["failing"]
-        if known and now["health"] != pr_health.GREEN:
-            reason = (f"CI red: {', '.join(now['failing'])}" if now["health"] == pr_health.RED
-                      else f"conflicts with {now['base']}")
-            health = {"health": now["health"], "failing": now["failing"], "reason": reason}
-            if kept.get("health") == now["health"]:
-                if kept != health:
-                    rec["pr_health"] = health
-                    self.save()
-                return
-            text = (f"{reason} · {pr} at {head[:12]}" if kept or rec["status"] == "delivered"
-                    else f"delivered {pr} but {reason}")
-            self.set_status(tid, rec, "blocked", f"{tid} {text}", notify=True, health=health)
+            known = now["health"] != pr_health.GREEN or not (now["failing"] or turns.get("checks"))
+        green = known and now["health"] == pr_health.GREEN
+        if not kept and turns.get("head") == head and not green:
+            # The run took the PR back and claimed the same head again: nothing is fixed, and nothing is new to the owner.
+            kept = turns["health"]
+            self.set_status(tid, rec, "blocked", turns["detail"], health=kept)
+        if known and not green:
+            self.watch_bad(tid, rec, path, pr, now, kept)
         elif kept and known:
             self.set_status(tid, rec, "delivered", f"{tid} green again at {head[:12]}: delivered {pr}", notify=True)
         elif not kept and rec["status"] != "delivered":  # it does not wait for checks that still run
             self.set_status(tid, rec, "delivered", f"{tid} delivered {pr}", notify=True)
+        if green:
+            rec.pop("ci_turns", None)
+
+    def watch_bad(self, tid: str, rec: dict, path: str, pr: str, now: dict, kept: dict) -> None:
+        """The PR is red or conflicts. Tell the owner what is new, and send it back to its run while it has turns left.
+
+        A check that still runs may fail too, and GitHub gives no log before a workflow ends. So a red PR is sent, or
+        called the owner's, only when every check has ended.
+        """
+        reason = (f"CI red: {', '.join(now['failing'])}" if now["health"] == pr_health.RED
+                  else f"conflicts with {now['base']}")
+        health, turns = {"health": now["health"], "failing": now["failing"], "reason": reason}, rec.get("ci_turns", {})
+        ended = now["health"] == pr_health.CONFLICTED or not now["running"]
+        term, left = self.d.terminal.status(tid), turns.get("sent", 0) < CI_TURNS
+        yours = ended and not left and not turns.get("told") and term != "busy"
+        if yours or kept.get("health") != now["health"]:
+            text = (f"{reason} · {pr} at {now['head'][:12]}" if kept or rec["status"] == "delivered"
+                    else f"delivered {pr} but {reason}")
+            if yours:
+                turns["told"] = True
+                text += f" · {CI_TURNS} --ci turns did not make it green, so it is yours now"
+            self.set_status(tid, rec, "blocked", f"{tid} {text}", notify=True, health=health)
+        elif kept != health:
+            rec["pr_health"] = health
+            self.save()
+        if ended and left and term == "idle":
+            self.send_turn(tid, rec, path, pr, now)
+
+    def send_turn(self, tid: str, rec: dict, path: str, pr: str, now: dict) -> None:
+        """Type `--ci` to the run. The count is saved first: a crash can cost a turn, and never adds one.
+
+        `ci_turns` outlives `pr_health`, which goes when the run takes the PR back: the `pr`, how many were `sent`, the
+        `head` of the last one with its `health` and `detail`, whether that PR has `checks`, and whether the owner was
+        `told` that it is theirs.
+        """
+        turns, health = rec.get("ci_turns", {}), rec["pr_health"]
+        which = f"{health['reason']} · --ci turn {turns.get('sent', 0) + 1} of {CI_TURNS}"
+        s = self.d.harness_state(path, tid)
+        if not s or s["status"] not in core.FINISHED_STATUSES or s["waiting"]:
+            return  # stopped, or it went on or asked something while the Verifier worked
+        if self.dry:
+            return print(f"would send {tid} back to its run: {which}")
+        rec["ci_turns"] = {"pr": pr, "sent": turns.get("sent", 0) + 1, "head": now["head"], "health": health,
+                           "detail": rec["detail"], "checks": bool(now["checks"] or now["failing"])}
+        self.save()
+        self.d.terminal.send(tid, f"/harness:build {tid} --unattended --ci")
+        self.event(f"{tid} sent back to its run: {which}")
 
     def clean_up(self, tid: str, rec: dict) -> None:
         if self.dry:
@@ -842,13 +904,15 @@ class Pass:
             self.set_status(tid, rec, "blocked", f"{tid} cleanup did not finish: look at its window", notify=True)
 
     def set_status(self, tid: str, rec: dict, status: str, text: str, notify: bool = False,
-                   health: dict | None = None, run_cap: str = "") -> None:
-        """`health` and `run_cap` say why it is blocked, so they go with the next status."""
+                   health: dict | None = None, run_cap: str = "", asks: str = "") -> None:
+        """`health`, `run_cap` and `asks` say why it is blocked, so they go with the next status."""
         rec["status"], rec["detail"] = status, text
-        for name, why in (("pr_health", health), ("run_cap", run_cap)):
+        for name, why in (("pr_health", health), ("run_cap", run_cap), ("asks", asks)):
             rec.pop(name, None)
             if why:
                 rec[name] = why
+        if status in OVER:
+            rec.pop("ci_turns", None)
         self.save()
         self.event(text, notify=notify or status in ("lost", "failed"))
 
@@ -868,8 +932,11 @@ def usage_text(use: dict) -> str:
 def board(ledger: Ledger) -> str:
     rows = [("ticket", "repo", "ai", "status", "usage")]
     for t, r in sorted(ledger.tickets.items()):
-        why = r["pr_health"]["reason"] if r.get("pr_health") else r.get("run_cap")
+        why = r.get("asks") or (r["pr_health"]["reason"] if r.get("pr_health") else r.get("run_cap"))
         status = f"delivered ({r['verdict']})" if r.get("verdict") else f"{r['status']} ({why})" if why else r["status"]
+        if r.get("pr_health") and (turns := r.get("ci_turns")):
+            status += (f" · yours now, after {turns['sent']} --ci turns" if turns.get("told")
+                       else f" · --ci turn {turns['sent']} of {CI_TURNS}")
         rows.append((t, r["repo"], r.get("ai", "-"), status, usage_text(r.get("usage", {}))))
     if all(r[4] == "-" for r in rows[1:]):  # usage is counted only in a repo with a cap
         rows = [r[:4] for r in rows]
@@ -886,6 +953,8 @@ def cmd_extend(cfg: dict, ledger: Ledger, deps, tid: str, asked: dict) -> int:
         problems = [f"{tid} is adopted: it is yours, and has no run cap"]
     elif rec["repo"] not in cfg["repos"]:
         problems = [f"the repo of {tid}, {rec['repo']}, is not in config.toml"]
+    elif not Path(cfg["repos"][rec["repo"]]["path"]).is_dir():
+        problems = [f"the folder of {rec['repo']} is gone: {cfg['repos'][rec['repo']]['path']}"]
     else:
         path = cfg["repos"][rec["repo"]]["path"]
         state = deps.harness_state(path, tid)

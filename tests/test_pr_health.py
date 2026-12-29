@@ -37,7 +37,7 @@ class PrHealth(unittest.TestCase):
                         status("ci/x", "SUCCESS"))
         head = self.r.sh("git", "rev-parse", "origin/main")
         self.assertEqual(got, {"health": "green", "failing": [], "state": "OPEN", "head": getattr(head, "stdout", head).strip(),
-                               "base": "main", "checks": 4})
+                               "base": "main", "checks": 4, "running": 0})
 
     def test_a_pr_with_no_checks_is_green_and_says_it_has_none(self):
         got = self.read()
@@ -57,6 +57,11 @@ class PrHealth(unittest.TestCase):
         for unsaid in ("CANCELLED", "ACTION_REQUIRED", "STALE", "SOMETHING_NEW"):  # it did not pass, so it is not green
             self.assertEqual(self.read(run("ok", "SUCCESS"), run("unit", unsaid))["health"], "pending", unsaid)
         self.assertEqual(self.read(run("ok", "SUCCESS"), mergeable="UNKNOWN")["health"], "pending")
+
+    def test_it_counts_the_checks_that_still_run(self):
+        got = self.read(run("unit", "FAILURE"), run("lint", "", "IN_PROGRESS"), run("e2e", "", "QUEUED"),
+                        status("ci/x", "PENDING"), status("ci/y", "EXPECTED"), run("docs", "CANCELLED"), run("ok", "SUCCESS"))
+        self.assertEqual((got["health"], got["checks"], got["running"]), ("red", 7, 4))  # a cancelled one never finishes
 
     def test_a_conflict_comes_before_red(self):
         got = self.read(run("unit", "FAILURE"), mergeable="CONFLICTING")

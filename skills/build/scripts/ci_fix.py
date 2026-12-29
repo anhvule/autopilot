@@ -2,11 +2,12 @@
 
 It asks GitHub itself whether there is something to fix. A run that could say so on its own word could file what
 the owner reported as a CI fix, and keep its Grade. It opens no gate, so it takes no Owner token: what follows is
-the usual route, and the Verifier on the new head.
+the usual route, and the Verifier on the new head. While a Verifier works on the claim it is refused, and none starts
+until it is through: otherwise a run could take back a claim that is about to fail, and the failure would not count.
 
-With `--rerun` the failure came from outside the code. The harness finds the run's words for that in the failed log
-and restarts CI, once for each commit. Whether those words mean an outage is for the owner to judge, so they are on
-record in the event, the journal and the handoff.
+With `--rerun` the failure came from outside the code. The harness finds the line the run names in the failed log and
+restarts CI, once for each commit. Whether that line means an outage is for the owner to judge, so it is on record in
+the event, the journal and the handoff.
 """
 from __future__ import annotations
 
@@ -20,8 +21,13 @@ import pr_health
 import review_rounds
 import stale_base
 import verification
+import verifier
 
 ACTIONS_RUN = re.compile(r"/actions/runs/(\d+)")
+# `gh run view --log-failed` puts the job, the step and the time before each line, and keeps the colours.
+BEFORE_LINE = re.compile(r"^(?:[^\t]*\t[^\t]*\t)?\ufeff?(?:\d{4}-\d\d-\d\dT[\d:.]+Z)?")
+COLOUR = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+LINE_LENGTH = 15  # a shorter one, such as `Error`, says nothing the owner could judge
 
 
 def _recorded(d: Path, head: str, rerun: bool = False) -> list[dict]:
@@ -93,7 +99,8 @@ def _reopen(r: core.Run, seen: dict, what: str) -> int:
         _record(r, seen, what)
         r.journal("found", f"ci-fix: the PR {what} at {head[:12]}" if conflicted else f"ci-fix: {what} at {head[:12]}")
     if r.state().status in core.FINISHED_STATUSES:
-        r.set(status="work", review_returned="", review_returned_at="")  # active again: the guard and `done` apply
+        # Active again: the guard and `done` apply, and nothing is claimed.
+        r.set(status="work", claimed="", delivered="", review_returned="", review_returned_at="")
         # Only a delivery starts the Review rounds over, and the Verifier says what is one: a claim would be a way
         # out of the round cap.
         if new and verification.passing(r.main, r.key, head):
@@ -125,15 +132,18 @@ def _failed(r: core.Run, head: str) -> tuple[list[str], list[str]]:
 
 
 def _check_words(r: core.Run, runs: list[str], lines: list[str]) -> None:
-    """Every failed run's log has one of the lines, and every line is in a log."""
+    """Every failed run's log has one of the lines, and every line is in a log. A part of a line does not count: the
+    rest of it may say that a test failed."""
     unseen = set(lines)
     for run in runs:
         p = core.gh("run", "view", run, "--log-failed", cwd=r.root)
         if p.returncode:
             raise core.Usage(f"cannot read the failed log of run {run}: {(p.stderr or p.stdout).strip()[:200]}")
-        found = {line for line in lines if line in p.stdout}
+        log = {BEFORE_LINE.sub("", COLOUR.sub("", line)).strip() for line in p.stdout.splitlines()}
+        found = log.intersection(lines)
         if not found:
-            raise core.Fail(f"the failed log of run {run} has none of these lines, so nothing was restarted")
+            raise core.Fail(f"the failed log of run {run} has none of these lines, so nothing was restarted. Give a whole "
+                            "line, without the job, the step and the time before it")
         unseen -= found
     if unseen:
         raise core.Fail(f"no failed log ({', '.join(f'run {run}' for run in runs)}) has {sorted(unseen)[0]!r}, "
@@ -182,14 +192,16 @@ def _restart(r: core.Run, seen: dict, what: str, lines: list[str]) -> int:
 # ---------------------------------------------------------------- the command
 
 def cmd_ci_fix(a) -> int:
-    lines = a.log_line or []
+    lines = [line.strip() for line in a.log_line or []]
     if a.rerun != bool(lines):
-        raise core.Usage('--rerun and --log-line "<exact text from the failed log>" go together')
-    if any(not line.strip() or len(line.splitlines()) > 1 for line in lines):
-        raise core.Usage("--log-line is one line of the failed log, and not a blank one")
+        raise core.Usage('--rerun and --log-line "<a whole line of the failed log>" go together')
+    if any(len(line) < LINE_LENGTH or len(line.splitlines()) > 1 for line in lines):
+        raise core.Usage(f"--log-line is one whole line of the failed log, of at least {LINE_LENGTH} characters")
     r = _open_run(a.key)
-    seen, what = _look(r, a.rerun)
-    return _restart(r, seen, what, lines) if a.rerun else _reopen(r, seen, what)
+    with verifier.only_one(verification.folder(r.main, r.key), r.key):
+        r = _open_run(a.key)  # again: a Verifier may have ended in between, and left a wait
+        seen, what = _look(r, a.rerun)
+        return _restart(r, seen, what, lines) if a.rerun else _reopen(r, seen, what)
 
 
 def register(sub) -> None:
@@ -199,5 +211,5 @@ def register(sub) -> None:
     s.add_argument("--rerun", action="store_true", help="the failure came from outside the code: restart the failed "
                                                         "GitHub Actions runs, and leave the run as it is")
     s.add_argument("--log-line", action="append", metavar="TEXT",
-                   help="with --rerun: exact text from the failed log that shows it. Repeat it when several runs failed")
+                   help="with --rerun: the whole line of the failed log that shows it. Repeat it when several runs failed")
     s.set_defaults(fn=cmd_ci_fix)

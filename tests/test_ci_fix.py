@@ -1,8 +1,16 @@
 """pr lifecycle 09: `harness ci-fix` gives a delivered PR's red CI or conflict back to the run, with no owner in it."""
+import contextlib
+import io
 import json
+import os
+import subprocess
+import sys
+import time
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
 
-from support import HARNESS
+from support import HARNESS, PLUGIN
 from test_gate_guard import GuardCase
 from test_harness import LifecycleBase
 from test_hotfix import Release
@@ -10,6 +18,11 @@ from test_learn import fake_run
 from test_owner_fix import Fixes
 from test_review_rounds import P2
 from test_stale_base import move_base
+from test_verifier import CHECK
+
+sys.path.insert(0, str(PLUGIN / "autopilot"))
+import autopilot  # noqa: E402
+import pr_health  # noqa: E402
 
 OUTAGE = "Error: getaddrinfo ENOTFOUND registry.npmjs.org"
 LOG = f"unit\tinstall\t2026-12-29T01:02:03.4567890Z {OUTAGE}\nunit\tinstall\t2026-12-29T01:02:04.0000000Z exit code 1"
@@ -98,6 +111,15 @@ class Reopens(CiFix):
         self.red()
         self.fixed()
         self.assertEqual(self.state("status"), "work")
+
+    def test_a_reopened_run_has_no_claim_and_no_delivery_until_it_is_done_again(self):
+        self.deliver_it()
+        self.assertTrue(self.state("claimed") and self.state("delivered"))
+        self.red()
+        self.fixed()
+        self.assertEqual((self.state("claimed"), self.state("delivered")), ("", ""))
+        self.assertEqual(self.r.h("done", "ABC-1")[0], 0)
+        self.assertTrue(self.state("claimed") and self.state("delivered"))
 
     def test_the_same_problem_on_the_same_head_is_one_event(self):
         self.deliver_it()
@@ -338,6 +360,8 @@ class Counted(CiFix):
         self.red(logs={"77": LOG})
         self.assertEqual(self.rerun()[0], 0)
         self.fixed()
+        self.assertNotIn("CI-FIX", self.r.h("scoreboard", "--since-retro")[1])  # it works again, so it is not finished
+        self.assertEqual(self.r.h("done", "ABC-1")[0], 0)
         code, out = self.r.h("scoreboard", "--since-retro")
         self.assertEqual(code, 0, out)
         self.assertIn("CI fixes 1 · restarts 1", out)
@@ -381,9 +405,26 @@ class Outage(CiFix):
 
     def test_text_the_log_does_not_have_is_refused(self):
         self.refused("run 77", args=("--rerun", "--log-line", "the runner lost its network"), code=1)
-        self.refused("run 77", args=("--rerun", "--log-line", OUTAGE, "--log-line", "made up"), code=1)
+        self.refused("run 77", args=("--rerun", "--log-line", OUTAGE, "--log-line", "made up by the run"), code=1)
         for blank in ("", "  ", "two\nlines"):
             self.refused("--log-line", args=("--rerun", "--log-line", blank))
+
+    def test_a_line_has_to_say_something(self):
+        for short in ("e", "Error", "exit code 1", "x" * 14, f"  {'x' * 14}   "):
+            self.refused("15 characters", args=("--rerun", "--log-line", short))
+
+    def test_a_part_of_a_line_is_not_a_line(self):
+        """Out of its line a text can say an outage where the line says a failed test."""
+        self.gh(logs={"77": "unit\ttest\t2026-12-29T01:02:03.4567890Z FAIL retries after 502 Bad Gateway: 1 != 2\n"
+                            "unit\ttest\t2026-12-29T01:02:03.5567890Z FAIL gives up after 502 Bad Gateway: 3 != 4"})
+        for part in ("502 Bad Gateway", "FAIL retries after 502 Bad Gateway"):
+            self.refused("whole line", args=("--rerun", "--log-line", part), code=1)
+
+    def test_a_line_is_found_without_its_time_colours_and_the_space_around_it(self):
+        self.gh(logs={"77": f"unit\tinstall\t\ufeff2026-12-29T01:02:03.4567890Z \x1b[31m  {OUTAGE}\x1b[0m \r\n"})
+        code, out = self.rerun(f"  {OUTAGE} ")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.events()[0]["log"], [OUTAGE])
 
     def test_a_log_that_cannot_be_read_is_refused(self):
         self.gh(logs={})
@@ -463,6 +504,125 @@ class Outage(CiFix):
         self.assertEqual(code, 3, out)
         self.assertIn("run 78", self.state("waiting_reason"))
         self.assertEqual((self.reruns(), self.events()[0]["rerun"]), (["77"], ["77"]))
+
+
+# The checks command waits here, in the Verifier only, until the test lets it go on.
+HELD = ('if [ -n "$HOLD" ] && [ ! -e "$HOLD.go" ]; then touch "$HOLD"; '
+        'while [ ! -e "$HOLD.go" ]; do sleep 0.05; done; fi; ' + CHECK)
+
+
+class WhileTheVerifierWorks(CiFix):
+    """A run cannot take its claim back from under the Verifier, so a failed Verification always counts."""
+
+    def setUp(self):
+        with patch("test_verifier.CHECK", HELD):
+            super().setUp()
+
+    @contextlib.contextmanager
+    def verifying(self):
+        """`harness verify` as a process of its own, in the middle of its checks."""
+        hold = self.home.parent / "hold"
+        self.held_elsewhere()
+        proc = subprocess.Popen([sys.executable, str(HARNESS), "verify", "ABC-1"], cwd=self.r.main, text=True,
+                                env={**self.r.env, "HOLD": str(hold)}, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        self.addCleanup(proc.stdout.close)
+        self.addCleanup(proc.wait)
+        self.addCleanup(proc.kill)
+        until = time.time() + 60
+        while not hold.exists():
+            self.assertIsNone(proc.poll(), "the Verifier ended before its checks")
+            self.assertLess(time.time(), until, "the Verifier never reached its checks")
+            time.sleep(0.05)
+        self.mine()
+        yield
+        hold.with_name("hold.go").touch()
+        out = proc.communicate(timeout=120)[0]
+        self.assertEqual(proc.returncode, 1, out)
+        self.assertIn("SENT BACK ABC-1", out)
+
+    def test_a_failed_verification_counts_however_the_run_asks(self):
+        self.push("broken")
+        self.red(logs={"77": LOG})
+        with self.verifying():
+            self.refused("Verifier", code=1)
+            self.refused("Verifier", args=("--rerun", "--log-line", OUTAGE), code=1)
+        self.assertEqual((self.state("status"), self.state("review_returns")), ("work", "1"))
+        self.assertEqual(self.state("review_returned"), self.head())
+        self.refused("has not claimed done")  # it is the run's already
+
+    def test_no_verifier_starts_while_ci_fix_works(self):
+        """It holds the Verifier's lock from before it reads the claim until it has changed it."""
+        out, gh = self.home.parent / "meanwhile.txt", self.home.parent / "gh.sh"
+        gh.write_text(f'#!/bin/sh\n[ -e "{out}" ] || {{ : > "{out}"; "{sys.executable}" "{HARNESS}" verify ABC-1 > "{out}" 2>&1; }}\n'
+                      f'exec {self.r.env["HARNESS_GH"]} "$@"\n')
+        self.red()
+        self.held_elsewhere()
+        with patch.dict(self.r.env, HARNESS_GH=f"sh {gh}"):
+            self.fixed()
+        self.assertIn("right now", out.read_text())
+        self.assertEqual((self.state("status"), self.state("review_returns")), ("work", ""))
+
+
+class Watched(CiFix):
+    """Autopilot's own passes over a real run: only its terminal, Linear and the notices are fakes."""
+
+    def setUp(self):
+        super().setUp()
+        self.sent, self.notes = [], []
+        env = patch.dict(os.environ, {name: self.r.env[name] for name in ("HARNESS_GH", "FAKE_GH_STATE")})
+        env.start()
+        self.addCleanup(env.stop)
+        self.deps = autopilot.Real.__new__(autopilot.Real)
+        self.deps.terminal = SimpleNamespace(status=lambda ticket: "idle", send=lambda ticket, text: self.sent.append(text))
+        self.deps.notify = self.notes.append
+        self.deps.pr_state = lambda path, pr: pr_health.read(self.r.main, pr)["state"]
+        self.deps.pr_head = lambda path, pr: pr_health.read(self.r.main, pr)["head"]
+        self.ledger = autopilot.home() / "ledger.json"
+        ledger = autopilot.Ledger(self.ledger)
+        ledger.tickets["ABC-1"] = {"status": "delivered", "repo": "demo", "claimed_at": 0}
+        ledger.save()
+
+    def look(self):
+        """One pass. Gives the ticket's status, and what was typed and told in it."""
+        self.sent.clear()
+        self.notes.clear()
+        cfg = {"interval": 300, "repos": {"demo": {"path": str(self.r.main), "token_cap": 0, "hours_cap": 0}}}
+        with contextlib.redirect_stdout(io.StringIO()):
+            autopilot.Pass(cfg, autopilot.Ledger(self.ledger), self.deps).watch()
+        return autopilot.Ledger(self.ledger).tickets["ABC-1"]["status"], list(self.sent), list(self.notes)
+
+    TURN = "/harness:build ABC-1 --unattended --ci"
+
+    def test_a_turn_that_commits_nothing_counts_and_never_looks_green(self):
+        self.deliver_it()
+        self.red()
+        status, sent, told = self.look()
+        self.assertEqual((status, sent, len(told)), ("blocked", [self.TURN], 1))
+        for last in (False, True):
+            self.fixed()
+            self.assertEqual(self.look(), ("running", [], []))
+            self.assertEqual(self.r.h("done", "ABC-1")[0], 0)
+            self.assertEqual(self.state("status"), "delivered")  # its Verification still stands
+            status, sent, told = self.look()
+            self.assertEqual((status, sent), ("blocked", [] if last else [self.TURN]))
+            self.assertEqual([("CI red: unit" in note, "yours" in note) for note in told], [(True, True)] * last)
+        self.assertEqual(self.look(), ("blocked", [], []))
+
+    def test_a_restart_that_is_refused_is_told_though_the_run_stays_delivered(self):
+        self.deliver_it()
+        self.red(logs={"77": LOG})
+        self.look()
+        self.assertEqual(self.rerun()[0], 0)
+        self.gh(statusCheckRollup=[job("unit", conclusion="")])
+        self.assertEqual(self.look(), ("blocked", [], []))  # restarted, and it still runs
+        self.red()
+        self.assertEqual(self.look(), ("blocked", [self.TURN], []))
+        self.assertEqual(self.rerun()[0], 3)
+        self.assertEqual((self.state("status"), self.state("waiting")), ("delivered", "owner"))
+        status, sent, told = self.look()
+        self.assertEqual((status, sent, len(told)), ("blocked", [], 1))
+        self.assertIn(f"ABC-1 needs you: {self.state('waiting_reason')}", told[0])
+        self.assertEqual(self.look(), ("blocked", [], []))
 
 
 class Guarded(GuardCase):
