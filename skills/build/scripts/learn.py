@@ -29,6 +29,7 @@ MAX_CHECKS = 30
 RETIRE_AFTER_RUNS = 90
 LAYERS = ("plan", "review", "verify", "spec", "tooling", "unknown")
 EVENT_KINDS = ("fix", "correction", "change-request", "plan-defect")
+CI_FIX = "ci-fix"  # what `harness ci-fix` records beside them: no word of the owner's, so no Grade and no Escape
 
 
 # ---------------------------------------------------------------- run lookup (active or archived)
@@ -457,6 +458,13 @@ def overstated(history: list[dict]) -> list[dict]:
             for record in history for row in record.get("overstated") or []]
 
 
+def ci_fixes(ev: list[dict]) -> dict:
+    """How often CI or the base sent the delivered PR back, and how often CI was only restarted."""
+    found = [e for e in ev if e["kind"] == CI_FIX]
+    reruns = sum(bool(e.get("rerun")) for e in found)
+    return {"fixes": len(found) - reruns, "reruns": reruns, "events": found}
+
+
 def write_scorecard(r, d: Path) -> dict:
     try:
         risk.lines(r)
@@ -512,6 +520,7 @@ def write_scorecard(r, d: Path) -> dict:
                       if any(e["kind"] == name for e in ev)])},
         "escapes": [e for e in ev if e["kind"] in ("fix", "correction")],
         "overstated": overstated(history),
+        "ci_fix": ci_fixes(ev),
         "grade": grade(ev),
         "tokens": transcript_tokens(r, s),
         # The numbers above are the run's own word until a Verification has decided them.
@@ -654,6 +663,10 @@ def cmd_scoreboard(a) -> int:
         print(f"   verified {kinds.count('verification')} · unverified {kinds.count('run')}"
               f"{f' · no PR to verify {ended}' if ended else ''} · "
               f"overstated {sum(len(c.get('overstated') or []) for c in group)}")
+        sent = [(c["ticket"], e) for c in group for e in (c.get("ci_fix") or {}).get("events", [])]
+        if sent:
+            reruns = sum(bool(e.get("rerun")) for _, e in sent)
+            print(f"   CI fixes {len(sent) - reruns} · restarts {reruns}")
         bills = [c["verifier_reviews"] for c in group if (c.get("verifier_reviews") or {}).get("reviews")]
         if bills:
             unpriced = sum(b["unpriced"] for b in bills)
@@ -681,6 +694,9 @@ def cmd_scoreboard(a) -> int:
                 print(f"   ESCAPE {c['ticket']} {e['kind']} missed by {e['layer']}: {e['text']}")
             for e in c.get("overstated") or []:
                 print(f"   OVERSTATED {c['ticket']} {e['kind']} {e['what']} at {e['head'][:12]}: {e['why']}")
+        for ticket, e in sent:
+            print(f"   CI-RESTART {ticket} {e['text']} at {e['head'][:12]}: {'; '.join(e['log'])}" if e.get("rerun")
+                  else f"   CI-FIX {ticket} {e['text']} at {e['head'][:12]}")
     fires = check_fires(main)
     known = sorted(core.known_checks(main), key=lambda x: int(x.split("-")[1]))
     runs = len([c for c in cards(main) if finished_at(c)])

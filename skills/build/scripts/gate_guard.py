@@ -32,7 +32,7 @@ GATE_FILES = {
     "verify/flaky.jsonl": "`harness checks {key}` or `harness prove {key} …`. The owner accepts a retry-pass that named "
                           "no test with `harness owner-token {key} accept-retry-pass …`",
     "device-results.jsonl": "`harness owner {key} device-result <item> pass|fail`, on the owner's token",
-    "owner-events.jsonl": "`harness owner {key} correction|change-request|plan-defect \"<what>\"`",
+    "owner-events.jsonl": "`harness owner {key} correction|change-request|plan-defect \"<what>\"`, or `harness ci-fix {key}`",
 }
 # Text, not compiled: compiling these took half a millisecond of every call, and most lines need none of them.
 _REDIRECT = r"^(?:\d*|&)(?:>>|>\||>&|<&|<<<?|<>|>|<)(.*)$"

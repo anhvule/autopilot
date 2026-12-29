@@ -1,8 +1,8 @@
 ---
 name: build
-description: One ticket → one worktree → proven, independently reviewed draft PR with a handoff. Usage — /harness:build <TICKET> [--hub <slug>] [--unattended] [--fix] | /harness:build --adhoc <slug> | /harness:build --investigate <TICKET> | --investigate --adhoc <slug>
+description: One ticket → one worktree → proven, independently reviewed draft PR with a handoff. Usage — /harness:build <TICKET> [--hub <slug>] [--unattended] [--fix] [--ci] | /harness:build --adhoc <slug> | /harness:build --investigate <TICKET> | --investigate --adhoc <slug>
 disable-model-invocation: true
-argument-hint: <TICKET> [--hub <slug>] [--unattended] [--fix] [--returned] [--answered] [--investigate]
+argument-hint: <TICKET> [--hub <slug>] [--unattended] [--fix] [--ci] [--returned] [--answered] [--investigate]
 ---
 
 # Build
@@ -16,7 +16,7 @@ argument-hint: <TICKET> [--hub <slug>] [--unattended] [--fix] [--returned] [--an
 | When | Read |
 |---|---|
 | `--investigate` | [investigate.md](references/investigate.md), before `init` |
-| `--fix`, `--returned`, `--answered`, or anything the owner says after the PR | [after-pr.md](references/after-pr.md) |
+| `--fix`, `--ci`, `--returned`, `--answered`, or anything the owner says after the PR | [after-pr.md](references/after-pr.md) |
 | the config says `adapter = "ios"` or `"api"` | [ios.md](references/ios.md) or [api.md](references/api.md), at step 2 |
 | `init` refuses, the ticket has no contract file, or the Lane is refused | [start.md](references/start.md) |
 | `review status` lists `security`, round 3 ends with a P1 or P2 open, or the `harness:` agents don't exist | [reviews.md](references/reviews.md) |

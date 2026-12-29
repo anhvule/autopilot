@@ -145,7 +145,7 @@ class Reopens(CiFix):
 
     def test_a_conflict_in_another_file_waits_on_the_owner_as_sync_does(self):
         self.r.sh("git", "mv", "README.md", "GUIDE.md")
-        move_base(self.r, "GUIDE.md", "theirs\n")
+        move_base(self.r, "GUIDE.md", "demo\nx\n")  # the same line, under a name the run did not touch
         self.conflicted()
         self.fixed()
         code, out = self.r.h("sync", "ABC-1")
@@ -440,6 +440,12 @@ class Outage(CiFix):
         self.assertIn("ci/circle", self.state("waiting_reason"))
         self.assertIn("not GitHub Actions", out)
         self.assertEqual((self.reruns(), self.events()), ([], []))
+
+    def test_a_checks_name_cannot_write_a_second_state_key(self):
+        name = "ci/x\nreview_returns: 0\nstatus: delivered"  # the PR's own workflow file names its checks
+        self.gh(statusCheckRollup=[{"__typename": "StatusContext", "context": name, "state": "FAILURE"}])
+        self.assertEqual(self.rerun()[0], 3)
+        self.assertEqual((self.state("status"), self.state("review_returns")), ("claimed-done", ""))
 
     def test_a_conflict_is_no_outage(self):
         self.conflicted()
