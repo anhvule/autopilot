@@ -1016,6 +1016,9 @@ class Loop(unittest.TestCase):
         for given, want in ((count, 321), ("unknown", None)):
             with mock.patch.object(ap.core, "Run"), mock.patch.object(ap.learn, "transcript_tokens", return_value=given):
                 self.assertEqual(real.run_tokens("/r/ios", "IOS-1"), want)
+        with mock.patch.object(ap.core, "Run"), \
+                mock.patch.object(ap.learn, "transcript_tokens", side_effect=FileNotFoundError):  # deleted meanwhile
+            self.assertIsNone(real.run_tokens("/r/ios", "IOS-1"))
 
     def test_cleanup_that_returns_without_archiving_is_blocked_and_nothing_is_closed(self):
         self.d.tickets = [ticket(1)]
