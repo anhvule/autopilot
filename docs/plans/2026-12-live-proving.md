@@ -92,7 +92,7 @@ Added to CONTEXT.md by this plan's PR: **Live trial**.
 ## Owner actions
 
 - [x] Enter the Linear key in the Keychain and write Autopilot's config (ticket 04). Tower's token and `chat_id` are not needed (Q24).
-- [ ] Say what happens to Roci's `build-cairn` worker (roci-owner-channel 04).
+- [x] Say what happens to Roci's `build-cairn` worker: it stays as it is (2026-12-29).
 - [ ] Decide what happens to the local work that is not in `main`. Nothing here was changed:
   - branches `feat/pr-lifecycle` (8 commits, in the `.worktrees/pr-lifecycle` worktree), `feat/pr-lifecycle-docs` (8), `feat/pr-lifecycle-stale` (5), `feat/pr-lifecycle-repro` (2), `ticket/03-api-secrets-out-of-model-context` (3) and `ticket/04-tower-new-work-slack-run-linear-notice` (1). They look like earlier copies of work that merged from other branches
   - the dev checkout's old branch, `ticket/04-api-localhost-prove-redacted-auth`
