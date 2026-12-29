@@ -81,4 +81,4 @@ python3 selftest.py --jobs 4   # one process per test file, and the slowest test
 
 CI runs the same files on three machines (`--jobs 4 --shard K/3`). Its `selftest` check passes only when every shard passed and their reports together hold every test file once. A new test file needs no change there: `selftest.py` finds the files and splits them.
 
-A set-up step that many tests share can be marked `@remembered` (`tests/support.py`): in one test process it runs once for the same files, environment, arguments and test attributes, and after that its result is copied.
+A set-up step that many tests share can be marked `@remembered` (`tests/support.py`): in one test process it runs once for the same files, environment, arguments, and attributes of the test and its class, and after that its result is copied.

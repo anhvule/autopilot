@@ -118,7 +118,8 @@ def inputs(self) -> tuple[list, list]:
     object's own attributes. A name with `_` is not compared. An attribute that cannot be compared is refused."""
     skip = set(dir(unittest.TestCase))
     names = {name for cls in type(self).__mro__[:-1] for name in vars(cls)
-             if name not in skip and not name.startswith(("__", "test"))}
+             if name not in skip and not name.startswith("__")
+             and not (name.startswith("test") and callable(getattr(cls, name)))}
     shared = [(name, repr(getattr(type(self), name, None))) for name in sorted(names)]
     own = []
     for name, value in sorted(vars(self).items()):

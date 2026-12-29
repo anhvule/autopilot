@@ -101,9 +101,10 @@ class Steps(unittest.TestCase):
 
     @remembered
     def makes_kind(self):
-        self.r.write("kind.txt", self.kind + self.helper(), root=self.r.main)
+        self.r.write("kind.txt", self.kind + self.helper() + self.test_cmd, root=self.r.main)
 
     kind = "a"
+    test_cmd = ""  # a setting, though its name starts as a test's does
 
     def helper(self):
         return ""
@@ -121,6 +122,7 @@ class Steps(unittest.TestCase):
         self.assertEqual(self.made_by(), "a")
         self.assertEqual(self.made_by(kind="b"), "b")
         self.assertEqual(self.made_by(helper=lambda self: "!"), "a!")
+        self.assertEqual(self.made_by(test_cmd="?"), "a?")
         self.assertEqual(self.made_by(), "a")
 
     def test_an_attribute_that_cannot_be_compared_is_refused_and_a_number_or_none_is_compared(self):
