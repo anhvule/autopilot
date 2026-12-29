@@ -2318,6 +2318,185 @@ class Loop(unittest.TestCase):
         self.assertIn("IOS-1", out)
         self.assertIn("dispatched", out)
 
+    # what `status --json` needs from the Ledger
+    def test_a_failed_dispatch_keeps_its_reason(self):
+        self.d.terminal.fail_start = True
+        self.d.tickets = [ticket(1)]
+        self.assertIn("failed at dispatch: tmux down", self.go().tickets["IOS-1"]["detail"])
+
+    def test_the_pr_of_a_run_is_kept_for_a_driven_and_an_adopted_ticket(self):
+        self.d.tickets = [ticket(1)]
+        self.go()
+        self.d.states["IOS-1"] = self.state()
+        self.assertNotIn("pr", self.go().tickets["IOS-1"])
+        self.d.states["IOS-1"] = self.state(pr="https://x/7", waiting="owner", waiting_reason="pick a colour")
+        self.assertEqual(self.go().tickets["IOS-1"]["pr"], "https://x/7")
+        led = ap.Ledger(self.path)
+        led.tickets["IOS-1"] = {"status": "adopted", "repo": "ios", "adopted_from": "run folder"}
+        led.save()
+        self.assertEqual(self.go().tickets["IOS-1"]["pr"], "https://x/7")
+
+
+class StatusJson(unittest.TestCase):
+    """`autopilot status --json`, the answer another program reads (ADR 0008)."""
+    REASON = "pick a colour"
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        env = mock.patch.dict(os.environ, {"HARNESS_HOME": str(self.root / "home")})
+        env.start()
+        self.addCleanup(env.stop)
+        self.repo, self.path = self.root / "repo", ap.home() / "ledger.json"
+        self.repo.mkdir()
+        subprocess.run(["git", "init", "-q", str(self.repo)], check=True)
+        ap.home().mkdir(parents=True)
+        (ap.home() / "config.toml").write_text(f'owner = "linear-owner-id"\n[repos.ios]\npath = "{self.repo}"\n')
+
+    def ledger(self, tickets, **more):
+        self.path.write_text(json.dumps({"tickets": tickets, **more}))
+
+    def waits(self, tid):
+        """A run that waits on the owner, and its ticket in the Ledger."""
+        folder = self.repo / "task" / tid
+        folder.mkdir(parents=True)
+        (folder / "state.yaml").write_text(f"ticket: {tid}\nstatus: work\nwaiting: owner\n"
+                                           f"waiting_reason: {self.REASON}\nwaiting_since: 2026-12-29T10:00:00+00:00\n")
+        return {"status": "blocked", "repo": "ios", "detail": f"{tid} needs you: {self.REASON}"}
+
+    def run_status(self, *flags):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = ap.main(["status", *flags])
+        return code, out.getvalue(), err.getvalue()
+
+    def read(self):
+        code, out, _ = self.run_status("--json")
+        self.assertEqual(code, 0)
+        found = json.loads(out)
+        self.assertEqual(found["version"], 1)
+        return found
+
+    def by_id(self):
+        return {t["id"]: t for t in self.read()["tickets"]}
+
+    def test_no_ledger_and_an_empty_one_have_no_tickets(self):
+        nothing = {"version": 1, "tickets": [], "refusals": []}
+        self.assertEqual(self.read(), nothing)
+        self.assertFalse(self.path.exists())
+        for text in ("{}", '{"tickets": {}, "refusals": {}, "restarts": {}}'):
+            self.path.write_text(text)
+            self.assertEqual(self.read(), nothing, text)
+
+    def test_one_ticket_in_every_status_and_one_nobody_knows_yet(self):
+        statuses = sorted(STATUSES | {"cleaned", "adopted", "lost", "failed", "later-status"})
+        self.ledger({f"IOS-{n}": {"status": s, "repo": "ios", "detail": f"said {s}"} for n, s in enumerate(statuses)})
+        self.assertEqual({t["id"]: (t["status"], t["detail"]) for t in self.read()["tickets"]},
+                         {f"IOS-{n}": (s, f"said {s}") for n, s in enumerate(statuses)})
+
+    def test_a_ticket_has_the_fields_the_skill_describes(self):
+        self.ledger({"IOS-1": {**self.waits("IOS-1"), "title": "Add a greeting", "pr": "https://x/7", "ai": "claude",
+                               "hub": "secret-hub", "contract": "/private/contract.md", "claimed_at": 5.0,
+                               "usage": {"seconds": 5400.4, "seen": 9.0, "tokens": 1200}}})
+        [found] = self.read()["tickets"]
+        mark = found["question"].pop("mark")
+        self.assertRegex(mark, r"^[0-9a-f]{12}$")
+        self.assertEqual(found, {
+            "id": "IOS-1", "repo": "ios", "title": "Add a greeting", "status": "blocked",
+            "detail": "IOS-1 needs you: pick a colour", "pr": "https://x/7", "usage": {"tokens": 1200, "seconds": 5400},
+            "question": {"verb": "clear", "label": "Clear the wait"}})
+        doc = (ap.PLUGIN / "skills" / "autopilot" / "SKILL.md").read_text()
+        for name in (*found, "version", "tickets", "refusals", "reasons", "mark", "verb", "label", "tokens", "seconds",
+                     "verdict"):
+            self.assertIn(f"`{name}`", doc)
+
+    def test_a_field_without_a_value_is_left_out(self):
+        self.ledger({"IOS-1": {"status": "adopted", "repo": "-", "adopted_from": "by hand"},
+                     "IOS-2": {"status": "claimed", "repo": "ios", "title": "", "verdict": None, "usage": {}}})
+        self.assertEqual(self.read()["tickets"], [{"id": "IOS-1", "status": "adopted"},
+                                                  {"id": "IOS-2", "repo": "ios", "status": "claimed"}])
+
+    def test_a_run_that_ended_on_a_verdict_is_delivered_as_on_the_board(self):
+        self.ledger({"IOS-1": {"status": "adopted", "repo": "ios", "active": False, "verdict": "not-code"}})
+        self.assertEqual(self.by_id()["IOS-1"], {"id": "IOS-1", "repo": "ios", "status": "delivered", "verdict": "not-code"})
+        self.assertIn("delivered (not-code)", self.run_status()[1])
+
+    def test_a_refused_ticket_is_listed_with_its_reasons_until_it_is_picked_up(self):
+        self.ledger({"IOS-2": {"status": "adopted", "repo": "ios"}},
+                    refusals={"IOS-1": ["no-repo", "edited-by-someone-else"], "IOS-2": ["repo-cap-ios"]})
+        found = self.read()
+        self.assertEqual(found["refusals"], [{"id": "IOS-1", "reasons": ["no-repo", "edited-by-someone-else"]}])
+        self.assertEqual([t["id"] for t in found["tickets"]], ["IOS-2"])
+
+    def test_only_a_blocked_ticket_has_a_question(self):
+        rec = self.waits("IOS-1")
+        for status in sorted(STATUSES):
+            self.ledger({"IOS-1": {**rec, "status": status}})
+            self.assertEqual("question" in self.by_id()["IOS-1"], status == "blocked", status)
+
+    def test_a_question_newer_than_the_detail_is_not_shown(self):
+        self.ledger({"IOS-1": {**self.waits("IOS-1"), "detail": "IOS-1 needs you: may I drop the table?"}})
+        self.assertNotIn("question", self.by_id()["IOS-1"])
+
+    def test_a_run_folder_that_cannot_be_read_costs_only_its_question(self):
+        def gone(folder): (folder / "state.yaml").unlink()
+        def no_text(folder): (folder / "state.yaml").write_bytes(b"waiting: \xff\xfe\n")
+
+        def a_folder(folder):
+            gone(folder)
+            (folder / "state.yaml").mkdir()
+
+        def closed(folder):
+            folder.chmod(0)
+            self.addCleanup(folder.chmod, 0o700)
+
+        for n, spoil in enumerate((gone, no_text, a_folder, closed), 1):
+            with self.subTest(spoil.__name__):
+                bad, good = f"BAD-{n}", f"IOS-{n}"
+                self.ledger({bad: self.waits(bad), good: self.waits(good)})
+                self.assertIn("question", self.by_id()[bad])
+                spoil(self.repo / "task" / bad)
+                found = self.by_id()
+                self.assertEqual(found[bad], {"id": bad, "repo": "ios", "status": "blocked",
+                                              "detail": f"{bad} needs you: {self.REASON}"})
+                self.assertIn("question", found[good])
+
+    def test_a_repo_that_cannot_be_read_costs_only_its_questions(self):
+        self.ledger({"IOS-1": self.waits("IOS-1"), "IOS-2": {**self.waits("IOS-2"), "repo": "taken-out"}})
+        self.assertEqual([t for t, found in self.by_id().items() if "question" in found], ["IOS-1"])
+        (self.repo / ".harness").mkdir()
+        (self.repo / ap.core.CONFIG_PATH).write_text("this is no TOML")
+        self.assertEqual([found["status"] for found in self.by_id().values()], ["blocked", "blocked"])
+        self.assertFalse(any("question" in found for found in self.by_id().values()))
+
+    def test_it_works_while_a_pass_holds_the_lock_and_changes_no_file(self):
+        import fcntl
+        self.ledger({"IOS-1": self.waits("IOS-1")}, refusals={"IOS-2": ["no-repo"]})
+        with (ap.home() / "autopilot.lock").open("w") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            before = {p: (p.stat().st_mtime_ns, p.is_file() and p.read_bytes()) for p in self.root.rglob("*")}
+            self.assertIn("question", self.by_id()["IOS-1"])
+            after = {p: (p.stat().st_mtime_ns, p.is_file() and p.read_bytes()) for p in self.root.rglob("*")}
+        self.assertEqual(after, before)
+
+    def test_a_ledger_that_is_no_json_is_an_error_and_never_no_tickets(self):
+        for text in ("", '{"tickets": {"IOS-1"', "\n"):
+            self.path.write_text(text)
+            code, out, err = self.run_status("--json")
+            self.assertEqual((code, out), (1, ""), text)
+            self.assertIn("ledger.json", err)
+
+    def test_nothing_private_is_in_it(self):
+        self.ledger({"IOS-1": {**self.waits("IOS-1"), "contract": "/private/contract.md", "hub": "secret-hub"}})
+        out = self.run_status("--json")[1]
+        for private in ("linear-owner-id", str(self.root), "/private", "secret-hub"):
+            self.assertNotIn(private, out)
+
+    def test_status_without_the_flag_prints_the_board(self):
+        self.ledger({"IOS-1": {**self.waits("IOS-1"), "ai": "claude"}}, refusals={"IOS-2": ["no-repo"]})
+        self.assertEqual(self.run_status(), (0, "ticket  repo  ai      status \nIOS-1   ios   claude  blocked\n", ""))
+
 
 if __name__ == "__main__":
     unittest.main()

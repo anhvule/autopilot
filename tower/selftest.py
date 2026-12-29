@@ -1,4 +1,6 @@
 """Rule filter, dedupe and the chat-id guard on fakes. Run via `python3 selftest.py` at the plugin root."""
+import contextlib
+import io
 import json
 import os
 import re
@@ -1151,6 +1153,29 @@ class AnswerTap(unittest.TestCase):
         self.wait("diagnosis")
         self.r.force_state(kind="investigate")
         self.assertEqual(self.buttons(), [])
+
+    def test_autopilot_status_json_has_a_question_exactly_when_tower_has_a_button(self):
+        cap = {"review_cap_head": "abc", "review_cap_round": "3"}
+        for reason, forced, detail, verb in (
+                ("pick a colour", {}, "", "clear"),
+                ("pick a colour", {}, "ABC-1 needs you: something older", ""),
+                ("pick a colour", {"waiting": "ci"}, "", ""),
+                ("TEST_FAIL 3 in a row", {"waiting_cap": "TEST_FAIL"}, "", "clear"),
+                ("Review round 3 ended with 1 open", cap, "", "another-round"),
+                ("Review round 3 ended with 1 open", {**cap, "review_extra": "1"}, "", ""),
+                ("diagnosis", {"kind": "investigate"}, "", ""),
+                ("which account?", {"kind": "investigate", "gate": "go"}, "", "clear")):
+            with self.subTest(reason=reason, forced=forced, detail=detail):
+                self.wait(reason)
+                self.r.force_state(**{"waiting_cap": "", "review_cap_head": "", "review_extra": "", "kind": "",
+                                      "gate": "", **forced})
+                buttons, out = self.buttons(detail), io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    self.assertEqual(autopilot.main(["status", "--json"]), 0)
+                [ticket] = json.loads(out.getvalue())["tickets"]
+                asked = ticket.get("question")
+                self.assertEqual([(asked["label"], f"own|{asked['verb']}|ABC-1|{asked['mark']}")] if asked else [], buttons)
+                self.assertEqual(asked["verb"] if asked else "", verb)
 
     def test_a_run_cap_is_an_owner_wait_the_run_cannot_lift_and_a_tap_can(self):
         real = autopilot.Real.__new__(autopilot.Real)
