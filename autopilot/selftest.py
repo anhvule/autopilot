@@ -90,7 +90,7 @@ class Fake:
         self.health_reads.append(pr)
         return None if self.health is None else {
             "health": "green", "failing": [], "state": self.pr_state(path, pr), "head": self.pr_head(path, pr),
-            "base": "main", "checks": 3, **self.health}
+            "base": "main", "checks": 3, "running": 0, **self.health}
 
     def run_tokens(self, path, t):
         self.token_reads.append(t)
@@ -537,6 +537,7 @@ class Loop(unittest.TestCase):
     RED = {"health": "red", "failing": ["unit"]}
     CONFLICT = {"health": "conflicted", "failing": []}
     PENDING = {"health": "pending", "failing": []}
+    CI = ("IOS-1", "/harness:build IOS-1 --unattended --ci")  # what a red or conflicted PR sends to an idle run
 
     def deliver(self):
         self.claim()
@@ -565,7 +566,7 @@ class Loop(unittest.TestCase):
         self.assertIn("delivered https://x/7", told[0])
         self.assertNotIn("pr_health", self.record())
         self.assertEqual(self.turn({}), ("delivered", []))
-        self.assertEqual((len(self.d.verified), len(self.d.terminal.sent)), (1, 1))  # nothing was sent to the run
+        self.assertEqual((len(self.d.verified), self.d.terminal.sent[1:]), (1, [self.CI] * 2))  # one for each red pass
 
     def test_a_delivered_pr_that_conflicts_is_blocked_with_its_base_named(self):
         self.deliver()
@@ -675,7 +676,7 @@ class Loop(unittest.TestCase):
                     self.d.states["IOS-1"].update(status="work", done=False)  # the owner's `--fix`
                     self.d.terminal.windows["IOS-1"]["status"] = window
                     self.assertEqual(self.turn(health), ("running", []))
-                    self.assertEqual(len(self.d.terminal.sent), 1)
+                    self.assertEqual(self.d.terminal.sent[1:], [self.CI])
                     self.assertNotIn("pr_health", self.record())
                     self.d.states["IOS-1"].update(status="claimed-done", done=True)
                     self.assertEqual(self.turn({}), ("delivered", ["IOS-1 delivered https://x/7"]))
@@ -689,7 +690,7 @@ class Loop(unittest.TestCase):
         self.assertNotIn("pr_health", self.record())
         self.d.states["IOS-1"].update(waiting="", waiting_reason="")
         self.go()  # this one was an answer
-        self.assertEqual(self.d.terminal.sent[1:], [("IOS-1", "/harness:build IOS-1 --unattended --answered")])
+        self.assertEqual(self.d.terminal.sent[1:], [self.CI, ("IOS-1", "/harness:build IOS-1 --unattended --answered")])
 
     def test_a_claim_sent_back_while_ci_is_red_gets_its_own_notice_or_command(self):
         for waiting in ("", "owner"):
@@ -700,7 +701,8 @@ class Loop(unittest.TestCase):
                 self.d.heads["https://x/7"], self.d.verdict = "b" * 40, self.FAILED
                 self.d.sends_back = {**self.BACK, "waiting": waiting, "waiting_reason": "Review round 3 ended"}
                 status, told = self.turn(self.RED)
-                self.assertEqual((status, told, self.d.terminal.sent[1:]),
+                self.assertEqual(self.d.terminal.sent[1], self.CI)
+                self.assertEqual((status, told, self.d.terminal.sent[2:]),
                                  ("blocked", ["IOS-1 needs you: Review round 3 ended"], []) if waiting else
                                  ("running", [], [self.TOLD]))
                 self.assertNotIn("pr_health", self.record())
@@ -760,10 +762,10 @@ class Loop(unittest.TestCase):
                 self.deliver()
                 self.turn(before)
                 files = {p: p.read_bytes() for p in ap.home().rglob("*") if p.is_file()}
-                told, self.d.health = list(self.d.notes), health
+                told, sent, self.d.health = list(self.d.notes), list(self.d.terminal.sent), health
                 self.go(dry=True)
                 self.assertEqual({p: p.read_bytes() for p in ap.home().rglob("*") if p.is_file()}, files)
-                self.assertEqual((self.d.notes, len(self.d.terminal.sent)), (told, 1))
+                self.assertEqual((self.d.notes, self.d.terminal.sent), (told, sent))
 
     def test_the_real_health_is_read_by_the_shared_reader(self):
         real = ap.Real.__new__(ap.Real)
@@ -773,12 +775,335 @@ class Loop(unittest.TestCase):
 
     def test_a_red_pr_that_did_not_change_is_not_saved_again(self):
         self.deliver()
+        self.d.terminal.windows["IOS-1"]["status"] = "busy"  # so no --ci turn is sent, and its count not saved
         self.turn(self.RED)
         with mock.patch.object(ap.Ledger, "save", autospec=True, side_effect=ap.Ledger.save) as save:
             self.turn(self.RED)
             same = save.call_count
             self.turn({"health": "red", "failing": ["docs"]})
         self.assertEqual((same, save.call_count - same), (1, 2))  # every pass saves once at its end
+
+    # --ci turns: a red or conflicted PR goes back to its idle run, twice for each PR without green in between
+    def window(self, status):
+        self.d.terminal.windows["IOS-1"]["status"] = status
+
+    def turns(self):
+        """The --ci turns typed so far."""
+        self.assertEqual({text for text in self.d.terminal.sent[1:]} - {self.CI}, set())
+        return len(self.d.terminal.sent) - 1
+
+    def works(self, head="", **state):
+        """The run takes its PR back, as `ci-fix` does, and is seen working. Then it claims done, on a new head or the same."""
+        self.d.states["IOS-1"].update(status="work", done=False)
+        self.window("busy")
+        self.assertEqual(self.turn(self.RED), ("running", []))
+        self.d.states["IOS-1"].update({"status": "claimed-done", "done": True, **state})
+        self.window("idle")
+        if head:
+            self.d.heads["https://x/7"] = head * 40
+
+    def test_an_idle_run_gets_one_turn_per_pass_for_red_or_a_conflict(self):
+        for health in (self.RED, self.CONFLICT):
+            with self.subTest(health):
+                self.setUp()
+                self.deliver()
+                status, told = self.turn(health)
+                self.assertEqual((status, len(told), self.d.terminal.sent[1:]), ("blocked", 1, [self.CI]))
+                self.window("busy")
+                self.assertEqual((self.turn(health), self.turns()), (("blocked", []), 1))
+
+    def test_a_first_delivery_that_is_red_gets_its_turn_in_the_same_pass(self):
+        self.claim()
+        status, told = self.turn(self.RED)
+        self.assertEqual((status, len(told), self.turns()), ("blocked", 1, 1))
+
+    def test_a_busy_missing_or_dead_window_gets_nothing_and_costs_no_turn(self):
+        for window in ("busy", "dead", "missing"):
+            with self.subTest(window):
+                self.setUp()
+                self.deliver()
+                had = self.d.terminal.windows["IOS-1"]
+                if window == "missing":
+                    self.d.terminal.windows.clear()
+                else:
+                    self.window(window)
+                self.assertEqual(self.turn(self.RED)[0], "blocked")
+                self.assertEqual((self.turn(self.RED), self.turns()), (("blocked", []), 0))
+                self.d.terminal.windows["IOS-1"] = {**had, "status": "idle"}
+                self.turn(self.RED)
+                self.turn(self.RED)
+                self.assertEqual(self.turns(), 2)
+
+    def test_nothing_is_sent_while_other_checks_still_run(self):
+        """They may fail too, and GitHub gives no log of a workflow that has not ended."""
+        self.deliver()
+        status, told = self.turn({**self.RED, "running": 1})
+        self.assertEqual((status, len(told), self.turns()), ("blocked", 1, 0))
+        self.turn(self.RED)
+        self.turn({**self.RED, "running": 2})
+        self.assertEqual(self.turns(), 1)
+        self.turn(self.RED)
+        self.assertEqual(self.turns(), 2)
+        self.assertEqual(self.turn({**self.RED, "running": 1}), ("blocked", []))  # nor is it the owner's yet
+
+    def test_a_conflict_waits_for_no_check(self):
+        self.deliver()
+        self.turn({**self.CONFLICT, "running": 1})
+        self.assertEqual(self.turns(), 1)
+
+    def test_after_two_turns_it_is_the_owners_and_they_are_told_once(self):
+        self.deliver()
+        self.turn(self.RED)
+        self.assertNotIn("yours", ap.board(ap.Ledger(self.path)))
+        self.turn(self.RED)
+        self.window("busy")  # still at its second turn
+        self.assertEqual(self.turn(self.RED), ("blocked", []))
+        self.window("idle")
+        status, told = self.turn(self.RED)
+        self.assertEqual((status, len(told)), ("blocked", 1))
+        for text in ("CI red: unit", "https://x/7", "yours"):
+            self.assertIn(text, told[0])
+        self.assertEqual(self.record()["detail"], told[0])  # what Tower sends
+        for health in (self.RED, self.PENDING, None, self.RED):
+            self.assertEqual(self.turn(health), ("blocked", []))
+        self.assertEqual(self.turns(), 2)
+        self.assertRegex(ap.board(ap.Ledger(self.path)), r"blocked \(CI red: unit.*yours.*\)")
+
+    def test_the_owner_is_told_too_when_the_window_is_gone_after_the_last_turn(self):
+        self.deliver()
+        self.turn(self.RED)
+        self.turn(self.RED)
+        self.d.terminal.windows.clear()
+        status, told = self.turn(self.RED)
+        self.assertEqual((status, len(told)), ("blocked", 1))
+        self.assertIn("yours", told[0])
+        self.assertEqual(self.turn(self.RED), ("blocked", []))
+
+    def test_two_turns_that_push_a_fix_that_does_not_help(self):
+        self.deliver()
+        self.turn(self.RED)
+        self.works(head="b")
+        status, told = self.turn(self.RED)  # verified, and red again
+        self.assertEqual((status, len(told), self.turns()), ("blocked", 1, 2))
+        self.assertNotIn("yours", told[0])
+        self.works(head="c")
+        status, told = self.turn(self.RED)
+        self.assertEqual((status, len(told), self.turns()), ("blocked", 1, 2))  # red again and yours, in one notice
+        self.assertIn("CI red: unit", told[0])
+        self.assertIn("yours", told[0])
+        self.assertEqual(self.turn(self.RED), ("blocked", []))
+        self.assertEqual(self.d.verified, [("IOS-1", head * 40) for head in "abc"])
+
+    def test_a_turn_that_changed_nothing_is_not_called_delivered(self):
+        """`done` with no new commit: its Verification still stands, and the head is as red as it was."""
+        for health in (self.RED, self.PENDING, None):
+            with self.subTest(health):
+                self.setUp()
+                self.deliver()
+                self.turn(self.RED)
+                self.works()
+                self.assertEqual(self.turn(health), ("blocked", []))
+                self.assertIn("blocked (CI red: unit", ap.board(ap.Ledger(self.path)))
+                self.assertEqual((self.turns(), len(self.d.verified)), (2 if health == self.RED else 1, 1))
+
+    def test_ci_that_was_restarted_and_is_pending_costs_no_turn(self):
+        self.deliver()
+        self.turn(self.RED)
+        for _ in range(3):
+            self.assertEqual(self.turn(self.PENDING), ("blocked", []))
+        self.assertEqual(self.turns(), 1)
+        self.turn(self.RED)  # it failed again
+        self.assertEqual(self.turns(), 2)
+
+    def test_green_clears_the_count_and_a_later_red_has_two_turns_again(self):
+        self.deliver()
+        self.turn(self.RED)
+        self.turn(self.RED)
+        self.turn(self.RED)
+        self.assertEqual(self.turn({})[0], "delivered")
+        self.assertNotIn("ci_turns", self.record())
+        status, told = self.turn(self.RED)
+        self.assertEqual((status, len(told), self.turns()), ("blocked", 1, 3))
+        self.assertNotIn("yours", told[0])
+        self.turn(self.RED)
+        self.assertEqual(self.turns(), 4)
+        self.assertIn("yours", self.turn(self.RED)[1][0])
+
+    def test_green_after_a_fix_was_pushed_clears_the_count_too(self):
+        self.deliver()
+        self.turn(self.RED)
+        self.works(head="b")
+        self.assertEqual(self.turn(self.PENDING), ("delivered", ["IOS-1 delivered https://x/7"]))
+        self.assertIn("ci_turns", self.record())  # not green yet
+        self.assertEqual(self.turn({"checks": 0}), ("delivered", []))  # nor is a push whose checks are not listed yet
+        self.assertIn("ci_turns", self.record())
+        self.assertEqual(self.turn({}), ("delivered", []))
+        self.assertNotIn("ci_turns", self.record())
+
+    def test_a_conflict_in_a_repo_with_no_ci_is_green_once_it_merges(self):
+        self.deliver()
+        self.turn({**self.CONFLICT, "checks": 0})
+        self.assertIn("ci_turns", self.record())
+        self.works(head="b")
+        self.assertEqual(self.turn({"checks": 0})[0], "delivered")
+        self.assertNotIn("ci_turns", self.record())
+
+    def test_a_conflict_and_a_red_check_share_the_two_turns(self):
+        self.deliver()
+        self.turn(self.CONFLICT)
+        self.works(head="b")
+        self.turn(self.RED)
+        self.works(head="c")
+        self.assertIn("yours", self.turn(self.CONFLICT)[1][0])
+        self.assertEqual(self.turns(), 2)
+
+    def test_the_count_is_saved_before_the_command_is_typed(self):
+        """A crash can cost a turn, and never adds one."""
+        for die_at, typed in (("before send", 1), ("after send", 2)):
+            with self.subTest(die_at):
+                self.setUp()
+                self.deliver()
+                self.d.terminal.die_at = die_at
+                with self.assertRaises(Killed):
+                    self.turn(self.RED)
+                self.d.terminal.die_at = None
+                self.turn(self.RED)
+                self.assertEqual(self.turns(), typed)
+                self.assertIn("yours", self.turn(self.RED)[1][0])
+                self.turn(self.RED)
+                self.assertEqual(self.turns(), typed)
+
+    def test_another_pr_of_the_ticket_has_its_own_count(self):
+        self.deliver()
+        self.turn(self.RED)
+        self.turn(self.RED)
+        self.works(head="", pr="https://x/8")
+        self.d.heads["https://x/8"] = "d" * 40
+        status, told = self.turn(self.RED)
+        self.assertEqual((status, self.turns()), ("blocked", 3))
+        self.assertNotIn("yours", told[0])
+
+    def test_the_end_of_the_ticket_ends_the_count(self):
+        self.deliver()
+        self.turn(self.RED)
+        self.assertIn("ci_turns", self.record())
+        self.d.prs["https://x/7"] = "MERGED"
+        self.assertEqual(self.turn(self.RED)[0], "cleaning")
+        self.assertNotIn("ci_turns", self.record())
+
+    def test_a_failed_verification_after_a_turn_goes_back_as_any_other(self):
+        self.deliver()
+        self.turn(self.RED)
+        self.works(head="b")
+        self.d.verdict, self.d.sends_back = self.FAILED, self.BACK
+        self.assertEqual(self.turn(self.RED), ("running", []))
+        self.assertEqual(self.d.terminal.sent[1:], [self.CI, self.TOLD])
+        self.d.states["IOS-1"].update(status="claimed-done", done=True)
+        self.d.verdict, self.d.sends_back = {"result": "pass", "problems": []}, {}
+        self.turn(self.RED)
+        self.assertEqual(self.d.terminal.sent[1:], [self.CI, self.TOLD, self.CI])
+
+    WAITS = {"waiting": "owner", "waiting_reason": "CI red: unit, and CI was already restarted once"}
+
+    def test_a_finished_run_that_waits_on_the_owner_is_told_once_and_sent_nothing(self):
+        for status in ("claimed-done", "delivered"):
+            with self.subTest(status):
+                self.setUp()
+                self.deliver()
+                self.turn(self.RED)
+                self.d.states["IOS-1"].update(status=status, **self.WAITS)
+                now, told = self.turn(self.RED)
+                self.assertEqual((now, len(told)), ("blocked", 1))
+                self.assertIn("IOS-1 needs you: " + self.WAITS["waiting_reason"], told[0])
+                self.assertEqual(self.record()["detail"], told[0])  # Tower ties its button to the reason in it
+                self.assertIn("already restarted once", ap.board(ap.Ledger(self.path)))
+                self.assertEqual(ap.Ledger(self.path).live("ios"), 0)  # its run is over
+                for health in (self.RED, {}, self.CONFLICT):
+                    self.assertEqual(self.turn(health), ("blocked", []))
+                self.assertEqual(self.turns(), 1)
+
+    def test_the_owners_answer_to_that_wait_lets_the_watch_go_on(self):
+        self.deliver()
+        self.turn(self.RED)
+        self.d.states["IOS-1"].update(self.WAITS)
+        self.turn(self.RED)
+        self.clear()
+        self.assertEqual((self.turn(self.RED), self.turns()), (("blocked", []), 2))
+        self.d.states["IOS-1"].update(self.WAITS)  # the same question after the second turn is a new one
+        self.assertEqual(len(self.turn(self.RED)[1]), 1)
+        self.clear()
+        self.assertIn("yours", self.turn(self.RED)[1][0])
+        self.assertEqual(self.turns(), 2)
+        self.d.states["IOS-1"].update(self.WAITS)
+        self.turn(self.RED)
+        self.clear()
+        self.assertEqual(self.turn({})[0], "delivered")
+
+    def test_a_wait_on_a_delivered_run_that_is_green_is_told_too(self):
+        self.deliver()
+        self.d.states["IOS-1"].update(self.WAITS)
+        status, told = self.turn({})
+        self.assertEqual((status, len(told)), ("blocked", 1))
+        self.clear()
+        self.assertEqual(self.turn({}), ("delivered", ["IOS-1 delivered https://x/7"]))
+
+    def test_a_merged_pr_whose_run_waits_is_cleaned_up(self):
+        self.deliver()
+        self.d.states["IOS-1"].update(self.WAITS)
+        self.turn(self.RED)
+        self.d.prs["https://x/7"] = "MERGED"
+        self.assertEqual(self.turn(self.RED), ("cleaning", []))
+
+    def test_a_run_that_starts_to_wait_during_the_pass_is_sent_nothing(self):
+        self.claim()
+        self.d.sends_back = self.WAITS  # written while the Verifier worked
+        self.assertEqual(self.turn(self.RED)[0], "blocked")
+        self.assertEqual(self.turns(), 0)
+        self.assertIn("needs you", self.turn(self.RED)[1][0])
+
+    def test_a_stopped_run_is_sent_nothing(self):
+        self.deliver()
+        self.d.states["IOS-1"]["status"] = "stopped"
+        self.assertEqual(self.turn(self.RED)[0], "blocked")
+        self.assertEqual((self.turn(self.RED)[0], self.turns()), ("blocked", 0))
+
+    def test_an_adopted_ticket_is_sent_nothing(self):
+        self.deliver()
+        self.turn(self.RED)
+        self.assertEqual(ap.main(["adopt", "IOS-1"]), 0)
+        for health in (self.RED, self.CONFLICT):
+            self.assertEqual(self.turn(health), ("adopted", []))
+        self.assertEqual(self.turns(), 1)
+        self.assertNotIn("ci_turns", self.record())
+
+    def test_a_dry_run_says_what_it_would_send(self):
+        self.deliver()
+        for turn in (1, 2):
+            self.d.health, before, out = self.RED, self.path.read_bytes(), io.StringIO()
+            told = len(self.d.notes)
+            with contextlib.redirect_stdout(out):
+                self.go(dry=True)
+            self.assertRegex(out.getvalue(), rf"would send IOS-1 .*--ci.*turn {turn} of 2")
+            self.assertEqual((self.path.read_bytes(), self.turns(), len(self.d.notes)), (before, turn - 1, told))
+            self.turn(self.RED)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.go(dry=True)
+        self.assertNotIn("would send", out.getvalue())
+
+    def test_a_run_cap_holds_for_a_run_that_a_turn_put_back_to_work(self):
+        self.work(token_cap=1000)
+        self.d.states["IOS-1"].update(status="claimed-done", pr="https://x/7", done=True)
+        self.d.health = self.RED
+        self.later(5)
+        self.assertEqual(self.d.terminal.sent, [self.CI])
+        self.d.states["IOS-1"].update(status="work", done=False)
+        self.d.tokens["IOS-1"] = 1500
+        self.d.terminal.sent.clear()
+        self.assert_stopped(self.later(10), "run cap: tokens")
+        self.clear()
+        self.later(5)
+        self.assertEqual((self.status("IOS-1"), self.d.terminal.sent[1:]), ("running", [self.ANSWERED]))
 
     # run caps: a run that has used too much is told to stop, and waits on the owner
     ANSWERED = ("IOS-1", "/harness:build IOS-1 --unattended --answered")
