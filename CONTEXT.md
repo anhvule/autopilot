@@ -286,6 +286,10 @@ A run-state key that only a harness command may change: status, Lane, review and
 The loop that picks up tickets the owner has made ready, starts one run per ticket, watches each run and then its delivered PR, and cleans up after the merge. It never decides product questions, marks a PR ready or merges one.
 _Avoid_: mc-autopilot, scheduler, dispatcher
 
+**Live trial**:
+A scripted, attended sitting in which Autopilot dispatches several runs against live services, with Tower in shadow, and every failure, stall or manual rescue is recorded as a finding. A Live trial proves the harness, not a ticket; what it finds is fixed under the selftests.
+_Avoid_: session, live run (a run is one ticket), dogfood
+
 **PR watch**:
 Autopilot's watch over a delivered PR until the merge. When a check fails, required or not, or the PR conflicts with its base, the ticket is blocked and the owner is told once. When the PR is green again, it is delivered again. Checks that still run say nothing. It watches only a PR whose current head has a passing Verification, never an adopted ticket's. Such a blocked PR goes back to its run, when that is idle and every check has ended: a CI turn. There are two for each PR without green in between, whatever the run made of them. After that nothing more is sent, and the owner is told once that it is theirs.
 _Avoid_: CI monitor, babysitting

@@ -22,3 +22,5 @@ Every failure, stall or manual rescue becomes a row in `.scratch/harness-complet
 - [x] `live-run-findings.md` exists, and every row maps to a plan row (iOS half; the API half adds its rows)
 - [ ] The plan's M3–M11 rows are updated with any reorder or new item the findings call for
 - [ ] Proofs the run could not do (for example `tx` with no test wallet) are listed
+
+**Plan for the rest (2026-12-29):** the API half, Autopilot's dispatch from Linear and Tower in shadow run as Live trial 1 of the [live-proving plan](../../../docs/plans/2026-12-live-proving.md): tickets [04](../../live-proving/issues/04-live-trial-setup.md) and [05](../../live-proving/issues/05-live-trial-1.md). The repos are Spendly and `cosmos-transit-backend`. This ticket closes with [06](../../live-proving/issues/06-trial-1-findings-fixed.md).

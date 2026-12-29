@@ -4,10 +4,14 @@
 
 **Blocked by:** 01 (Slack ingest), 02 (free-text Sonnet), 03 (PR-ready enrichment), 04 (new-work).
 
-**Status:** resolved
+**Status:** ready-for-human (reopened 2026-12-29: the code is merged; the shadow week never ran)
 
-- [x] Shadow mode logs what would have been sent for a full week of real traffic
-- [x] Cost is compared to the write-up (~$0.004 quiet Slack check, ~$0.05 per reply)
+- [ ] Shadow mode logs what would have been sent for a full week of real traffic
+- [ ] Cost is compared to the write-up (~$0.004 quiet Slack check, ~$0.05 per reply)
 - [x] Live sends can be enabled only after that review
 - [x] Config/docs reflect how to run shadow vs live
 - [x] `python3 selftest.py` passes with live path still guarded in tests
+
+## Comments
+
+**2026-12-29:** Opened again. On the owner's Mac `~/.harness/` held only a `backups` folder: no Tower config, no `shadow.log`, no `cost.log`. So no week of real traffic was logged and no cost was compared. The code, the gate (`shadow = false` needs `live_reviewed = true`) and the docs are merged and stay. The week starts with Live trial 1 ([live-proving 05](../../live-proving/issues/05-live-trial-1.md)). The cost review and the switch to live sends stay here, outside that plan. Ticket 06 (Slack reply drafts) is merged but has never sent anything, because it needs live mode.

@@ -31,6 +31,10 @@ Ticket 13 asks for every failure, stall or manual rescue in the live run to beco
 | G2 | Closed on main (ADR 0004) |
 | G20, G21 | Owner actions in Spendly |
 
-## API half
+## API half and Autopilot
+
+Not run yet. It runs as Live trial 1 of the [live-proving plan](../../docs/plans/2026-12-live-proving.md), and its rows go here.
+
+## Live trial 2
 
 Not run yet.
