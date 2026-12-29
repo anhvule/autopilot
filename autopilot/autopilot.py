@@ -293,6 +293,9 @@ def counted(tokens) -> int | None:
 class Runs:
     """What a repo's own files tell about its runs. It needs no tmux, no GitHub and no Linear key."""
 
+    def has_folder(self, repo_path: str) -> bool:
+        return os.path.isdir(repo_path)
+
     def harness_state(self, repo_path: str, ticket: str) -> dict | None:
         p = subprocess.run([sys.executable, str(HARNESS), "state", ticket, "--json"], cwd=repo_path,
                            capture_output=True, text=True)
@@ -443,8 +446,25 @@ class Pass:
                 return name
         return None
 
+    def candidates(self) -> list[dict]:
+        """The owner's open tickets. Empty when Linear cannot be read: the runs are watched all the same, and the next
+        pass asks again. The owner is told once, until it can be read again."""
+        try:
+            found = self.d.candidates()
+        except Exception as e:  # noqa: BLE001  no network, a refused key, an answer that is no JSON
+            text = f"Linear cannot be read, so no new ticket is picked up: {e!r}"
+            if self.ledger.data.get("linear_down"):
+                print(text)
+            else:
+                self.ledger.data["linear_down"] = True
+                self.event(text, notify=True)
+            return []
+        if self.ledger.data.pop("linear_down", None):
+            self.event("Linear can be read again")
+        return found
+
     def pick_up(self) -> None:
-        for t in self.d.candidates():
+        for t in self.candidates():
             tid = t["id"].upper()
             if tid in self.ledger.tickets:
                 continue
@@ -459,6 +479,9 @@ class Pass:
                 self.refuse(tid, "no-repo")
                 continue
             repo = routed
+            if not self.d.has_folder(self.cfg["repos"][repo]["path"]):
+                self.refuse(tid, f"no-folder-{repo}")
+                continue
             ok, reason, notes = trigger.check(t, self.cfg["owner"], Path(self.cfg["repos"][repo]["path"]))
             if not ok:
                 if reason not in ("not-assigned-to-owner", "ticket-closed", "no-ready-marker"):
@@ -622,22 +645,30 @@ class Pass:
             return False
         return True
 
+    def no_repo(self, name: str | None) -> str:
+        """Why nothing can be asked about a ticket of this repo, or ''."""
+        if name not in self.cfg["repos"]:
+            return f"its repo {name} is not in config.toml"
+        path = self.cfg["repos"][name]["path"]
+        return "" if self.d.has_folder(path) else f"the folder of its repo {name} is gone: {path}"
+
     def watch(self) -> None:
         for tid, rec in list(self.ledger.tickets.items()):
-            if rec["status"] in LIVE | {"delivered"} and rec.get("repo") not in self.cfg["repos"]:
-                if not rec.get("no_repo"):
-                    rec["no_repo"] = True
+            if rec["status"] not in LIVE | {"delivered", "adopted"}:
+                continue
+            if why := self.no_repo(rec.get("repo")):
+                if rec["status"] != "adopted" and rec.get("no_repo") != why:
+                    rec["no_repo"] = why
                     self.save()
-                    self.event(f"{tid} is not watched: its repo {rec.get('repo')} is not in config.toml. Put it back, or run "
-                               f"`autopilot.py reset {tid}`", notify=True)
+                    self.event(f"{tid} is not watched: {why}. Put it back, or run `autopilot.py reset {tid}`", notify=True)
                 continue
             rec.pop("no_repo", None)
             if rec["status"] == "claimed":
                 self.recover(tid, rec)
-            elif rec["status"] in ("dispatched", "running", "blocked", "delivered", "cleaning"):
-                self.watch_one(tid, rec)
-            elif rec["status"] == "adopted" and rec.get("repo") in self.cfg["repos"]:
+            elif rec["status"] == "adopted":
                 self.watch_adopted(tid, rec)
+            else:
+                self.watch_one(tid, rec)
 
     def watch_adopted(self, tid: str, rec: dict) -> None:
         """An adopted run is never dispatched or driven, but while it is live it uses up a cap slot."""
@@ -670,6 +701,7 @@ class Pass:
                 self.event(f"{tid}: no run state {GRACE_SECONDS // 60} min after dispatch", notify=True)
             return
         if s["done"]:
+            rec.pop("window_gone", None)  # it got to its end, with a window or without
             self.count_usage(tid, rec, working=False)
             state = self.d.pr_state(path, s["pr"]) if s["pr"] else ""
             if state == "UNKNOWN":
@@ -708,12 +740,15 @@ class Pass:
         working = not s["waiting"] and term in ("busy", "idle")
         self.count_usage(tid, rec, working)
         if s["waiting"]:
-            if rec["status"] != "blocked":
+            if rec["status"] != "blocked" or rec.get("window_gone"):  # the second is a new question after an answer
                 self.set_status(tid, rec, "blocked", f"{tid} needs you: {s['waiting_reason']}", notify=True)
         elif working and self.stop_at_cap(tid, rec):
             return
         elif s.get("returned") and rec.get("returned") != s["returned"]:
             self.hand_back(tid, rec, s, term)
+        elif rec["status"] == "blocked" and term in ("missing", "dead"):
+            if self.goes_on_elsewhere(tid, rec, "--answered"):
+                self.set_status(tid, rec, "running", f"{tid} running")
         elif rec["status"] != "running":
             # Answered from Tower: nobody has told the run. A busy one was told in its window, but after a run cap
             # the message to stop may still be queued there, and the run would obey it after the answer.
@@ -723,6 +758,24 @@ class Pass:
                 if not self.tell(tid, f"/harness:build {tid} --unattended --answered"):
                     return
             self.set_status(tid, rec, "running", f"{tid} running")
+
+    def goes_on_elsewhere(self, tid: str, rec: dict, flag: str) -> bool:
+        """A blocked run may go on, but its window is gone. True when it was used since: the owner took it up elsewhere.
+
+        The pass that sees this first only notes the time, as `window_gone`. The next one tells the owner, once.
+        """
+        gone = rec.get("window_gone")
+        if not gone:
+            rec["window_gone"] = {"since": self.d.now()}
+            self.save()
+            return False
+        if self.d.run_used_at(self.cfg["repos"][rec["repo"]]["path"], tid) > gone["since"]:
+            return True
+        if not gone.get("told"):
+            self.set_status(tid, rec, "blocked", f"{tid} may go on, but its window is gone and nothing works on it. Start an "
+                            f"agent in its repo and type `/harness:build {tid} --unattended {flag}`", notify=True,
+                            window_gone={**gone, "told": True})
+        return False
 
     def count_usage(self, tid: str, rec: dict, working: bool) -> None:
         """Keep what the run has used on its record, as `usage`: `tokens`, and the `seconds` it was seen working.
@@ -781,7 +834,11 @@ class Pass:
         """Tell the run, once, that its claim failed. The findings are in its run folder."""
         if term in ("missing", "dead"):
             if rec["status"] != "blocked":
-                self.set_status(tid, rec, "blocked", f"{tid} not verified {s['pr']}, and its window is gone", notify=True)
+                self.set_status(tid, rec, "blocked", f"{tid} not verified {s['pr']}, and its window is gone", notify=True,
+                                window_gone={"since": self.d.now(), "told": True})
+            elif self.goes_on_elsewhere(tid, rec, "--returned"):
+                rec["returned"] = s["returned"]
+                self.set_status(tid, rec, "running", f"{tid} running")
             return
         if self.dry:
             return print(f"would send {tid} back to its run")
@@ -934,10 +991,11 @@ class Pass:
             self.set_status(tid, rec, "blocked", f"{tid} cleanup did not finish: look at its window", notify=True)
 
     def set_status(self, tid: str, rec: dict, status: str, text: str, notify: bool = False,
-                   health: dict | None = None, run_cap: str = "", asks: str = "") -> None:
-        """`health`, `run_cap` and `asks` say why it is blocked, so they go with the next status."""
+                   health: dict | None = None, run_cap: str = "", asks: str = "",
+                   window_gone: dict | None = None) -> None:
+        """`health`, `run_cap`, `asks` and `window_gone` say why it is blocked, so they go with the next status."""
         rec["status"], rec["detail"] = status, text
-        for name, why in (("pr_health", health), ("run_cap", run_cap), ("asks", asks)):
+        for name, why in (("pr_health", health), ("run_cap", run_cap), ("asks", asks), ("window_gone", window_gone)):
             rec.pop(name, None)
             if why:
                 rec[name] = why

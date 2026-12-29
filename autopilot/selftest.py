@@ -1470,7 +1470,7 @@ class Loop(unittest.TestCase):
                 status, told = self.turn(self.RED)
                 self.assertEqual((status, len(told)), ("blocked", 2))  # the PR watch went on
                 [note] = [note for note in told if "Linear" in note]
-                self.assertIn(str(error), note)
+                self.assertIn(repr(error), note)
                 self.window("busy")
                 self.assertEqual(self.turn(self.RED), ("blocked", []))
                 self.d.linear_fails, self.d.tickets = None, [ticket(2, id="API-2", team="")]
