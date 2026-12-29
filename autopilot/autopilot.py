@@ -192,6 +192,29 @@ class Ledger:
                    and (repo is None or t["repo"] == repo))
 
 
+def readable(path: Path) -> Ledger:
+    """The Ledger for a command that answers another program. ValueError when what it reads there has another shape."""
+    def right(rec) -> bool:
+        use = rec.get("usage") or {} if isinstance(rec, dict) else None
+        return (isinstance(use, dict) and isinstance(rec.get("status"), str)
+                and all(isinstance(rec.get(name), str | None) for name in ("repo", "title", "detail", "pr", "verdict"))
+                and all(isinstance(use[name], int | float) and math.isfinite(use[name])
+                        for name in ("tokens", "seconds") if name in use))
+
+    try:
+        ledger = Ledger(path)
+    except AttributeError:  # valid JSON, and no object
+        raise ValueError("it is not a Ledger") from None
+    refusals = ledger.data["refusals"]
+    if not isinstance(ledger.tickets, dict) or not isinstance(refusals, dict):
+        raise ValueError("it is not a Ledger")
+    wrong = [tid for tid, rec in ledger.tickets.items() if not right(rec)]
+    wrong += [tid for tid, reasons in refusals.items() if not isinstance(reasons, list)]
+    if wrong:
+        raise ValueError(f"what it has on {wrong[0]} is not what the Autopilot writes")
+    return ledger
+
+
 # ---------------------------------------------------------------- real dependencies
 
 def description_history(created_at: str, creator: str, nodes: list[dict]) -> list[dict]:
@@ -1116,6 +1139,12 @@ def cmd_extend(cfg: dict, ledger: Ledger, deps, tid: str, asked: dict) -> int:
     return 0
 
 
+def marked(mark: str) -> str:
+    if not mark.strip():
+        raise argparse.ArgumentTypeError("an empty mark names no question")
+    return mark
+
+
 def channel(name: str) -> str:
     """The name after `--via`. The token and the journal keep it, so it never says that the answer came another way."""
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{0,19}", name):
@@ -1194,7 +1223,7 @@ def main(argv: list[str] | None = None, deps=None) -> int:
         s.add_argument(f"--{cap}", metavar="<n>", help=f"the new total of {cap} this run may use, not an addition")
     s = sub.add_parser("answer", help="give the owner's answer to the question `status --json` shows (never a run's call)")
     s.add_argument("ticket")
-    s.add_argument("--question", required=True, metavar="<mark>", help="the question's `mark`")
+    s.add_argument("--question", required=True, type=marked, metavar="<mark>", help="the question's `mark`")
     s.add_argument("--via", required=True, type=channel, metavar="<name>", help="what carried the answer, as in `roci`")
     s = sub.add_parser("ticket", help="read one Linear issue and write a contract file")
     s.add_argument("ticket")
@@ -1214,7 +1243,7 @@ def main(argv: list[str] | None = None, deps=None) -> int:
 
     if a.cmd == "answer" or a.cmd == "status" and a.json:
         try:
-            ledger = Ledger(ledger_path)
+            ledger = readable(ledger_path)
         except (OSError, ValueError) as e:  # never "no tickets"
             print(f"cannot read {ledger_path}: {e}", file=sys.stderr)
             return 1

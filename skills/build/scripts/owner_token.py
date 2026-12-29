@@ -122,13 +122,16 @@ def open_question(key: str, rec: dict, repos: dict) -> dict:
     `detail` says: the owner would answer what they have not read.
     """
     state = waiting_run(key, rec, repos)[1] if rec.get("status") == "blocked" else core.State()
-    if not state.waiting_reason or state.waiting_reason not in rec.get("detail", ""):
+    if not state.waiting_reason or state.waiting_reason not in (rec.get("detail") or ""):
         return {}
     verb, label = tappable(state)
     return {"mark": question(state, verb), "verb": verb, "label": label} if verb else {}
 
 
 # ---------------------------------------------------------------- answering at once
+
+CLOSED = "already answered or no longer open"
+
 
 class Closed(core.Fail):
     """Too late: the question was answered, or the run asks something else by now."""
@@ -137,7 +140,8 @@ class Closed(core.Fail):
 def answer(r: core.Run, verb: str, mark: str, words: str, by: str, harness: Path, run=subprocess.run) -> str:
     """Give the owner's answer to the question with this mark: mint its token and apply the verb. Says what that did.
 
-    Raises Closed when that question is not open, and core.Fail when the verb was refused. Either way no token is left.
+    Raises Closed when that question is not open, core.Fail when the verb was refused, and TimeoutError when another
+    answer to this ticket does not end. No token is left then.
     It asks the run and not the Ledger: a pass that has not caught up does not make an answer to an open question wrong.
     """
     def is_open() -> bool:
@@ -146,15 +150,15 @@ def answer(r: core.Run, verb: str, mark: str, words: str, by: str, harness: Path
 
     with verification.one_answer(r.main, r.key):
         if not is_open():
-            raise Closed("already answered or no longer open")
-        token = mint(r, verb, {"words": words}, by)
+            raise Closed(CLOSED)
+        token = mint(r, verb, {"words": words, "question": mark}, by)
         command = ["wait", r.key, "clear"] if verb == CLEAR else ["owner", r.key, verb]
         try:
             p = run([sys.executable, str(harness), *command], cwd=r.main, capture_output=True, text=True)
         finally:
             unused = verification.spend(r.main, token)  # the answer is over, so nothing may use its token later
         if unused and not is_open():  # it was answered elsewhere in between: `wait clear` then succeeds and does nothing
-            raise Closed("already answered or no longer open")
+            raise Closed(CLOSED)
         if p.returncode or unused:
             raise core.Fail((p.stdout or p.stderr or "").strip())
     return "one more round allowed" if verb == "another-round" else "wait cleared"
@@ -191,6 +195,8 @@ def _bound(r: core.Run, verb: str, d: dict) -> dict:
         return owner_fix.pin(r)
     if verb in ("another-round", CLEAR):
         asked = question(state, verb)
+        if d.get("question", asked) != asked:  # an answer to one question, and the run has asked another since
+            raise Closed(CLOSED)
         if not asked:
             raise core.Usage("no review round is waiting on the owner" if verb == "another-round" else
                              f"{r.key} is not waiting on the owner")

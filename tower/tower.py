@@ -982,11 +982,11 @@ def handle_answer_tap(parts: list[str], run=subprocess.run) -> str | None:
     r, _ = owner_token.waiting_run(tid, rec, autopilot_repos())
     try:
         if not r:
-            raise owner_token.Closed("already answered or no longer open")
+            raise owner_token.Closed(owner_token.CLOSED)
         return f"{tid}: {owner_token.answer(r, verb, asked, 'tapped in Tower', 'tower', HARNESS, run)}"
     except owner_token.Closed as e:
         return f"{tid}: {e}"
-    except (core.Fail, core.Usage) as e:
+    except (core.Fail, core.Usage, TimeoutError) as e:
         return f"{tid}: failed: {e}"
 
 
