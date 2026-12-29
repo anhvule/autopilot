@@ -20,13 +20,13 @@ A `fix` that prints no `FIX` line needs none of this: the run has no PR yet, is 
 
 **`--ci`** (CI is red on the PR, or the PR conflicts with its base):
 1. Read what is wrong, and change nothing yet: `gh pr checks <pr>`, then `gh run view <id> --log-failed` for each failed GitHub Actions run. A conflict has no log.
-2. Run `harness ci-fix <T>`. It asks GitHub itself, records the failing checks or the conflict, and makes the run active again. It needs no Owner token and lowers no Grade. When it refuses, there is nothing for you to fix: report what it says and stop. Never record what the owner reported this way: that is `--fix`.
+2. Run `harness ci-fix <T>`. It asks GitHub itself, records the failing checks or the conflict, and makes the run active again. It needs no Owner token and lowers no Grade. When it refuses, there is nothing for you to fix: report what it says and stop. It also refuses while the Verifier works on your claim. Never record what the owner reported this way: that is `--fix`.
 3. **Red:** reproduce the failure here with the command the log shows, then fix the cause. If it cannot fail here, say so in the PR's `## Notes`. **Conflict:** run `harness sync <T>`, with the conflict rules in [deliver.md](deliver.md).
 4. Commit, review the delta, run `checks`, prove the items again, then `pr` and `done`, as for any change. The Verifier checks the new head.
 
 **A fix that would change what the PR does is never yours to make.** Stop before you change anything and ask: `harness clarify <T> ask --blocking --context "<what CI says>" --options "<the choices>"`. Two changes always count as one, however small: an edit to a CI workflow file, and an edit to a test so that it passes. Do not make the change first and ask afterwards.
 
-**An outage** is a failure from outside the code: a registry that did not answer, a runner that was lost. Only then, in place of step 2, run `harness ci-fix <T> --rerun --log-line "<exact text from the failed log>"`. The text has to show the outage: the owner reads it in the handoff and judges it. Repeat `--log-line` when several runs failed for different reasons.
+**An outage** is a failure from outside the code: a registry that did not answer, a runner that was lost. Only then, in place of step 2, run `harness ci-fix <T> --rerun --log-line "<a whole line of the failed log>"`. Give the line without the job, the step and the time that `gh` puts before it. A part of a line, or one under 15 characters, is refused. The line has to show the outage: the owner reads it in the handoff and judges it. Repeat `--log-line` when several runs failed for different reasons.
 - It restarts the failed runs and leaves the run as it was, so there is nothing more to do: stop there.
 - It works once for each commit. The second time, or when a failed check is not GitHub Actions, it records a wait on the owner and exits 3. Never restart CI yourself with `gh run rerun`.
 - A test that fails now and then is not an outage. Neither is a failure you cannot explain.

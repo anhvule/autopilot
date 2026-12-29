@@ -270,14 +270,15 @@ def docs_problems(main: Path, config: dict, pr: dict, body: str) -> list[str]:
 
 @contextlib.contextmanager
 def only_one(store: Path, key: str):
-    """Two Verifiers of one ticket would share a worktree."""
+    """Two Verifiers of one ticket would share a worktree. `harness ci-fix` holds this too: a run that took its claim
+    back while a Verifier works on it would make a failed Verification not count."""
     store.mkdir(parents=True, exist_ok=True, mode=0o700)
     (store / "logs").mkdir(exist_ok=True)
     with (store / ".lock").open("w") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
-            raise core.Fail(f"another Verifier is checking {key} right now")
+            raise core.Fail(f"a Verifier or `harness ci-fix` is at work on {key} right now")
         yield
 
 
