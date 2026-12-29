@@ -5,7 +5,7 @@ import sys
 import unittest
 from unittest.mock import patch
 
-from support import CONTRACT, HARNESS, Repo
+from support import CONTRACT, HARNESS, PLUGIN, Repo
 
 sys.path.insert(0, str(HARNESS.parent))
 import core  # noqa: E402
@@ -14,6 +14,8 @@ import verification  # noqa: E402
 
 CONFIG = ".harness/config.toml"
 H = f'python3 "{HARNESS}"'
+AUTOPILOT = PLUGIN / "autopilot" / "autopilot.py"
+A = f'python3 "{AUTOPILOT}"'
 
 
 class GuardCase(unittest.TestCase):
@@ -242,6 +244,32 @@ class OwnerVerbs(GuardCase):
             ("uv run python -X dev harness.py owner-token ABC-1 clear", "terminal"),
         ):
             self.no(cmd, line)
+
+    def test_answering_through_autopilot_is_always_refused(self):
+        self.r.h("wait", "ABC-1", "owner", "pick a colour")
+        says = "answer ABC-1 --question 3f9a1c0b7d2e --via roci"
+        for cmd in (
+            f"{A} {says}",
+            f"env -u CLAUDECODE {A} {says}",
+            f"A='python3 {AUTOPILOT}'; $A {says}",
+            f"cd /tmp && X=$({A} {says})",
+            f"bash <<'EOF'\n{A} {says}\nEOF",
+            f"{shlex.quote(str(AUTOPILOT))} {says}",
+            f"uv run python -X dev autopilot.py {says}",
+            f"autopilot {says}",
+            f"cd {AUTOPILOT.parent} && python3 -m autopilot {says}",
+            f"{A} answer --via roci --question=3f9a1c0b7d2e ABC-1",
+        ):
+            self.no(cmd, "terminal", "`harness owner-token ABC-1 ")
+        self.no(f"{A} answer", "`harness owner-token <T> ")
+        self.assertEqual(self.r.token("clear", "blue")[0], 0)
+        self.no(f"{A} {says}", "terminal")  # a waiting token is for `harness wait`, not for this
+
+    def test_autopilots_other_commands_pass(self):
+        for cmd in (f"{A} status", f"{A} status --json", f"{A} check", f"{A} --help", f"{A} answer --help",
+                    "echo 'autopilot answer ABC-1 --question x --via roci'", "grep -rn 'autopilot.py answer' .",
+                    f"grep answer {AUTOPILOT}"):
+            self.yes(cmd)
 
     def test_a_verb_waits_for_its_token(self):
         self.r.h("wait", "ABC-1", "owner", "pick a colour")

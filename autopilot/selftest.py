@@ -14,6 +14,11 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import autopilot as ap  # noqa: E402
+import owner_token  # noqa: E402
+import verification  # noqa: E402
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
+from support import AGENT_ENVS, Repo  # noqa: E402
 
 
 class Killed(BaseException):
@@ -2496,6 +2501,212 @@ class StatusJson(unittest.TestCase):
     def test_status_without_the_flag_prints_the_board(self):
         self.ledger({"IOS-1": {**self.waits("IOS-1"), "ai": "claude"}}, refusals={"IOS-2": ["no-repo"]})
         self.assertEqual(self.run_status(), (0, "ticket  repo  ai      status \nIOS-1   ios   claude  blocked\n", ""))
+
+
+class Answer(unittest.TestCase):
+    """`autopilot answer`, on a real run: the owner's answer to the question `status --json` showed (ADR 0008)."""
+    APPLIED, FAILED, USAGE, LATE = 0, 1, 2, 3
+    CAP = {"review_cap_head": "abc", "review_cap_round": "3"}
+
+    def setUp(self):
+        self.r = Repo()
+        self.addCleanup(self.r.close)
+        for name in AGENT_ENVS:  # the owner's channel is no agent session
+            self.r.env.pop(name, None)
+        env = mock.patch.dict(os.environ, self.r.env, clear=True)
+        env.start()
+        self.addCleanup(env.stop)
+        self.assertEqual(self.r.h("init", "ABC-1")[0], 0)
+        ap.home().mkdir(parents=True)
+        (ap.home() / "config.toml").write_text(f'[repos.ios]\npath = "{self.r.main}"\n')
+
+    def asks(self, reason="pick a colour", **forced):
+        """The run waits on the owner, a pass has seen it, and `status --json` gives the mark. '' when it has none."""
+        self.r.h("wait", "ABC-1", "owner", reason)
+        if forced:
+            self.r.force_state(**forced)
+        self.ledger(status="blocked", detail=f"ABC-1 needs you: {reason}")
+        return self.shown().get("question", {}).get("mark", "")
+
+    def ledger(self, **rec):
+        (ap.home() / "ledger.json").write_text(json.dumps({"tickets": {"ABC-1": {"repo": "ios", **rec}}}))
+
+    def shown(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(ap.main(["status", "--json"]), 0)
+        return json.loads(out.getvalue())["tickets"][0]
+
+    def answer(self, mark, *more, ticket="ABC-1", via="roci"):
+        """(exit code, its one line). The line is on stdout exactly when the answer was applied."""
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                code = ap.main(["answer", ticket, "--question", mark, *(["--via", via] if via else []), *more])
+            except SystemExit as stop:  # argparse
+                return stop.code, err.getvalue()
+        said, silent = (out, err) if code == 0 else (err, out)
+        self.assertEqual(silent.getvalue(), "")
+        self.assertRegex(said.getvalue(), r"\A[^\n]+\n\Z")
+        return code, said.getvalue().strip()
+
+    def state(self, key="waiting"):
+        return self.r.h("state", "ABC-1", "--get", key)[1].strip()
+
+    def files(self):
+        """Everything the run and Autopilot keep, less the lock file a command touches."""
+        return {p: p.read_bytes() for top in (self.r.run_dir, ap.home()) for p in top.rglob("*")
+                if p.is_file() and p.name != ".lock"}
+
+    def tokens(self):
+        return [token for verb in owner_token.VERBS for token in verification.live_tokens(self.r.main, "ABC-1", verb)]
+
+    def changes_nothing(self, code, mark, *says, **how):
+        before = self.files()
+        got, said = self.answer(mark, **how)
+        self.assertEqual(got, code, said)
+        for text in says:
+            self.assertIn(text, said)
+        self.assertEqual(self.files(), before)
+        self.assertEqual(self.tokens(), [])
+
+    def test_a_matching_answer_ends_the_wait_and_a_second_is_too_late(self):
+        mark = self.asks()
+        ledger = (ap.home() / "ledger.json").read_bytes()
+        self.assertEqual(self.answer(mark), (self.APPLIED, "ABC-1: wait cleared"))
+        self.assertEqual(self.state(), "")
+        journal = (self.r.run_dir / "journal.md").read_text()
+        self.assertIn("answered through roci", journal)
+        self.assertNotIn("Tower", journal)
+        self.assertEqual((ap.home() / "ledger.json").read_bytes(), ledger)
+        self.assertEqual(self.tokens(), [])
+        self.changes_nothing(self.LATE, mark, "ABC-1", "already answered")
+
+    def test_the_token_says_who_made_it(self):
+        mark = self.asks()
+        self.answer(mark)
+        [path] = (Path(self.r.env["HARNESS_HOME"]) / "verifications").glob("*/_tokens/ABC-1/*.json")
+        token = json.loads(path.read_text())
+        self.assertEqual((token["by"], token["verb"], token["details"]["question"]), ("roci", "clear", mark))
+
+    def test_it_allows_one_more_review_round(self):
+        mark = self.asks("Review round 3 ended with 1 open", **self.CAP)
+        self.assertEqual(self.answer(mark), (self.APPLIED, "ABC-1: one more round allowed"))
+        self.assertEqual((self.state("review_extra"), self.state()), ("1", ""))
+        self.assertIn("answered through roci", (self.r.run_dir / "owner-events.jsonl").read_text())
+        self.changes_nothing(self.LATE, mark)
+
+    def test_an_old_mark_is_too_late_after_the_run_asked_something_newer(self):
+        old = self.asks()
+        new = self.asks("may I drop the table?")
+        self.assertNotEqual(old, new)
+        self.changes_nothing(self.LATE, old, "may I drop the table?")
+        self.assertEqual(self.answer(new)[0], self.APPLIED)
+
+    def test_a_newer_question_no_pass_has_seen_is_not_answered(self):
+        old = self.asks()
+        self.r.h("wait", "ABC-1", "owner", "may I drop the table?")
+        self.changes_nothing(self.LATE, old)
+        now = owner_token.question(self.r_state(), "clear")
+        self.changes_nothing(self.FAILED, now, "may I drop the table?")
+
+    def r_state(self):
+        return owner_token.waiting_run("ABC-1", {"repo": "ios"}, {"ios": {"path": str(self.r.main)}})[1]
+
+    def test_what_needs_the_owners_words_is_refused_with_the_reason(self):
+        mark = self.asks("diagnosis")
+        self.r.force_state(kind="investigate")
+        self.assertNotIn("question", self.shown())
+        self.changes_nothing(self.FAILED, mark, "diagnosis", "own words")
+
+    def test_a_ticket_the_ledger_does_not_know(self):
+        mark = self.asks()
+        self.changes_nothing(self.FAILED, mark, "XYZ-9", ticket="XYZ-9")
+        (ap.home() / "ledger.json").unlink()
+        self.changes_nothing(self.FAILED, mark, "ABC-1")
+        self.assertEqual(self.state(), "owner")
+
+    def test_a_ledger_a_config_or_a_run_that_cannot_be_read_is_not_too_late(self):
+        mark = self.asks()
+        ledger, config, state = ap.home() / "ledger.json", ap.home() / "config.toml", self.r.run_dir / "state.yaml"
+        for path in (ledger, config, state):
+            with self.subTest(path.name):
+                kept = path.read_bytes()
+                path.write_bytes(b"\xff{")
+                self.changes_nothing(self.FAILED, mark)
+                path.write_bytes(kept)
+        self.assertEqual(self.answer(mark)[0], self.APPLIED)
+
+    def test_only_a_blocked_ticket_has_an_open_question(self):
+        mark = self.asks()
+        self.ledger(status="running", detail="ABC-1 needs you: pick a colour")
+        self.assertNotIn("question", self.shown())
+        self.changes_nothing(self.FAILED, mark, "pick a colour")
+
+    def test_a_mark_belongs_to_the_ticket_that_was_named(self):
+        """Two tickets can have the same mark, so another ticket's answer is nothing here."""
+        mark = self.asks()
+        self.ledger(status="blocked", detail="ABC-1 needs you: pick a colour")
+        path = ap.home() / "ledger.json"
+        found = json.loads(path.read_text())
+        found["tickets"]["ABC-2"] = {**found["tickets"]["ABC-1"], "status": "cleaned"}
+        path.write_text(json.dumps(found))
+        self.changes_nothing(self.LATE, mark, "ABC-2", ticket="ABC-2")
+        self.assertEqual(self.state(), "owner")
+
+    def test_a_refused_verb_leaves_no_token_and_the_question_stays_open(self):
+        mark = self.asks()
+        with mock.patch.object(ap, "HARNESS", Path("/nowhere/harness.py")):
+            self.changes_nothing(self.FAILED, mark, "ABC-1", "nowhere")
+        self.assertEqual(self.answer(mark)[0], self.APPLIED)
+
+    def test_via_is_a_short_plain_name_and_never_tower_or_the_owners_terminal(self):
+        mark = self.asks()
+        for via in ("", "tower", "Tower", "owner", "OWNER", "ro ci", "roci\n", "-roci", "r" * 21, "röci", "a/b", "roci."):
+            with self.subTest(via=via):
+                self.changes_nothing(self.USAGE, mark, "--via", via=via)
+        self.changes_nothing(self.USAGE, mark, "--via", via=None)
+        self.assertEqual(self.answer(mark, via="roci-2")[0], self.APPLIED)
+
+    def test_it_refuses_inside_the_run_and_in_an_agent_session(self):
+        mark = self.asks()
+        for name in ("CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CLAUDE_SESSION_ID"):
+            with self.subTest(name), mock.patch.dict(os.environ, {name: "1"}):
+                self.changes_nothing(self.FAILED, mark, "cannot answer for the owner", name)
+        p = self.start(mark)  # its parent, this process, holds the run
+        self.assertEqual((p.wait(), p.stdout.read()), (self.FAILED, ""))
+        self.assertIn("which holds ABC-1", p.stderr.read())
+        self.assertEqual(self.state(), "owner")
+
+    def start(self, mark):
+        p = subprocess.Popen([sys.executable, str(ap.PLUGIN / "autopilot" / "autopilot.py"), "answer", "ABC-1",
+                              "--question", mark, "--via", "roci"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.addCleanup(lambda: (p.stdout.close(), p.stderr.close()))
+        return p
+
+    def test_of_two_answers_at_the_same_moment_one_is_applied(self):
+        for reason, forced in (("pick a colour", {}), ("Review round 3 ended with 1 open", self.CAP)):
+            with self.subTest(reason):
+                mark = self.asks(reason, **forced)
+                (self.r.run_dir / ".lock").unlink(missing_ok=True)  # a Roci is not under the run
+                before = (self.r.run_dir / "journal.md").read_text().count("answered through roci")
+                both = [self.start(mark) for _ in range(2)]
+                self.assertEqual(sorted(p.wait() for p in both), [self.APPLIED, self.LATE], [p.stderr.read() for p in both])
+                after = (self.r.run_dir / "journal.md").read_text().count("answered through roci")
+                self.assertEqual((after - before, self.tokens(), self.state()), (1, [], ""))
+
+    def test_it_works_while_a_pass_holds_the_lock(self):
+        import fcntl
+        mark = self.asks()
+        with (ap.home() / "autopilot.lock").open("w") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            self.assertEqual(self.answer(mark)[0], self.APPLIED)
+
+    def test_the_skill_describes_the_exit_codes(self):
+        doc = (ap.PLUGIN / "skills" / "autopilot" / "SKILL.md").read_text()
+        self.assertIn("`autopilot answer <T> --question <mark> --via <name>`", doc)
+        for code in (self.APPLIED, self.FAILED, self.USAGE, self.LATE):
+            self.assertRegex(doc, rf"(?m)^ +- `{code}`: ")
 
 
 if __name__ == "__main__":
