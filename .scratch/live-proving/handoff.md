@@ -4,14 +4,15 @@ Read this, then [the plan](../../docs/plans/2026-12-live-proving.md), then only 
 
 ## Where it stands (2026-12-29)
 
-**Roci is the owner channel and calls Autopilot; Tower does not run** ([ADR 0008](../../docs/adr/0008-roci-is-the-owner-channel.md)). The owner decided this on 2026-12-29. It adds four tickets that come before Live trial 1:
+**Roci is the owner channel and calls Autopilot; Tower does not run** ([ADR 0008](../../docs/adr/0008-roci-is-the-owner-channel.md)). The owner decided this on 2026-12-29. It adds five tickets. The first four come before Live trial 1:
 
 | Ticket | State |
 |---|---|
 | roci-owner-channel [01](../roci-owner-channel/issues/01-autopilot-status-json.md), `status --json` | Done |
-| roci-owner-channel [02](../roci-owner-channel/issues/02-autopilot-answer.md), `answer` | Ready to build. **Start here** |
-| roci-owner-channel [03](../roci-owner-channel/issues/03-autopilot-start.md), `start` | Ready to build |
+| roci-owner-channel [02](../roci-owner-channel/issues/02-autopilot-answer.md), `answer` | Done |
+| roci-owner-channel [03](../roci-owner-channel/issues/03-autopilot-start.md), `start` | Next. **Start here** |
 | roci-owner-channel [04](../roci-owner-channel/issues/04-roci-pack-calls-autopilot.md), Roci's pack | After 01 to 03. The owner's `build-cairn` worker stays as it is |
+| roci-owner-channel [05](../roci-owner-channel/issues/05-wait-clear-settles-one-question.md), a small gap in `wait clear` | Ready to build. Does not hold up 04 |
 
 Eight older tickets are open, and coding alone finishes none of them now:
 
@@ -39,7 +40,7 @@ Checked on the owner's Mac on 2026-12-29, reading only:
 
 ## Next steps
 
-1. Agent: roci-owner-channel 02 and 03.
+1. Agent: roci-owner-channel 03, then 05.
 2. Agent: roci-owner-channel 04. The owner then resumes Roci's pack.
 3. Agent or owner, at any time: `doctor` on both repos, then the dry run. Tick 04's boxes from what they print.
 4. Owner, attended: Live trial 1. First run the full suite on macOS on the commit the trial runs from, and name that commit in ticket 05.
@@ -47,7 +48,7 @@ Checked on the owner's Mac on 2026-12-29, reading only:
 
 ## Building tickets with Gas Town
 
-Gas Town is set up on the owner's Mac in `~/gt`, with an `autopilot` rig. It built pr-lifecycle 06–12 and live-proving 01–03 and 10. roci-owner-channel 02 and 03 can go to it now. 04 changes the owner's Roci home, which is not that rig's repo.
+Gas Town is set up on the owner's Mac in `~/gt`, with an `autopilot` rig. It built pr-lifecycle 06–12 and live-proving 01–03 and 10. roci-owner-channel 03 and 05 can go to it now. 04 changes the owner's Roci home, which is not that rig's repo.
 
 - Workers run Opus. They finish into a local mirror, `~/gt/autopilot-push.git`, not GitHub. A separate overseer session reviews the branch, pushes it and opens the PR.
 - The rules for a worker are in `~/gt/tickets-live-proving/WORKER.md`, with one brief for each ticket beside it. Step 1 there names a base branch and commit from before live-proving 01–03 and 10 merged: **give each new brief a new base**, as the brief for 10 did.
