@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import urllib.error
 from pathlib import Path
 from unittest import mock
 
@@ -75,10 +76,21 @@ class Fake:
         self.tokens, self.token_reads = {}, []  # what each run has used; none here is "unknown"
         self.waits, self.refuses_wait = [], ""  # owner waits recorded through the harness, and why it refuses one
         self.asks_meanwhile = {}  # what the run writes into its own state while its tokens are counted
+        self.linear_fails, self.no_folder = None, set()  # what reading Linear raises; repo paths that are not there
         self.finished, self.card_reads = [], []  # tokens in the Scorecards of finished runs, or why they cannot be read
 
-    def candidates(self): return self.tickets
-    def harness_state(self, path, t): return self.states.get(t)
+    def candidates(self):
+        if self.linear_fails:
+            raise self.linear_fails
+        return self.tickets
+
+    def has_folder(self, path): return path not in self.no_folder
+
+    def harness_state(self, path, t):
+        if path in self.no_folder:  # as a command does whose working folder is not there
+            raise FileNotFoundError(path)
+        return self.states.get(t)
+
     def run_used_at(self, path, t): return self.used.get(t, 0)
     def existing(self, path, t, skip=frozenset()):
         found = [self.existing_map.get(t), "run folder" if self.states.get(t) else None,
@@ -1295,8 +1307,10 @@ class Loop(unittest.TestCase):
                     self.d.terminal.windows.clear()
                 self.assertEqual((self.later(10), self.status("IOS-1")), ([], "blocked"))
                 self.clear()
-                self.assertEqual(self.later(10), [])
-                self.assertEqual((self.status("IOS-1"), self.d.terminal.sent), ("running", []))
+                [note] = self.later(20)
+                self.assertIn("its window is gone", note)
+                self.assertIn("/harness:build IOS-1 --unattended --answered", note)
+                self.assertEqual((self.status("IOS-1"), self.d.terminal.sent), ("blocked", []))
 
     def test_a_run_whose_agent_is_gone_is_not_capped(self):
         for window in ("dead", "missing"):
@@ -1395,6 +1409,85 @@ class Loop(unittest.TestCase):
         del self.cfg["repos"]["ios"]
         self.assertEqual(len(self.turn(self.RED)[1]), 1)  # taken out again, so told again
 
+    def test_a_repo_whose_folder_is_gone_is_told_once_and_the_other_tickets_are_watched(self):
+        for status in ("claimed", "dispatched", "running", "blocked", "delivered", "cleaning"):
+            with self.subTest(status):
+                self.setUp()
+                self.deliver()
+                led = ap.Ledger(self.path)
+                gone = {"status": status, "repo": "api", "ai": "claude", "title": "", "claimed_at": 0}
+                led.data["tickets"] = {"API-1": gone, **led.tickets}
+                led.save()
+                self.d.no_folder.add("/r/api")
+                status_now, told = self.turn(self.RED)
+                self.assertEqual((status_now, len(told)), ("blocked", 2))  # the other ticket was watched
+                [note] = [note for note in told if "API-1" in note]
+                for text in ("/r/api", "reset API-1"):
+                    self.assertIn(text, note)
+                self.window("busy")
+                self.assertEqual(self.turn(self.RED), ("blocked", []))
+                self.assertEqual(ap.Ledger(self.path).tickets["API-1"]["status"], status)
+
+    def test_a_folder_that_is_back_is_watched_again_and_another_reason_is_told(self):
+        self.deliver()
+        self.d.no_folder.add("/r/ios")
+        self.assertEqual(len(self.turn(self.RED)[1]), 1)
+        repo = self.cfg["repos"].pop("ios")
+        self.assertIn("config.toml", self.turn(self.RED)[1][0])
+        self.cfg["repos"]["ios"] = repo
+        self.d.no_folder.clear()
+        self.assertIn("CI red: unit", self.turn(self.RED)[1][0])
+
+    def test_an_adopted_ticket_whose_folder_is_gone_ends_nothing(self):
+        self.d.tickets, self.d.existing_map["IOS-1"] = [ticket(1)], "open PR"
+        self.go()
+        self.d.no_folder.add("/r/ios")
+        self.assertEqual(self.turn({}), ("adopted", []))
+
+    def test_a_ready_ticket_whose_repo_folder_is_gone_is_refused_once_and_picked_up_when_it_is_back(self):
+        self.d.tickets = [ticket(1), ticket(2, id="API-2", team="")]
+        self.d.no_folder.add("/r/ios")
+        self.go()
+        self.go()
+        self.assertEqual(self.d.notes, ["not picked up IOS-1 [no-folder-ios]"])
+        self.assertEqual(self.d.terminal.started, ["API-2"])
+        self.d.no_folder.clear()
+        self.go()
+        self.assertEqual(self.d.terminal.started, ["API-2", "IOS-1"])
+
+    def test_the_real_folder_check(self):
+        real = ap.Runs()
+        self.assertTrue(real.has_folder(str(ap.home().parent)))
+        self.assertFalse(real.has_folder(str(ap.home().parent / "gone")))
+
+    def test_a_linear_that_cannot_be_read_is_told_once_and_the_runs_are_watched(self):
+        for error in (urllib.error.URLError("network is unreachable"), TimeoutError("timed out"),
+                      RuntimeError("Authentication required"), ValueError("not JSON"), KeyError("data")):
+            with self.subTest(error=error):
+                self.setUp()
+                self.deliver()
+                self.d.linear_fails = error
+                status, told = self.turn(self.RED)
+                self.assertEqual((status, len(told)), ("blocked", 2))  # the PR watch went on
+                [note] = [note for note in told if "Linear" in note]
+                self.assertIn(repr(error), note)
+                self.window("busy")
+                self.assertEqual(self.turn(self.RED), ("blocked", []))
+                self.d.linear_fails, self.d.tickets = None, [ticket(2, id="API-2", team="")]
+                self.assertEqual(self.turn(self.RED), ("blocked", []))
+                self.assertEqual(self.d.terminal.started, ["IOS-1", "API-2"])
+                self.d.linear_fails = error
+                self.assertEqual(len(self.turn(self.RED)[1]), 1)  # down again, so told again
+
+    def test_a_dry_run_with_no_linear_says_so_and_keeps_nothing(self):
+        self.d.linear_fails = urllib.error.URLError("network is unreachable")
+        for _ in range(2):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.go(dry=True)
+            self.assertIn("network is unreachable", out.getvalue())
+        self.assertEqual((self.path.exists(), self.d.notes), (False, []))
+
     def test_a_window_that_goes_before_a_turn_is_typed_costs_no_turn(self):
         self.deliver()
         window = self.d.terminal.windows["IOS-1"]
@@ -1414,8 +1507,63 @@ class Loop(unittest.TestCase):
         self.later(5)
         self.clear()
         self.d.terminal.goes_at_send = True
-        self.assertEqual(self.later(10), [])
-        self.assertEqual((self.status("IOS-1"), self.d.terminal.sent), ("running", []))
+        [note] = self.later(20)
+        self.assertIn("its window is gone", note)
+        self.assertEqual((self.status("IOS-1"), self.d.terminal.sent), ("blocked", []))
+
+    def answered_with_no_window(self):
+        """The owner has answered a run with a PR whose window is gone, and one pass has seen that."""
+        self.work()
+        self.d.states["IOS-1"].update(waiting="owner", waiting_reason="pick a colour", pr="https://x/7")
+        self.later(5)
+        window = self.d.terminal.windows.pop("IOS-1")
+        self.clear()
+        self.assertEqual((self.later(5), self.status("IOS-1")), ([], "blocked"))
+        return window
+
+    def test_an_answered_run_that_goes_on_in_another_window_is_running_and_nobody_is_told(self):
+        self.answered_with_no_window()
+        self.d.used["IOS-1"] = self.d.t + 60
+        self.assertEqual((self.later(10), self.status("IOS-1")), ([], "running"))
+
+    def test_an_answered_run_that_goes_on_after_the_notice_is_running(self):
+        self.answered_with_no_window()
+        self.assertEqual(len(self.later(10)), 1)
+        self.d.used["IOS-1"] = self.d.t + 60
+        self.assertEqual((self.later(10), self.status("IOS-1")), ([], "running"))
+        self.assertNotIn("window_gone", self.record())
+
+    def test_an_answered_run_whose_window_is_back_is_told_the_answer(self):
+        window = self.answered_with_no_window()
+        self.later(5)
+        self.d.terminal.windows["IOS-1"] = window
+        self.assertEqual((self.later(10), self.status("IOS-1")), ([], "running"))
+        self.assertEqual(self.d.terminal.sent, [("IOS-1", "/harness:build IOS-1 --unattended --answered")])
+
+    def test_a_new_question_after_an_answer_with_no_window_is_told(self):
+        for passes in (0, 1):  # before and after the notice that the window is gone
+            with self.subTest(passes):
+                self.setUp()
+                self.answered_with_no_window()
+                self.later(5 * passes)
+                self.d.states["IOS-1"].update(waiting="owner", waiting_reason="pick a size")
+                [note] = self.later(10)
+                self.assertIn("pick a size", note)
+
+    def test_an_answered_claim_that_was_sent_back_with_no_window_is_told_too(self):
+        """At review round 3 it is blocked already when the owner answers, so the old notice says nothing of the window."""
+        self.d.verdict = self.FAILED
+        self.d.sends_back = {**self.BACK, "waiting": "owner", "waiting_reason": "Review round 3 ended"}
+        self.claim()
+        self.later(5)
+        self.d.terminal.windows.clear()
+        self.clear()
+        [note] = self.later(20)
+        self.assertIn("its window is gone", note)
+        self.assertIn("--unattended --returned", note)
+        self.assertEqual(self.status("IOS-1"), "blocked")
+        self.d.used["IOS-1"] = self.d.t + 60
+        self.assertEqual((self.later(15), self.status("IOS-1")), ([], "running"))
 
     def test_a_window_that_goes_before_a_cap_is_typed_still_waits_on_the_owner(self):
         self.work(token_cap=1000)

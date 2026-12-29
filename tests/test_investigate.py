@@ -912,7 +912,7 @@ class AutopilotShowsTheVerdict(unittest.TestCase):
         ledger.tickets["ABC-1"] = rec
         state = {"done": True, "verdict": "not-code"}
         events = []
-        deps = SimpleNamespace(harness_state=lambda path, tid: state)
+        deps = SimpleNamespace(harness_state=lambda path, tid: state, has_folder=lambda path: True)
         pilot = autopilot.Pass({"repos": {"demo": {"path": "."}}}, ledger, deps)
         pilot.save = lambda: None
         pilot.event = lambda text, notify=False: events.append(text)
