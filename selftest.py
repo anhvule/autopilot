@@ -126,6 +126,7 @@ def total(tests: Path, folder: Path) -> int:
         ran.update(report["ran"])
         print(f"{path.stem}: {sum(report['ran'].values())} tests in {len(report['ran'])} files")
     known = files(tests)
+    problems += [f"{name} ran no test" for name, tests_ran in ran.items() if not tests_ran]
     problems += [f"no shard ran {name}" for name in known if name not in ran]
     problems += [f"{name} is no test file here" for name in ran if name not in known]
     print(f"\nRan {sum(ran.values())} tests in {len(ran)} files over {len(reports)} shards")

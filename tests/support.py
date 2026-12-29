@@ -1,4 +1,5 @@
 """Shared fixture: a temp main checkout with a bare origin, a harness config and one contract."""
+import copy
 import functools
 import hashlib
 import json
@@ -9,6 +10,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import unittest
 import textwrap
 from pathlib import Path
 
@@ -108,31 +110,48 @@ def digest(folder: str) -> str:
     return found.hexdigest()
 
 
+PLAIN = (str, bytes, int, float, tuple, list, dict, set, Path, type(None))
+
+
+def inputs(self) -> tuple[list, list]:
+    """What a step can read apart from files, environment and arguments: its class's attributes and helpers, and the
+    object's own attributes. A name with `_` is not compared. An attribute that cannot be compared is refused."""
+    skip = set(dir(unittest.TestCase))
+    names = {name for cls in type(self).__mro__[:-1] for name in vars(cls)
+             if name not in skip and not name.startswith(("__", "test"))}
+    shared = [(name, repr(getattr(type(self), name, None))) for name in sorted(names)]
+    own = []
+    for name, value in sorted(vars(self).items()):
+        if name.startswith("_") or isinstance(value, (Repo, Folder)):
+            continue
+        if not isinstance(value, PLAIN):
+            raise AssertionError(f"a remembered step cannot compare {name}: start its name with _ if no step reads it")
+        own.append((name, value))
+    return shared, own
+
+
 def remembered(step):
     """A set-up step on a Repo that leaves only files. It runs once in this process for the same files, environment and
     arguments; after that, what it left is copied, and it returns what it returned. Anything else runs it.
 
-    The test's own plain attributes are compared too. What a step reads from the class, it is given as an argument."""
+    What the step can read from the test and its class is compared too: see `inputs`."""
     made = {}
 
     @functools.wraps(step)
     def run(self, *args, **kwargs):
         repo = self if isinstance(self, Repo) else self.r
         folder = repo.tmp.name
-        # A step may call the others, and a class may have its own.
-        own = [getattr(type(self), name, None) for name in ("start", "deliver")]
-        plain = [(name, value) for name, value in sorted(vars(self).items())
-                 if not name.startswith("_") and isinstance(value, (str, int, tuple, list, dict, Path))]
-        key = repr((folder, digest(folder), sorted(repo.env.items()), own, plain, args, sorted(kwargs.items())))
+        read = inputs(self)
+        key = repr((folder, digest(folder), sorted(repo.env.items()), read, args, sorted(kwargs.items())))
         if key in made:
             kept, result = made[key]
             shutil.rmtree(folder)
             shutil.copytree(kept, folder, symlinks=True)
             return result
         cleanups = getattr(self, "_cleanups", ())
-        before = dict(repo.env), dict(vars(self)), len(cleanups)
+        before = dict(repo.env), dict(vars(self)), len(cleanups), copy.deepcopy(read)
         result = step(self, *args, **kwargs)
-        if before != (repo.env, vars(self), len(cleanups)):
+        if before != (repo.env, vars(self), len(cleanups), inputs(self)):
             raise AssertionError(f"{step.__name__} is remembered, so it may change only files")
         kept = tempfile.mkdtemp(dir=KEPT.name)
         shutil.copytree(folder, kept, symlinks=True, dirs_exist_ok=True)

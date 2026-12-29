@@ -23,12 +23,12 @@ Nearly all of it is process starts, not waits. In the slow files most tests firs
 
 ## What was decided
 
-- **A set-up step is made once and copied.** `@remembered` in `tests/support.py` runs a step once in a test process. After that it copies what the step left, but only when every file, mode, environment variable, argument and plain attribute is the same as the first time. Anything else runs the step. A step that changes more than files is refused. Each test still gets its own files.
+- **A set-up step is made once and copied.** `@remembered` in `tests/support.py` runs a step once in a test process. After that it copies what the step left, but only when every file, mode, environment variable, argument, attribute of the test and attribute or helper of its class is the same as the first time. Anything else runs the step. A step that changes more than files is refused, and so is a test attribute that cannot be compared, unless its name starts with `_`. Each test still gets its own files.
 - **A closed Repo's folder path goes to the next Repo.** A run's files hold absolute paths, so a copy is only right in the same place. Two open Repos never share one.
-- **`selftest.py` compiles the plugin once before the tests.** The tests still write no bytecode of their own.
-- **CI has three shards.** `--shard K/N` splits the files `selftest.py` finds, by size. The `selftest` job is still the one to require. It fails unless every shard's result is `success` and the reports (`--total`) hold every test file once, all passed. It prints the number of tests over all shards.
+- **`selftest.py` compiles the plugin once before the tests.** That writes `__pycache__` folders, which git ignores, also when `PYTHONDONTWRITEBYTECODE` is set.
+- **CI has three shards.** `--shard K/N` splits the files `selftest.py` finds, by size. The `selftest` job is still the one to require. It fails unless every shard's result is `success` and the reports (`--total`) hold every test file once, all passed, none without a test. It prints the number of tests over all shards.
 
-No test was removed, skipped or weakened, and no assertion was dropped. 1650 tests ran, against 1636: the 14 new ones are for the shards, the CI jobs and `@remembered`.
+No test was removed, skipped or weakened, and no assertion was dropped. 1654 tests are there, against 1636: the 18 new ones are for the shards, the CI jobs and `@remembered`.
 
 ## Figures
 
@@ -44,7 +44,7 @@ All on the same Mac (10 cores, Python 3.15.3), with 4 jobs and `PYTHONDONTWRITEB
 
 Old and new at the same moment, 2 jobs each, so under the same load: `test_ci_fix` 381.1 s and 143.6 s, `test_sync` 266.6 s and 96.3 s.
 
-Expected in CI, from the last run on `main` (52459548692, 837.5 s): the shards take about 2 to 3 minutes. If the faster set-up gained nothing there, the slowest would take 321 s. Both leave out checkout, Python and the last job, which were not measured.
+Expected in CI, from the last run on `main` (52459548692, 837.5 s): the shards were expected to take about 2 to 3 minutes. The first run took 3 to 4 (see below). If the faster set-up gained nothing there, the slowest would take 321 s. Both leave out checkout, Python and the last job, which were not measured.
 
 The ten slowest tests on this Mac, in seconds:
 
