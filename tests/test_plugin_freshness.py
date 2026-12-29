@@ -307,6 +307,23 @@ class VersionBump(unittest.TestCase):
         self.assertEqual(code, 1, out)
         self.assertIn("skills/new.md", out)
 
+    def test_a_finder_file_is_no_plugin_change_and_a_new_source_file_beside_it_is(self):
+        root = init_plugin(Path(self.tmp.name), "finder")
+        (root / ".gitignore").write_text((PLUGIN / ".gitignore").read_text())  # the rules this repo ships
+        (root / "skills" / "build").mkdir()
+        for folder in ("skills", "skills/build", "hooks", "agents"):
+            (root / folder / ".DS_Store").write_bytes(b"\0\0\0\1Bud1")
+
+        code, out = version_check(root)
+        self.assertEqual(code, 0, out)
+        self.assertIn("VERSION OK", out)
+
+        (root / "skills" / "build" / "new.py").write_text("new\n")
+        code, out = version_check(root)
+        self.assertEqual(code, 1, out)
+        self.assertIn("skills/build/new.py", out)
+        self.assertNotIn(".DS_Store", out)
+
     def test_version_check_fails_when_a_stale_branch_edits_skills_without_a_bump(self):
         root = init_plugin(Path(self.tmp.name), "stale")
         git(root, "checkout", "-q", "-b", "feature")
