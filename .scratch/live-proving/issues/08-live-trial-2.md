@@ -8,7 +8,7 @@
 | Run cap | A low `token_cap` on the repo while only this ticket runs, taken away after. The key holds for a whole repo, never for one ticket | Autopilot records the owner wait and tells the run to stop; nothing is closed or killed; `autopilot extend` lets it go on |
 | Incident to Hotfix | `/harness:build --investigate` on ticket 07's Incident, base chosen as the deployed ref | The Diagnosis gate waits for the owner; the Reproduction fails on the deployed ref and passes on HEAD; there are two draft PRs, the Hotfix and its Forward-port; `done` refuses with only one |
 | Contract-diff | A ticket that breaks the OpenAPI contract without a Declared break | The run fails at the gate; with the break declared it passes |
-| Outage | While a run works, its tmux window is closed, and Linear is out of reach for one pass (a wrong `LINEAR_API_KEY` for that pass) | Autopilot's loop goes on and the other tickets are watched all the same; the owner is told once of each; Linear is read again on the next pass; the lost run goes on from its run folder after `autopilot reset`, and no run is started twice |
+| Outage | While a run works, its tmux window is closed, and Linear is out of reach for one pass (a `run --once` with a wrong `LINEAR_API_KEY`; a running loop reads the key only at its start) | Autopilot's loop goes on and the other tickets are watched all the same; the owner is told once of each; Linear is read again on the next pass; the lost run goes on from its run folder after `autopilot reset`, and no run is started twice |
 | Verifier | Every delivered PR above | Each has a Verification from the PR head; Run-attested Proofs are named in the PR |
 
 Findings go under `## Live trial 2` in `live-run-findings.md`, by the same rule as trial 1.
