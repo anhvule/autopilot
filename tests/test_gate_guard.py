@@ -299,6 +299,8 @@ class OwnerVerbs(GuardCase):
             self.no(f"{H} owner ABC-1 {verb}", f"harness owner-token ABC-1 {verb.split()[0]}")
         self.no(f"{H} owner --layer review ABC-1 fix", "harness owner-token ABC-1 fix")
         self.no(f"{H} wait ABC-1 clear", "harness owner-token ABC-1 clear")
+        self.no(f"{H} wait --question 3f9a1c0b7d2e ABC-1 clear", "harness owner-token ABC-1 clear")
+        self.no(f"{H} owner --question 3f9a1c0b7d2e ABC-1 another-round", "harness owner-token ABC-1 another-round")
         code, out = self.r.token("clear", "blue")
         self.assertEqual(code, 0, out)
         self.no(f"{H} owner ABC-1 stop")  # a token opens its own verb only

@@ -4,7 +4,7 @@
 Every rule that matters is a subcommand that exits non-zero when the rule is broken.
 Run `harness.py <command> --help` for arguments.
 
-Exit codes: 0 ok · 1 rule failed · 2 usage or environment error · 3 waiting on a question.
+Exit codes: 0 ok · 1 rule failed · 2 usage or environment error · 3 waiting on a question, or an answer that came too late.
 """
 from __future__ import annotations
 
@@ -17,6 +17,7 @@ import py311  # noqa: E402
 py311.reexec()  # before any 3.11-only import (ADR 0004)
 
 import argparse
+import contextlib
 import datetime as dt
 import fcntl
 import hashlib
@@ -482,7 +483,8 @@ def cmd_state(a) -> int:
                  for k in pairs if core.owning_command(k)]
         if owned:
             raise core.Fail("; ".join(owned))
-        core.write_state(r.state_path, r.state().put(pairs))
+        with r.hold():
+            core.write_state(r.state_path, r.state().put(pairs))
     s = r.state()
     if a.json:
         print(json.dumps(watcher_state(s), sort_keys=True))
@@ -502,24 +504,28 @@ def cmd_note(a) -> int:
 
 def cmd_wait(a) -> int:
     r = core.Run(a.key).require()
-    s = r.state()
+    at_once = a.question is not None
+    if at_once and a.who != "clear":
+        raise core.Usage("--question goes with `clear`")
     if a.who == "clear":  # the owner's answer to a Retry cap too: its class may run again
-        caps, words = s.waiting_cap, ""
-        if owner_token.owner_asked(s):
-            with owner_token.use(r, owner_token.CLEAR, {"words": a.reason},
-                                 {"question": owner_token.question(s, owner_token.CLEAR)}) as said:
-                words = said.get("words", "")
-        r.set(waiting="", waiting_reason="", waiting_since="", waiting_cap=[])
-        r.journal("resumed", "waiting cleared" + (f"; {', '.join(caps)} may run again" if caps else "")
-                  + (f". Owner: {words}" if words else ""))
-        _drop_cap_needs(r, caps)
+        asked = a.question if at_once else owner_token.question(r.state(), owner_token.CLEAR)
+        given = (owner_token.use(r, owner_token.CLEAR, {"words": a.reason}, {"question": asked}, at_once)
+                 if asked or at_once else contextlib.nullcontext({}))
+        with given as said, owner_token.still_asked(r, owner_token.CLEAR, asked, at_once):
+            words, caps = said.get("words", ""), r.state().waiting_cap
+            r.set(waiting="", waiting_reason="", waiting_since="", waiting_cap=[])
+            r.journal("resumed", "waiting cleared" + (f"; {', '.join(caps)} may run again" if caps else "")
+                      + (f". Owner: {words}" if words else ""))
+            _drop_cap_needs(r, caps)  # here, so that it never drops the line of a cap that opens next
         print(f"RESUMED {a.key}")
         return 0
     if not a.reason:
         raise core.Usage("a waiting state needs a reason")
-    if a.who != "owner" and s.waiting == "owner":
-        raise core.Fail(f"already waiting on the owner: {s.waiting_reason}")
-    r.set(waiting=a.who, waiting_reason=a.reason, waiting_since=core.now())  # an open Retry cap stays recorded
+    with r.hold():
+        s = r.state()
+        if a.who != "owner" and s.waiting == "owner":
+            raise core.Fail(f"already waiting on the owner: {s.waiting_reason}")
+        r.set(waiting=a.who, waiting_reason=a.reason, waiting_since=core.now())  # an open Retry cap stays recorded
     r.journal("blocked", f"waiting on {a.who}: {a.reason}")
     print(f"WAITING-{a.who.upper()} {a.key} {a.reason}")
     return 3
@@ -637,12 +643,12 @@ def answer_clarify(r: core.Run, path: Path, qs: list[dict], a) -> int:
         q for q in core.parse_clarify(path)
         if q.get("blocking") == "true" and q.get("status") != "ANSWERED"
     ]
-    if r.state().waiting == "clarify":
-        if not still_blocking:
-            r.set(waiting="", waiting_reason="", waiting_since="")
-        else:
-            named = r.state().waiting_reason.split(" ", 1)[0]
-            if named not in {q["id"] for q in still_blocking}:
+    with r.hold():
+        state = r.state()
+        if state.waiting == "clarify":
+            if not still_blocking:
+                r.set(waiting="", waiting_reason="", waiting_since="")
+            elif state.waiting_reason.split(" ", 1)[0] not in {q["id"] for q in still_blocking}:
                 r.set(waiting_reason=f"{still_blocking[0]['id']} {path}")
     print(f"ANSWERED {qid}")
     return 0
@@ -661,8 +667,9 @@ def cmd_clarify(a) -> int:
             raise core.Usage("a non-blocking question needs --assumed (what the run does meanwhile)")
         qid = core.add_question(r, a.context, a.options, a.blocking, a.assumed or "", a.stage)
         if a.blocking and r.state().unattended:
-            if r.state().waiting != "owner":  # answering the question must not end an owner wait
-                r.set(waiting="clarify", waiting_reason=f"{qid} {path}", waiting_since=core.now())
+            with r.hold():
+                if r.state().waiting != "owner":  # answering the question must not end an owner wait
+                    r.set(waiting="clarify", waiting_reason=f"{qid} {path}", waiting_since=core.now())
             print(f"WAITING-HUB {r.key} {qid} {path}")
             return 3
         print(f"ASKED {qid} {path}")
@@ -833,10 +840,11 @@ def write_needs_you(r: core.Run, klass: str, count: int, evidence: str) -> None:
     entry = (f"- [risk] {klass} {count} in a row. Last evidence: {evidence}. "
              f"The run is waiting on you.")
     reason = f"{klass} {count} in a row. Last evidence: {evidence}"
-    caps = r.state().waiting_cap
-    if klass not in caps:
-        caps.append(klass)
-    r.set(waiting="owner", waiting_reason=reason, waiting_since=core.now(), waiting_cap=caps)
+    with r.hold():
+        caps = r.state().waiting_cap
+        if klass not in caps:
+            caps.append(klass)
+        r.set(waiting="owner", waiting_reason=reason, waiting_since=core.now(), waiting_cap=caps)
     r.journal("blocked", f"waiting on owner: {reason}")
     path = r.dir / "handoff.md"
     if path.exists():
@@ -1418,7 +1426,9 @@ def end_round(r: core.Run, reviews: list[dict], kinds: list[str], head: str) -> 
         return review_rounds.open_cap(r, number, head, f"ended with open findings: {listed}",
                                       f"Files flagged in more than one round: {files}. ")
     if state.review_extra:
-        r.set(review_cap_head="", review_cap_round="", review_extra=False)
+        with r.hold():
+            if owner_token.question(r.state(), "another-round") == owner_token.question(state, "another-round"):
+                r.set(review_cap_head="", review_cap_round="", review_extra=False)
     return 0
 
 
@@ -1725,8 +1735,9 @@ def close_run(r: core.Run, note: str, status: str) -> dict:
     if r.state().status != status:
         at = core.now()
         r.set(status=status, claimed=at, delivered=at if status == "delivered" else "")
-        if r.state().waiting != "owner":  # its questions are answered; an owner wait is never wiped here
-            core.release_wait(r)
+        with r.hold():
+            if r.state().waiting != "owner":  # its questions are answered; an owner wait is never wiped here
+                core.release_wait(r)
         r.journal("shipped", note)
     import learn
     return learn.write_scorecard(r, r.dir)
@@ -1948,6 +1959,7 @@ def parser() -> argparse.ArgumentParser:
                                  "(an owner's wait needs an Owner token)")
     s.add_argument("who", choices=["owner", "clarify", "clear"])
     s.add_argument("reason", nargs="?")
+    s.add_argument("--question", metavar="MARK", help=owner_token.QUESTION_HELP)
 
     keyed("intent", cmd_intent, "check intent.md: risk areas, tags, and 2-6 acceptance items")
 
@@ -2068,6 +2080,9 @@ def main(argv: list[str] | None = None) -> int:
         finally:
             if holder_key:
                 touch_holder(holder_key)
+    except owner_token.Closed as e:
+        print(f"REFUSED {e}")
+        return owner_token.LATE
     except core.Fail as e:
         print(f"FAIL {e}")
         return 1

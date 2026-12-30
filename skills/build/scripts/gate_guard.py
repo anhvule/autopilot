@@ -362,7 +362,7 @@ def verb_problem(main: Path, tokens: list[str]) -> str:
         return ""
     import owner_token
     import verification
-    key, verb = (*_positional(rest, "--note", "--base", "--layer", "--build"), "", "")[:2]
+    key, verb = (*_positional(rest, "--note", "--base", "--layer", "--build", "--question"), "", "")[:2]
     if command == "owner-token":
         line = owner_token.command(key or "<T>", verb or "<verb>")
         return f"a run cannot answer for the owner. Give them this line to type in their own terminal: `{line}`"

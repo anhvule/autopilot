@@ -44,10 +44,7 @@ def _record(r: core.Run, seen: dict, what: str, **more) -> None:
 
 
 def _park(r: core.Run, reason: str) -> int:
-    reason = " ".join(reason.split())  # a one-line state value, and a check's name can hold a line break
-    r.set(waiting="owner", waiting_reason=reason, waiting_since=core.now())
-    r.journal("blocked", f"waiting on owner: {reason}")
-    print(f"WAITING-OWNER {r.key} {reason}")
+    stale_base.park(r, " ".join(reason.split()))  # a one-line state value, and a check's name can hold a line break
     return 3
 
 
@@ -104,7 +101,9 @@ def _reopen(r: core.Run, seen: dict, what: str) -> int:
         # Only a delivery starts the Review rounds over, and the Verifier says what is one: a claim would be a way
         # out of the round cap.
         if new and verification.passing(r.main, r.key, head):
-            review_rounds.reset_cap(r, len(core.load_reviews(r)))
+            with r.hold():
+                if not r.state().review_cap_head:  # none was open when this began, so one is a question asked since
+                    review_rounds.reset_cap(r, len(core.load_reviews(r)))
     card = learn.write_scorecard(r, r.dir)
     way = (f"Run `harness sync {r.key}`" if conflicted
            else "Reproduce it here if you can, and fix it") + ". Then review the delta, and `checks`, `prove`, `pr` and `done`"

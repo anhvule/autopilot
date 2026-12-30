@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import contextlib
 import datetime as dt
+import fcntl
 import fnmatch
 import hashlib
 import json
@@ -16,6 +17,8 @@ import shlex
 import shutil
 import subprocess
 import tempfile
+import threading
+import time
 import tomllib
 from collections.abc import Callable
 from pathlib import Path
@@ -209,6 +212,44 @@ def excludes() -> list[str]:
 
 # ---------------------------------------------------------------- run folder and state
 
+STATE_WAIT = 5  # seconds. A holder needs a few milliseconds
+_HELD = threading.local()  # .folders: the run folders whose state this thread holds
+
+
+@contextlib.contextmanager
+def hold_state(folder: Path):
+    """Nobody else writes this run's state until the block ends, so what the block reads is still so when it writes.
+
+    For a read, a check and a write only: never while a command, git, a review or the owner is waited for. Every writer
+    takes it, and one block may be inside another. No other lock is taken inside it, so it cannot deadlock with one.
+    It locks the folder itself, which leaves no file. A process that dies lets go; one that hangs makes this a Fail.
+    """
+    folder.mkdir(parents=True, exist_ok=True)
+    fd = os.open(folder, os.O_RDONLY)
+    try:
+        held, this = _HELD.__dict__.setdefault("folders", set()), os.fstat(fd)[1:3]  # inode and device
+        if this in held:
+            yield
+            return
+        until = time.monotonic() + STATE_WAIT
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() > until:
+                    raise Fail(f"the state of {folder.name} was not written: another process has held it for "
+                               f"{STATE_WAIT} seconds. Try again; if it stays so, look for a harness command that hangs") from None
+                time.sleep(0.005)
+        held.add(this)
+        try:
+            yield
+        finally:
+            held.discard(this)
+    finally:
+        os.close(fd)
+
+
 class Run:
     def __init__(self, key: str, start: Path | None = None):
         self.key = key
@@ -231,8 +272,13 @@ class Run:
     def state(self) -> State:
         return read_state(self.state_path) if self.exists() else State()
 
+    def hold(self):
+        """`with r.hold():` when a write depends on what the state says. See `hold_state`."""
+        return hold_state(self.dir)
+
     def set(self, **values) -> None:
-        write_state(self.state_path, self.state().update(**values))
+        with self.hold():
+            write_state(self.state_path, self.state().update(**values))
 
     @property
     def root(self) -> Path:
@@ -355,13 +401,19 @@ def owning_command(key: str) -> str:
     return run_state.owner(key)
 
 
-def release_wait(r: "Run") -> None:
-    """End the wait that was just answered. A Retry cap it did not answer becomes the wait again."""
-    state = r.state()
-    if state.waiting_cap:
-        r.set(waiting="owner", waiting_reason=f"Retry cap: {state.saved(State.waiting_cap)}", waiting_since=now())
-    else:
-        r.set(waiting="", waiting_reason="", waiting_since="")
+def release_wait(r: "Run", about: str = "") -> None:
+    """End the wait that was just answered. A Retry cap it did not answer becomes the wait again.
+
+    `about` is how the reason of that wait starts: a wait for something else stays open.
+    """
+    with r.hold():
+        state = r.state()
+        if not state.waiting_reason.startswith(about):
+            return
+        if state.waiting_cap:
+            r.set(waiting="owner", waiting_reason=f"Retry cap: {state.saved(State.waiting_cap)}", waiting_since=now())
+        else:
+            r.set(waiting="", waiting_reason="", waiting_since="")
 
 
 def active_runs(main: Path) -> list[State]:

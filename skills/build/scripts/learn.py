@@ -195,6 +195,8 @@ def cmd_owner(a) -> int:
     """
     if a.build and a.kind != owner_token.ACCEPT:
         raise core.Usage("--build is for accept-retry-pass")
+    if a.question is not None and a.kind != "another-round":
+        raise core.Usage("--question goes with another-round")
     own = {"device-result": cmd_device_result, owner_token.WAIVE: cmd_waive, owner_token.ACCEPT: cmd_accept_retry_pass}
     if a.kind in own:
         return own[a.kind](a)
@@ -216,20 +218,22 @@ def with_token(a, given: dict) -> int:
     """`go`, `redirect`, `stop`, `another-round` and `fix`."""
     r, _ = run_dir(a.key)
     now = {}
+    at_once = a.question is not None
     if a.kind == "another-round":
-        now = {"question": owner_token.question(r.state(), a.kind)}
+        now = {"question": a.question if at_once else owner_token.question(r.state(), a.kind)}
         if not now["question"]:
             raise core.Usage("no review round is waiting on the owner")
     if a.kind in diagnosis.ANSWERS:
         diagnosis.answerable(r.require(), a.kind)  # a gate is only answered on a live run
     if a.kind == "go":
         now = {"read": diagnosis.fingerprint(r)}
-    with owner_token.use(r, a.kind, given, now) as said:
+    with owner_token.use(r, a.kind, given, now, at_once) as said:
         blocked = ""
         if a.kind in diagnosis.ANSWERS:
             blocked = diagnosis.answer(r, a.kind, said["words"], said.get("base", ""))  # a refused `go` records nothing
         if a.kind == "another-round":
-            review_rounds.allow_round(r)
+            with owner_token.still_asked(r, a.kind, now["question"], at_once):
+                review_rounds.allow_round(r)
         if a.kind == "fix":
             owner_fix.record(r, said)
     return record_event(a.key, a.kind, said, blocked)
@@ -243,10 +247,12 @@ def record_event(key: str, kind: str, said: dict, blocked: str = "") -> int:
     if kind not in diagnosis.ANSWERS:  # the gate has already journaled its answer
         with (d / "journal.md").open("a") as f:
             f.write(f"- {ev['at']} **found** owner {kind}: {ev['text']} (missed by {ev['layer'] or '-'})\n")
-    state = core.read_state(d / "state.yaml")
-    if kind == "fix" and state.status in core.FINISHED_STATUSES:
-        # A fix round makes the run active again, so the main-checkout guard and `done` apply to it.
-        core.write_state(d / "state.yaml", state.update(status="work"))
+    if kind == "fix":
+        with core.hold_state(d):
+            state = core.read_state(d / "state.yaml")
+            if state.status in core.FINISHED_STATUSES:
+                # A fix round makes the run active again, so the main-checkout guard and `done` apply to it.
+                core.write_state(d / "state.yaml", state.update(status="work"))
     if kind == "fix" and r.exists():
         path = d / "reports" / "reviews.json"
         count = len(json.loads(path.read_text())) if path.is_file() else 0
@@ -837,6 +843,7 @@ def register(sub) -> None:
     s.add_argument("--build", help="for accept-retry-pass: the build `done` names")
     s.add_argument("--base", choices=diagnosis.hotfix.BASES,
                    help="for go: build the fix on this base instead of the one the Diagnosis proposes")
+    s.add_argument("--question", metavar="MARK", help=f"for another-round, {owner_token.QUESTION_HELP}")
     s.add_argument("--layer", choices=LAYERS, help="the layer that should have caught it; `review` on a change request drafts a review check")
     s.set_defaults(fn=cmd_owner)
 
