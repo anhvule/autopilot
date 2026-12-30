@@ -19,6 +19,7 @@ Autopilot gets three commands that a program can use: `start`, `status --json` a
 | 03 | [`autopilot start`](issues/03-autopilot-start.md) | autopilot | 01 |
 | 04 | [Roci's harness pack calls Autopilot](issues/04-roci-pack-calls-autopilot.md) | the Roci home | 01, 02, 03 |
 | 05 | [`harness wait <T> clear` settles one question](issues/05-wait-clear-settles-one-question.md) | autopilot | 02 |
+| 06 | [`go` and `redirect` end only the wait they answer](issues/06-go-and-redirect-settle-one-question.md) | autopilot | 05 |
 
 02 and 03 can be built at the same time, but both add a command in `autopilot/autopilot.py`, so the second to land merges the first.
 
