@@ -5,24 +5,22 @@
 - **Start:** a `harness-build` goal runs `autopilot start <T>`. A refusal reaches the owner with its reason, and the goal is parked.
 - **Follow:** a trigger reads `autopilot status --json` and turns each change into one event with a key that never repeats, so a restart sends nothing twice. A `version` it does not know is an error the owner sees.
 - **Ask:** a blocked ticket with a `question` becomes a Roci question with that button. The tap runs `autopilot answer`. An answer that came too late is said to be too late. A blocked ticket with no `question` is a message with the reason and the terminal command.
-- **End:** `delivered` ends the goal with the PR and the Verdict. `failed` and `lost` park it with the reason.
+- **End:** `delivered` ends the goal with the PR, and the Verdict when there is one (only an investigation has one). `failed` and `lost` park it with the reason.
 - **A PR that goes red or conflicts after delivery** is told too, though its goal has ended.
 - **A ticket Autopilot picked up from Linear by itself** gets a goal of its own, so it reaches the owner in the same way.
-- **The direct build workers go.** `build-spendly` and `build-autopilot-test` are replaced. `build-cairn` is live and builds from GitHub issues, which Autopilot cannot read: see the open question.
+- **The direct build workers go.** `build-spendly` and `build-autopilot-test` are replaced. `build-cairn` stays as it is: it builds from GitHub issues, which Autopilot cannot read. Its builds still have no Verification.
 - Spendly and `cosmos-transit-backend` work because they are in Autopilot's config. The pack keeps no list of repos.
-
-**Open question for the owner, before this is built:** what happens to `build-cairn`? Leave it as it is until Autopilot can read GitHub issues (suggested; those builds then still have no Verification), or switch it off.
 
 **The owner's steps, after review:** the pack has been paused on purpose, because resuming it starts its unfinished builds again. Drop those builds first. Then resume the pack and restart Roci, each with the home's own commands. No agent does any of this without being asked.
 
 **Blocked by:** 01, 02, 03.
 
-**Status:** needs-info (the open question)
+**Status:** ready-for-agent
 
 - [ ] The pack's simulator tests cover: started, refused, blocked and answered by a tap, answered too late, blocked with no button, delivered, failed, and red after delivery
 - [ ] A restart in the middle of each of those sends nothing twice
 - [ ] A ticket that was picked up from Linear without Roci still reaches the owner
-- [ ] No worker in the pack starts `/harness:build`, apart from what the open question leaves
+- [ ] No worker in the pack starts `/harness:build`, apart from `build-cairn`, which is unchanged
 - [ ] Nothing in the pack reads Autopilot's ledger or a run folder
 - [ ] `roci test` passes for the pack
 - [ ] Owner: the old builds are dropped, the pack is resumed, and one scratch ticket went from a Telegram message to a draft PR
