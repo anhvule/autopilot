@@ -71,6 +71,10 @@ for line in sys.stdin:
             harness.write_needs_you(r, "TEST_FAIL", 3, "boom")
         elif line == "round\\n":
             review_rounds.open_cap(r, 4, "def", "ended with open findings")
+        elif line == "run cap\\n":
+            harness.main(["wait", {KEY!r}, "owner", "run cap: tokens"])
+        elif line == "hub\\n":
+            harness.main(["wait", {KEY!r}, "clarify", "Q1 which unit?"])
     print("asked", flush=True)
 """
 ASKED = {
@@ -94,16 +98,18 @@ def in_process(cmd, **_):
 
 class InProcess(unittest.TestCase):
     """A real run, and commands of the harness in this process."""
+    FILES: dict = {}
+    INIT = ("init", KEY)
 
     def setUp(self):
-        self.r = Repo()
+        self.r = Repo(files=self.FILES)
         self.addCleanup(self.r.close)
         env = patch.dict(os.environ, {**self.r.env, "HARNESS_HEARTBEAT_SECONDS": "0"})
         env.start()
         self.addCleanup(env.stop)
         self.addCleanup(os.chdir, os.getcwd())
         os.chdir(self.r.main)
-        self.assertEqual(self.r.h("init", KEY)[0], 0)
+        self.assertEqual(self.r.h(*self.INIT)[0], 0)
         self.run_ = core.Run(KEY)
 
     def tokens(self):
@@ -128,7 +134,9 @@ class InProcess(unittest.TestCase):
         return proc
 
 
-class Interleaved(InProcess):
+class Interleaving(InProcess):
+    """What puts a question of a second process at every moment of a command."""
+
     def setUp(self):
         super().setUp()
         self.asker = self.background(ASKER)
@@ -212,6 +220,8 @@ class Interleaved(InProcess):
     def cli(self, *args):
         return lambda: harness.main(list(args))
 
+
+class Interleaved(Interleaving):
     def test_wait_clear(self):
         def after(kind, code):
             self.assertIn(code, (0, 3))
