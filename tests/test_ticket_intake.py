@@ -5,17 +5,17 @@ import os
 import sys
 import tempfile
 import unittest
-import urllib.error
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 from support import CONTRACT, PLUGIN, Repo
 
 sys.path.insert(0, str(PLUGIN / "autopilot"))
 import autopilot as ap  # noqa: E402
 
-FIXTURE = Path(__file__).resolve().parent / "fixtures" / "linear" / "fenced-issue.json"
+FIXTURE = Path(__file__).resolve().parent / "fixtures" / "tickets" / "fenced-issue.json"
 DASH = "\u2014"
 CLEAN_FENCED = (
     f"# JAC-6 {DASH} The home screen shows the month total\n\n"
@@ -25,7 +25,7 @@ CLEAN_FENCED = (
 
 
 def issue_payload(identifier, title, description):
-    return {"data": {"issue": {"identifier": identifier, "title": title, "description": description}}}
+    return {"id": identifier, "title": title, "description": description}
 
 
 class TicketCommand(unittest.TestCase):
@@ -33,43 +33,22 @@ class TicketCommand(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         os.environ["HARNESS_HOME"] = self.tmp.name
-        os.environ["LINEAR_API_KEY"] = "test-key"
         self.addCleanup(os.environ.pop, "HARNESS_HOME", None)
-        self.addCleanup(os.environ.pop, "LINEAR_API_KEY", None)
 
     def run_ticket(self, *args, payload):
+        """`autopilot ticket` on a tracker that gives this for the issue, or raises it."""
         dest = Path(self.tmp.name) / "contract.md"
-        seen = {}
-
-        def open_url(req, timeout=30):
-            seen["url"] = req.full_url
-            seen["body"] = json.loads(req.data.decode())
-            buf = io.BytesIO(json.dumps(payload).encode())
-
-            class Resp:
-                def __enter__(self):
-                    return buf
-
-                def __exit__(self, *exc):
-                    return False
-
-            return Resp()
-
+        issue = Mock(side_effect=[payload])
         out, err = io.StringIO(), io.StringIO()
-        with redirect_stdout(out), redirect_stderr(err), patch("tracker.urllib.request.urlopen", open_url):
-            try:
-                code = ap.main(["ticket", *args, "--contract", str(dest)])
-            except SystemExit as e:
-                code = e.code if isinstance(e.code, int) else 1
-        return code, out.getvalue(), err.getvalue(), dest, seen
+        with redirect_stdout(out), redirect_stderr(err):
+            code = ap.main(["ticket", *args, "--contract", str(dest)], SimpleNamespace(tracker=SimpleNamespace(issue=issue)))
+        return code, out.getvalue(), err.getvalue(), dest, issue
 
     def test_a_fenced_issue_is_written_clean(self):
         payload = json.loads(FIXTURE.read_text())
         code, out, err, dest, seen = self.run_ticket("jac-6", payload=payload)
         self.assertEqual(code, 0, err)
-        self.assertEqual(seen["url"], ap.Linear.URL)
-        self.assertEqual(seen["body"]["variables"]["i"], "JAC-6")
-        self.assertIn("issue", seen["body"]["query"])
+        seen.assert_called_once_with("JAC-6")
         self.assertEqual(dest.read_text(), CLEAN_FENCED)
         self.assertNotIn("```", dest.read_text())
         self.assertNotIn("`", dest.read_text())
@@ -139,35 +118,19 @@ class TicketCommand(unittest.TestCase):
         )
 
     def test_a_missing_issue_writes_nothing(self):
-        code, _out, err, dest, seen = self.run_ticket("jac-9", payload={"data": {"issue": None}})
+        code, _out, err, dest, seen = self.run_ticket("jac-9", payload=None)
         self.assertEqual(code, 1, err)
         self.assertIn("JAC-9", err)
         self.assertFalse(dest.exists())
-        self.assertEqual(seen["body"]["variables"]["i"], "JAC-9")
+        seen.assert_called_once_with("JAC-9")
 
-    def test_a_network_error_writes_nothing(self):
-        dest = Path(self.tmp.name) / "contract.md"
-
-        def open_url(req, timeout=30):
-            raise urllib.error.URLError("timed out")
-
-        out, err = io.StringIO(), io.StringIO()
-        with redirect_stdout(out), redirect_stderr(err), patch("tracker.urllib.request.urlopen", open_url):
-            try:
-                code = ap.main(["ticket", "JAC-6", "--contract", str(dest)])
-            except SystemExit as e:
-                code = e.code if isinstance(e.code, int) else 1
-        self.assertEqual(code, 1, err.getvalue())
-        self.assertIn("timed out", err.getvalue())
-        self.assertNotIn("Traceback", err.getvalue())
-        self.assertFalse(dest.exists())
-
-    def test_a_linear_error_writes_nothing(self):
-        code, _out, err, dest, _seen = self.run_ticket(
-            "JAC-6", payload={"errors": [{"message": "authentication required"}]})
-        self.assertEqual(code, 1, err)
-        self.assertIn("authentication required", err)
-        self.assertFalse(dest.exists())
+    def test_a_tracker_that_cannot_be_read_writes_nothing(self):
+        for error in (OSError("timed out"), RuntimeError("authentication required")):
+            code, _out, err, dest, _seen = self.run_ticket("JAC-6", payload=error)
+            self.assertEqual(code, 1, err)
+            self.assertIn(str(error), err)
+            self.assertNotIn("Traceback", err)
+            self.assertFalse(dest.exists())
 
 
 class InitCopiesContract(unittest.TestCase):

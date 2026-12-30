@@ -2287,45 +2287,6 @@ class Loop(unittest.TestCase):
         line = entry.split("cleaned.")[0] + "cleaned"  # claimed → … → cleaned
         self.assertEqual([s for s in sorted(STATUSES) if s not in line and f"{s} means" not in entry], [])
 
-    # Linear's history
-    def linear(self, pages):
-        """A client whose issue has these pages of history, newest first, as Linear gives them."""
-        def page(n):
-            return {"nodes": pages[n], "pageInfo": {"hasNextPage": n + 1 < len(pages), "endCursor": str(n + 1)}}
-
-        def q(query, variables):
-            self.asked.append(variables)
-            if "after" in query:
-                return {"issue": {"history": page(int(variables["a"]))}}
-            return {"issues": {"nodes": [{
-                "identifier": "IOS-1", "title": "t", "description": "d", "createdAt": "2026-01-01", "creator": {"id": "me"},
-                "state": {"type": "unstarted"}, "assignee": {"id": "me"}, "team": {"key": "IOS"}, "history": page(0),
-                "inverseRelations": {"nodes": []}}]}}
-        self.asked, client = [], ap.Linear(token="fake")
-        client.q = q
-        return client
-
-    MOVE = {"createdAt": "2026-03-01", "updatedDescription": None, "descriptionUpdatedBy": None}
-
-    def edit(self, at, *who): return {"createdAt": at, "updatedDescription": True, "descriptionUpdatedBy": [{"id": w} for w in who]}
-
-    def last_editor(self, *pages): return self.linear(pages).candidates("me")[0]["description_history"][-1]["editor"]
-
-    def test_an_edit_older_than_fifty_entries_is_still_the_last_edit(self):
-        self.assertEqual(self.last_editor([self.MOVE] * 50, [self.MOVE] * 50, [self.edit("2026-02-01", "mate")]), "mate")
-        self.assertEqual([v.get("a") for v in self.asked], [None, "1", "2"])
-
-    def test_history_is_read_only_as_far_as_the_newest_edit(self):
-        self.assertEqual(self.last_editor([self.edit("2026-02-02", "me"), self.edit("2026-02-01", "mate")], [self.MOVE]), "me")
-        self.assertEqual(len(self.asked), 1)
-
-    def test_no_edit_on_any_page_means_the_creator(self):
-        self.assertEqual(self.last_editor([self.MOVE] * 50, [self.MOVE]), "me")
-
-    def test_an_edit_by_several_people_or_nobody_named_is_not_the_owners(self):
-        self.assertNotEqual(self.last_editor([self.edit("2026-02-01", "me", "mate")]), "me")
-        self.assertNotEqual(self.last_editor([{**self.edit("2026-02-01"), "descriptionUpdatedBy": None}]), "me")
-
     def test_run_used_at_reads_the_runs_lock_file(self):
         with tempfile.TemporaryDirectory() as repo:
             real = ap.Real.__new__(ap.Real)
@@ -3538,62 +3499,17 @@ class Start(unittest.TestCase):
                          [("IOS-1", "running"), ("IOS-2", "running"), ("IOS-3", "cleaned")])
         self.assertEqual({path for path, _ in self.site.asked}, {"/rest/api/3/search/jql"})
         self.assertEqual((self.site.moved, self.d.notes), ([], []))
-
-    # on the shape Linear returns
-    def linear(self, pages=None, **wrong):
-        """Deps whose one ticket comes from Linear's own answer. A field the query does not ask for is not in it."""
-        def page(n):
-            return {"nodes": pages[n], "pageInfo": {"hasNextPage": n + 1 < len(pages), "endCursor": str(n + 1)}}
-
-        def q(query, variables):
-            if "after" in query:
-                return {"issue": {"history": page(int(variables["a"]))}}
-            self.assertEqual(variables, {"i": "IOS-1"})
-            return {"issue": {name: value for name, value in node.items() if re.search(rf"\b{name}\b", query)}}
-        pages = pages or [[{"createdAt": "2026-03-01", "updatedDescription": None, "descriptionUpdatedBy": None}]]
-        node = {"identifier": "IOS-1", "title": "t", "description": ticket(1)["description"], "createdAt": "2026-01-01",
-                "archivedAt": None, "creator": {"id": "me"}, "state": {"type": "unstarted"}, "assignee": {"id": "me"},
-                "team": {"key": "IOS"}, "history": page(0), "inverseRelations": {"nodes": []}, **wrong}
-        client, deps = ap.Linear(token="fake"), Fake()
-        client.q = q
-        deps.candidate = client.candidate
-        return deps
-
-    def test_the_issue_it_reads_from_linear_has_every_field_the_checks_need(self):
-        def edit(*who): return {"createdAt": "2026-02-01", "updatedDescription": True, "descriptionUpdatedBy": [{"id": w} for w in who]}
-        move = {"createdAt": "2026-03-01", "updatedDescription": None, "descriptionUpdatedBy": None}
-
-        def blocks(kind, state): return {"nodes": [{"type": kind, "issue": {"identifier": "IOS-9", "state": {"type": state}}}]}
-        for reason, how in {
-            "": {}, " ": {"pages": [[edit("me")]], "creator": {"id": "mate"}},
-            "  ": {"inverseRelations": blocks("blocks", "completed")}, "   ": {"inverseRelations": blocks("related", "started")},
-            "not-assigned-to-owner": {"assignee": None}, "ticket-closed": {"state": {"type": "canceled"}},
-            "state-is-triage": {"state": {"type": "triage"}}, "ticket-archived": {"archivedAt": "2026-03-01"},
-            "no-ready-marker": {"description": None}, "last-edit-not-owner": {"pages": [[edit("mate")]]},
-            "last-edit-not-owner ": {"pages": [[move] * 50, [move] * 50, [edit("mate")]]},
-            "last-edit-not-owner  ": {"pages": [[edit("me", "mate")]]}, "last-edit-not-owner   ": {"creator": None},
-            "no-repo": {"team": {"key": "ZZZ"}}, "blocked-by-IOS-9": {"inverseRelations": blocks("blocks", "started")},
-        }.items():
-            with self.subTest(reason, how=how):
-                if self.requests.exists():
-                    self.ask_away()
-                code, said = self.start(deps=self.linear(**how))
-                if reason.strip():
-                    self.assertEqual((code, self.waiting()), (self.REFUSED, []), said)
-                    self.assertIn(f"[{reason.strip()}]", said)
-                else:
-                    self.assertEqual((code, self.waiting()), (self.DONE, ["IOS-1"]), said)
-
-    def test_a_ticket_linear_does_not_know(self):
-        """Linear answers that with an error, not with nothing. Any other error is no answer about the ticket."""
-        client = ap.Linear(token="fake")
-        for said in ("Entity not found: Issue", "Entity not found: Issue - Could not find referenced Issue."):
-            with mock.patch.object(client, "q", side_effect=RuntimeError(said)):
-                self.assertIsNone(client.candidate("IOS-1"))
-        with mock.patch.object(client, "q", return_value={"issue": None}):
-            self.assertIsNone(client.candidate("IOS-1"))
-        with mock.patch.object(client, "q", side_effect=RuntimeError("Authentication required")), self.assertRaises(RuntimeError):
-            client.candidate("IOS-1")
+        self.d.states["IOS-2"].update(status="claimed-done", pr="https://x/7", done=True)  # and it finishes as any other
+        self.once()
+        self.assertEqual(self.status("IOS-2"), "delivered")
+        self.d.prs["https://x/7"], self.d.terminal.windows["IOS-2"]["status"] = "MERGED", "idle"
+        self.once()
+        self.d.archived.add("IOS-2")
+        self.d.states["IOS-2"] = None
+        self.once()
+        self.assertEqual(self.status("IOS-2"), "cleaned")
+        self.assertEqual({path for path, _ in self.site.asked}, {"/rest/api/3/search/jql"})
+        self.assertEqual(self.site.moved, [])
 
     def test_the_skill_describes_it(self):
         doc = (ap.PLUGIN / "skills" / "autopilot" / "SKILL.md").read_text()
