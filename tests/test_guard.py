@@ -122,10 +122,13 @@ class Guard(unittest.TestCase):
 
     def test_tracker_and_chat_writes_are_refused_inside_a_run(self):
         for tool in ("mcp__linear__save_issue", "mcp__claude_ai_Linear__create_comment",
-                     "mcp__slack__post_message", "mcp__plugin_x_slack__send_message"):
+                     "mcp__slack__post_message", "mcp__plugin_x_slack__send_message", "mcp__jira__jira_update_issue",
+                     "mcp__claude_ai_Atlassian__editJiraIssue", "mcp__atlassian__addCommentToJiraIssue",
+                     "mcp__atlassian__transitionJiraIssue", "mcp__atlassian__createJiraIssue"):
             self.assertTrue(self.blocked(tool, {})[0], tool)
         for tool in ("mcp__linear__get_issue", "mcp__linear__list_issues", "mcp__slack__search_messages",
-                     "mcp__other__save_thing"):
+                     "mcp__other__save_thing", "mcp__jira__jira_get_issue", "mcp__claude_ai_Atlassian__getJiraIssue",
+                     "mcp__atlassian__searchJiraIssuesUsingJql"):
             self.assertFalse(self.blocked(tool, {})[0], tool)
         self.assertFalse(self.blocked("mcp__linear__save_issue", {}, cwd="/tmp")[0])
 
@@ -144,6 +147,8 @@ class Guard(unittest.TestCase):
         self.assertTrue(self.blocked("Bash", {"command": "curl https://example.com"}, cwd=session)[0])
         self.assertTrue(self.blocked("mcp__slack__post_message", {}, cwd=session)[0])
         self.assertTrue(self.blocked("mcp__linear__save_issue", {}, cwd=session)[0])
+        self.assertTrue(self.blocked("mcp__atlassian__editJiraIssue", {}, cwd=session)[0])
+        self.assertFalse(self.blocked("mcp__atlassian__getJiraIssue", {}, cwd=session)[0])
         self.assertFalse(self.blocked("Read", {"file_path": str(session / "x")}, cwd=session)[0])
         self.assertFalse(self.blocked("mcp__slack__search_messages", {}, cwd=session)[0])
         self.assertFalse(self.blocked("Write", {"file_path": "/tmp/x"}, cwd="/tmp")[0])

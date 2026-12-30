@@ -15,7 +15,7 @@ shadow.log · cost.log · slack_pulled_at · tower.lock · updates.json (place i
 drafts/. It reads the Autopilot's ledger and never
 writes it, and starts nothing without a tap. Slack my_work notices carry a drafted reply with Send /
 Don't send (first outward write per ADR 0003: only a Send tap posts) plus a Run button that starts a
-hub task; Linear new-work is notice-only (builds still need an Owner's edit). Slack mentions +
+hub task (builds still need an Owner's edit). Slack mentions +
 configured channels are pulled on a 15-minute cadence (keys are channel ids; search uses
 `slack_mention`, not is:mention; history `oldest` is slack_pulled_at), sorted by Haiku into my_work or silent,
 checked once and kept nowhere (no inbox). Every survivor goes: Tower rules (script) → check against
@@ -58,7 +58,6 @@ sys.path.insert(0, str(PLUGIN / "skills" / "build" / "scripts"))
 import core  # noqa: E402  (reads only: Tower writes a run folder only through `harness`, on a tap)
 import keychain  # noqa: E402
 import owner_token  # noqa: E402
-import tracker  # noqa: E402
 from markers import (  # noqa: E402
     TOWER_READONLY_TOOLS,
     TOWER_SESSION_MARKER,
@@ -215,7 +214,7 @@ def clarify_events(patterns: list[str]) -> list[dict]:
     return out
 
 
-def still_true(event: dict, ledger_path: Path, *, slack=None, linear=None) -> bool:
+def still_true(event: dict, ledger_path: Path, *, slack=None) -> bool:
     """Check against the real state just before sending: a stale event is dropped."""
     if event["source"] == "clarify":
         return any(q["id"] == event["qid"] and q.get("status") == "NEEDS-OWNER"
@@ -225,8 +224,6 @@ def still_true(event: dict, ledger_path: Path, *, slack=None, linear=None) -> bo
         return rec.get("status") == event["status"]
     if event["source"] == "slack":
         return _slack_still_true(event, slack)
-    if event["source"] == "linear":
-        return _linear_still_true(event, linear)
     return True
 
 
@@ -245,22 +242,6 @@ def _slack_still_true(event: dict, slack) -> bool:
         return False
     want = event.get("msg_text")
     if want is not None and (msg.get("text") or "") != want:
-        return False
-    return True
-
-
-def _linear_still_true(event: dict, linear) -> bool:
-    """Re-fetch: issue still exists and is still unstarted/backlog notice fodder."""
-    if linear is None:
-        return False
-    try:
-        issue = linear.issue(event["ticket"])
-    except Exception:
-        return False
-    if not issue:
-        return False
-    st = issue.get("state_type")
-    if st is not None and st not in ("unstarted", "backlog"):
         return False
     return True
 
@@ -800,55 +781,6 @@ def slack_events(cfg: dict, client, sorter, seen, drafter=None) -> list[dict]:
     return out
 
 
-# ---------------------------------------------------------------- Linear new-work notices (no Run)
-
-def linear_events(client, seen) -> list[dict]:
-    """Notice-only new-work events. Never attach a Run button — builds need an Owner's edit."""
-    out = []
-    for t in client.pull():
-        tid = t["id"]
-        key = f"linear:{tid}"
-        if key in seen.keys:
-            continue
-        title = (t.get("title") or "").strip()
-        out.append({
-            "key": key, "source": "linear", "urgent": False,
-            "ticket": tid, "repo": "",
-            "text": f"new work · {tid}: {title}" if title else f"new work · {tid}",
-            "buttons": [],
-        })
-    return out
-
-
-class LinearNotice(tracker.Linear):
-    """Read-only Linear pull for Tower notices. Never claims, dispatches, or marks started."""
-
-    def pull(self) -> list[dict]:
-        """Assigned unstarted/backlog tickets as notice fodder — not Autopilot candidates."""
-        owner = os.environ.get("TOWER_LINEAR_OWNER", "")
-        if not owner:
-            return []
-        data = self.q(
-            """query($o:ID!){ issues(filter:{assignee:{id:{eq:$o}},
-               state:{type:{in:["unstarted","backlog"]}}}){
-               nodes{ identifier title state{type} } } }""", {"o": owner})
-        return [{"id": n["identifier"], "title": n.get("title") or "",
-                 "state_type": (n.get("state") or {}).get("type")}
-                for n in (data.get("issues") or {}).get("nodes") or []]
-
-    def issue(self, tid: str) -> dict | None:
-        """Re-fetch one issue for still_true (exists + still unstarted/backlog)."""
-        data = self.q(
-            """query($id:String!){ issues(filter:{identifier:{eq:$id}}, first:1){
-               nodes{ identifier title state{type} } } }""", {"id": tid})
-        nodes = (data.get("issues") or {}).get("nodes") or []
-        if not nodes:
-            return None
-        n = nodes[0]
-        return {"id": n["identifier"], "title": n.get("title") or "",
-                "state_type": (n.get("state") or {}).get("type")}
-
-
 # ---------------------------------------------------------------- the owner's chat only
 
 def from_owner(update: dict, chat_id: int) -> bool:
@@ -1136,7 +1068,7 @@ def mark_slack_pulled(now: float | None = None) -> None:
 
 
 def run_pass(cfg: dict, sender, shadow: bool = True, slack=None, sorter=None,
-             linear=None, drafter=None, now: float | None = None) -> list[str]:
+             drafter=None, now: float | None = None) -> list[str]:
     """One check-once pass. Returns what was sent (or, in shadow mode, would have been)."""
     d, ledger = tower_dir(), home() / "autopilot" / "ledger.json"
     rules, seen, sent = read_rules(d / "rules.toml"), Seen(d / "seen.log"), []
@@ -1145,11 +1077,8 @@ def run_pass(cfg: dict, sender, shadow: bool = True, slack=None, sorter=None,
         events = events + slack_events(cfg, slack, sorter or make_haiku_sorter(cfg), seen,
                                        drafter=drafter)
         mark_slack_pulled(now)
-    if linear is not None:
-        events = events + linear_events(linear, seen)
     for ev in events:
-        if ev["key"] in seen.keys or muted(ev, rules) or not still_true(
-                ev, ledger, slack=slack, linear=linear):
+        if ev["key"] in seen.keys or muted(ev, rules) or not still_true(ev, ledger, slack=slack):
             continue
         if shadow:
             d.mkdir(parents=True, exist_ok=True)
@@ -1245,7 +1174,7 @@ def load_config() -> dict:
 
 
 def main(argv: list[str] | None = None, sender=None, slack=None, sorter=None,
-         linear=None, drafter=None, slack_factory=None, token_lookup=None) -> int:
+         drafter=None, slack_factory=None, token_lookup=None) -> int:
     p = argparse.ArgumentParser(prog="tower.py", description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -1315,16 +1244,13 @@ def main(argv: list[str] | None = None, sender=None, slack=None, sorter=None,
         sender = sender or (None if shadow else Telegram())
         if slack is None and should_open_slack(cfg, token_lookup):
             slack = (slack_factory or Slack)()
-        if linear is None and (cfg.get("linear_notices") or os.environ.get("TOWER_LINEAR_OWNER")):
-            linear = LinearNotice()
         sorter = sorter or (make_haiku_sorter(cfg) if slack is not None else None)
         drafter = drafter or (make_reply_drafter(cfg) if slack is not None else None)
         taps = None if shadow else Taps(cfg, sender, slack)
         if taps:
             taps.recover()
         while True:
-            for line in run_pass(cfg, sender, shadow, slack=slack, sorter=sorter,
-                                 linear=linear, drafter=drafter):
+            for line in run_pass(cfg, sender, shadow, slack=slack, sorter=sorter, drafter=drafter):
                 print(("[shadow] " if shadow else "") + line)
             if taps:
                 taps.poll()

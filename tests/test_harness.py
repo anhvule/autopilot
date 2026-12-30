@@ -137,6 +137,19 @@ class PrBodyFile(LifecycleBase):
 
 
 class Lifecycle(LifecycleBase):
+    def test_a_run_folder_with_an_answer_from_linear_loads_and_finishes(self):
+        r = self.r
+        head = self.start()
+        (r.run_dir / "clarify.md").write_text(
+            "# ABC-1 clarify\n\n## Q1\n```yaml\nid: Q1\nstatus: ANSWERED\nblocking: true\ncontext: which unit?\noptions: A cents / B dollars\n"
+            "answer: B dollars\nsource: linear\nanswered: 2026-12-01T10:00:00+00:00\nanswered_by: owner\n```\n")
+        code, out = r.h("clarify", "ABC-1", "status")
+        self.assertEqual(code, 0, out)
+        self.assertIn("answer=B dollars", out)
+        self.deliver(head)
+        code, out = r.h("done", "ABC-1")
+        self.assertEqual(code, 0, out)
+
     def test_full_quick_run_reaches_done_and_cleans_up(self):
         r = self.r
         head = self.start()
@@ -1335,25 +1348,25 @@ class ClarifyAnswer(unittest.TestCase):
         journal = (r.run_dir / "journal.md").read_text()
         code, out = r.h(
             "clarify", "ABC-1", "answer", "Q1", "A cents",
-            "--by", "owner", "--source", "linear",
+            "--by", "owner", "--source", "jira",
         )
         self.assertNotEqual(code, 0, out)
         self.assertEqual((r.run_dir / "clarify.md").read_text(), before)
         self.assertEqual((r.run_dir / "journal.md").read_text(), journal)
         code, out = r.h(
             "clarify", "ABC-1", "answer", "Q1", "A cents",
-            "--by", "owner", "--source", "linear", "--replace",
+            "--by", "owner", "--source", "jira", "--replace",
         )
         self.assertEqual(code, 0, out)
         text = (r.run_dir / "clarify.md").read_text()
         self.assertIn("answer: A cents", text)
-        self.assertIn("source: linear", text)
+        self.assertIn("source: jira", text)
         self.assertNotIn("answer: B dollars", text)
         last = (r.run_dir / "journal.md").read_text().strip().splitlines()[-1]
         self.assertIn("A cents", last)
         self.assertIn("B dollars", last)
 
-    def test_source_is_session_linear_or_telegram(self):
+    def test_source_is_session_jira_or_telegram(self):
         r = self.r
         code, out = r.h(
             "clarify", "ABC-1", "answer", "Q1", "B dollars",
@@ -1368,6 +1381,13 @@ class ClarifyAnswer(unittest.TestCase):
         )
         self.assertEqual(code, 0, out)
         self.assertIn("source: telegram", (r.run_dir / "clarify.md").read_text())
+        self.assertIn("--source session|jira|telegram", r.h("clarify", "ABC-1", "answer", "Q1", "x")[1])
+
+    def test_the_old_source_linear_is_still_taken(self):
+        """`run-files.md` and older run folders have it."""
+        code, out = self.r.h("clarify", "ABC-1", "answer", "Q1", "B dollars", "--by", "owner", "--source", "linear")
+        self.assertEqual(code, 0, out)
+        self.assertIn("source: linear", (self.r.run_dir / "clarify.md").read_text())
 
     def test_answering_the_last_blocking_question_clears_the_wait(self):
         r = Repo()
@@ -1453,7 +1473,7 @@ class ClarifyAnswer(unittest.TestCase):
         before = (r.run_dir / "clarify.md").read_text()
         code, out = r.h(
             "clarify", "ABC-1", "answer", "Q1", "B dollars\nper the owner",
-            "--by", "owner", "--source", "linear",
+            "--by", "owner", "--source", "jira",
         )
         self.assertEqual(code, 2, out)
         self.assertIn("one line", out)
@@ -1465,7 +1485,7 @@ class ClarifyAnswer(unittest.TestCase):
         skill = (PLUGIN / "skills" / "build" / "SKILL.md").read_text()
         questions = skill.split("5. **Questions.**", 1)[1].split("6. **Build**", 1)[0]
         self.assertIn(
-            'harness clarify <T> answer <Qn> "<text>" --by owner --source session|linear|telegram',
+            'harness clarify <T> answer <Qn> "<text>" --by owner --source session|jira|telegram',
             questions,
         )
         self.assertRegex(questions, r"(?i)never .{0,80}hand")

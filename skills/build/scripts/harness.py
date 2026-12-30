@@ -619,7 +619,7 @@ def answer_clarify(r: core.Run, path: Path, qs: list[dict], a) -> int:
     text = (a.text or "").strip()
     who = (a.by or "").strip()
     if not (qid and text and who and a.source):
-        raise core.Usage('clarify answer needs <Qn> "<text>" --by <who> --source session|linear|telegram')
+        raise core.Usage('clarify answer needs <Qn> "<text>" --by <who> --source session|jira|telegram')
     if any(c in text + who for c in "\n\r"):
         raise core.Usage("the answer and --by are one line; join line breaks with spaces")
     found = next((q for q in qs if q["id"] == qid), None)
@@ -1980,8 +1980,8 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--assumed")
     s.add_argument("--stage", default="work")
     s.add_argument("--by", help="who answered")
-    s.add_argument("--source", choices=["session", "linear", "telegram"],
-                   help="where the answer came from")
+    s.add_argument("--source", choices=["session", "jira", "telegram", "linear"],
+                   help="where the answer came from; `linear` is from before Jira")
     s.add_argument("--replace", action="store_true",
                    help="replace an answer; the journal keeps the old text")
 

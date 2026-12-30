@@ -112,30 +112,33 @@ class SharedHelpers(unittest.TestCase):
     def test_the_keychain_access_and_the_tracker_client_are_written_once(self):
         self.assertEqual({at.split(":")[0] for at in found(lambda n: strings(n)[:1] == ["security"])},
                          {"skills/build/scripts/keychain.py"})
-        self.assertEqual([at.split(":")[0] for at in found(
-            lambda n: isinstance(n, ast.Constant) and str(n.value).startswith("https://api.linear.app"))],
-            ["skills/build/scripts/tracker.py"])
+        self.assertEqual({at.split(":")[0] for at in found(lambda n: isinstance(n, ast.Constant) and "/rest/api/" in str(n.value))},
+                         {"skills/build/scripts/tracker.py"})
 
-    def test_autopilot_and_tower_use_the_shared_client(self):
-        for folder, name in (("autopilot", "Linear"), ("tower", "LinearNotice")):
-            p = python(f"import sys; sys.path.insert(0, '../../../{folder}'); import {folder}, tracker; "
-                       f"c = {folder}.{name}; print(issubclass(c, tracker.Linear), c.q is tracker.Linear.q, "
-                       f"c.__init__ is tracker.Linear.__init__)")
-            self.assertEqual(p.stdout.split(), ["True"] * 3, p.stderr)
+    def test_no_program_asks_for_a_linear_key(self):
+        """Jira is the one tracker. The word stays only as a value that old records have."""
+        self.assertEqual(found(lambda n: isinstance(n, ast.Constant) and isinstance(n.value, str)
+                               and re.search(r"linear_|harness-linear|linear\.app", n.value, re.I)), [])
+        self.assertFalse(hasattr(tracker, "Linear"))
+
+    def test_autopilot_uses_the_shared_client(self):
+        p = python("import sys; sys.path.insert(0, '../../../autopilot'); import autopilot, tracker; c = autopilot.jira.Jira; "
+                   "print(issubclass(c, tracker.Jira), c.ask is tracker.Jira.ask, c.__init__ is tracker.Jira.__init__)")
+        self.assertEqual(p.stdout.split(), ["True"] * 3, p.stderr)
 
     def test_a_token_comes_from_the_caller_then_the_environment_then_the_keychain(self):
         with patch.object(keychain, "secret", side_effect=lambda service: f"stored {service}"):
-            with patch.dict(os.environ, {"LINEAR_API_KEY": "from-env"}):
-                self.assertEqual(tracker.Linear("given").key, "given")
-                self.assertEqual(tracker.Linear().key, "from-env")
+            with patch.dict(os.environ, {"HARNESS_JIRA_TOKEN": "from-env"}):
+                self.assertEqual(tracker.Jira({}, "given").token, "given")
+                self.assertEqual(tracker.Jira({}).token, "from-env")
             with patch.dict(os.environ):
-                os.environ.pop("LINEAR_API_KEY", None)
-                self.assertEqual(tracker.Linear().key, "stored harness-linear")
+                os.environ.pop("HARNESS_JIRA_TOKEN", None)
+                self.assertEqual(tracker.Jira({}).token, "stored harness-jira")
 
     def test_no_security_tool_means_no_secret(self):
         for error in (FileNotFoundError, PermissionError):
             with patch("keychain.subprocess.run", side_effect=error):
-                self.assertEqual(keychain.secret("harness-linear"), "")
+                self.assertEqual(keychain.secret("harness-jira"), "")
 
 
 if __name__ == "__main__":

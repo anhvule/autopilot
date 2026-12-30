@@ -58,7 +58,7 @@ Open a new terminal and run it from the target repo.
 
 ## Autopilot and Tower
 
-Autopilot and Tower are present in-tree (not deferred). Verify local config with `python3 autopilot/autopilot.py check` and `python3 tower/tower.py check` before relying on live Linear, Telegram, or Slack. Autopilot has already run against live Linear. What 0.7.62 changed, recovery after a crash and reading long or grouped description history, is tested on fakes only so far.
+Autopilot and Tower are present in-tree (not deferred). Verify local config with `python3 autopilot/autopilot.py check` and `python3 tower/tower.py check` before relying on live Jira, Telegram, or Slack. Autopilot has run real tickets, but not from live Jira yet: reading and moving Jira issues, and recovery after a crash, are tested on fakes only so far.
 
 **Autopilot** (`autopilot/autopilot.py`): `check` · `run` [`--once`] [`--dry-run`] · `status` · `adopt <T>` · `reset <T>` · `extend <T>` `--tokens <n>` | `--hours <n>` · `start <T>` asks for one ready ticket now. State under `~/.harness/autopilot/`. Picks Owner's-edit tickets, claims them in the ledger, drives builds through tmux, and runs the Verifier on each run that claims done. It tells you once when a delivered PR goes red in CI or conflicts with its base, and sends it back to its idle run, at most twice before it is yours; that has run on fakes only, not yet live. A run that reaches its repo's `token_cap` or `hours_cap` is told to stop and waits on you; it is never killed (also on fakes only so far). A repo that sets none gets caps computed from its finished runs; `check` shows them, `0` switches one off, and `extend` raises one ticket's. Skill surface: [`/harness:autopilot`](skills/autopilot/SKILL.md).
 

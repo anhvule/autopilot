@@ -70,6 +70,9 @@ class Jira(unittest.TestCase):
         env = patch.dict(os.environ, {"HARNESS_HOME": home.name, "HARNESS_JIRA_TOKEN": TOKEN})
         env.start()
         self.addCleanup(env.stop)
+        real = patch("keychain.secret", side_effect=AssertionError("a test read the real Keychain"))
+        real.start()
+        self.addCleanup(real.stop)
         web = patch("tracker.urllib.request.urlopen", self.jira.urlopen)
         web.start()
         self.addCleanup(web.stop)
@@ -317,6 +320,13 @@ class Command(Jira):
         self.assertEqual(core.parse_contract(dest.read_text())["acceptance"], ["The screen says hello", "It works offline"])
         self.assertEqual(reality.table_data(reality.section_body(dest.read_text(), "repo reality")),
                          [["Greeting screen", "App/Greeting.swift:12"], ["Phrase store", f"MISSING {DASH} prerequisite: IOS-9"]])
+
+    def test_with_no_jira_in_the_config_it_names_what_is_missing_and_asks_nobody(self):
+        """An old Linear key is no way around it."""
+        with patch.dict(os.environ, {"LINEAR_API_KEY": "old"}), patch("keychain.secret", side_effect=AssertionError("asked")):
+            code, out, err, dest = self.ticket("IOS-1", config='owner = "me"\n')
+        self.assertEqual((code, out, dest.exists(), self.jira.asked), (1, "", False, []))
+        self.assertIn("[jira] site in config.toml", err)
 
     def test_an_unknown_key_and_jira_out_of_reach_write_nothing(self):
         code, _, err, dest = self.ticket("IOS-404")
