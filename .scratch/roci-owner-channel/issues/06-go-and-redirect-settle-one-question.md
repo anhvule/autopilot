@@ -47,3 +47,6 @@ Found while building [05](05-wait-clear-settles-one-question.md), where the tabl
 - When the question changes while Autopilot has the ticket as blocked, its notice still names the old one. As before, for every run.
 - A `go` that is refused at the write may have moved the worktree to its base already. The next `go` moves it again.
 - Two answers with the same verb on the same Diagnosis cannot be told apart, so the second is just applied again.
+- The gate's own wait is known by its exact reason, `diagnosis`, as `references/investigate.md` has it. When a run words it otherwise and records it after the token was made, it stays open after the answer, and the owner clears it: with a tap after a `go`, from a terminal after a `redirect`. Recorded before the token, any wording ends.
+- When a plain question is asked after Autopilot already told the owner about the gate, Roci and Tower have no button for it once the `go` is applied, because their notice names the old question. The owner clears it from a terminal. A run cap has its button. (Read in the code, not tried.)
+- No test would notice if the check for a later answer compared only the verb and not the Diagnosis it was for.
