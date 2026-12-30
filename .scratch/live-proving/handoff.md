@@ -13,7 +13,7 @@ Read this, then [the plan](../../docs/plans/2026-12-live-proving.md), then only 
 | roci-owner-channel [03](../roci-owner-channel/issues/03-autopilot-start.md), `start` | Done |
 | roci-owner-channel [04](../roci-owner-channel/issues/04-roci-pack-calls-autopilot.md), Roci's pack | Built and in the Roci home, paused. **The owner's steps are next**: `packs/harness/NOTES.md` there. The owner's `build-cairn` worker stays as it is |
 | roci-owner-channel [05](../roci-owner-channel/issues/05-wait-clear-settles-one-question.md), a small gap in `wait clear` | Done |
-| roci-owner-channel [06](../roci-owner-channel/issues/06-go-and-redirect-settle-one-question.md), the same gap in `go` and `redirect` | Ready to build. Holds nothing up |
+| roci-owner-channel [06](../roci-owner-channel/issues/06-go-and-redirect-settle-one-question.md), the same gap in `go` and `redirect` | Built, in review. Holds nothing up |
 
 Eight older tickets are open, and coding alone finishes none of them now:
 
@@ -41,7 +41,7 @@ Checked on the owner's Mac on 2026-12-29, reading only:
 
 ## Next steps
 
-1. Agent: roci-owner-channel 06. `fix` and `lane quick` have a smaller gap of the same kind (the table in roci-owner-channel 05), and no ticket.
+1. The overseer: review roci-owner-channel 06. `fix` and `lane quick` have a smaller gap of the same kind (the table in roci-owner-channel 05), and no ticket.
 2. Owner: merge and pull roci-owner-channel 01 to 03, then follow the steps in Roci's `packs/harness/NOTES.md`.
 3. Agent or owner, at any time: `doctor` on both repos, then the dry run. Tick 04's boxes from what they print.
 4. Owner, attended: Live trial 1. First run the full suite on macOS on the commit the trial runs from, and name that commit in ticket 05.

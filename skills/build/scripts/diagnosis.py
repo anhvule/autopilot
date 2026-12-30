@@ -487,18 +487,20 @@ def ends_wait(state: core.State, mark: str) -> bool:
     """Whether a go or redirect ends what the run waits on: the gate's own wait, or the one with this mark, which was
     open when the owner's token was made. Never a run cap: only `wait clear` lets a run go on past it."""
     import owner_token  # it reads this module
-    if not state.waiting or (state.waiting, state.waiting_reason) == ("owner", GATE_WAIT):
+    if (state.waiting, state.waiting_reason) == ("owner", GATE_WAIT):
         return True
     return owner_token.wait_mark(state) == mark and not state.waiting_reason.startswith(core.RUN_CAP)
 
 
-def check_unchanged(r, then: core.State, seen: str) -> None:
-    """Refuse a go when what it was checked against has changed while it was applied."""
+def check_unchanged(r, kind: str, then: core.State, seen: str) -> None:
+    """Refuse an answer when the owner gave another one while it was applied, and a go when what it was checked against
+    has changed."""
     import owner_token  # it reads this module
     now = r.state()
     if (now.gate, now.gate_read) != (then.gate, then.gate_read):
         raise owner_token.Closed(f"too late, so nothing was recorded: the owner has answered the gate since, with {now.gate}")
-    if (fingerprint(r) != seen or cold_read_problems(r)
+    if kind == "go" and (
+            fingerprint(r) != seen or cold_read_problems(r)
             or (now.deployed_sha, now.probe_cap) != (then.deployed_sha, then.probe_cap)):
         raise core.Fail("diagnosis gate: the Diagnosis, the contract, their review, the deployed ref or the probe cap changed "
                         "while the go was applied, so the go was not recorded: look again")
@@ -540,8 +542,7 @@ def answer(r, kind: str, said: dict) -> str:
         values.update(probe_calls="", probe_tokens="", probe_cap="")
     with r.hold():  # git is done, so nothing below is slow
         answerable(r, kind)
-        if kind == "go":
-            check_unchanged(r, s, seen)
+        check_unchanged(r, kind, s, seen)
         now = r.state()
         if kind == "stop":  # a run that ended has no use for an open question
             values.update(status="stopped", waiting="", waiting_reason="", waiting_since="", waiting_cap=[])

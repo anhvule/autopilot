@@ -44,6 +44,9 @@ class AtTheGate(Interleaving):
         (self.r.run_dir / "evidence" / "report.txt").write_text("the screen says HI\n")
         (self.r.run_dir / "diagnosis.md").write_text(DIAGNOSIS.replace("{sha}", self.run_.state().deployed_sha))
         (self.r.run_dir / "contract.md").write_text(CONTRACT)
+        self.reads_cold()
+
+    def reads_cold(self):
         with contextlib.redirect_stdout(io.StringIO()):
             path = self.r.review("diagnosis", self.run_.head())
             self.assertEqual(harness.main(["review", KEY, "record", "--file", path]), 0)
@@ -165,12 +168,12 @@ class OnlyItsOwnWait(AtTheGate):
 
     def test_a_token_with_no_mark_ends_only_the_wait_of_the_gate(self):
         """An older version made it."""
-        for verb, state in itertools.product(BOTH, (GATE, OPEN)):
+        for verb, state in itertools.product(BOTH, (GATE, OPEN, {**GATE, "waiting": "clarify"})):
             with self.waits(verb, state):
                 verification.add_token(self.r.main, KEY, verb, {"words": "yes", **(
                     {"read": diagnosis.fingerprint(self.run_), "base": "main"} if verb == "go" else {})}, "owner")
                 self.applies(verb)
-                self.assertEqual(self.state(*OPEN), NONE if state is GATE else OPEN)
+                self.assertEqual(self.state(*OPEN), NONE if state is GATE else state)
 
     def test_a_retry_cap_stays_open_and_becomes_the_wait_again(self):
         for verb, wait in itertools.product(BOTH, ({**OPEN, "waiting_reason": "TEST_FAIL 3 in a row"}, GATE)):
@@ -234,17 +237,60 @@ class StillTrueAtTheWrite(AtTheGate):
                 self.assertEqual(self.state(*GATE), GATE)
                 self.assertNotIn("owner go", (self.r.run_dir / "journal.md").read_text())
 
-    def test_a_go_does_not_undo_a_later_answer(self):
-        for later in ("redirect", "stop"):
-            with self.subTest(later):
+    def test_a_go_is_not_for_another_diagnosis_that_was_read_cold_since(self):
+        """Changed before the go is checked again, and after that."""
+        path, answerable = self.r.run_dir / "contract.md", diagnosis.answerable
+        for nth in (2, 3):  # the first is before the token is used
+            with self.subTest(nth):
+                path.write_text(CONTRACT)
+                self.reads_cold()
                 self.fresh(**GATE)
+                self.mint("go")
+                calls = []
 
-                def answers():
-                    self.mint(later)
-                    self.assertEqual(in_process(["", "", "owner", KEY, later]).returncode, 0)
-                code, out = self.meanwhile("go", answers)
-                self.assertEqual((code, self.run_.state().gate, self.tokens()), (3, later, []), out)
-                self.assertIn("too late", out)
+                def changes(r, kind):
+                    calls.append(kind)
+                    if len(calls) == nth:
+                        path.write_text(CONTRACT + "\nmore\n")
+                        self.reads_cold()
+                    return answerable(r, kind)
+                with patch.object(diagnosis, "answerable", changes):
+                    p = in_process(["", "", "owner", KEY, "go"])
+                self.assertEqual((p.returncode, self.run_.state().gate), (1, ""), p.stdout)
+
+    def test_no_answer_undoes_a_later_one(self):
+        read = diagnosis.read
+        for verb, later in itertools.permutations(diagnosis.ANSWERS, 2):
+            with self.subTest(verb=verb, later=later):
+                self.fresh(**GATE)
+                self.mint(verb)
+                did = []
+
+                def answers(r):
+                    if not did:
+                        did.append(later)
+                        self.mint(later)
+                        self.assertEqual(in_process(["", "", "owner", KEY, later]).returncode, 0)
+                    return read(r)
+                with patch.object(diagnosis, "read", answers):
+                    p = in_process(["", "", "owner", KEY, verb])
+                state = self.run_.state()
+                self.assertEqual((p.returncode, state.gate, self.tokens()), (3, later, []), p.stdout)
+                self.assertEqual(state.status == "stopped", later == "stop")
+                self.assertIn("too late", p.stdout)
+
+    def test_a_stop_is_for_the_diagnosis_its_verdict_was_read_from(self):
+        path, read = self.r.run_dir / "contract.md", diagnosis.read
+        self.fresh(**GATE)
+        self.mint("stop")
+
+        def changes(r):
+            found = read(r)
+            path.write_text(CONTRACT + "\nmore\n")
+            return found
+        with patch.object(diagnosis, "read", changes):
+            self.assertEqual(in_process(["", "", "owner", KEY, "stop"]).returncode, 0)
+        self.assertIn("changed after the owner answered", "; ".join(diagnosis.answer_problems(self.run_)))
 
     def test_no_answer_reopens_a_run_that_ended_meanwhile(self):
         read = diagnosis.read
