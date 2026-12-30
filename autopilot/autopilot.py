@@ -43,6 +43,7 @@ PLUGIN = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PLUGIN / "skills" / "build" / "scripts"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import core  # noqa: E402
+import jira  # noqa: E402
 import learn  # noqa: E402
 import owner_token  # noqa: E402
 import pr_health  # noqa: E402
@@ -350,11 +351,11 @@ def contract_text(ticket: dict) -> str:
 
     A code fence or backticks wrapping the whole title or description is removed. The description,
     minus the Owner's notes block, is kept when it already has headings, and becomes ``## Goal``
-    only when it has none.
+    only when it has none. A rule that sets the notes apart goes with them.
     """
     title = _unwrap_wrapped(ticket.get("title", ""))
     body = _unwrap_wrapped(ticket.get("description", ""))
-    starts = [m.start() for m in re.finditer(r"(?im)^\W*owner'?s notes\W*$", body)]
+    starts = [m.start() for m in re.finditer(r"(?im)^(?:[-*_]{3,}\s*\n\s*)?[^\w\n]*owner['\u2019]?s notes\W*$", body)]
     body = (body[:starts[-1]] if starts else body).strip()
     head = f"# {ticket['id']} \u2014 {title}\n\n"
     if body and re.search(r"(?m)^#{1,6} \S", body):
@@ -1439,17 +1440,16 @@ def cmd_start(cfg: dict, ledger: Ledger, deps, tid: str) -> int:
     return 0
 
 
-def cmd_ticket(ticket: str, dest: str, linear=None) -> int:
-    """Read one Linear issue and write its contract. The harness stays tracker-free."""
+def cmd_ticket(ticket: str, dest: str, client) -> int:
+    """Read one issue and write its contract. The harness stays tracker-free."""
     ident = ticket.strip().upper()
     try:
-        linear = linear or Linear()
-        issue = linear.issue(ident)
+        issue = client.issue(ident)
     except (RuntimeError, OSError) as e:
         print(e, file=sys.stderr)
         return 1
     if not issue:
-        print(f"no Linear issue {ident}", file=sys.stderr)
+        print(f"no {'Jira' if isinstance(client, jira.Jira) else 'Linear'} issue {ident}", file=sys.stderr)
         return 1
     path = Path(dest).expanduser()
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -1480,20 +1480,21 @@ def main(argv: list[str] | None = None, deps=None) -> int:
     s.add_argument("--via", required=True, type=channel, metavar="<name>", help="what carried the answer, as in `roci`")
     s = sub.add_parser("start", help="ask for one ticket: the next pass picks it up, or this says why not (never a run's call)")
     s.add_argument("ticket", type=ticket_id)
-    s = sub.add_parser("ticket", help="read one Linear issue and write a contract file")
+    s = sub.add_parser("ticket", help="read one issue, from Jira when config.toml has [jira] and else from Linear, and write a contract file")
     s.add_argument("ticket")
     s.add_argument("--contract", required=True, help="file to write")
     a = p.parse_args(argv)
     asked = {cap: getattr(a, cap) for cap in RUN_CAPS if getattr(a, cap, None) is not None}
     if a.cmd == "extend" and not asked:
         p.error("extend needs --tokens <n>, --hours <n> or both")
-    if a.cmd == "ticket":
-        return cmd_ticket(a.ticket, a.contract, deps.linear if deps is not None else None)
     try:
         cfg = load_config()
     except (OSError, ValueError) as e:
         print(f"cannot read {home() / 'config.toml'}: {e}", file=sys.stderr)
         return 1
+    if a.cmd == "ticket":  # the pass and `start` still read Linear (jira-tracker 02)
+        return cmd_ticket(a.ticket, a.contract, deps.linear if deps is not None else
+                          jira.Jira(cfg["jira"]) if "jira" in cfg else Linear())
     ledger_path = home() / "ledger.json"
 
     if a.cmd in ("answer", "start") or a.cmd == "status" and a.json:

@@ -28,7 +28,7 @@ import reality  # noqa: E402
 
 TICKET_RE = re.compile(r"^[A-Za-z][A-Za-z0-9]*-[0-9]+$")
 CLOSED = {"completed", "canceled"}
-NOTES_HEADING = re.compile(r"^\W*owner'?s notes\W*$", re.I)
+NOTES_HEADING = re.compile(r"^\W*owner['\u2019]?s notes\W*$", re.I)  # Jira's editor turns ' into \u2019
 NOTE_LINE = re.compile(r"^\s*[-*]\s*(\w+)\s*:\s*([^#\n]*?)\s*(#.*)?$")
 
 

@@ -244,6 +244,7 @@ class Text(unittest.TestCase):
         # Jira makes a link of a file name by itself, and the contract's `file:line` has to stay one
         for words, href in (("App/run.py:12", "http://App/run.py:12"), ("https://a.example/", "https://a.example/")):
             self.same(words, para(text(words, to(href))))
+            self.same(f"`{words}`", para(text(words, "code", to(href))))
 
     def test_what_stands_in_a_line(self):
         self.same("Hi @Mia, by 2026-12-30: DONE \U0001f600 https://a.example/1\nnext", para(
@@ -275,6 +276,15 @@ class Notes(unittest.TestCase):
             body = f"## Goal\nHi\n\nOwner{mark}s notes\n\n- agent: ready\n"
             self.assertEqual(trigger.parse_notes(body), {"agent": "ready"}, mark)
             self.assertEqual(ap.contract_text({"id": "A-1", "title": "T", "description": body}), f"# A-1 {DASH} T\n\n## Goal\nHi\n")
+
+
+    def test_a_code_block_before_the_notes_keeps_its_end(self):
+        body = "## Goal\n```\nx\n```\n\nOwner's notes\n- agent: ready\n"
+        self.assertEqual(ap.contract_text({"id": "A-1", "title": "T", "description": body}), f"# A-1 {DASH} T\n\n## Goal\n```\nx\n```\n")
+
+    def test_a_rule_that_sets_the_notes_apart_goes_with_them(self):
+        body = "## Goal\nHi\n\n---\n\nOwner's notes\n- agent: ready\n"
+        self.assertEqual(ap.contract_text({"id": "A-1", "title": "T", "description": body}), f"# A-1 {DASH} T\n\n## Goal\nHi\n")
 
 
 class Command(Jira):
