@@ -73,7 +73,7 @@ After merge: `/harness:build-cleanup <T>`. Owner feedback and post-PR fixes: `ha
 
 ### 4.1 `harness.py` commands (single entrypoint)
 
-All build checkers live on one CLI (`skills/build/scripts/harness.py`). Exit codes: **0** ok · **1** rule failed · **2** usage · **3** waiting (clarify / owner).
+All build checkers live on one CLI (`skills/build/scripts/harness.py`). Exit codes: **0** ok · **1** rule failed · **2** usage · **3** waiting (clarify / owner), or an owner's answer that came too late.
 
 | Command | Role |
 |---|---|

@@ -336,8 +336,9 @@ def settle(r: core.Run, started: str, record: dict, returned: bool, note: str, c
     passed = record["result"] == verification.PASS
     r.journal("shipped" if passed else "found", " ".join(note.split()))
     if passed:
-        if r.state().review_cap_by:
-            review_rounds.lift_cap(r)
+        with r.hold():
+            if r.state().review_cap_by:
+                review_rounds.lift_cap(r)
         r.set(status="delivered", delivered=core.now(), review_returned="", review_returned_at="")
         if started == "work":
             r.set(claimed=core.now())

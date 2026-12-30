@@ -164,13 +164,25 @@ def wait_problems(state: core.State) -> list[str]:
     return out
 
 
+def park(r: core.Run, reason: str) -> bool:
+    """Wait on the owner for this. False when something else has been asked since the command looked: that stays open."""
+    with r.hold():
+        waits = wait_problems(r.state())
+        if not waits:
+            r.set(waiting="owner", waiting_reason=reason, waiting_since=core.now())
+    if waits:
+        print(f"REFUSED {r.key} the owner was not asked about this: {reason}. First: {'; '.join(waits)}")
+        return False
+    r.journal("blocked", f"waiting on owner: {reason}")
+    print(f"WAITING-OWNER {r.key} {reason}")
+    return True
+
+
 def _park(r: core.Run, paths: list[str]) -> int:
     """A conflict in a file this run did not change is the owner's. Nothing was merged."""
-    reason = WAIT + ", ".join(paths)
-    r.set(waiting="owner", waiting_reason=reason, waiting_since=core.now())
-    r.journal("blocked", f"waiting on owner: {reason}")
-    print(f"WAITING-OWNER {r.key} {reason}\n"
-          f"This run did not change {', '.join(paths)}, so nothing was merged and the branch is as it was. The owner "
+    if not park(r, WAIT + ", ".join(paths)):
+        return 3
+    print(f"This run did not change {', '.join(paths)}, so nothing was merged and the branch is as it was. The owner "
           f"settles it on the base, then answers with `harness owner-token {r.key} clear \"<their words>\"` and "
           f"`harness wait {r.key} clear`. Then run `harness sync {r.key}` again. Never choose a side yourself.")
     return 3

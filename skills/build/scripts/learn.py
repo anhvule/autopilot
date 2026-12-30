@@ -229,7 +229,8 @@ def with_token(a, given: dict) -> int:
         if a.kind in diagnosis.ANSWERS:
             blocked = diagnosis.answer(r, a.kind, said["words"], said.get("base", ""))  # a refused `go` records nothing
         if a.kind == "another-round":
-            review_rounds.allow_round(r)
+            with owner_token.still_asked(r, a.kind, now["question"]):
+                review_rounds.allow_round(r)
         if a.kind == "fix":
             owner_fix.record(r, said)
     return record_event(a.key, a.kind, said, blocked)
@@ -243,10 +244,12 @@ def record_event(key: str, kind: str, said: dict, blocked: str = "") -> int:
     if kind not in diagnosis.ANSWERS:  # the gate has already journaled its answer
         with (d / "journal.md").open("a") as f:
             f.write(f"- {ev['at']} **found** owner {kind}: {ev['text']} (missed by {ev['layer'] or '-'})\n")
-    state = core.read_state(d / "state.yaml")
-    if kind == "fix" and state.status in core.FINISHED_STATUSES:
-        # A fix round makes the run active again, so the main-checkout guard and `done` apply to it.
-        core.write_state(d / "state.yaml", state.update(status="work"))
+    if kind == "fix":
+        with core.hold_state(d):
+            state = core.read_state(d / "state.yaml")
+            if state.status in core.FINISHED_STATUSES:
+                # A fix round makes the run active again, so the main-checkout guard and `done` apply to it.
+                core.write_state(d / "state.yaml", state.update(status="work"))
     if kind == "fix" and r.exists():
         path = d / "reports" / "reviews.json"
         count = len(json.loads(path.read_text())) if path.is_file() else 0

@@ -1,9 +1,11 @@
 """An owner's answer settles only the question it was given for, whatever the run asks meanwhile (roci-owner-channel 05).
 
-`Interleaved` puts a new question of a second process at every read and every write of a command, one at a time.
+`Interleaved` puts a new question of a second process at every read and every write of a command, and each time it lets
+the state go, one at a time.
 `ManyAtOnce` lets processes race for a few seconds.
 """
 import contextlib
+import fcntl
 import io
 import json
 import os
@@ -36,15 +38,28 @@ import verifier  # noqa: E402
 KEY, HEAD = "ABC-1", "a" * 40
 THEN = "2030-01-01T00:00:00"  # when the second process asks
 
-# A second process that asks the owner something each time it is told to, and says when it has.
+# A second process that asks the owner something each time it is told to. It says when it has, and before that when it
+# has to wait for the state.
 ASKER = f"""
-import contextlib, io, sys
+import contextlib, io, sys, time
 sys.path.insert(0, {str(HARNESS.parent)!r})
 import core, harness, review_rounds
-core.now = lambda: {THEN!r}
+core.now, harness.touch_holder = lambda: {THEN!r}, lambda key: False
 r = core.Run({KEY!r})
+core.main_root = lambda start=None: r.main
+sleep, out = time.sleep, sys.stdout
+
+def waits(seconds):
+    global told
+    if not told:
+        told = True
+        print("waits", file=out, flush=True)
+    sleep(seconds)
+
+time.sleep = waits
 print("ready", flush=True)
 for line in sys.stdin:
+    told = False
     with contextlib.redirect_stdout(io.StringIO()):
         if line == "plain\\n":
             harness.main(["wait", {KEY!r}, "owner", "may I drop the table?"])
@@ -102,40 +117,36 @@ class InProcess(unittest.TestCase):
 
 
 class Interleaved(InProcess):
-    BLOCKED = 0.25  # seconds to wait for a second process that may be waiting for this one
-
     def setUp(self):
         super().setUp()
         self.asker = self.background(ASKER)
         self.kept = self.r.main.parent / "kept"
-        # What only takes time here: git and `ps` for who and where this is, and a scorecard, which writes no state.
+        # What only takes time here: a process for who and where this is and for the key, and a scorecard, which writes no state.
         for where, name, value in ((core, "main_root", lambda start=None: self.r.main), (harness, "touch_holder", lambda key: False),
+                                   (verification, "stored_key", lambda: "k" * 64),
                                    (learn, "write_scorecard", lambda r, d: {"grade": "A"})):
             fast = patch.object(where, name, value)
             fast.start()
             self.addCleanup(fast.stop)
 
-    def answered(self, seconds):
-        """Whether the second process has asked."""
-        if self.due and select.select([self.asker.stdout], [], [], seconds)[0]:
-            self.assertEqual(self.asker.stdout.readline(), "asked\n")
-            self.due = False
-        return not self.due
+    def hears(self):
+        """The next thing the second process says."""
+        self.assertTrue(select.select([self.asker.stdout], [], [], 20)[0], "the second process says nothing")
+        return self.asker.stdout.readline().strip()
 
     def during(self, action, kind, moment, nth):
-        """Run the action, with the question put after its nth read of the state or before its nth write. Returns
-        (its result, whether it got that far)."""
-        self.due, seen, fired = False, 0, False
-        read, write = core.read_state, core.write_state
+        """Run the action, with the question put after its nth read of the state, before its nth write, or when it lets
+        the state go for the nth time ("free"). Returns (its result, whether it got that far)."""
+        seen, said = 0, ""
+        read, write, hold = core.read_state, core.write_state, core.hold_state
 
         def here(which):
-            nonlocal seen, fired
+            nonlocal seen, said
             seen += which == moment
             if which == moment and seen == nth:
-                fired = self.due = True
                 self.asker.stdin.write(f"{kind}\n")
                 self.asker.stdin.flush()
-                self.answered(self.BLOCKED)
+                said = self.hears()
 
         def reads(path):
             state = read(path)
@@ -146,11 +157,20 @@ class Interleaved(InProcess):
             here("write")
             write(path, state)
 
+        @contextlib.contextmanager
+        def holds(folder):
+            with hold(folder):
+                yield
+            here("free")
+
         with patch.object(core, "read_state", reads), patch.object(core, "write_state", writes), \
+                patch.object(core, "hold_state", holds), \
                 contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             result = action()
-        self.assertTrue(self.answered(10) or not fired, "the second process never got to ask")
-        return result, fired
+        if said == "waits":  # for the action, which is over now
+            said = self.hears()
+        self.assertIn(said, ("", "asked"))
+        return result, bool(said)
 
     def everywhere(self, action, kinds=tuple(ASKED), verb="", after=None, **state):
         """The new question is open at the end with all its fields, wherever in the action it came."""
@@ -159,7 +179,7 @@ class Interleaved(InProcess):
         shutil.rmtree(self.kept, ignore_errors=True)
         shutil.copytree(self.r.run_dir, self.kept)
         for kind in kinds:
-            for moment in ("read", "write"):
+            for moment in ("read", "write", "free"):
                 for nth in range(1, 40):
                     shutil.rmtree(self.r.run_dir)
                     shutil.copytree(self.kept, self.r.run_dir)
@@ -278,6 +298,42 @@ class Interleaved(InProcess):
         self.everywhere(lambda: stale_base._park(self.run_, ["x.py"]), after=after)
         self.everywhere(lambda: ci_fix._park(self.run_, "x.py is red"), after=after)
 
+    def test_nor_when_it_was_asked_before_they_got_to_ask(self):
+        self.r.force_state(**OPEN)
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual((stale_base._park(self.run_, ["x.py"]), ci_fix._park(self.run_, "x.py is red")), (3, 3))
+        self.assertEqual(self.state(*OPEN), OPEN)
+        self.assertNotIn("x.py", self.journal())
+        self.assertEqual(out.getvalue().count("the owner was not asked"), 2)
+
+    def test_a_round_cap_beside_a_fix_is_open_or_lifted_and_never_half(self):
+        def whole(kind, _):
+            state = self.run_.state()
+            self.assertEqual(state.waiting_reason.startswith("Review round 4"), state.review_cap_head == "def")
+        with patch.dict(ASKED, round={}):
+            self.everywhere(lambda: learn.record_event(KEY, "fix", {"words": "wrong", "layer": "review"}), ("round",),
+                            after=whole, status="delivered", **ROUND)
+
+    def test_the_needs_you_lines_go_while_the_state_is_held(self):
+        """Else the line of a cap of the same class that opens next could go with them."""
+        self.r.force_state(**OPEN, waiting_cap="TEST_FAIL")
+        owner_token.mint(self.run_, "clear", {"words": "yes"}, "test")
+        seen = []
+
+        def drops(r, caps):
+            fd = os.open(self.r.run_dir, os.O_RDONLY)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                seen.append("free")
+            except BlockingIOError:
+                seen.append(caps)
+            finally:
+                os.close(fd)
+
+        with patch.object(harness, "_drop_cap_needs", drops), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(harness.main(["wait", KEY, "clear"]), 0)
+        self.assertEqual(seen, [["TEST_FAIL"]])
+
     def test_two_retry_caps_at_once_are_both_kept(self):
         def both(kind, _):
             self.assertEqual(sorted(self.run_.state().waiting_cap), ["BUILD_FAIL", "TEST_FAIL"])
@@ -382,10 +438,12 @@ class TheLock(InProcess):
 RACER = f"""
 import contextlib, io, json, random, sys, time, types
 sys.path.insert(0, {str(HARNESS.parent)!r})
-import core, harness, owner_token, review_rounds
+import core, harness, owner_token, review_rounds, verification
 role, seconds, seed = sys.argv[1], float(sys.argv[2]), int(sys.argv[3])
 random.seed(seed)
 r, did = core.Run({KEY!r}), []
+core.main_root, harness.touch_holder = lambda start=None: r.main, lambda key: False
+verification.stored_key = lambda: "k" * 64
 print("ready", flush=True)
 sys.stdin.readline()
 until = time.monotonic() + seconds
@@ -439,6 +497,8 @@ def answer(by_hand):
             did.append(("too late", n))
         except core.Usage:
             did.append(("by hand", 2))
+        except core.Fail as e:  # an answer by hand took the place of this one, for a question that is still open
+            did.append(("refused" if "needs an Owner token" in str(e) else str(e), n))
 
 def write():
     n = 0
@@ -456,8 +516,9 @@ print(json.dumps(did), flush=True)
 class ManyAtOnce(InProcess):
     SECONDS = 4
 
-    def test_no_question_is_lost_and_each_answer_is_applied_once_or_too_late(self):
-        roles = ["ask", "answer", "answer", "by hand", "write", "write"]
+    def race(self, *answering):
+        """(what each process did, how often each question was answered, by the run's own files)."""
+        roles = ["ask", "write", "write", *answering]
         racers = [self.background(RACER, role, str(self.SECONDS), str(seed)) for seed, role in enumerate(roles)]
         for racer in racers:
             racer.stdin.write("go\n")
@@ -465,26 +526,31 @@ class ManyAtOnce(InProcess):
         said = [racer.communicate(timeout=60)[0] for racer in racers]
         self.assertEqual([racer.returncode for racer in racers], [0] * len(racers))
         did = [json.loads(text) for text in said]
-        # What the run's own files say was applied: `clear` in the journal, another round in the owner's events.
-        lines = self.journal().splitlines()
-        applied = Counter(int(line.rpartition("yes to #")[2].split()[0]) for line in lines
+        # `clear` is in the journal as resumed, and another round as an event of the owner.
+        applied = Counter(int(line.rpartition("yes to #")[2].split()[0]) for line in self.journal().splitlines()
                           if "yes to #" in line and ("**resumed**" in line or "owner another-round" in line))
-        told = Counter(n for kind, n in did[1] + did[2] if kind == "applied")
-        late = [n for kind, n in did[1] + did[2] if kind == "too late"]
         gone, last = [n for kind, n in did[0] if kind == "gone"], did[0][-1][1]
+        if os.environ.get("SHOW_RACE"):
+            print(f"\nasked {last}, ended {len(gone)}, answered {sum(applied.values())}; writes {did[1]} {did[2]}; "
+                  f"{[Counter(kind for kind, _ in one) for one in did[3:]]}")
         self.assertEqual([n for n in gone if n not in applied], [], "questions that ended with no answer to them")
         self.assertEqual([n for n, times in applied.items() if times > 1], [], "questions answered twice")
-        self.assertEqual([n for n in told if n not in applied], [], "answers told as applied that were not")
-        self.assertEqual(sum(applied.values()), sum(told.values()) + did[3].count(["by hand", 0]))
-        self.assertTrue(last in applied or f"#{last}" in self.run_.state().waiting_reason, "the last question")
-        for seed in (4, 5):
+        self.assertTrue(last in applied or f"#{last}" in self.run_.state().waiting_reason, "the last question is lost")
+        for seed in (1, 2):
             self.assertEqual(self.state(f"note{seed}")[f"note{seed}"], str(did[seed][-1][1]), "a lost write")
-        # The race was one: enough questions, and both ends for an answer.
-        self.assertGreater(len(told), 5)
-        self.assertGreater(last, 20)
-        if os.environ.get("SHOW_RACE"):
-            print(f"\nasked {last}, ended {len(gone)}, applied {sum(applied.values())}, told {len(told)}, late {len(late)}, "
-                  f"by hand {Counter(code for _, code in did[3])}, writes {did[4][-1][1]} and {did[5][-1][1]}")
+        self.assertTrue(applied and last > len(applied), "that was no race")
+        return did[3:], applied
+
+    def test_no_question_is_lost_and_each_answer_is_applied_once_or_too_late(self):
+        did, applied = self.race("answer", "answer", "answer")
+        self.assertLessEqual({kind for one in did for kind, _ in one}, {"applied", "too late"})
+        self.assertEqual(Counter(n for one in did for kind, n in one if kind == "applied"), applied)
+
+    def test_nor_when_the_owner_answers_in_a_terminal_too(self):
+        """Then one command may use the token of the other: both are the owner's answer to the same question."""
+        did, applied = self.race("answer", "answer", "by hand")
+        told = [n for one in did[:2] for kind, n in one if kind == "applied"]
+        self.assertEqual([n for n in told if n not in applied], [], "answers told as applied that were not")
 
 
 if __name__ == "__main__":

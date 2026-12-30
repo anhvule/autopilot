@@ -312,9 +312,9 @@ def cap_problem(state: core.State) -> str:
 
 def end_cap_wait(r, **values) -> None:
     """The owner answered the round cap. A wait for something else stays open."""
-    r.set(**values)
-    if r.state().waiting_reason.startswith(CAP_REASON):
-        core.release_wait(r)
+    with r.hold():
+        r.set(**values)
+        core.release_wait(r, CAP_REASON)
 
 
 def open_cap(r, number: int, head: str, what: str, more: str = "", by: str = "") -> int:

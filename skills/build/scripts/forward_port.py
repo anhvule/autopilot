@@ -123,8 +123,7 @@ def cmd_forward_port(a) -> int:
                 return _wait(r, port, span, files)
         r.set(forward_port_picked=head, forward_port_conflict="")
         r.journal("decided", f"Forward-port carries {span[:12]}..{head[:12]} in {port}")
-    if r.state().waiting_reason.startswith(CONFLICT):
-        core.release_wait(r)
+    core.release_wait(r, CONFLICT)
     print(f"FORWARD-PORT {r.key}\nFORWARD_PORT_ROOT={port}")
     return 0
 

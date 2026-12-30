@@ -131,10 +131,25 @@ def open_question(key: str, rec: dict, repos: dict) -> dict:
 # ---------------------------------------------------------------- answering at once
 
 CLOSED = "already answered or no longer open"
+LATE = 3  # what a verb exits with when its question is gone, as for any other wait
 
 
 class Closed(core.Fail):
     """Too late: the question was answered, or the run asks something else by now."""
+
+
+@contextlib.contextmanager
+def still_asked(r: core.Run, verb: str, mark: str):
+    """Settle the question with this mark in the block, or raise Closed when the run does not ask it any more.
+
+    The state is held from the check to the write, so no question can come between them and be settled unseen.
+    """
+    with r.hold():
+        state = r.state()
+        if question(state, verb) != mark:
+            raise Closed(f"too late, so nothing was changed: {r.key} now waits on {state.waiting}: {state.waiting_reason}"
+                         if state.waiting else f"too late, so nothing was changed: {CLOSED}")
+        yield
 
 
 def answer(r: core.Run, verb: str, mark: str, words: str, by: str, harness: Path, run=subprocess.run) -> str:
@@ -157,7 +172,8 @@ def answer(r: core.Run, verb: str, mark: str, words: str, by: str, harness: Path
             p = run([sys.executable, str(harness), *command], cwd=r.main, capture_output=True, text=True)
         finally:
             unused = verification.spend(r.main, token)  # the answer is over, so nothing may use its token later
-        if unused and not is_open():  # it was answered elsewhere in between: `wait clear` then succeeds and does nothing
+        # The verb came too late, or did not use this token: `wait clear` with nothing open succeeds and does nothing.
+        if (p.returncode or unused) and not is_open():
             raise Closed(CLOSED)
         if p.returncode or unused:
             raise core.Fail((p.stdout or p.stderr or "").strip())
@@ -234,7 +250,7 @@ def use(r: core.Run, verb: str, given: dict | None = None, now: dict | None = No
     """Run one owner verb on the owner's token, and give what the token says.
 
     `given` is what the caller typed: anything the token does not say is refused. `now` is what must not have
-    changed since the token was minted. A verb that is refused leaves the token unused.
+    changed since the token was minted. A verb that is refused leaves the token unused, unless its question is gone.
     """
     given, why = {k: squash(v) for k, v in (given or {}).items() if squash(v)}, ""
     for token in verification.live_tokens(r.main, r.key, verb):
@@ -251,6 +267,8 @@ def use(r: core.Run, verb: str, given: dict | None = None, now: dict | None = No
         raise core.Fail(f"`{verb}` on {r.key} needs an Owner token: {why}. The owner runs `{command(r.key, verb)}`")
     try:
         yield details
+    except Closed:
+        raise
     except (core.Fail, core.Usage):
         verification.unspend(r.main, token)
         raise

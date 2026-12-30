@@ -55,7 +55,7 @@
 
 - The program that calls this must not run under an agent session: with `CLAUDECODE` or a like variable in its environment it is refused. Ticket 04 has to call it from Roci's own process.
 - A process killed between the token and the verb leaves the token until its 15 minutes are over. It fits that one question only. Tower had this too.
-- `harness wait <T> clear` reads the question, uses the token and then writes the state. A question the run asks between that read and that write is still cleared. That is inside the verb and older than this ticket: a token from `harness owner-token` has it too.
+- `harness wait <T> clear` reads the question, uses the token and then writes the state. A question the run asks between that read and that write is still cleared. That is inside the verb and older than this ticket: a token from `harness owner-token` has it too. (Closed by [05](05-wait-clear-settles-one-question.md).)
 - When the run asks something else while its review cap is still open, an answer that allows one more round is applied, and the newer question stays open.
 - The 10 seconds are for the wait on another answer. An answer whose own `harness` command hangs has no limit, as before.
 - An answer in the owner's terminal does not take the answer lock. When it comes at the same moment, the token still works once, and the loser is told that it was too late or refused.

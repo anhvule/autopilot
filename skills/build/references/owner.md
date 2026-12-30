@@ -6,7 +6,7 @@
 
 ## Waiting
 
-**Waiting on the owner** (an approval, a device step, a decision): run `harness wait <T> owner "<reason>"`. That ends the turn. The owner ends it with `harness owner-token <T> clear "<their answer>"` or a tap in Roci or Tower; after the token, run `harness wait <T> clear`. `done` refuses while the wait is open.
+**Waiting on the owner** (an approval, a device step, a decision): run `harness wait <T> owner "<reason>"`. That ends the turn. The owner ends it with `harness owner-token <T> clear "<their answer>"` or a tap in Roci or Tower; after the token, run `harness wait <T> clear`. When that, or `another-round`, says `too late` and exits 3, the run asked something else before the answer was applied: that question is open, the token is spent, and it needs an answer of its own. `done` refuses while the wait is open.
 
 ## Tests the run removed (I6)
 
