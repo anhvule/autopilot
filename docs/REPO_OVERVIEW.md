@@ -35,7 +35,7 @@ Plugin metadata: [`.claude-plugin/plugin.json`](../.claude-plugin/plugin.json) (
 |---|---|
 | `.claude-plugin/plugin.json` | Plugin manifest and skill list |
 | `skills/build/` | Goal-first build skill + `scripts/harness.py` checkers |
-| `skills/build/scripts/` | `harness.py` (the CLI), `core.py` (the library every other module imports), `verify_index.py`, `pull_request.py`, `bootstrap.py`, `learn.py`, `trigger.py`, `tracker.py` and `keychain.py` (shared by Autopilot and Tower), adapters |
+| `skills/build/scripts/` | `harness.py` (the CLI), `core.py` (the library every other module imports), `verify_index.py`, `pull_request.py`, `bootstrap.py`, `learn.py`, `trigger.py`, `tracker.py` (the Jira client), `keychain.py` (shared by Autopilot and Tower), adapters |
 | `skills/build/scripts/adapters/` | The registry (`__init__.py`), the hooks an adapter may give (`protocol.py`), and `generic.py`, `api.py`, `ios.py`, `ios_guard.py`, `ios_mock.py` |
 | `skills/build/references/` | What only some runs need: investigate, starting, reviews, proving, delivering, the owner's answers, after the PR; plus the ticket contract, run files, and the iOS and API rules |
 | `skills/build-cleanup/` | Post-merge cleanup |
@@ -47,7 +47,7 @@ Plugin metadata: [`.claude-plugin/plugin.json`](../.claude-plugin/plugin.json) (
 | `hooks/` | `hooks.json` runs `guard.py` Pre/PostToolUse; its rules are in `guard_rules.py`, and those of one stack in its adapter |
 | `autopilot/` | Autopilot loop (`autopilot.py`, `terminal.py`, `selftest.py`) |
 | `tower/` | Owner channel (`tower.py`, `selftest.py`) |
-| `tests/` | Plugin unit/integration tests; `fixtures/linear/` for Owner's-edit checks |
+| `tests/` | Plugin unit/integration tests; `fixtures/tickets/` for Owner's-edit checks |
 | `docs/adr/` | Architecture decision records |
 | `docs/plans/` | Longer plans (e.g. autopilot and tower) |
 | `templates/` | Env helpers (e.g. `dev-env.sh`) and the CI workflow `bootstrap --ci` writes (`harness-verify.yml`) |
@@ -108,7 +108,7 @@ When a project uses a planning hub: `init`, `repo` (registry), `find` / `new` / 
 
 ### 4.3 Owner's edit gate (`trigger.py`)
 
-Autopilot and tests use `skills/build/scripts/trigger.py check`: exit 0 only when the ticket is assigned to the owner, carries the ready marker (`- agent: ready` in the Owner's notes block), and the owner made the last description edit. Fixtures under `tests/fixtures/linear/` exercise this without live Linear.
+Autopilot and tests use `skills/build/scripts/trigger.py check`: exit 0 only when the ticket is assigned to the owner, carries the ready marker (`- agent: ready` in the Owner's notes block), and the owner made the last description edit. Fixtures under `tests/fixtures/tickets/` exercise this without live Jira.
 
 ## 5. Key concepts
 
@@ -180,7 +180,7 @@ Present in-tree (not only vocabulary). Machine config defaults under `~/.harness
 
 - Skill: [`/harness:autopilot`](../skills/autopilot/SKILL.md) → [`autopilot/autopilot.py`](../autopilot/autopilot.py).
 - State: `~/.harness/autopilot/` — `config.toml`, `ledger.json`, `events.log`, `autopilot.lock`, optional `PAUSE`.
-- CLI: `check` (config valid, and each repo's run caps) · `run` [`--once`] [`--dry-run`] · `status` · `adopt <T>` · `reset <T>` · `extend <T> --tokens <n> | --hours <n>` (raise one ticket's run cap) · `answer <T> --question <mark> --via <name>` (the owner's answer, from the program that carries it) · `ticket <T> --contract <file>` (read one issue, from Jira when the config has `[jira]` and else from Linear, and write a contract).
+- CLI: `check` (config valid, and each repo's run caps) · `run` [`--once`] [`--dry-run`] · `status` · `adopt <T>` · `reset <T>` · `extend <T> --tokens <n> | --hours <n>` (raise one ticket's run cap) · `answer <T> --question <mark> --via <name>` (the owner's answer, from the program that carries it) · `ticket <T> --contract <file>` (read one Jira issue and write a contract).
 - Picks tickets only after `trigger.check` passes; claims in the ledger before opening a terminal (`claimed` → `dispatched` → `running` ⇄ `blocked` → `delivered` → `cleaning` → `cleaned`; hand-started runs become `adopted`). A delivered PR that goes red in CI or conflicts with its base is `blocked` until it is green again (PR watch), and goes back to its idle run with `--ci`, at most twice. A run that reaches its repo's `token_cap` or `hours_cap`, set or computed from Scorecards, is told to stop and is `blocked` until the owner answers (Run cap).
 - Drives builds through [`autopilot/terminal.py`](../autopilot/terminal.py) (tmux first: one window per ticket id). Never writes into a run folder or decides product questions; one Jira write per ticket (the move to “In Progress”).
 
@@ -192,7 +192,7 @@ Present in-tree (not only vocabulary). Machine config defaults under `~/.harness
 - **Shadow is the default.** Survivors append to `shadow.log`; Haiku/Sonnet paths append kind-separated estimates to `cost.log`. After ≥1 week, `tower.py cost` reviews span + write-up rates (~$0.004 quiet Slack check / Haiku draft, ~$0.05 Sonnet reply). Live Telegram needs both `shadow = false` and `live_reviewed = true`. Ops: [docs/tower-shadow-and-live.md](tower-shadow-and-live.md).
 - Slack `"my work"` notices carry a drafted reply with **Send** / **Don't send** (plus Run). Only a Send tap posts to Slack — the only outward write ([ADR 0003](adr/0003-tower-first-outward-slack-write.md)); Don't send drops the draft. Builds still need an Owner's edit.
 
-Verify against `autopilot check` / `tower check` and local `~/.harness/` config before relying on external integrations (e.g. live Linear, Telegram after the shadow-week review).
+Verify against `autopilot check` / `tower check` and local `~/.harness/` config before relying on external integrations (e.g. live Jira, Telegram after the shadow-week review).
 
 ## 10. Changing the plugin
 

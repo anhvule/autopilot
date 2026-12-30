@@ -48,7 +48,6 @@ import learn  # noqa: E402
 import owner_token  # noqa: E402
 import pr_health  # noqa: E402
 import session  # noqa: E402
-import tracker  # noqa: E402
 import trigger  # noqa: E402
 import verification  # noqa: E402
 
@@ -311,17 +310,6 @@ def sleep_until_asked(seconds: float, seen: dict, left: dict) -> None:
 
 # ---------------------------------------------------------------- real dependencies
 
-def description_history(created_at: str, creator: str, nodes: list[dict]) -> list[dict]:
-    """Description authors, oldest first. Creating the ticket is the first write of the description,
-    so a ticket made with its notes block and never edited was last edited by its creator.
-
-    Linear groups edits made close together and does not say who came last. A group by several people
-    names them all, which is nobody's id, so it never counts as the owner's edit."""
-    edits = [{"at": h["createdAt"], "editor": ",".join(u["id"] for u in h["descriptionUpdatedBy"] or [])}
-             for h in nodes if h.get("updatedDescription")]
-    return [{"at": created_at, "editor": creator}, *sorted(edits, key=lambda e: e["at"])]
-
-
 def _unwrap_wrapped(text: str) -> str:
     """Drop one fence or backtick pair that wraps the whole string.
 
@@ -361,62 +349,6 @@ def contract_text(ticket: dict) -> str:
     if body and re.search(r"(?m)^#{1,6} \S", body):
         return head + body + "\n"
     return head + "## Goal\n" + (body or title) + "\n"
-
-
-class Linear(tracker.Linear):
-    """The shared client plus the Autopilot's own queries, and its one write."""
-
-    HISTORY = "nodes{createdAt updatedDescription descriptionUpdatedBy{id}} pageInfo{hasNextPage endCursor}"
-    # What the ready checks need, the same for a pass and for `start`.
-    TICKET = ("identifier title description createdAt archivedAt creator{id} state{type} assignee{id} team{key} "
-              "history(first:50){" + HISTORY + "} inverseRelations{nodes{type issue{identifier state{type}}}}")
-
-    def history_nodes(self, ticket: str, page: dict) -> list[dict]:
-        """History back to the last description edit. Linear gives the newest entries first, 50 to a page,
-        and a move or a label is an entry too, so that edit can be on a later page."""
-        nodes = list(page["nodes"])
-        while page["pageInfo"]["hasNextPage"] and not any(h.get("updatedDescription") for h in nodes):
-            page = self.q("query($i:String!,$a:String!){issue(id:$i){history(first:50,after:$a){" + self.HISTORY + "}}}",
-                          {"i": ticket, "a": page["pageInfo"]["endCursor"]})["issue"]["history"]
-            nodes += page["nodes"]
-        return nodes
-
-    def ticket(self, n: dict) -> dict:
-        hist = description_history(n["createdAt"], (n["creator"] or {}).get("id", ""),
-                                   self.history_nodes(n["identifier"], n["history"]))
-        return {"id": n["identifier"], "title": n["title"], "description": n["description"] or "",
-                "assignee": (n["assignee"] or {}).get("id"), "state_type": n["state"]["type"],
-                "archived": bool(n.get("archivedAt")), "team": n["team"]["key"], "description_history": hist,
-                "blocked_by": [{"id": r["issue"]["identifier"], "state_type": r["issue"]["state"]["type"]}
-                               for r in n["inverseRelations"]["nodes"] if r["type"] == "blocks"]}
-
-    def candidates(self, owner: str) -> list[dict]:
-        data = self.q("query($o:ID!){ issues(filter:{assignee:{id:{eq:$o}},state:{type:{in:" + json.dumps(PICKED_UP)
-                      + "}}}){ nodes{ " + self.TICKET + " } } }", {"o": owner})
-        return [self.ticket(n) for n in data["issues"]["nodes"]]
-
-    def candidate(self, identifier: str) -> dict | None:
-        """One ticket, whoever has it and whatever its state, as `candidates` gives them. None when there is none."""
-        try:
-            node = self.q("query($i:String!){issue(id:$i){" + self.TICKET + "}}", {"i": identifier})["issue"]
-        except RuntimeError as e:
-            if "entity not found" in str(e).lower():  # how Linear says it
-                return None
-            raise
-        return self.ticket(node) if node else None
-
-    def issue(self, identifier: str) -> dict | None:
-        node = self.q("query($i:String!){issue(id:$i){identifier title description}}", {"i": identifier})["issue"]
-        if not node:
-            return None
-        return {"id": node.get("identifier") or identifier, "title": node.get("title") or "",
-                "description": node.get("description") or ""}
-
-    def mark_started(self, ticket: str) -> None:
-        d = self.q("query($i:String!){issue(id:$i){id team{states{nodes{id type}}}}}", {"i": ticket})["issue"]
-        state = next(s["id"] for s in d["team"]["states"]["nodes"] if s["type"] == "started")
-        self.q("mutation($i:String!,$s:String!){issueUpdate(id:$i,input:{stateId:$s}){success}}",
-               {"i": d["id"], "s": state})
 
 
 def counted(tokens) -> int | None:
@@ -787,7 +719,7 @@ class Pass:
         self.mark_started(tid)
 
     def mark_started(self, tid: str) -> None:
-        if self.ledger.tickets[tid].get("tracker") != "jira":  # from Linear, and Jira's issue of that key is another one
+        if self.ledger.tickets[tid].get("tracker") != "jira":  # from Linear, before Jira: the same key there is another issue
             return
         try:  # the agent is already running: a Jira failure must not make it untracked
             self.d.tracker.mark_started(tid)
@@ -1451,7 +1383,7 @@ def cmd_ticket(ticket: str, dest: str, client) -> int:
         print(e, file=sys.stderr)
         return 1
     if not issue:
-        print(f"no {'Jira' if isinstance(client, jira.Jira) else 'Linear'} issue {ident}", file=sys.stderr)
+        print(f"no Jira issue {ident}", file=sys.stderr)
         return 1
     path = Path(dest).expanduser()
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -1482,7 +1414,7 @@ def main(argv: list[str] | None = None, deps=None) -> int:
     s.add_argument("--via", required=True, type=channel, metavar="<name>", help="what carried the answer, as in `roci`")
     s = sub.add_parser("start", help="ask for one ticket: the next pass picks it up, or this says why not (never a run's call)")
     s.add_argument("ticket", type=ticket_id)
-    s = sub.add_parser("ticket", help="read one issue, from Jira when config.toml has [jira] and else from Linear, and write a contract file")
+    s = sub.add_parser("ticket", help="read one Jira issue and write a contract file")
     s.add_argument("ticket")
     s.add_argument("--contract", required=True, help="file to write")
     a = p.parse_args(argv)
@@ -1494,9 +1426,8 @@ def main(argv: list[str] | None = None, deps=None) -> int:
     except (OSError, ValueError) as e:
         print(f"cannot read {home() / 'config.toml'}: {e}", file=sys.stderr)
         return 1
-    if a.cmd == "ticket":  # Linear goes with jira-tracker 03
-        return cmd_ticket(a.ticket, a.contract, deps.tracker if deps is not None else
-                          jira.Jira(cfg["jira"]) if "jira" in cfg else Linear())
+    if a.cmd == "ticket":
+        return cmd_ticket(a.ticket, a.contract, deps.tracker if deps is not None else jira.Jira(cfg.get("jira")))
     ledger_path = home() / "ledger.json"
 
     if a.cmd in ("answer", "start") or a.cmd == "status" and a.json:

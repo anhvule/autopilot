@@ -964,7 +964,7 @@ class Tower(unittest.TestCase):
               patch("keychain.secret", side_effect=AssertionError("asked the Keychain")),
               patch("urllib.request.urlopen", side_effect=AssertionError("asked the network"))):
             self.assertEqual(tw.main(["run", "--once"], token_lookup=lambda: ""), 0)
-        self.assertIn("A-1", (tw.tower_dir() / "shadow.log").read_text())
+        self.assertIn("would send: needs you \u00b7 x", (tw.tower_dir() / "shadow.log").read_text())
 
     def test_main_skips_slack_when_nothing_is_configured(self):
         self._write_tower_config("chat_id = 42\nshadow = true\n")

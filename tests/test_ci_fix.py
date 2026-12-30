@@ -571,7 +571,7 @@ class WhileTheVerifierWorks(CiFix):
 
 
 class Watched(CiFix):
-    """Autopilot's own passes over a real run: only its terminal, Linear and the notices are fakes."""
+    """Autopilot's own passes over a real run: only its terminal, Jira and the notices are fakes."""
 
     def setUp(self):
         super().setUp()

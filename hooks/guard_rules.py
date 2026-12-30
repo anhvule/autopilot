@@ -66,9 +66,10 @@ DRAFT_RULES = [
     (r"\bgh\s+pr\s+(edit|create)\b[^;&|]*--(add-)?reviewer", "the owner requests reviewers"),
     (r"\bgh\s+pr\s+review\b[^;&|]*--approve", "the author never approves its own work"),
 ]
-REMOTE_TOOL = re.compile(r"^mcp__.*(linear|slack).*$", re.I)
+REMOTE_TOOL = re.compile(r"^mcp__.*(jira|atlassian|linear|slack).*$", re.I)  # Linear too: its server may still be connected
 SLACK_TOOL = re.compile(r"^mcp__.*slack.*$", re.I)
-READ_VERB = re.compile(r"(^|_)(get|list|search|read|fetch|find|query|view|download)(_|$)", re.I)
+READ_VERB = re.compile(r"(?i:(^|_)(get|list|search|read|fetch|find|query|view|download)(_|$))"
+                       r"|^(get|list|search|read|fetch|find|query|view|download)[A-Z]")  # as in getJiraIssue
 TOWER_WRITE_TOOLS = {"Write", "Edit", "MultiEdit", "NotebookEdit"}
 
 

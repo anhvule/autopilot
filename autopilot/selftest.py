@@ -1982,14 +1982,6 @@ class Loop(unittest.TestCase):
         self.assertIn("IOS-1", self.d.terminal.windows)
         self.assertTrue(any("cleanup did not finish" in n for n in self.d.notes))
 
-    def test_creation_counts_as_the_first_description_edit(self):
-        self.assertEqual(ap.description_history("t0", "me", []), [{"at": "t0", "editor": "me"}])
-        h = ap.description_history("t0", "me", [{"createdAt": "t1", "updatedDescription": True,
-                                                 "descriptionUpdatedBy": [{"id": "mate"}]},
-                                                {"createdAt": "t2", "updatedDescription": False,
-                                                 "descriptionUpdatedBy": None}])
-        self.assertEqual([e["editor"] for e in h], ["me", "mate"])
-
     def test_jira_failure_after_the_send_keeps_the_agent_tracked(self):
         self.d.tickets = [ticket(1)]
         self.d.tracker.mark_started = lambda t: (_ for _ in ()).throw(RuntimeError("jira down"))
