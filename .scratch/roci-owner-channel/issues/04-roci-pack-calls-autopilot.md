@@ -17,13 +17,21 @@
 
 **Blocked by:** 01, 02, 03.
 
-**Status:** ready-for-agent
+**Status:** ready-for-human (built, reviewed and in the Roci home since 2026-12-30, with the pack still paused; the last box is the owner's)
 
-- [ ] `autopilot start` was tried on live Linear with an unknown id and with a ticket that is not ready
-- [ ] The pack's simulator tests cover: started, refused, blocked and answered by a tap, answered too late, blocked with no button, delivered, failed, and red after delivery
-- [ ] A restart in the middle of each of those sends nothing twice
-- [ ] A ticket that was picked up from Linear without Roci still reaches the owner
-- [ ] No worker in the pack starts `/harness:build`, apart from `build-cairn`, which is unchanged
-- [ ] Nothing in the pack reads Autopilot's ledger or a run folder
-- [ ] `roci test` passes for the pack
+- [x] `autopilot start` was tried on live Linear with an unknown id and with a ticket that is not ready
+- [x] The pack's simulator tests cover: started, refused, blocked and answered by a tap, answered too late, blocked with no button, delivered, failed, and red after delivery
+- [x] A restart in the middle of each of those sends nothing twice
+- [x] A ticket that was picked up from Linear without Roci still reaches the owner
+- [x] No worker in the pack starts `/harness:build`, apart from `build-cairn`, which is unchanged
+- [x] Nothing in the pack reads Autopilot's ledger or a run folder
+- [x] `roci test` passes for the pack
 - [ ] Owner: the old builds are dropped, the pack is resumed, and one scratch ticket went from a Telegram message to a draft PR
+
+## Where it is
+
+- The pack is `packs/harness` in the Roci home. That home is no git repo, so there is no PR. The old pack is in `harness.prev/` beside it.
+- **The owner's steps**, how it works and its known limits: `packs/harness/NOTES.md` there. The restart comes before the resume, so the old pack never runs unpaused.
+- The core that ran on 2026-12-30 was started from an agent session. `autopilot answer` refuses under that, and a plain restart keeps it. The steps clear it first.
+- It needs the checkout at `~/Documents/autopilot` to have `status --json`, `start` and `answer`, so 01 to 03 have to be merged and pulled first.
+- Not tried: real Telegram, and a real build from a message to a draft PR. That is the last box.

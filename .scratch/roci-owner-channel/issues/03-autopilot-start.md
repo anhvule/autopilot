@@ -52,7 +52,7 @@
 ## Known limits
 
 - `start` itself does not check whether a run calls it, as `answer` does. The guard covers that, and every check still holds for a request made by hand.
-- The new query has not run on live Linear. Its fields and state types were checked against Linear's public schema. That Linear answers an unknown id with "Entity not found" is from memory: with another text, `start` says that Linear cannot be read, and a request for a deleted ticket waits. Only `status --json` shows that, as `linear-cannot-be-read`: the owner gets no notice.
+- The query ran on live Linear on 2026-12-30, after the review: ids that do not exist gave `no-such-ticket`, and two real tickets that are not ready gave the right reason. No request was left. A ticket that is ready was not tried. If Linear ever words "not found" another way, a request for a deleted ticket waits, and only `status --json` shows it.
 - A ticket that waits because Linear could not be read, or because of a pause that is over, waits out the `interval`.
 - When a ticket fails a check and `requests` cannot be read either, `start` names only the folder. It still exits 1 and starts nothing (second review).
 - No test asks again for a ticket whose refused request is still there, and then looks at `status --json`. The reviewer tried it by hand, and it was right.
