@@ -79,8 +79,13 @@ def question(state: core.State, verb: str) -> str:
     if verb == "another-round":
         asked = [state.saved(k) for k in (core.State.review_cap_head, core.State.review_cap_round, core.State.review_extra)]
         return hashlib.sha256("\0".join(asked).encode()).hexdigest()[:12] if asked[0] else ""
+    return wait_mark(state) if owner_asked(state) else ""
+
+
+def wait_mark(state: core.State) -> str:
+    """A mark for whatever the run waits on, the hub too. '' when it waits on nothing."""
     asked = [state.saved(k) for k in (core.State.waiting_reason, core.State.waiting_since, core.State.waiting_cap)]
-    return hashlib.sha256("\0".join(asked).encode()).hexdigest()[:12] if owner_asked(state) else ""
+    return hashlib.sha256("\0".join(asked).encode()).hexdigest()[:12] if state.waiting or state.waiting_cap else ""
 
 
 def owner_asked(state: core.State) -> bool:
@@ -226,9 +231,12 @@ def _bound(r: core.Run, verb: str, d: dict) -> dict:
         builds = diagnosis.builds(verdict, verb)
         if d.get("base") and not builds:
             raise core.Usage("--base goes with a `go` that builds")
-        return {"read": diagnosis.fingerprint(r), **({"base": d.get("base") or diagnosis.proposed_base(text)} if builds else {})}
+        return {"read": diagnosis.fingerprint(r), "question": wait_mark(state),
+                **({"base": d.get("base") or diagnosis.proposed_base(text)} if builds else {})}
     if d.get("base"):
         raise core.Usage("--base goes with a `go` that builds")
+    if verb == "redirect":
+        return {"question": wait_mark(state)}
     if verb == "fix" and not d.get("layer"):
         raise core.Usage(f"a fix is an escape: {command(r.key, verb)}")
     if verb == "fix":

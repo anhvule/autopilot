@@ -19,6 +19,7 @@ import owner_fix
 import owner_token
 import review_rounds
 import risk
+import stale_base
 import verification
 import verifier_reviews
 import verify_index
@@ -230,7 +231,7 @@ def with_token(a, given: dict) -> int:
     with owner_token.use(r, a.kind, given, now, at_once) as said:
         blocked = ""
         if a.kind in diagnosis.ANSWERS:
-            blocked = diagnosis.answer(r, a.kind, said["words"], said.get("base", ""))  # a refused `go` records nothing
+            blocked = diagnosis.answer(r, a.kind, said)  # a refused `go` records nothing
         if a.kind == "another-round":
             with owner_token.still_asked(r, a.kind, now["question"], at_once):
                 review_rounds.allow_round(r)
@@ -259,6 +260,8 @@ def record_event(key: str, kind: str, said: dict, blocked: str = "") -> int:
         review_rounds.reset_cap(r, count)
     card = write_scorecard(r, d)
     print(f"RECORDED owner {kind} · grade now {card['grade']}")
+    if kind in ("go", "redirect") and (waits := stale_base.wait_problems(r.state())):
+        print(f"STILL OPEN, and the {kind} does not answer it, so stop here until it is answered: {'; '.join(waits)}")
     if blocked:
         print(f"BLOCKED by {blocked}")
         return 3

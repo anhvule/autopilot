@@ -14,6 +14,7 @@ import reality
 KIND = "investigate"
 VERDICTS = ("fix", "not-code", "cannot-reproduce", "elsewhere")
 ANSWERS = ("go", "redirect", "stop")
+GATE_WAIT = "diagnosis"  # the reason of `harness wait <T> owner "diagnosis"`, which the run waits with at the gate
 DRAFT = "draft-contract.md"  # an `elsewhere` run's contract for the other repo
 
 # Lenient about markdown around the label, so a second, bolded verdict is still counted.
@@ -482,13 +483,38 @@ def answerable(r, kind: str) -> None:
         raise core.Usage(f"{r.key} is {s.status}; report a problem with `harness owner {r.key} fix`")
 
 
-def answer(r, kind: str, words: str, base: str = "") -> str:
+def ends_wait(state: core.State, mark: str) -> bool:
+    """Whether a go or redirect ends what the run waits on: the gate's own wait, or the one with this mark, which was
+    open when the owner's token was made. Never a run cap: only `wait clear` lets a run go on past it."""
+    import owner_token  # it reads this module
+    if (state.waiting, state.waiting_reason) == ("owner", GATE_WAIT):
+        return True
+    return owner_token.wait_mark(state) == mark and not state.waiting_reason.startswith(core.RUN_CAP)
+
+
+def check_unchanged(r, kind: str, then: core.State, seen: str) -> None:
+    """Refuse an answer when the owner gave another one while it was applied, and a go when what it was checked against
+    has changed."""
+    import owner_token  # it reads this module
+    now = r.state()
+    if (now.gate, now.gate_read) != (then.gate, then.gate_read):
+        raise owner_token.Closed(f"too late, so nothing was recorded: the owner has answered the gate since, with {now.gate}")
+    if kind == "go" and (
+            fingerprint(r) != seen or cold_read_problems(r)
+            or (now.deployed_sha, now.probe_cap) != (then.deployed_sha, then.probe_cap)):
+        raise core.Fail("diagnosis gate: the Diagnosis, the contract, their review, the deployed ref or the probe cap changed "
+                        "while the go was applied, so the go was not recorded: look again")
+
+
+def answer(r, kind: str, said: dict) -> str:
     """Apply the owner's answer at the gate. `go` is refused until the Diagnosis is checked and read cold.
 
-    `base` overrides the Diagnosis's proposal. Returns what the run is now blocked on, or ''.
+    `said` is what the owner's token says. Its `base` overrides the Diagnosis's proposal. Returns what the run is now
+    blocked on, or ''. A question the answer was not for stays open, and refuses nothing.
     """
     answerable(r, kind)
-    s = r.state()
+    s, words, base = r.state(), said["words"], said.get("base", "")
+    seen = said.get("read") or fingerprint(r)  # before the text is read, so a later change of it shows
     if kind == "go":
         refused = problems(r) + cold_read_problems(r)
         if read(r)[1] == "cannot-reproduce":
@@ -508,19 +534,24 @@ def answer(r, kind: str, words: str, base: str = "") -> str:
                 raise core.Fail("diagnosis gate: " + "; ".join(wrong))
         hotfix.move(r, chosen)  # refuses before anything is recorded
         moved = f", base {chosen}"
-    values = {"gate": kind, "verdict": verdict, "gate_read": fingerprint(r),
+    values = {"gate": kind, "verdict": verdict, "gate_read": seen,
               "reproduction": "not-verified" if approved and verdict == "cannot-reproduce" else "",
               "closed_verdict": "",
-              "contract": str(r.dir / "contract.md") if approved else "",
-              "waiting": "", "waiting_reason": "", "waiting_since": ""}
+              "contract": str(r.dir / "contract.md") if approved else ""}
     if kind == "redirect":  # back to phase 0, with a fresh Probe budget
         values.update(probe_calls="", probe_tokens="", probe_cap="")
-    if kind == "stop":
-        values.update(status="stopped", waiting_cap=[])
-    elif s.status == "stopped":
-        values["status"] = "intake"
-    r.set(**values)
-    core.release_wait(r)  # a Retry cap is its own question, and this answer was not for it
+    with r.hold():  # git is done, so nothing below is slow
+        answerable(r, kind)
+        check_unchanged(r, kind, s, seen)
+        now = r.state()
+        if kind == "stop":  # a run that ended has no use for an open question
+            values.update(status="stopped", waiting="", waiting_reason="", waiting_since="", waiting_cap=[])
+        else:
+            if now.status == "stopped":
+                values["status"] = "intake"
+            if ends_wait(now, said.get("question", "")):
+                values.update(core.wait_ended(now))
+        r.set(**values)
     r.journal("decided", f"diagnosis gate: owner {kind} (Verdict {verdict or '-'}{moved}): {words}")
     named, layer, _ = culprit(text)
     if kind == "go" and named:  # only a Diagnosis the owner accepted puts a fault on another run

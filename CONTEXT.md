@@ -96,7 +96,7 @@ A Diagnosis's conclusion, exactly one of: fix (the cause is in this repo), not-c
 _Avoid_: outcome, result, status
 
 **Diagnosis gate**:
-Where an investigate run waits for the owner: go, redirect or stop. Go is refused until the Diagnosis passes its checker and a cold read of that exact Diagnosis is recorded.
+Where an investigate run waits for the owner: go, redirect or stop. Go is refused until the Diagnosis passes its checker and a cold read of that exact Diagnosis is recorded. A go or redirect ends the gate's own wait, or the one that was open when its token was made. Any newer question, a run cap, a Retry cap and a round cap stay open.
 _Avoid_: approval step, checkpoint
 
 **Hotfix**:

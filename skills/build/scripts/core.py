@@ -401,19 +401,25 @@ def owning_command(key: str) -> str:
     return run_state.owner(key)
 
 
+RUN_CAP = "run cap: "  # how the reason starts when Autopilot stopped a run at its run cap
+
+
+def wait_ended(state: State) -> dict:
+    """What to write when the run's wait was answered. A Retry cap it did not answer becomes the wait again."""
+    if state.waiting_cap:
+        return {"waiting": "owner", "waiting_reason": f"Retry cap: {state.saved(State.waiting_cap)}", "waiting_since": now()}
+    return {"waiting": "", "waiting_reason": "", "waiting_since": ""}
+
+
 def release_wait(r: "Run", about: str = "") -> None:
-    """End the wait that was just answered. A Retry cap it did not answer becomes the wait again.
+    """End the wait that was just answered: see `wait_ended`.
 
     `about` is how the reason of that wait starts: a wait for something else stays open.
     """
     with r.hold():
         state = r.state()
-        if not state.waiting_reason.startswith(about):
-            return
-        if state.waiting_cap:
-            r.set(waiting="owner", waiting_reason=f"Retry cap: {state.saved(State.waiting_cap)}", waiting_since=now())
-        else:
-            r.set(waiting="", waiting_reason="", waiting_since="")
+        if state.waiting_reason.startswith(about):
+            r.set(**wait_ended(state))
 
 
 def active_runs(main: Path) -> list[State]:
