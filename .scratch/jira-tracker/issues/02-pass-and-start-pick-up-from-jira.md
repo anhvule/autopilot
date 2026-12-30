@@ -11,13 +11,36 @@
 
 **Blocked by:** 01.
 
-**Status:** ready-for-agent
+**Status:** ready-for-human (built; the Roci pack's tests are still to be run against it, and ADR 0009 waits for the owner)
 
-- [ ] A ready subtask assigned to the owner is picked up by the next pass, once, and moved to In Progress
-- [ ] Each failed check prints its reason on a Jira ticket, for the pass and for `start`
-- [ ] A ticket edited by another account after the owner's edit is not started
-- [ ] A ticket blocked by an open issue is not started, and starts after that issue is done
-- [ ] `status --json` on a ledger of Jira tickets is valid, `version` 1, and the Roci home's pack tests pass against it unchanged
-- [ ] A ledger that still holds Linear tickets loads; those tickets are shown and not asked about in Jira
-- [ ] A new ADR on the Owner's edit made through Roci is written for the owner to accept
-- [ ] `skills/autopilot/SKILL.md` and `CONTEXT.md` say Jira where they said Linear for these commands; `python3 selftest.py` passes; plugin version bumped
+- [x] A ready subtask assigned to the owner is picked up by the next pass, once, and moved to In Progress
+- [x] Each failed check prints its reason on a Jira ticket, for the pass and for `start`
+- [x] A ticket edited by another account after the owner's edit is not started
+- [x] A ticket blocked by an open issue is not started, and starts after that issue is done
+- [ ] `status --json` on a ledger of Jira tickets is valid, `version` 1, and the Roci home's pack tests pass against it unchanged (open: the JSON half is shown; the pack is in `~/roci-home`, which this worker may not touch, so the overseer runs its tests)
+- [x] A ledger that still holds Linear tickets loads; those tickets are shown and not asked about in Jira
+- [x] A new ADR on the Owner's edit made through Roci is written for the owner to accept
+- [x] `skills/autopilot/SKILL.md` and `CONTEXT.md` say Jira where they said Linear for these commands; `python3 selftest.py` passes; plugin version bumped (0.7.91)
+
+## What was decided
+
+- **The search only finds tickets.** Jira says its search can be behind recent edits. Its text beside a newer changelog could give somebody else's words the owner's name. So each found ticket is read again by itself, the issue first and then its changelog.
+- **Only tickets with a marker are read in full.** The others would be refused silently anyway, and each full read is two requests or more. A ticket that was asked for is always read, marker or not.
+- **All pages of the search are read,** the oldest ticket first. The search is `/rest/api/3/search/jql`; the older `/search` is being removed by Atlassian.
+- **The move.** Only a ticket in "To Do" is moved, to the first transition that leads to a status of the category "In Progress". One that is there already, as in "In Review", stays. Jira has to confirm the move with 204. Anything else is told once, and the run goes on.
+- **A ticket in the Ledger has `tracker: jira`.** One without it came from Linear. Nothing about it is asked or written in Jira, where the same key can be another issue.
+- **`check`** names a missing `owner`, `site` or `email`. It does not look for the token, so that it never opens the Keychain. A pass or a `start` without a token says so.
+- **ADR 0009 is proposed,** for the owner to accept.
+
+## What differs
+
+- `waits_for` says `jira-cannot-be-read` where it said `linear-cannot-be-read`. The shape and `version` are the same. If Roci's pack compares that word, it needs the new one.
+- The Linear client is still there, for `autopilot ticket` without `[jira]`, until ticket 03.
+
+## Known limits
+
+- **Never tried on live Jira** (ticket 04). The stand-in accepts exactly the one search the code sends, so only a live try shows that Jira does.
+- A ready marker can be missed until Jira's search has caught up. `autopilot start` does not wait for that.
+- One issue that cannot be read stops the pickup of all in that pass, and is told as "Jira cannot be read".
+- A transition that asks for a field is refused by Jira. It is told, and the owner moves the ticket.
+- A Linear ticket in the Ledger keeps its key. A Jira issue with the same key is not picked up until `autopilot reset <T>`.

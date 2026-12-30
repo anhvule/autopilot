@@ -1,4 +1,4 @@
-"""Loop logic on fakes: no Linear, no tmux, no gh. Run via `python3 selftest.py` at the plugin root."""
+"""Loop logic on fakes: no Jira, no tmux, no gh. Run via `python3 selftest.py` at the plugin root."""
 import contextlib
 import gc
 import io
@@ -20,6 +20,7 @@ import owner_token  # noqa: E402
 import verification  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
+import fake_jira as fj  # noqa: E402
 from support import AGENT_ENVS, Repo, asks_again, racing  # noqa: E402
 
 
@@ -64,16 +65,16 @@ class FakeTerminal:
         self.windows.pop(t, None)
 
 
-class FakeLinear:
+class FakeTracker:
     def __init__(self): self.started = []
     def mark_started(self, t): self.started.append(t)
 
 
 class Fake:
     def __init__(self):
-        self.terminal, self.linear = FakeTerminal(), FakeLinear()
+        self.terminal, self.tracker = FakeTerminal(), FakeTracker()
         self.tickets, self.states, self.existing_map, self.prs = [], {}, {}, {}
-        self.others, self.linear_reads = [], []  # tickets a pass's own query does not list; what Linear was asked
+        self.others, self.tracker_reads = [], []  # tickets a pass's own query does not list; what the tracker was asked
         self.archived, self.notes, self.t = set(), [], 1000.0
         self.heads, self.found, self.verified = {}, {}, []  # PR heads, stored Verifications, Verifier runs
         self.verdict = {"result": "pass", "problems": []}   # what the next Verifier run stores; None stores nothing
@@ -84,19 +85,19 @@ class Fake:
         self.tokens, self.token_reads = {}, []  # what each run has used; none here is "unknown"
         self.waits, self.refuses_wait = [], ""  # owner waits recorded through the harness, and why it refuses one
         self.asks_meanwhile = {}  # what the run writes into its own state while its tokens are counted
-        self.linear_fails, self.no_folder = None, set()  # what reading Linear raises; repo paths that are not there
+        self.tracker_fails, self.no_folder = None, set()  # what reading the tracker raises; repo paths that are not there
         self.finished, self.card_reads = [], []  # tokens in the Scorecards of finished runs, or why they cannot be read
 
     def candidates(self):
-        self.linear_reads.append("all")
-        if self.linear_fails:
-            raise self.linear_fails
+        self.tracker_reads.append("all")
+        if self.tracker_fails:
+            raise self.tracker_fails
         return self.tickets
 
     def candidate(self, t):
-        self.linear_reads.append(t)
-        if self.linear_fails:
-            raise self.linear_fails
+        self.tracker_reads.append(t)
+        if self.tracker_fails:
+            raise self.tracker_fails
         return next((found for found in self.tickets + self.others if found["id"] == t), None)
 
     def has_folder(self, path): return path not in self.no_folder
@@ -205,7 +206,7 @@ class Loop(unittest.TestCase):
         # The same text is approved for the Verifier before anything is typed to the run.
         self.assertEqual(self.d.approved, {"IOS-1": ("/r/ios", contract.read_text(), [])})
         self.go()
-        self.assertEqual(self.d.linear.started, ["IOS-1"])
+        self.assertEqual(self.d.tracker.started, ["IOS-1"])
         self.assertEqual(len(self.d.terminal.sent), 1)
 
     def test_hub_note_adds_the_hub_flag(self):
@@ -224,13 +225,13 @@ class Loop(unittest.TestCase):
         self.d.tickets = [ticket(1)]
         self.assertEqual(self.go().tickets["IOS-1"]["status"], "failed")
         self.assertTrue(any("failed at dispatch" in n for n in self.d.notes))
-        self.assertEqual(self.d.linear.started, [])
+        self.assertEqual(self.d.tracker.started, [])
 
     def test_an_agent_that_never_shows_its_prompt_gets_nothing_sent(self):
         self.d.terminal.ready = False
         self.d.tickets = [ticket(1)]
         self.assertEqual(self.go().tickets["IOS-1"]["status"], "failed")
-        self.assertEqual((self.d.terminal.sent, self.d.linear.started), ([], []))
+        self.assertEqual((self.d.terminal.sent, self.d.tracker.started), ([], []))
         self.assertTrue(any("never showed its prompt" in n for n in self.d.notes))
 
     def test_wrong_cwd_fails_before_anything_is_sent(self):
@@ -329,7 +330,7 @@ class Loop(unittest.TestCase):
         led = self.go()
         self.assertEqual(led.tickets["IOS-1"]["status"], "adopted")
         self.go()
-        self.assertEqual((self.d.terminal.sent, self.d.linear.started), ([], []))
+        self.assertEqual((self.d.terminal.sent, self.d.tracker.started), ([], []))
 
     # watching
     def state(self, **kw):
@@ -1370,12 +1371,14 @@ class Loop(unittest.TestCase):
         self.assertEqual({p: p.read_bytes() for p in ap.home().rglob("*") if p.is_file()}, files)
         self.assertEqual((self.d.notes, self.d.waits, self.d.terminal.sent), (told, [], []))
 
+    JIRA = '[jira]\nsite = "acme.atlassian.net"\nemail = "owner@example.com"\n'
+
     def configured(self, lines, *argv):
         """`autopilot.py <argv>` on a config file whose one repo has these lines. Gives (exit, output)."""
         repo = ap.home().parent / "repo"
         (repo / ".git").mkdir(parents=True, exist_ok=True)
         ap.home().mkdir(parents=True, exist_ok=True)
-        (ap.home() / "config.toml").write_text(f'owner = "me"\n[repos.ios]\npath = "{repo}"\nteam = "IOS"\n{lines}\n')
+        (ap.home() / "config.toml").write_text(f'owner = "me"\n[repos.ios]\npath = "{repo}"\nteam = "IOS"\n{lines}\n{self.JIRA}')
         out = io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
             return ap.main(list(argv), self.d), out.getvalue()
@@ -1475,27 +1478,27 @@ class Loop(unittest.TestCase):
         self.assertTrue(real.has_folder(str(ap.home().parent)))
         self.assertFalse(real.has_folder(str(ap.home().parent / "gone")))
 
-    def test_a_linear_that_cannot_be_read_is_told_once_and_the_runs_are_watched(self):
+    def test_a_jira_that_cannot_be_read_is_told_once_and_the_runs_are_watched(self):
         for error in (urllib.error.URLError("network is unreachable"), TimeoutError("timed out"),
                       RuntimeError("Authentication required"), ValueError("not JSON"), KeyError("data")):
             with self.subTest(error=error):
                 self.setUp()
                 self.deliver()
-                self.d.linear_fails = error
+                self.d.tracker_fails = error
                 status, told = self.turn(self.RED)
                 self.assertEqual((status, len(told)), ("blocked", 2))  # the PR watch went on
-                [note] = [note for note in told if "Linear" in note]
+                [note] = [note for note in told if "Jira" in note]
                 self.assertIn(repr(error), note)
                 self.window("busy")
                 self.assertEqual(self.turn(self.RED), ("blocked", []))
-                self.d.linear_fails, self.d.tickets = None, [ticket(2, id="API-2", team="")]
+                self.d.tracker_fails, self.d.tickets = None, [ticket(2, id="API-2", team="")]
                 self.assertEqual(self.turn(self.RED), ("blocked", []))
                 self.assertEqual(self.d.terminal.started, ["IOS-1", "API-2"])
-                self.d.linear_fails = error
+                self.d.tracker_fails = error
                 self.assertEqual(len(self.turn(self.RED)[1]), 1)  # down again, so told again
 
-    def test_a_dry_run_with_no_linear_says_so_and_keeps_nothing(self):
-        self.d.linear_fails = urllib.error.URLError("network is unreachable")
+    def test_a_dry_run_with_no_jira_says_so_and_keeps_nothing(self):
+        self.d.tracker_fails = urllib.error.URLError("network is unreachable")
         for _ in range(2):
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
@@ -1755,9 +1758,27 @@ class Loop(unittest.TestCase):
         self.d.finished = ValueError("half a file")
         self.assertIn("half a file", lines("")[0])
 
-    def test_check_and_extend_need_no_linear_key(self):
+    def test_check_names_each_setting_that_jira_needs(self):
+        for config, missing in (("", ("site", "email")), ('jira = "acme.atlassian.net"\n', ("site", "email")),
+                                ('[jira]\nsite = "acme.atlassian.net"\n', ("email",)), ('[jira]\nsite = ""\nemail = "a@b.c"\n', ("site",))):
+            with self.subTest(config), mock.patch.object(self, "JIRA", config if config.startswith("[") else ""):
+                code, said = self.configured("", "check")
+                if config.startswith("jira"):
+                    path = ap.home() / "config.toml"
+                    path.write_text(config + path.read_text())
+                    out = io.StringIO()
+                    with contextlib.redirect_stdout(out):
+                        code, said = ap.main(["check"], self.d), out.getvalue()
+                self.assertEqual((code, [name for name in ("site", "email") if f"config: [jira] {name}" in said]), (1, list(missing)))
+        (ap.home() / "config.toml").write_text(self.JIRA)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(ap.main(["check"], self.d), 1)
+        self.assertIn("owner (Jira account id)", out.getvalue())
+
+    def test_check_and_extend_need_no_jira_token(self):
         self.work()
-        with mock.patch.object(ap, "Linear", side_effect=RuntimeError("no key")):
+        with mock.patch.object(ap.jira, "Jira", side_effect=RuntimeError("no token")):
             self.d, fake = None, self.d
             self.assertEqual(self.configured("token_cap = 5", "check")[0], 0)
             code, said = self.configured("token_cap = 5", "extend", "NOPE-9", "--tokens", "9")
@@ -1969,13 +1990,13 @@ class Loop(unittest.TestCase):
                                                  "descriptionUpdatedBy": None}])
         self.assertEqual([e["editor"] for e in h], ["me", "mate"])
 
-    def test_linear_failure_after_the_send_keeps_the_agent_tracked(self):
+    def test_jira_failure_after_the_send_keeps_the_agent_tracked(self):
         self.d.tickets = [ticket(1)]
-        self.d.linear.mark_started = lambda t: (_ for _ in ()).throw(RuntimeError("linear down"))
+        self.d.tracker.mark_started = lambda t: (_ for _ in ()).throw(RuntimeError("jira down"))
         self.go()
         self.assertEqual(self.status("IOS-1"), "dispatched")
         self.assertEqual(len(self.d.terminal.sent), 1)
-        self.assertTrue(any("Linear move to started failed" in n for n in self.d.notes))
+        self.assertTrue(any("not moved to In Progress in Jira: jira down" in n for n in self.d.notes))
 
     def test_dead_pane_with_no_run_state_is_lost(self):
         self.d.tickets = [ticket(1)]
@@ -2049,7 +2070,7 @@ class Loop(unittest.TestCase):
         self.d.terminal.windows.clear()
         self.assertEqual(self.go().tickets["IOS-1"]["status"], "dispatched")
         self.go()
-        self.assertEqual((len(self.builds()), self.d.linear.started), (1, ["IOS-1"]))
+        self.assertEqual((len(self.builds()), self.d.tracker.started), (1, ["IOS-1"]))
 
     def test_a_released_ticket_goes_through_the_ready_checks_and_frees_its_slot(self):
         self.die("prompt")
@@ -2090,7 +2111,7 @@ class Loop(unittest.TestCase):
                 self.d.states["IOS-1"] = self.state()
                 self.go()
                 self.assertEqual((self.status("IOS-1"), self.d.terminal.sent), ("running", sent))
-                self.assertEqual(self.d.linear.started, ["IOS-1"])
+                self.assertEqual(self.d.tracker.started, ["IOS-1"])
 
     def test_a_claim_from_before_the_note_existed_is_never_closed_or_sent_again(self):
         self.die("prompt")
@@ -2107,7 +2128,7 @@ class Loop(unittest.TestCase):
         self.go()
         self.go()
         self.assertEqual(self.status("IOS-1"), "running")
-        self.assertEqual((len(self.builds()), self.d.linear.started), (1, ["IOS-1"]))
+        self.assertEqual((len(self.builds()), self.d.tracker.started), (1, ["IOS-1"]))
 
     def test_a_claim_whose_agent_died_after_the_command_is_lost(self):
         self.die("after send")
@@ -2227,7 +2248,7 @@ class Loop(unittest.TestCase):
         self.assertEqual((self.status("IOS-1"), len(self.builds())), ("dispatched", 2))
 
     def test_a_dry_run_changes_nothing_in_any_state(self):
-        """Every Run status, with every window and run: no window, message, Ledger or Linear change."""
+        """Every Run status, with every window and run: no window, message, Ledger or Jira change."""
         runs = {"none": None, "working": self.state(), "waiting": self.state(waiting="owner", waiting_reason="?"),
                 "returned": self.state(returned="t", pr="p"), "done": self.state(done=True, pr="p")}
         for status in sorted(STATUSES):
@@ -2257,7 +2278,7 @@ class Loop(unittest.TestCase):
                                 self.assertEqual({p: p.read_bytes() for p in ap.home().rglob("*") if p.is_file()}, before)
                                 self.assertEqual((term.windows, term.sent, term.started, term.closed),
                                                  (windows, [], [], []))
-                                self.assertEqual((self.d.linear.started, self.d.notes, self.d.verified, self.d.approved),
+                                self.assertEqual((self.d.tracker.started, self.d.notes, self.d.verified, self.d.approved),
                                                  ([], [], [], {}))
 
     def test_every_run_status_is_in_the_glossary(self):
@@ -2367,7 +2388,7 @@ class StatusJson(unittest.TestCase):
         self.repo.mkdir()
         subprocess.run(["git", "init", "-q", str(self.repo)], check=True)
         ap.home().mkdir(parents=True)
-        (ap.home() / "config.toml").write_text(f'owner = "linear-owner-id"\n[repos.ios]\npath = "{self.repo}"\n')
+        (ap.home() / "config.toml").write_text(f'owner = "jira-owner-id"\n[repos.ios]\npath = "{self.repo}"\n')
 
     def ledger(self, tickets, **more):
         self.path.write_text(json.dumps({"tickets": tickets, **more}))
@@ -2505,7 +2526,7 @@ class StatusJson(unittest.TestCase):
     def test_nothing_private_is_in_it(self):
         self.ledger({"IOS-1": {**self.waits("IOS-1"), "contract": "/private/contract.md", "hub": "secret-hub"}})
         out = self.run_status("--json")[1]
-        for private in ("linear-owner-id", str(self.root), "/private", "secret-hub"):
+        for private in ("jira-owner-id", str(self.root), "/private", "secret-hub"):
             self.assertNotIn(private, out)
 
     def test_status_without_the_flag_prints_the_board(self):
@@ -2884,10 +2905,10 @@ class Start(unittest.TestCase):
         self.assertEqual((self.status(), self.waiting()), ("dispatched", []))
         self.assertNotIn("requests", self.shown())
         self.once()
-        self.assertEqual((self.builds(), self.d.linear.started), (["IOS-1"], ["IOS-1"]))
+        self.assertEqual((self.builds(), self.d.tracker.started), (["IOS-1"], ["IOS-1"]))
 
     def test_a_ticket_the_pass_does_not_list_is_read_and_picked_up(self):
-        """Linear lists at most 50 of the owner's tickets."""
+        """As one that the search has not caught up with."""
         self.d.others = [ticket(1)]
         self.asks()
         self.once()
@@ -3083,7 +3104,7 @@ class Start(unittest.TestCase):
         self.once()
         self.assertEqual((self.builds(), self.waiting()), (["IOS-1"], []))
 
-    def test_a_ticket_it_has_gets_its_status_and_linear_is_not_asked(self):
+    def test_a_ticket_it_has_gets_its_status_and_jira_is_not_asked(self):
         for status in sorted(STATUSES - ap.RETRYABLE):
             self.ledger({"IOS-1": {"status": status, "repo": "ios", "detail": "what was\nsaid last"}})
             code, said = self.start()
@@ -3092,7 +3113,7 @@ class Start(unittest.TestCase):
             self.assertIn("what was said last", said)
         self.ledger({"IOS-1": {"status": "adopted", "repo": "ios", "verdict": "not-code"}})
         self.assertIn("delivered (not-code)", self.start()[1])
-        self.assertEqual(self.d.linear_reads, [])
+        self.assertEqual(self.d.tracker_reads, [])
 
     def test_a_failed_or_lost_ticket_needs_the_owners_reset(self):
         self.d.tickets = [ticket(1)]
@@ -3169,7 +3190,7 @@ class Start(unittest.TestCase):
             code, out, err = self.call("start", wrong)
             self.assertEqual((code, out), (self.USAGE, ""), wrong)
             self.assertIn("arguments are required" if wrong.startswith("-") else "is no ticket id", err)
-        self.assertEqual((self.d.linear_reads, self.requests.exists()), ([], False))
+        self.assertEqual((self.d.tracker_reads, self.requests.exists()), ([], False))
 
     def test_a_request_that_cannot_be_read_does_not_stop_the_pass(self):
         self.d.tickets = [ticket(1), ticket(2), ticket(3)]
@@ -3198,23 +3219,23 @@ class Start(unittest.TestCase):
         self.assertEqual((code, out), (1, ""))
         self.assertIn("requests", err)
 
-    def test_linear_out_of_reach_is_reported_and_leaves_no_request(self):
+    def test_jira_out_of_reach_is_reported_and_leaves_no_request(self):
         for error in (urllib.error.URLError("no network"), RuntimeError("authentication\nfailed"), ValueError("no JSON"), KeyError("state")):
-            self.d.linear_fails = error
+            self.d.tracker_fails = error
             code, said = self.start()
             self.assertEqual((code, self.waiting()), (self.REFUSED, []))
-            self.assertIn("Linear cannot be read", said)
+            self.assertIn("Jira cannot be read", said)
 
-    def test_linear_out_of_reach_keeps_the_requests_that_wait(self):
+    def test_jira_out_of_reach_keeps_the_requests_that_wait(self):
         self.d.others = [ticket(1)]
         self.asks()
-        self.d.linear_fails = urllib.error.URLError("no network")
+        self.d.tracker_fails = urllib.error.URLError("no network")
         self.assertEqual((self.start()[0], self.waiting()), (self.REFUSED, ["IOS-1"]))
-        self.d.linear_reads.clear()
+        self.d.tracker_reads.clear()
         self.once()
-        self.assertEqual((self.waiting(), self.d.linear_reads), (["IOS-1"], ["all"]))
-        self.assertEqual(self.shown_request()["waits_for"], "linear-cannot-be-read")
-        self.d.linear_fails = None
+        self.assertEqual((self.waiting(), self.d.tracker_reads), (["IOS-1"], ["all"]))
+        self.assertEqual(self.shown_request()["waits_for"], "jira-cannot-be-read")
+        self.d.tracker_fails = None
         self.once()
         self.assertEqual((self.waiting(), self.builds()), ([], ["IOS-1"]))
 
@@ -3224,7 +3245,7 @@ class Start(unittest.TestCase):
         with mock.patch.object(self.d, "candidate", side_effect=TimeoutError("slow")):
             self.once()
         self.assertEqual((self.waiting(), self.builds()), (["IOS-1"], ["IOS-2"]))
-        self.assertEqual(self.shown_request()["waits_for"], "linear-cannot-be-read")
+        self.assertEqual(self.shown_request()["waits_for"], "jira-cannot-be-read")
 
     def test_a_ledger_that_cannot_be_read_is_an_error_and_leaves_no_request(self):
         self.d.tickets = [ticket(1)]
@@ -3272,14 +3293,14 @@ class Start(unittest.TestCase):
             self.call("run")
         return passes
 
-    def test_a_looping_run_takes_a_request_within_seconds_and_asks_linear_only_then(self):
+    def test_a_looping_run_takes_a_request_within_seconds_and_asks_jira_only_then(self):
         self.d.others = [ticket(1)]
         said = []
         passes = self.loop({100: lambda: said.append(self.asks())})
         self.assertEqual(len(passes), 2)
         self.assertLess(passes[1] - 100, 10)
         self.assertEqual((self.builds(), self.waiting()), (["IOS-1"], []))
-        self.assertEqual(self.d.linear_reads, ["all", "IOS-1", "all", "IOS-1"])  # the first IOS-1 is `start` itself
+        self.assertEqual(self.d.tracker_reads, ["all", "IOS-1", "all", "IOS-1"])  # the first IOS-1 is `start` itself
         self.assertNotIn("waits", said[0])
 
     def test_the_interval_holds_for_everything_else(self):
@@ -3298,8 +3319,8 @@ class Start(unittest.TestCase):
     def test_a_ticket_the_last_pass_left_waiting_wakes_no_loop_however_often_it_is_asked_for(self):
         def every_ten_seconds(): return {at: self.asks for at in range(100, 650, 10)}
 
-        def linear_down(): self.d.candidates = mock.Mock(side_effect=TimeoutError("slow"))
-        for why, prepare in (("repo-cap-ios", lambda: None), ("paused", (ap.home() / "PAUSE").touch), ("linear-cannot-be-read", linear_down)):
+        def jira_down(): self.d.candidates = mock.Mock(side_effect=TimeoutError("slow"))
+        for why, prepare in (("repo-cap-ios", lambda: None), ("paused", (ap.home() / "PAUSE").touch), ("jira-cannot-be-read", jira_down)):
             with self.subTest(why):
                 (ap.home() / "PAUSE").unlink(missing_ok=True)
                 self.d = Fake()
@@ -3320,7 +3341,7 @@ class Start(unittest.TestCase):
 
     def test_the_line_says_that_a_ticket_the_last_pass_left_waits_for_the_next_one(self):
         self.d.tickets = [ticket(1)]
-        for why in ("paused", "linear-cannot-be-read"):  # over by now, but this wakes no loop
+        for why in ("paused", "jira-cannot-be-read"):  # over by now, but this wakes no loop
             self.ledger({}, requests={"IOS-1": why})
             said = self.asks()
             self.assertIn(f"[{why}]", said)
@@ -3387,7 +3408,7 @@ class Start(unittest.TestCase):
             self.asks()
 
     def test_two_processes_a_loop_with_an_interval_of_300_and_a_start(self):
-        """The real loop, with real sleeps and a real lock. Only Linear, the terminal and the harness are fakes."""
+        """The real loop, with real sleeps and a real lock. Only Jira, the terminal and the harness are fakes."""
         code = (f"import sys; sys.path.insert(0, {str(Path(__file__).resolve().parent)!r}); import selftest as s\n"
                 "d = s.Fake(); d.others = [s.ticket(1)]\ns.ap.main(['run'], d)")
         loop = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
@@ -3406,6 +3427,138 @@ class Start(unittest.TestCase):
         self.assertEqual(code, self.DONE)
         self.assertNotIn("no `autopilot run`", said)
         until(lambda: "IOS-1" in ap.Ledger(self.path).tickets and not self.waiting(), 10)
+
+    # on the shape Jira returns
+    NOTES = (fj.para("Owner\u2019s notes"), fj.items("bulletList", [fj.para("agent: ready")]))
+    REALITY = (fj.heading(2, "Repo reality"), fj.node(
+        "table", fj.row("tableHeader", "Assumes", "Where"), fj.row("tableCell", "Greeting", "MISSING \u2014 prerequisite: IOS-9")))
+    READY = fj.doc(*REALITY, *NOTES)
+
+    def jira(self, *changes, tid="IOS-1", **fields):
+        """Everything the Autopilot asks its tracker comes from a stand-in for Jira, which has this one ready ticket."""
+        if not isinstance(self.d.tracker, ap.jira.Jira):
+            self.site = fj.FakeJira()
+            for patch in (mock.patch("tracker.urllib.request.urlopen", self.site.urlopen),
+                          mock.patch.dict(os.environ, {"HARNESS_JIRA_TOKEN": fj.TOKEN}), mock.patch("terminal.Tmux"),
+                          mock.patch("keychain.secret", side_effect=AssertionError("a test read the real Keychain"))):
+                patch.start()
+                self.addCleanup(patch.stop)
+            real = ap.Real({"owner": "me", "jira": {"site": fj.SITE, "email": fj.EMAIL}})
+            self.d.tracker, self.d.candidates, self.d.candidate = real.tracker, real.candidates, real.candidate
+        self.site.add(tid, *changes, **{"description": self.READY, **fields})
+
+    def test_a_ready_jira_subtask_is_picked_up_once_and_moved_to_in_progress(self):
+        self.jira(parent={"key": "IOS-100", "fields": {"status": fj.status("indeterminate")}})
+        self.once()
+        self.once()
+        self.assertEqual((self.status(), self.builds(), self.site.moved), ("dispatched", ["IOS-1"], [("IOS-1", "21")]))
+        self.assertEqual(self.site.issues["IOS-1"]["status"]["name"], "In Progress")
+        self.assertIn("| Greeting | MISSING", (ap.home() / "contracts" / "IOS-1.md").read_text())
+
+    def test_start_takes_a_jira_key_and_the_next_pass_starts_it(self):
+        self.jira()
+        self.asks("ios-1")
+        self.assertEqual((self.builds(), self.site.moved), ([], []))
+        self.once()
+        self.assertEqual((self.builds(), self.waiting(), self.site.moved), (["IOS-1"], [], [("IOS-1", "21")]))
+
+    def test_each_failed_check_on_a_jira_ticket_has_its_reason_for_start_and_for_the_pass(self):
+        mine, theirs = fj.change("2026-12-02T09:00:00.000+0000", "me"), fj.change("2026-12-03T09:00:00.000+0000", "mate")
+        for reason, changes, fields in (
+                ("not-assigned-to-owner", (), {"assignee": fj.user("mate")}), ("not-assigned-to-owner", (), {"assignee": None}),
+                ("ticket-closed", (), {"status": fj.status("done")}), ("state-is-undefined", (), {"status": fj.status("undefined")}),
+                ("no-ready-marker", (), {"description": None}), ("no-ready-marker", (), {"description": fj.doc(*self.REALITY)}),
+                ("last-edit-not-owner", (mine, theirs), {}), ("last-edit-not-owner", (), {"creator": fj.user("mate")}),
+                ("no ## Repo reality table", (), {"description": fj.doc(*self.NOTES)}),
+                ("no-repo", (), {"project": {"key": "ZZZ"}}), ("blocked-by-IOS-9", (), {"issuelinks": [fj.link("IOS-9")]})):
+            with self.subTest(reason, fields=list(fields)):
+                self.ledger({})
+                self.jira()
+                self.asks()
+                self.jira(*changes, **fields)
+                code, said = self.start()
+                self.assertEqual(code, self.REFUSED)
+                self.assertIn(f"[{reason}]", said)
+                self.once()
+                self.assertEqual((self.refusal(), self.builds(), self.site.moved), ([reason], [], []))
+        code, said = self.start("IOS-404")
+        self.assertEqual((code, "[no-such-ticket]" in said, self.waiting()), (self.REFUSED, True, []))
+
+    def test_a_jira_ticket_starts_when_what_blocks_it_is_done(self):
+        self.jira(issuelinks=[fj.link("IOS-9", "indeterminate")])
+        self.once()
+        self.assertEqual((self.refusal(), self.builds()), (["blocked-by-IOS-9"], []))
+        self.jira(issuelinks=[fj.link("IOS-9", "done")])
+        self.once()
+        self.assertEqual(self.builds(), ["IOS-1"])
+
+    def test_the_text_and_its_editor_are_never_from_two_moments(self):
+        """The search can be behind. Its text by somebody else must not pass as the owner's, who edited it after them."""
+        self.jira(fj.change("2026-12-02T09:00:00.000+0000", "mate"), fj.change("2026-12-03T09:00:00.000+0000", "me"))
+        self.site.indexed["IOS-1"] = {"description": fj.doc(fj.heading(2, "Goal"), fj.para("What mate wrote"), *self.REALITY, *self.NOTES)}
+        self.once()
+        self.assertEqual(self.builds(), ["IOS-1"])
+        self.assertNotIn("What mate wrote", (ap.home() / "contracts" / "IOS-1.md").read_text())
+
+    def test_a_pass_reads_only_marked_tickets_in_full_and_all_pages(self):
+        for n in range(2, 132):
+            self.jira(tid=f"IOS-{n}", description=None if n < 130 else self.READY, created=f"2026-11-01T09:{n // 60:02}:{n % 60:02}.000+0000")
+        self.jira(tid="IOS-200", assignee=fj.user("mate"))
+        self.configure(cap=5)
+        self.once()
+        self.assertEqual(self.builds(), ["IOS-130", "IOS-131"])
+        self.assertEqual(self.d.notes, [])
+        read = {path.split("/")[5] for path, _ in self.site.asked if "/issue/" in path}
+        self.assertEqual(read, {"IOS-130", "IOS-131"})
+
+    def test_a_ticket_in_progress_is_not_moved_again(self):
+        self.jira(status=fj.status("indeterminate", "In Review"))
+        self.once()
+        self.assertEqual((self.builds(), self.site.moved, self.d.notes), (["IOS-1"], [], []))
+
+    def test_a_move_jira_does_not_make_is_told_and_the_run_goes_on(self):
+        no_way = [fj.move("11", "new"), fj.move("41", "done")]
+        for moves, says in ((no_way, "In Progress"), ([], "In Progress"), ([fj.move("21", "indeterminate")], "It is not on the workflow.")):
+            with self.subTest(says, moves=len(moves)):
+                self.d = Fake()
+                self.ledger({})
+                self.jira()
+                self.site.moves = moves
+                if moves and moves is not no_way:  # it is gone between the question and the move
+                    self.site.after_issue = lambda: self.site.moves.clear() if any(q.get("expand") for _, q in self.site.asked) else None
+                self.once()
+                self.once()
+                self.assertEqual((self.status(), self.builds(), self.site.moved), ("dispatched", ["IOS-1"], []))
+                [note] = self.d.notes
+                self.assertIn("IOS-1 is running but was not moved to In Progress in Jira", note)
+                self.assertIn(says, note)
+
+    def test_jira_out_of_reach_leaves_the_request_and_says_jira(self):
+        self.jira()
+        self.asks()
+        self.site.fails = urllib.error.URLError("no route")
+        self.once()
+        self.assertEqual((self.waiting(), self.shown_request()["waits_for"]), (["IOS-1"], "jira-cannot-be-read"))
+        [note] = self.d.notes
+        self.assertIn("Jira cannot be read", note)
+        self.assertNotIn(fj.TOKEN, note)
+
+    def test_a_ledger_with_linear_tickets_loads_and_jira_is_not_asked_about_them(self):
+        """Jira can have an issue with the same key, and it is another ticket."""
+        old = {"repo": "ios", "ai": "claude", "title": "From Linear", "claimed_at": 1000.0, "contract": "/c", "hub": ""}
+        self.ledger({"IOS-1": {**old, "status": "claimed", "typing": True}, "IOS-2": {**old, "status": "running"},
+                     "IOS-3": {**old, "status": "cleaned"}}, refusals={"IOS-4": ["no-repo"]}, linear_down=True)
+        for n in (1, 2):
+            self.jira(tid=f"IOS-{n}", description=None)
+            self.d.states[f"IOS-{n}"] = {"status": "work", "waiting": "", "waiting_reason": "", "pr": "", "done": False}
+            self.d.terminal.windows[f"IOS-{n}"] = {"cwd": "/r/ios", "status": "busy"}
+        before = self.shown()
+        self.assertEqual([(t["id"], t["title"]) for t in before["tickets"]], [(f"IOS-{n}", "From Linear") for n in (1, 2, 3)])
+        self.once()
+        self.assertEqual([(t["id"], t["status"]) for t in self.shown()["tickets"]],
+                         [("IOS-1", "running"), ("IOS-2", "running"), ("IOS-3", "cleaned")])
+        self.assertEqual({path for path, _ in self.site.asked}, {"/rest/api/3/search/jql"})
+        self.assertEqual((self.site.moved, self.d.notes), ([], []))
 
     # on the shape Linear returns
     def linear(self, pages=None, **wrong):

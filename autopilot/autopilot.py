@@ -8,14 +8,14 @@
 
 Machine config and state live in ~/.harness/autopilot/ (override with $HARNESS_HOME):
 config.toml · ledger.json · events.log · autopilot.lock · loop · requests/ · PAUSE. It never decides product questions, never
-writes into a run folder, and writes to Linear once per ticket: the move to "started". A run's `done` is only a
+writes into a run folder, and writes to Jira once per ticket: the move to "In Progress". A run's `done` is only a
 claim: the Autopilot runs the Verifier on it, and calls the ticket delivered when the Verification passes. It watches
 a delivered PR until the merge, and says when a check fails or the PR conflicts with its base. It sends such a PR back
 to its idle run, at most twice without green in between, and then it is the owner's. A run that reaches
 its repo's token or hours cap is told to stop and waits on the owner; it is never killed. A repo with no cap set gets
 one computed from its Scorecards; `check` shows the caps in force. `extend` is the owner's: it raises one ticket's cap.
 `answer` is the owner's too: a program that carries their answer calls it (ADR 0008), never a run. `start` asks for one
-ticket: it leaves a request, and the next pass takes it. It skips the wait for the next look at Linear, and no check.
+ticket: it leaves a request, and the next pass takes it. It skips the wait for the next look at Jira, and no check.
 """
 from __future__ import annotations
 
@@ -62,9 +62,9 @@ DEFAULT_TIMES, DEFAULT_HOURS = 3, 4  # a cap nobody set: this many times the med
 OVER = RETRYABLE | {"cleaning", "cleaned"}  # no run is left to work on
 STATUS_VERSION = 1  # of `status --json`
 LOOK_SECONDS = 3  # how often a loop looks for a new request while it sleeps out its interval
-PICKED_UP = ("unstarted", "started", "backlog")  # the types of Linear state a ticket is picked up from
+PICKED_UP = ("unstarted", "started", "backlog")  # the state types a ticket is picked up from
 UNASKED = ("not-assigned-to-owner", "ticket-closed", "no-ready-marker")  # said only about a ticket that was asked for
-LINEAR_DOWN = "linear-cannot-be-read"  # what a request waits for then
+JIRA_DOWN = "jira-cannot-be-read"  # what a request waits for then
 TOO_LATE = 3  # what `answer` exits with when the question is not open any more; argparse has 2
 CI_TURNS = 2  # how often a red or conflicted PR goes back to its run without being green in between
 
@@ -425,7 +425,7 @@ def counted(tokens) -> int | None:
 
 
 class Runs:
-    """What a repo's own files tell about its runs. It needs no tmux, no GitHub and no Linear key."""
+    """What a repo's own files tell about its runs. It needs no tmux, no GitHub and no Jira token."""
 
     def has_folder(self, repo_path: str) -> bool:
         return os.path.isdir(repo_path)
@@ -457,13 +457,13 @@ class Runs:
 class Real(Runs):
     def __init__(self, cfg: dict):
         from terminal import Tmux
-        self.cfg, self.terminal, self.linear = cfg, Tmux(), Linear()
+        self.cfg, self.terminal, self.tracker = cfg, Tmux(), jira.Jira(cfg.get("jira"))
 
     def candidates(self) -> list[dict]:
-        return self.linear.candidates(self.cfg["owner"])
+        return self.tracker.candidates(self.cfg["owner"])
 
     def candidate(self, ticket: str) -> dict | None:
-        return self.linear.candidate(ticket)
+        return self.tracker.issue(ticket)
 
     def existing(self, repo_path: str, ticket: str, skip: frozenset = frozenset()) -> str | None:
         """What shows that somebody already works on this ticket. `skip` names what is known to be the Autopilot's."""
@@ -608,20 +608,20 @@ class Pass:
         return None
 
     def candidates(self) -> list[dict]:
-        """The owner's open tickets. Empty when Linear cannot be read: the runs are watched all the same, and the next
+        """The owner's open tickets. Empty when Jira cannot be read: the runs are watched all the same, and the next
         pass asks again. The owner is told once, until it can be read again."""
         try:
             found = self.d.candidates()
         except Exception as e:  # noqa: BLE001  no network, a refused key, an answer that is no JSON
-            text = f"Linear cannot be read, so no new ticket is picked up: {e!r}"
-            if self.ledger.data.get("linear_down"):
+            text = f"Jira cannot be read, so no new ticket is picked up: {e!r}"
+            if self.ledger.data.get("jira_down"):
                 print(text)
             else:
-                self.ledger.data["linear_down"] = True
+                self.ledger.data["jira_down"] = True
                 self.event(text, notify=True)
             return []
-        if self.ledger.data.pop("linear_down", None):
-            self.event("Linear can be read again")
+        if self.ledger.data.pop("jira_down", None):
+            self.event("Jira can be read again")
         return found
 
     def ready(self, t: dict) -> tuple[str, str, dict]:
@@ -656,11 +656,11 @@ class Pass:
         return "global-cap" if self.ledger.live() >= self.cfg["global_cap"] else ""
 
     def read(self, tid: str) -> tuple[dict | None, str]:
-        """The ticket that was asked for, or why there is none. It raises when Linear cannot be read."""
+        """The ticket that was asked for, or why there is none. It raises when Jira cannot be read."""
         t = self.d.candidate(tid)
         if not t:
             return None, "no-such-ticket"
-        return (t, "") if t["id"].upper() == tid else (None, f"is-now-{t['id']}")  # moved to another team
+        return (t, "") if t["id"].upper() == tid else (None, f"is-now-{t['id']}")  # moved to another project
 
     def wanted(self):
         """What this pass may pick up: first what was asked for, then the owner's other open tickets.
@@ -672,14 +672,14 @@ class Pass:
             if tid in self.ledger.tickets:
                 continue
             t, why = found.pop(tid, None), ""
-            if not t and self.ledger.data.get("linear_down"):
-                self.wait(tid, LINEAR_DOWN)
+            if not t and self.ledger.data.get("jira_down"):
+                self.wait(tid, JIRA_DOWN)
                 continue
             try:
                 t, why = (t, "") if t else self.read(tid)
             except Exception as e:  # noqa: BLE001  as in `candidates`: this ticket only, and the next pass asks again
                 print(f"{tid} cannot be read: {e!r}")
-                self.wait(tid, LINEAR_DOWN)
+                self.wait(tid, JIRA_DOWN)
                 continue
             if t:
                 yield t
@@ -721,7 +721,7 @@ class Pass:
                 # Signed before the run exists: a run can edit the file, and the Verifier does not read it.
                 self.d.approve_contract(rcfg["path"], tid, contract_text(t))
             self.ledger.restarts.pop(tid, None)
-            self.ledger.tickets[tid] = {"status": "claimed", "repo": repo, "ai": rcfg["ai"],
+            self.ledger.tickets[tid] = {"status": "claimed", "repo": repo, "ai": rcfg["ai"], "tracker": "jira",
                                         "title": t.get("title", ""), "claimed_at": self.d.now(), "typing": False,
                                         "hub": notes.get("mc", ""), "contract": str(contract),
                                         **({"resume": True} if resume else {})}
@@ -787,10 +787,12 @@ class Pass:
         self.mark_started(tid)
 
     def mark_started(self, tid: str) -> None:
-        try:  # the agent is already running: a Linear failure must not make it untracked
-            self.d.linear.mark_started(tid)
+        if self.ledger.tickets[tid].get("tracker") != "jira":  # from Linear, and Jira's issue of that key is another one
+            return
+        try:  # the agent is already running: a Jira failure must not make it untracked
+            self.d.tracker.mark_started(tid)
         except Exception as e:  # noqa: BLE001
-            self.event(f"{tid} is running but the Linear move to started failed: {e}", notify=True)
+            self.event(f"{tid} is running but was not moved to In Progress in Jira: {e}", notify=True)
 
     def recover(self, tid: str, rec: dict) -> None:
         """A ticket still at claimed when a pass starts: the lock is ours, so the pass that claimed it is dead.
@@ -833,7 +835,7 @@ class Pass:
         self.event(f"{'would release' if self.dry else 'released'} {tid}: Autopilot stopped after claiming it, {why}")
 
     def found_started(self, tid: str, rec: dict, s: dict) -> None:
-        """The build command did arrive, but the pass died before it could say so, here or in Linear."""
+        """The build command did arrive, but the pass died before it could say so, here or in Jira."""
         rec.pop("unsure", None)
         rec["status"] = "dispatched"
         self.save()
@@ -1420,7 +1422,7 @@ def cmd_start(cfg: dict, ledger: Ledger, deps, tid: str) -> int:
         look = Pass(cfg, ledger, deps or Real(cfg))
         t, why = look.read(tid)
     except Exception as e:  # noqa: BLE001  as in `Pass.candidates`
-        return refused(f"not asked for, Linear cannot be read: {e!r}")
+        return refused(f"not asked for, Jira cannot be read: {e!r}")
     repo = ""
     if t:
         why, repo, _ = look.ready(t)
@@ -1492,8 +1494,8 @@ def main(argv: list[str] | None = None, deps=None) -> int:
     except (OSError, ValueError) as e:
         print(f"cannot read {home() / 'config.toml'}: {e}", file=sys.stderr)
         return 1
-    if a.cmd == "ticket":  # the pass and `start` still read Linear (jira-tracker 02)
-        return cmd_ticket(a.ticket, a.contract, deps.linear if deps is not None else
+    if a.cmd == "ticket":  # Linear goes with jira-tracker 03
+        return cmd_ticket(a.ticket, a.contract, deps.tracker if deps is not None else
                           jira.Jira(cfg["jira"]) if "jira" in cfg else Linear())
     ledger_path = home() / "ledger.json"
 
@@ -1520,7 +1522,10 @@ def main(argv: list[str] | None = None, deps=None) -> int:
         if not bad:
             print("".join(f"{line}\n" for line in cap_lines(cfg, deps or Runs())), end="")
         problems += bad
-        problems += [] if cfg["owner"] else ["config: owner (Linear user id) is empty"]
+        problems += [] if cfg["owner"] else ["config: owner (Jira account id) is empty"]
+        site = cfg["jira"] if isinstance(cfg.get("jira"), dict) else {}
+        problems += [f"config: [jira] {name} is missing, as in {like}" for name, like in
+                     (("site", "acme.atlassian.net"), ("email", "you@example.com, the account of the API token")) if not site.get(name)]
         problems += [] if cfg["repos"] else ["config: no [repos.*] defined"]
         print("\n".join(problems) or "OK")
         return 1 if problems else 0
