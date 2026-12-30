@@ -1,17 +1,49 @@
-"""One Jira issue as the ticket the ready checks and `contract_text` read."""
+"""The Autopilot's side of Jira: its issues as the tickets the ready checks and `contract_text` read, and its one write."""
 from __future__ import annotations
 
 from datetime import datetime, timezone
 
 import tracker
+import trigger
 
 STATE_TYPES = {"new": "unstarted", "indeterminate": "started", "done": "completed"}  # Jira's status categories
 
 
 class Jira(tracker.Jira):
-    """The shared client plus the Autopilot's own reads."""
+    """The shared client plus the Autopilot's own reads, and its one write."""
 
     FIELDS = "summary,description,status,assignee,creator,created,project,issuelinks"
+
+    def candidates(self, owner: str) -> list[dict]:
+        """The owner's issues in "To Do" and "In Progress" that carry a marker, subtasks too, the oldest first.
+
+        The search can be behind the issues, so it only finds them, and each is then read by itself. Its text beside a
+        newer changelog could give somebody else's words the owner's name.
+        """
+        query = {"jql": f'assignee = "{owner}" AND statusCategory in ("To Do", "In Progress") ORDER BY created ASC',
+                 "fields": "description", "maxResults": 100}
+        keys = []
+        while True:
+            page = self.get("search", "jql", **query)
+            if page is None:
+                raise RuntimeError("Jira has no search at this address")
+            keys += [found["key"] for found in page["issues"] if trigger.parse_notes(text(found["fields"].get("description"))).get("agent")]
+            if not page.get("nextPageToken"):
+                break
+            query["nextPageToken"] = page["nextPageToken"]
+        return [ticket for key in keys if (ticket := self.issue(key))]
+
+    def mark_started(self, key: str) -> None:
+        """Move the issue to the first status of category "In Progress" its workflow offers. One that left "To Do" stays."""
+        found = self.get("issue", key, fields="status", expand="transitions")
+        if not found:
+            raise RuntimeError(f"Jira has no {key}")
+        if state_type(found["fields"]) != "unstarted":
+            return
+        to = next((move["id"] for move in found.get("transitions") or [] if state_type({"status": move["to"]}) == "started"), None)
+        if not to:
+            raise RuntimeError(f"it offers no move from {found['fields']['status']['name']} to a status of the category In Progress")
+        self.post({"transition": {"id": to}}, "issue", key, "transitions")
 
     def issue(self, key: str) -> dict | None:
         """One issue, whoever has it and whatever its state. None when there is none. A moved issue has its new key.

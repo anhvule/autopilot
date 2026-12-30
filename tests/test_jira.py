@@ -208,6 +208,16 @@ class Failure(Jira):
         asked.assert_called_once_with("harness-jira")
         self.assertEqual(self.jira.asked, [])
 
+    def test_a_change_that_jira_does_not_confirm_is_an_error(self):
+        self.jira.add("IOS-1")
+        real = self.jira.answer
+        self.jira.answer = lambda req, code, body, headers=None: real(req, 200 if code == 204 else code, body, headers)
+        with self.assertRaisesRegex(RuntimeError, "did not confirm"):
+            self.client.mark_started("IOS-1")
+        self.jira.answers = (404, {"errorMessages": ["Issue does not exist."], "errors": {}})
+        with self.assertRaisesRegex(RuntimeError, "404: Issue does not exist."):
+            self.client.post({}, "issue", "IOS-1", "transitions")
+
     def test_the_site_can_be_given_as_its_address(self):
         self.jira.add("IOS-1")
         self.assertEqual(jira.Jira({"site": f"https://{SITE}/", "email": EMAIL}).issue("IOS-1")["id"], "IOS-1")
