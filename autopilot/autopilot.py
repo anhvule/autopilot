@@ -954,7 +954,7 @@ class Pass:
         over = [cap for cap in caps if used[cap] >= caps[cap] > told.get(cap, 0)]
         if not over:
             return False
-        reason = f"run cap: {over[0]}"
+        reason = f"{core.RUN_CAP}{over[0]}"
         so_far = {"tokens": f"{used['tokens']:,}", "hours": f"{used['hours']:.1f}"}
         amounts = " and ".join(f"{so_far[cap]} of {shown(caps[cap])} {cap}" for cap in over)
         if self.dry:
@@ -1274,7 +1274,7 @@ def cmd_extend(cfg: dict, ledger: Ledger, deps, tid: str, asked: dict) -> int:
         print(f"{tid}: {RUN_CAPS[cap]} {shown(new[cap])}, was {shown(before[cap])}")
     if not (state and state["waiting"]):
         print("The next pass uses it.")
-    elif state["waiting_reason"].startswith("run cap: "):
+    elif state["waiting_reason"].startswith(core.RUN_CAP):
         print(f"It still waits on you. To let it go on, tap \"Clear the wait\" in Roci or Tower, or run\n"
               f"  harness owner-token {tid} clear\n  harness wait {tid} clear\nin its repo, from your own terminal.")
     else:

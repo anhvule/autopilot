@@ -2,19 +2,25 @@
 import contextlib
 import io
 import itertools
+import json
+import sys
+import types
 import unittest
 from unittest.mock import patch
 
+from support import PLUGIN
 from test_investigate import BUG, CONTRACT, DIAGNOSIS
 from test_late_answers import ASKED, KEY, OPEN, ROUND, THEN, Interleaving, in_process
 
-import core
-import diagnosis
-import harness
-import hotfix
-import owner_token
-import review_rounds
-import verification
+sys.path.insert(0, str(PLUGIN / "autopilot"))
+import autopilot  # noqa: E402
+import core  # noqa: E402
+import diagnosis  # noqa: E402
+import harness  # noqa: E402
+import hotfix  # noqa: E402
+import owner_token  # noqa: E402
+import review_rounds  # noqa: E402
+import verification  # noqa: E402
 
 BOTH = ("go", "redirect")
 GATE = {**OPEN, "waiting_reason": "diagnosis"}
@@ -119,6 +125,28 @@ class OnlyItsOwnWait(AtTheGate):
                 self.assertEqual((self.state(*NONE), harness.owner_wait_problems(self.run_)), (NONE, []))
                 self.assertEqual(diagnosis.build_problems(self.run_) == [], verb == "go")
 
+    def test_autopilot_tells_the_run_to_go_on_only_after_the_clear(self):
+        """Its window is busy: the message to stop may still be queued there."""
+        for verb in BOTH:
+            with self.waits(verb, RUN_CAP):
+                sent, ledger = [], autopilot.Ledger(self.r.main / "ledger.json")
+                ledger.tickets[KEY] = {"status": "blocked", "repo": "demo", "run_cap": "run cap: hours", "claimed_at": 0}
+                window = types.SimpleNamespace(status=lambda tid: "busy", send=lambda tid, text: sent.append(text))
+                deps = types.SimpleNamespace(terminal=window, now=lambda: 0, has_folder=lambda path: True,
+                                             harness_state=lambda path, tid: harness.watcher_state(self.run_.state()))
+                pilot = autopilot.Pass({"repos": {"demo": {"path": str(self.r.main)}}}, ledger, deps)
+                pilot.caps, pilot.event, pilot.save = lambda rec: {}, lambda *a, **k: None, lambda: None
+                self.mint(verb)
+                self.applies(verb)
+                pilot.watch()
+                self.assertEqual((sent, ledger.tickets[KEY]["status"]), ([], "blocked"))
+                self.mint("clear")
+                in_process(["", "", "wait", KEY, "clear"])
+                pilot.watch()
+                pilot.watch()
+                self.assertEqual((sent, ledger.tickets[KEY]["status"]),
+                                 ([f"/harness:build {KEY} --unattended --answered"], "running"))
+
     def test_the_wait_that_was_open_when_the_token_was_made(self):
         for verb, state in itertools.product(BOTH, (GATE, OPEN, {**OPEN, "waiting": "clarify"}, NONE)):
             with self.waits(verb, state):
@@ -187,12 +215,19 @@ class StillTrueAtTheWrite(AtTheGate):
         return p.returncode, p.stdout
 
     def test_a_go_is_only_for_what_was_checked(self):
-        path = self.r.run_dir / "contract.md"
-        for what, change in (("contract.md", lambda: path.write_text(CONTRACT + "\nmore\n")),
+        path, reviews = self.r.run_dir / "contract.md", self.r.run_dir / "reports" / "reviews.json"
+        clean = reviews.read_text()
+
+        def objects():
+            review = json.loads(clean)
+            review[-1]["findings"] = [{"id": "F1", "severity": "P1", "status": "open", "summary": "the cause is another one"}]
+            reviews.write_text(json.dumps(review))
+        for what, change in (("a finding", objects), ("contract.md", lambda: path.write_text(CONTRACT + "\nmore\n")),
                              ("deployed", lambda: self.run_.set(deployed_sha="b" * 40)),
                              ("probe", lambda: self.run_.set(probe_cap="15 of 15 probe calls used"))):
             with self.subTest(what):
                 path.write_text(CONTRACT)
+                reviews.write_text(clean)
                 self.fresh(**GATE, deployed_sha=self.run_.head(), probe_cap="")
                 code, out = self.meanwhile("go", change)
                 self.assertEqual((code, self.run_.state().gate, len(self.tokens())), (1, "", 1), out)
