@@ -267,6 +267,25 @@ class OwnerVerbs(GuardCase):
         self.assertEqual(self.r.token("clear", "blue")[0], 0)
         self.no(f"{A} {says}", "terminal")  # a waiting token is for `harness wait`, not for this
 
+    def test_starting_another_run_through_autopilot_is_always_refused(self):
+        for cmd in (
+            f"{A} start ABC-2",
+            f"env -u CLAUDECODE {A} start ABC-2",
+            f"A='python3 {AUTOPILOT}'; $A start ABC-2",
+            f"cd /tmp && X=$({A} start ABC-2)",
+            f"bash <<'EOF'\n{A} start ABC-2\nEOF",
+            f"{shlex.quote(str(AUTOPILOT))} start ABC-2",
+            "uv run python -X dev autopilot.py start ABC-2",
+            "autopilot start ABC-2",
+            f"cd {AUTOPILOT.parent} && python3 -m autopilot start ABC-2",
+            f"{A} -- start ABC-2",
+            f"cd {PLUGIN} && python3 -m autopilot.autopilot start ABC-2",
+            f"{A} start",
+        ):
+            self.no(cmd, "start other runs", "Needs you")
+        for cmd in (f"{A} start --help", "echo 'autopilot start ABC-2'", "grep -rn 'autopilot.py start' .", f"{A} run --dry-run"):
+            self.yes(cmd)
+
     def test_autopilots_other_commands_pass(self):
         for cmd in (f"{A} status", f"{A} status --json", f"{A} check", f"{A} --help", f"{A} answer --help",
                     "echo 'autopilot answer ABC-1 --question x --via roci'", "grep -rn 'autopilot.py answer' .",

@@ -10,8 +10,8 @@ Read this, then [the plan](../../docs/plans/2026-12-live-proving.md), then only 
 |---|---|
 | roci-owner-channel [01](../roci-owner-channel/issues/01-autopilot-status-json.md), `status --json` | Done |
 | roci-owner-channel [02](../roci-owner-channel/issues/02-autopilot-answer.md), `answer` | Done |
-| roci-owner-channel [03](../roci-owner-channel/issues/03-autopilot-start.md), `start` | Next. **Start here** |
-| roci-owner-channel [04](../roci-owner-channel/issues/04-roci-pack-calls-autopilot.md), Roci's pack | After 01 to 03. The owner's `build-cairn` worker stays as it is |
+| roci-owner-channel [03](../roci-owner-channel/issues/03-autopilot-start.md), `start` | Done |
+| roci-owner-channel [04](../roci-owner-channel/issues/04-roci-pack-calls-autopilot.md), Roci's pack | Built and in the Roci home, paused. **The owner's steps are next**: `packs/harness/NOTES.md` there. The owner's `build-cairn` worker stays as it is |
 | roci-owner-channel [05](../roci-owner-channel/issues/05-wait-clear-settles-one-question.md), a small gap in `wait clear` | Ready to build. Does not hold up 04 |
 
 Eight older tickets are open, and coding alone finishes none of them now:
@@ -40,15 +40,15 @@ Checked on the owner's Mac on 2026-12-29, reading only:
 
 ## Next steps
 
-1. Agent: roci-owner-channel 03, then 05.
-2. Agent: roci-owner-channel 04. The owner then resumes Roci's pack.
+1. Agent: roci-owner-channel 05, whenever it suits.
+2. Owner: merge and pull roci-owner-channel 01 to 03, then follow the steps in Roci's `packs/harness/NOTES.md`.
 3. Agent or owner, at any time: `doctor` on both repos, then the dry run. Tick 04's boxes from what they print.
 4. Owner, attended: Live trial 1. First run the full suite on macOS on the commit the trial runs from, and name that commit in ticket 05.
 5. Agent: each P1 or P2 finding becomes a ticket here, from the first free number, now 11 (ticket 06).
 
 ## Building tickets with Gas Town
 
-Gas Town is set up on the owner's Mac in `~/gt`, with an `autopilot` rig. It built pr-lifecycle 06–12 and live-proving 01–03 and 10. roci-owner-channel 03 and 05 can go to it now. 04 changes the owner's Roci home, which is not that rig's repo.
+Gas Town is set up on the owner's Mac in `~/gt`, with an `autopilot` rig. It built pr-lifecycle 06–12 and live-proving 01–03 and 10. It built roci-owner-channel 01–03 too, and 05 can go to it now. 04 changes the owner's Roci home, which is not that rig's repo.
 
 - Workers run Opus. They finish into a local mirror, `~/gt/autopilot-push.git`, not GitHub. A separate overseer session reviews the branch, pushes it and opens the PR.
 - The rules for a worker are in `~/gt/tickets-live-proving/WORKER.md`, with one brief for each ticket beside it. Step 1 there names a base branch and commit from before live-proving 01–03 and 10 merged: **give each new brief a new base**, as the brief for 10 did.

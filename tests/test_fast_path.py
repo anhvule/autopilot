@@ -176,7 +176,8 @@ class HarnessRepos(Hook):
         self.seen(self.plain, {"GIT_DIR": str(self.r.main / ".git")})
 
     def test_answering_for_the_owner_is_judged_as_owner_token_is_in_and_outside_a_harness_repo(self):
-        for line in ("harness.py owner-token ABC-1 clear", "autopilot.py answer ABC-1 --question x --via roci"):
+        for line in ("harness.py owner-token ABC-1 clear", "autopilot.py answer ABC-1 --question x --via roci",
+                     "autopilot.py start ABC-2"):
             said = [self.hook("Bash", {"command": f"python3 {line}"}, cwd).returncode for cwd in (self.r.main, self.plain)]
             self.assertEqual(said, [2, 0], line)
 

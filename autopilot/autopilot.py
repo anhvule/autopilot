@@ -3,17 +3,19 @@
 
   autopilot.py run [--once] [--dry-run] | status [--json] | check | reset <T> | adopt <T> | ticket <T> --contract <file>
   autopilot.py extend <T> --tokens <n> | --hours <n>
+  autopilot.py start <T>
   autopilot.py answer <T> --question <mark> --via <name>
 
 Machine config and state live in ~/.harness/autopilot/ (override with $HARNESS_HOME):
-config.toml · ledger.json · events.log · autopilot.lock · PAUSE. It never decides product questions, never
+config.toml · ledger.json · events.log · autopilot.lock · loop · requests/ · PAUSE. It never decides product questions, never
 writes into a run folder, and writes to Linear once per ticket: the move to "started". A run's `done` is only a
 claim: the Autopilot runs the Verifier on it, and calls the ticket delivered when the Verification passes. It watches
 a delivered PR until the merge, and says when a check fails or the PR conflicts with its base. It sends such a PR back
 to its idle run, at most twice without green in between, and then it is the owner's. A run that reaches
 its repo's token or hours cap is told to stop and waits on the owner; it is never killed. A repo with no cap set gets
 one computed from its Scorecards; `check` shows the caps in force. `extend` is the owner's: it raises one ticket's cap.
-`answer` is the owner's too: a program that carries their answer calls it (ADR 0008), never a run.
+`answer` is the owner's too: a program that carries their answer calls it (ADR 0008), never a run. `start` asks for one
+ticket: it leaves a request, and the next pass takes it. It skips the wait for the next look at Linear, and no check.
 """
 from __future__ import annotations
 
@@ -34,6 +36,7 @@ import statistics
 import subprocess
 import time
 import tomllib
+from datetime import datetime
 from pathlib import Path
 
 PLUGIN = Path(__file__).resolve().parents[1]
@@ -57,6 +60,10 @@ RUN_CAPS = {"tokens": "token_cap", "hours": "hours_cap"}  # each one's key in [r
 DEFAULT_TIMES, DEFAULT_HOURS = 3, 4  # a cap nobody set: this many times the median tokens per run, and these hours
 OVER = RETRYABLE | {"cleaning", "cleaned"}  # no run is left to work on
 STATUS_VERSION = 1  # of `status --json`
+LOOK_SECONDS = 3  # how often a loop looks for a new request while it sleeps out its interval
+PICKED_UP = ("unstarted", "started", "backlog")  # the types of Linear state a ticket is picked up from
+UNASKED = ("not-assigned-to-owner", "ticket-closed", "no-ready-marker")  # said only about a ticket that was asked for
+LINEAR_DOWN = "linear-cannot-be-read"  # what a request waits for then
 TOO_LATE = 3  # what `answer` exits with when the question is not open any more; argparse has 2
 CI_TURNS = 2  # how often a red or conflicted PR goes back to its run without being green in between
 
@@ -170,6 +177,8 @@ class Ledger:
         """The owner's `reset`: the ticket goes through the ready checks again, and a stopped run may go on."""
         rec = self.tickets.pop(ticket, None)
         self.data["refusals"].pop(ticket, None)
+        for notes in ("requests", "answered"):
+            self.data.get(notes, {}).pop(ticket, None)
         if rec and (rec["status"] in RETRYABLE or rec["status"] == "claimed" or rec.get("unsure")):
             unused = rec["status"] == "failed" or rec.get("typing") is False
             self.restarts[ticket] = {"unused": unused, "resume": not unused or bool(rec.get("resume")),
@@ -206,13 +215,97 @@ def readable(path: Path) -> Ledger:
     except AttributeError:  # valid JSON, and no object
         raise ValueError("it is not a Ledger") from None
     refusals = ledger.data["refusals"]
-    if not isinstance(ledger.tickets, dict) or not isinstance(refusals, dict):
+    if not all(isinstance(part, dict) for part in (ledger.tickets, refusals, ledger.data.get("requests", {}),
+                                                 ledger.data.get("answered", {}))):
         raise ValueError("it is not a Ledger")
     wrong = [tid for tid, rec in ledger.tickets.items() if not right(rec)]
     wrong += [tid for tid, reasons in refusals.items() if not isinstance(reasons, list)]
     if wrong:
         raise ValueError(f"what it has on {wrong[0]} is not what the Autopilot writes")
     return ledger
+
+
+# ---------------------------------------------------------------- requests
+
+def requests() -> dict[str, dict]:
+    """The tickets `start` asked for, oldest first: {ticket: {"asked_at", "stamp"}}.
+
+    The file's name is the request. What is in it only says when, so one that cannot be read has no `asked_at`, and the
+    ready checks decide on it as on any other. `stamp` changes when the ticket is asked for again.
+    """
+    folder, found = home() / "requests", {}
+    if not folder.exists():
+        return {}
+    for path in folder.iterdir():
+        if not trigger.TICKET_RE.fullmatch(path.name) or path.name != path.name.upper() or not path.is_file():
+            continue
+        try:
+            asked_at = path.read_text()
+            datetime.fromisoformat(asked_at)
+        except (OSError, ValueError):
+            asked_at = ""
+        try:
+            found[path.name] = {"asked_at": asked_at, "stamp": path.stat().st_mtime_ns}
+        except FileNotFoundError:  # dropped since
+            pass
+    return dict(sorted(found.items(), key=lambda item: (item[1]["asked_at"], item[0])))
+
+
+def ask_for(ticket: str) -> None:
+    """Leave the request, whole or not at all. One that waits already keeps its place."""
+    path = home() / "requests" / ticket
+    asked_at = requests().get(ticket, {}).get("asked_at") or core.now()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{ticket}.{os.getpid()}")  # no ticket id, so nobody reads it as a request
+    try:
+        tmp.write_text(asked_at)
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def drop_request(ticket: str, request: dict | None = None) -> None:
+    """Take the request away. With `request`, only when the ticket was not asked for again since that was read."""
+    if not trigger.TICKET_RE.fullmatch(ticket):  # `reset` takes any text, and this is a file name
+        return
+    path = home() / "requests" / ticket
+    try:
+        if request is None or path.stat().st_mtime_ns == request["stamp"]:
+            path.unlink()
+    except (FileNotFoundError, NotADirectoryError):
+        pass
+    except OSError as e:
+        print(f"cannot remove the request {path}: {e}", file=sys.stderr)
+
+
+def note_loop() -> None:
+    """Say that this process loops. `start` reads it: trying the lock could make a `run` that starts just then fail."""
+    (home() / "loop").write_text(f"{os.getpid()} {session.process_started(os.getpid())}")
+
+
+def looping() -> bool:
+    """A loop that was killed leaves its note, and its pid may be another process by now, so the start time counts."""
+    try:
+        pid, _, started = (home() / "loop").read_text().partition(" ")
+        return bool(started) and session.process_started(int(pid)) == started
+    except (OSError, ValueError):
+        return False
+
+
+def sleep_until_asked(seconds: float, seen: dict, left: dict) -> None:
+    """Sleep out the interval, or until there is a request that the last pass did not see. It asks nobody but the disk.
+
+    A ticket which that pass `left` waiting ends no sleep, also when it is asked for again: it waits for the next one.
+    """
+    known = {(ticket, request["stamp"]) for ticket, request in seen.items()}
+    while seconds > 0:
+        time.sleep(min(LOOK_SECONDS, seconds))
+        seconds -= LOOK_SECONDS
+        try:
+            if any(ticket not in left and (ticket, request["stamp"]) not in known for ticket, request in requests().items()):
+                return
+        except OSError:  # the next pass says so
+            pass
 
 
 # ---------------------------------------------------------------- real dependencies
@@ -273,6 +366,9 @@ class Linear(tracker.Linear):
     """The shared client plus the Autopilot's own queries, and its one write."""
 
     HISTORY = "nodes{createdAt updatedDescription descriptionUpdatedBy{id}} pageInfo{hasNextPage endCursor}"
+    # What the ready checks need, the same for a pass and for `start`.
+    TICKET = ("identifier title description createdAt archivedAt creator{id} state{type} assignee{id} team{key} "
+              "history(first:50){" + HISTORY + "} inverseRelations{nodes{type issue{identifier state{type}}}}")
 
     def history_nodes(self, ticket: str, page: dict) -> list[dict]:
         """History back to the last description edit. Linear gives the newest entries first, 50 to a page,
@@ -284,21 +380,29 @@ class Linear(tracker.Linear):
             nodes += page["nodes"]
         return nodes
 
+    def ticket(self, n: dict) -> dict:
+        hist = description_history(n["createdAt"], (n["creator"] or {}).get("id", ""),
+                                   self.history_nodes(n["identifier"], n["history"]))
+        return {"id": n["identifier"], "title": n["title"], "description": n["description"] or "",
+                "assignee": (n["assignee"] or {}).get("id"), "state_type": n["state"]["type"],
+                "archived": bool(n.get("archivedAt")), "team": n["team"]["key"], "description_history": hist,
+                "blocked_by": [{"id": r["issue"]["identifier"], "state_type": r["issue"]["state"]["type"]}
+                               for r in n["inverseRelations"]["nodes"] if r["type"] == "blocks"]}
+
     def candidates(self, owner: str) -> list[dict]:
-        data = self.q("""query($o:ID!){ issues(filter:{assignee:{id:{eq:$o}},state:{type:{in:["unstarted","started","backlog"]}}}){
-          nodes{ identifier title description createdAt creator{id} state{type} assignee{id} team{key}
-                 history(first:50){""" + self.HISTORY + """}
-                 inverseRelations{nodes{type issue{identifier state{type}}}} } } }""", {"o": owner})
-        out = []
-        for n in data["issues"]["nodes"]:
-            hist = description_history(n["createdAt"], (n["creator"] or {}).get("id", ""),
-                                       self.history_nodes(n["identifier"], n["history"]))
-            out.append({"id": n["identifier"], "title": n["title"], "description": n["description"] or "",
-                        "assignee": (n["assignee"] or {}).get("id"), "state_type": n["state"]["type"],
-                        "team": n["team"]["key"], "description_history": hist,
-                        "blocked_by": [{"id": r["issue"]["identifier"], "state_type": r["issue"]["state"]["type"]}
-                                       for r in n["inverseRelations"]["nodes"] if r["type"] == "blocks"]})
-        return out
+        data = self.q("query($o:ID!){ issues(filter:{assignee:{id:{eq:$o}},state:{type:{in:" + json.dumps(PICKED_UP)
+                      + "}}}){ nodes{ " + self.TICKET + " } } }", {"o": owner})
+        return [self.ticket(n) for n in data["issues"]["nodes"]]
+
+    def candidate(self, identifier: str) -> dict | None:
+        """One ticket, whoever has it and whatever its state, as `candidates` gives them. None when there is none."""
+        try:
+            node = self.q("query($i:String!){issue(id:$i){" + self.TICKET + "}}", {"i": identifier})["issue"]
+        except RuntimeError as e:
+            if "entity not found" in str(e).lower():  # how Linear says it
+                return None
+            raise
+        return self.ticket(node) if node else None
 
     def issue(self, identifier: str) -> dict | None:
         node = self.q("query($i:String!){issue(id:$i){identifier title description}}", {"i": identifier})["issue"]
@@ -356,6 +460,9 @@ class Real(Runs):
 
     def candidates(self) -> list[dict]:
         return self.linear.candidates(self.cfg["owner"])
+
+    def candidate(self, ticket: str) -> dict | None:
+        return self.linear.candidate(ticket)
 
     def existing(self, repo_path: str, ticket: str, skip: frozenset = frozenset()) -> str | None:
         """What shows that somebody already works on this ticket. `skip` names what is known to be the Autopilot's."""
@@ -437,6 +544,8 @@ class Pass:
     def __init__(self, cfg: dict, ledger: Ledger, deps, dry_run: bool = False):
         self.cfg, self.ledger, self.d, self.dry = cfg, ledger, deps, dry_run
         self.log = home() / "events.log"
+        self.asked: dict[str, dict] = {}  # the requests as this pass found them
+        self.waits: dict[str, str] = {}  # what each one that stays waits for
         self.computed: dict[str, dict] = {}  # each repo's default caps, computed at most once in a pass
 
     def caps(self, rec: dict) -> dict:
@@ -457,11 +566,33 @@ class Pass:
             self.d.notify(text)
 
     def refuse(self, ticket: str, reason: str) -> None:
+        answered = self.ledger.data.setdefault("answered", {}) if ticket in self.asked else {}
+        if ticket in self.asked and answered.get(ticket) != self.asked[ticket]["stamp"]:
+            # The first answer to this request, so it is told also when an older try ended the same way. A request whose
+            # file cannot be removed comes back at each pass, and is then told only a new reason.
+            answered[ticket] = self.asked[ticket]["stamp"]
+            self.ledger.data["refusals"].pop(ticket, None)
         print(f"not picked up {ticket} [{reason}]")
         seen = self.ledger.data["refusals"].setdefault(ticket, [])
         if reason not in seen:
             seen.append(reason)
             self.event(f"not picked up {ticket} [{reason}]", notify=True)
+        if ticket in self.asked:
+            self.save()  # first the reason, so the request is never gone without one
+            self.drop(ticket)
+
+    def drop(self, ticket: str) -> None:
+        if not self.dry:
+            drop_request(ticket, self.asked[ticket])
+
+    def wait(self, ticket: str, why: str) -> None:
+        """The request stays for a later pass. The owner asked for it, so `status --json` says why, and no notice does."""
+        self.waits[ticket] = why
+        text = f"{ticket} was asked for and waits [{why}]"
+        if self.ledger.data.get("requests", {}).get(ticket) == why:
+            print(text)
+        else:
+            self.event(text)
 
     def route(self, ticket: dict, notes: dict) -> str | None:
         repos = self.cfg["repos"]
@@ -492,29 +623,78 @@ class Pass:
             self.event("Linear can be read again")
         return found
 
+    def ready(self, t: dict) -> tuple[str, str, dict]:
+        """The checks a ticket has to pass before it starts, the same for a pass and for `start`.
+
+        Gives why it may not start ('' when it may), its repo and its notes. The blockers are looked at last. When an
+        earlier check fails there is no repo, so nothing there is looked at either.
+        """
+        repo = self.route(t, trigger.parse_notes(t.get("description", "")))
+        ok, reason, notes = trigger.check(t, self.cfg["owner"], files=False)
+        if not ok:
+            return reason, "", notes
+        if t.get("archived"):
+            return "ticket-archived", "", notes
+        if t["state_type"] not in PICKED_UP:
+            return f"state-is-{t['state_type']}", "", notes
+        if not repo:
+            return "no-repo", "", notes
+        path = self.cfg["repos"][repo]["path"]
+        if not self.d.has_folder(path):
+            return f"no-folder-{repo}", "", notes
+        ok, reason, notes = trigger.check(t, self.cfg["owner"], Path(path))
+        if not ok:
+            return reason, "", notes
+        blockers = [b["id"] for b in t.get("blocked_by", []) if b["state_type"] != "completed"]
+        return f"blocked-by-{blockers[0]}" if blockers else "", repo, notes
+
+    def full(self, repo: str) -> str:
+        """The cap that leaves no room for one more run in this repo, or ''."""
+        if self.ledger.live(repo) >= self.cfg["repos"][repo]["cap"]:
+            return f"repo-cap-{repo}"
+        return "global-cap" if self.ledger.live() >= self.cfg["global_cap"] else ""
+
+    def read(self, tid: str) -> tuple[dict | None, str]:
+        """The ticket that was asked for, or why there is none. It raises when Linear cannot be read."""
+        t = self.d.candidate(tid)
+        if not t:
+            return None, "no-such-ticket"
+        return (t, "") if t["id"].upper() == tid else (None, f"is-now-{t['id']}")  # moved to another team
+
+    def wanted(self):
+        """What this pass may pick up: first what was asked for, then the owner's other open tickets.
+
+        One that was asked for and is not among those is read by itself: it always gets its answer.
+        """
+        found = {t["id"].upper(): t for t in self.candidates()}
+        for tid in self.asked:
+            if tid in self.ledger.tickets:
+                continue
+            t, why = found.pop(tid, None), ""
+            if not t and self.ledger.data.get("linear_down"):
+                self.wait(tid, LINEAR_DOWN)
+                continue
+            try:
+                t, why = (t, "") if t else self.read(tid)
+            except Exception as e:  # noqa: BLE001  as in `candidates`: this ticket only, and the next pass asks again
+                print(f"{tid} cannot be read: {e!r}")
+                self.wait(tid, LINEAR_DOWN)
+                continue
+            if t:
+                yield t
+            else:
+                self.refuse(tid, why)
+        yield from found.values()
+
     def pick_up(self) -> None:
-        for t in self.candidates():
+        for t in self.wanted():
             tid = t["id"].upper()
             if tid in self.ledger.tickets:
                 continue
-            preview = trigger.parse_notes(t.get("description", ""))
-            routed = self.route(t, preview)
-            ok, reason, notes = trigger.check(t, self.cfg["owner"], files=False)
-            if not ok:
-                if reason not in ("not-assigned-to-owner", "ticket-closed", "no-ready-marker"):
-                    self.refuse(tid, reason)
-                continue
-            if not routed:
-                self.refuse(tid, "no-repo")
-                continue
-            repo = routed
-            if not self.d.has_folder(self.cfg["repos"][repo]["path"]):
-                self.refuse(tid, f"no-folder-{repo}")
-                continue
-            ok, reason, notes = trigger.check(t, self.cfg["owner"], Path(self.cfg["repos"][repo]["path"]))
-            if not ok:
-                if reason not in ("not-assigned-to-owner", "ticket-closed", "no-ready-marker"):
-                    self.refuse(tid, reason)
+            why, repo, notes = self.ready(t)
+            if not repo:
+                if tid in self.asked or why not in UNASKED:
+                    self.refuse(tid, why)
                 continue
             rcfg = self.cfg["repos"][repo]
             skip = self.leftovers(tid, rcfg["path"])
@@ -522,15 +702,11 @@ class Pass:
             if existing:
                 self.adopt(tid, repo, existing)
                 continue
-            open_blockers = [b["id"] for b in t.get("blocked_by", []) if b["state_type"] != "completed"]
-            if open_blockers:
-                self.refuse(tid, f"blocked-by-{open_blockers[0]}")
+            if why:
+                self.refuse(tid, why)
                 continue
-            if self.ledger.live(repo) >= rcfg["cap"]:
-                self.refuse(tid, f"repo-cap-{repo}")
-                continue
-            if self.ledger.live() >= self.cfg["global_cap"]:
-                self.refuse(tid, "global-cap")
+            if full := self.full(repo):
+                (self.wait if tid in self.asked else self.refuse)(tid, full)
                 continue
             self.ledger.data["refusals"].pop(tid, None)
             if self.dry:
@@ -550,6 +726,9 @@ class Pass:
                                         **({"resume": True} if resume else {})}
             self.save()
             self.dispatch(tid, close="terminal window" in skip)
+        for tid in self.asked:  # not at the claim: a pass that dies there may release the ticket again
+            if tid in self.ledger.tickets:
+                self.drop(tid)
 
     def leftovers(self, tid: str, path: str) -> frozenset:
         """What the last try left that this pickup may take over. Anything else means the ticket is adopted.
@@ -1039,8 +1218,25 @@ class Pass:
 
     def run(self) -> None:
         self.watch()
+        try:
+            self.asked = requests()
+        except OSError as e:
+            print(f"the requests cannot be read: {e}")
+        if self.dry:
+            for tid in self.asked:
+                print(f"asked for: {tid}")
+        told = self.ledger.data.pop("answered", {})
+        if told := {tid: stamp for tid, stamp in told.items() if tid in self.asked}:
+            self.ledger.data["answered"] = told
         if not (home() / "PAUSE").exists():
             self.pick_up()
+        else:
+            for tid in self.asked:
+                if tid not in self.ledger.tickets:
+                    self.wait(tid, "paused")
+        self.ledger.data.pop("requests", None)
+        if self.waits:
+            self.ledger.data["requests"] = self.waits
         self.save()
 
 
@@ -1050,11 +1246,15 @@ def usage_text(use: dict) -> str:
     return " · ".join([f"{use['tokens']:,} tokens"] * ("tokens" in use) + [f"{use['seconds'] / 3600:.1f} h"]) if use else "-"
 
 
+def status_text(rec: dict) -> str:
+    return f"delivered ({rec['verdict']})" if rec.get("verdict") else rec["status"]
+
+
 def board(ledger: Ledger) -> str:
     rows = [("ticket", "repo", "ai", "status", "usage")]
     for t, r in sorted(ledger.tickets.items()):
         why = r.get("asks") or (r["pr_health"]["reason"] if r.get("pr_health") else r.get("run_cap"))
-        status = f"delivered ({r['verdict']})" if r.get("verdict") else f"{r['status']} ({why})" if why else r["status"]
+        status = f"{r['status']} ({why})" if why and not r.get("verdict") else status_text(r)
         if r.get("pr_health") and (turns := r.get("ci_turns")):
             status += (f" · yours now, after {turns['sent']} --ci turns" if turns.get("told")
                        else f" · --ci turn {turns['sent']} of {CI_TURNS}")
@@ -1065,7 +1265,7 @@ def board(ledger: Ledger) -> str:
     return "\n".join(fmt.format(*r) for r in rows)
 
 
-def status_json(ledger: Ledger, repos: dict) -> dict:
+def status_json(ledger: Ledger, repos: dict, asked: dict) -> dict:
     """Where every ticket stands, for another program (ADR 0008). `skills/autopilot/SKILL.md` describes the fields.
 
     A field with no value is left out. A change that breaks a reader needs a new STATUS_VERSION.
@@ -1081,9 +1281,17 @@ def status_json(ledger: Ledger, repos: dict) -> dict:
                   "usage": {name: round(use[name]) for name in ("tokens", "seconds") if name in use},
                   "question": owner_token.open_question(tid, rec, repos)}
         tickets.append({name: value for name, value in fields.items() if value})
+    waiting, paused, answered = [], (home() / "PAUSE").exists(), ledger.data.get("answered", {})
+    asked = {tid: request for tid, request in asked.items() if answered.get(tid) != request["stamp"]}
+    for tid, request in asked.items():
+        if tid not in ledger.tickets:  # a pass has it, and drops the request
+            fields = {"id": tid, "asked_at": request["asked_at"],
+                      "waits_for": "paused" if paused else ledger.data.get("requests", {}).get(tid)}
+            waiting.append({name: value for name, value in fields.items() if value})
+    # One adopted since keeps its old refusal in the Ledger, and so does one that was asked for again.
     refusals = [{"id": tid, "reasons": reasons} for tid, reasons in sorted(ledger.data["refusals"].items())
-                if tid not in ledger.tickets]  # one adopted since keeps its old refusal in the Ledger
-    return {"version": STATUS_VERSION, "tickets": tickets, "refusals": refusals}
+                if tid not in ledger.tickets and tid not in asked]
+    return {"version": STATUS_VERSION, "tickets": tickets, "refusals": refusals, **({"requests": waiting} if waiting else {})}
 
 
 def cmd_extend(cfg: dict, ledger: Ledger, deps, tid: str, asked: dict) -> int:
@@ -1186,6 +1394,51 @@ def cmd_answer(ledger: Ledger, repos: dict, tid: str, mark: str, via: str) -> in
     return 0
 
 
+def ticket_id(text: str) -> str:
+    if not trigger.TICKET_RE.fullmatch(text):
+        raise argparse.ArgumentTypeError(f"{text!r} is no ticket id, as in ABC-12")
+    return text.upper()
+
+
+def cmd_start(cfg: dict, ledger: Ledger, deps, tid: str) -> int:
+    """Ask for this ticket: leave a request for the next pass, or say why it will not start.
+
+    It takes no lock and writes no Ledger, because a loop has both. The pass checks again before it starts anything.
+    """
+    def refused(why) -> int:
+        print(f"{tid}: {owner_token.squash(why)}", file=sys.stderr)
+        return 1
+
+    if rec := ledger.tickets.get(tid):
+        last = f"{status_text(rec)}{' · ' * bool(rec.get('detail'))}{rec.get('detail') or ''}"
+        if rec["status"] in RETRYABLE:
+            return refused(f"not started again, it is {last}. The owner's `autopilot reset {tid}` comes first")
+        print(f"{tid}: the Autopilot has it already, {owner_token.squash(last)}")
+        return 0
+    try:
+        look = Pass(cfg, ledger, deps or Real(cfg))
+        t, why = look.read(tid)
+    except Exception as e:  # noqa: BLE001  as in `Pass.candidates`
+        return refused(f"not asked for, Linear cannot be read: {e!r}")
+    repo = ""
+    if t:
+        why, repo, _ = look.ready(t)
+    try:
+        if why:  # the pass answers an older request, in the Ledger, where whoever made it looks
+            older = "" if tid not in requests() else ". The next pass ends the earlier request, and `status --json` then says why"
+            return refused(f"will not start [{why}]{older}")
+        ask_for(tid)
+    except OSError as e:
+        return refused(f"not asked for, {home() / 'requests'} cannot be used: {e}")
+    paused, full, left = (home() / "PAUSE").exists(), look.full(repo), ledger.data.get("requests", {}).get(tid)
+    waits = [text for text, so in (("the Autopilot is paused", paused),
+                                   ("no `autopilot run` is looping", not looping()),
+                                   (f"there is no room now [{full}]", full),
+                                   (f"the last pass left it [{left}], and the next one looks again", left and not paused and not full)) if so]
+    print(f"{tid}: asked for" + (f", and it waits: {', and '.join(waits)}" if waits else ". A pass takes it within seconds"))
+    return 0
+
+
 def cmd_ticket(ticket: str, dest: str, linear=None) -> int:
     """Read one Linear issue and write its contract. The harness stays tracker-free."""
     ident = ticket.strip().upper()
@@ -1225,6 +1478,8 @@ def main(argv: list[str] | None = None, deps=None) -> int:
     s.add_argument("ticket")
     s.add_argument("--question", required=True, type=marked, metavar="<mark>", help="the question's `mark`")
     s.add_argument("--via", required=True, type=channel, metavar="<name>", help="what carried the answer, as in `roci`")
+    s = sub.add_parser("start", help="ask for one ticket: the next pass picks it up, or this says why not (never a run's call)")
+    s.add_argument("ticket", type=ticket_id)
     s = sub.add_parser("ticket", help="read one Linear issue and write a contract file")
     s.add_argument("ticket")
     s.add_argument("--contract", required=True, help="file to write")
@@ -1241,15 +1496,18 @@ def main(argv: list[str] | None = None, deps=None) -> int:
         return 1
     ledger_path = home() / "ledger.json"
 
-    if a.cmd == "answer" or a.cmd == "status" and a.json:
+    if a.cmd in ("answer", "start") or a.cmd == "status" and a.json:
         try:
+            asked_for = requests() if a.cmd == "status" else {}  # before the Ledger: a pass writes there first, then drops
             ledger = readable(ledger_path)
         except (OSError, ValueError) as e:  # never "no tickets"
-            print(f"cannot read {ledger_path}: {e}", file=sys.stderr)
+            print(f"cannot read {ledger_path} or the requests beside it: {e}", file=sys.stderr)
             return 1
         if a.cmd == "answer":
             return cmd_answer(ledger, cfg["repos"], a.ticket.upper(), a.question, a.via)
-        print(json.dumps(status_json(ledger, cfg["repos"]), indent=2))
+        if a.cmd == "start":
+            return cmd_start(cfg, ledger, deps, a.ticket)
+        print(json.dumps(status_json(ledger, cfg["repos"], asked_for), indent=2))
         return 0
     if a.cmd == "status":
         print(board(Ledger(ledger_path)))
@@ -1270,43 +1528,49 @@ def main(argv: list[str] | None = None, deps=None) -> int:
         return 1
     if a.cmd in ("reset", "adopt", "extend"):
         home().mkdir(parents=True, exist_ok=True)
-        lock = (home() / "autopilot.lock").open("w")  # a running pass would save its own copy over ours
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
-            print("another autopilot is running: stop it (or wait for --once to finish) before changing the ledger",
-                  file=sys.stderr)
-            return 1
-        ledger = Ledger(ledger_path)
-        t = a.ticket.upper()
-        if a.cmd == "extend":
-            return cmd_extend(cfg, ledger, deps or Runs(), t, asked)
-        if a.cmd == "reset":
-            ledger.forget(t)
-        else:
-            ledger.restarts.pop(t, None)
-            ledger.tickets[t] = {"status": "adopted", "repo": "-", "adopted_from": "by hand"}
-        ledger.save()
-        print(f"{a.cmd} {t}")
-        return 0
+        with (home() / "autopilot.lock").open("w") as lock:  # a running pass would save its own copy over ours
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                print("another autopilot is running: stop it (or wait for --once to finish) before changing the ledger",
+                      file=sys.stderr)
+                return 1
+            ledger = Ledger(ledger_path)
+            t = a.ticket.upper()
+            if a.cmd == "extend":
+                return cmd_extend(cfg, ledger, deps or Runs(), t, asked)
+            if a.cmd == "reset":
+                ledger.forget(t)
+            else:
+                ledger.restarts.pop(t, None)
+                ledger.tickets[t] = {"status": "adopted", "repo": "-", "adopted_from": "by hand"}
+            ledger.save()
+            drop_request(t)
+            print(f"{a.cmd} {t}")
+            return 0
 
     if problems := cap_problems(cfg):
         print("\n".join(problems), file=sys.stderr)
         return 1
     home().mkdir(parents=True, exist_ok=True)
-    lock = (home() / "autopilot.lock").open("w")
-    try:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
-        print("another autopilot is running", file=sys.stderr)
-        return 1
-    deps = deps or Real(cfg)
-    while True:
-        ledger = Ledger(ledger_path)
-        Pass(cfg, ledger, deps, a.dry_run).run()
+    with (home() / "autopilot.lock").open("w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            print("another autopilot is running", file=sys.stderr)
+            return 1
+        deps = deps or Real(cfg)
         if a.once or a.dry_run:
+            Pass(cfg, Ledger(ledger_path), deps, a.dry_run).run()
             return 0
-        time.sleep(cfg["interval"])
+        note_loop()
+        try:
+            while True:
+                now = Pass(cfg, Ledger(ledger_path), deps)
+                now.run()
+                sleep_until_asked(cfg["interval"], now.asked, now.waits)
+        finally:
+            (home() / "loop").unlink(missing_ok=True)
 
 
 if __name__ == "__main__":
