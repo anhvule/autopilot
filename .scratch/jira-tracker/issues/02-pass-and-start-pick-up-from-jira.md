@@ -11,13 +11,13 @@
 
 **Blocked by:** 01.
 
-**Status:** ready-for-human (built; the Roci pack's tests are still to be run against it, and ADR 0009 waits for the owner)
+**Status:** ready-for-human (built; ADR 0009 waits for the owner)
 
 - [x] A ready subtask assigned to the owner is picked up by the next pass, once, and moved to In Progress
 - [x] Each failed check prints its reason on a Jira ticket, for the pass and for `start`
 - [x] A ticket edited by another account after the owner's edit is not started
 - [x] A ticket blocked by an open issue is not started, and starts after that issue is done
-- [ ] `status --json` on a ledger of Jira tickets is valid, `version` 1, and the Roci home's pack tests pass against it unchanged (open: the JSON half is shown; the pack is in `~/roci-home`, which this worker may not touch, so the overseer runs its tests)
+- [x] `status --json` on a ledger of Jira tickets is valid, `version` 1, and the Roci home's pack tests pass against it unchanged (the pack's tests ran on 2026-12-30 against 0.7.94: see ticket 04)
 - [x] A ledger that still holds Linear tickets loads; those tickets are shown and not asked about in Jira
 - [x] A new ADR on the Owner's edit made through Roci is written for the owner to accept
 - [x] `skills/autopilot/SKILL.md` and `CONTEXT.md` say Jira where they said Linear for these commands; `python3 selftest.py` passes; plugin version bumped (0.7.91)
@@ -39,7 +39,7 @@
 
 ## Known limits
 
-- **Never tried on live Jira** (ticket 04). The stand-in accepts exactly the one search the code sends, so only a live try shows that Jira does.
+- **Only reading was tried on live Jira** (ticket 04, 2026-12-30): the login, the search, and single issues with their changelog. The move to In Progress was not, and no ticket with a marker was there to be found.
 - A ready marker can be missed until Jira's search has caught up. `autopilot start` does not wait for that.
 - One issue that cannot be read stops the pickup of all in that pass, and is told as "Jira cannot be read".
 - A transition that asks for a field is refused by Jira. It is told, and the owner moves the ticket.

@@ -37,7 +37,7 @@ Two changes also reach Linear tickets. The Owner's notes heading is found with `
 
 ## Known limits
 
-- **Never tried on live Jira.** The stand-in, `tests/fake_jira.py`, follows Atlassian's published API and document schemas. Three things come from memory and not from those: the `X-Seraph-LoginReason` header, the words "is blocked by" as Jira's default, and the editor's `’`. Ticket 04 tries it live.
+- **Tried on live Jira only for three plain tasks** (ticket 04, 2026-12-30). The stand-in, `tests/fake_jira.py`, follows Atlassian's published API and document schemas. Three things come from memory and not from those: the `X-Seraph-LoginReason` header, the words "is blocked by" as Jira's default, and the editor's `’`. Ticket 04 tries it live.
 - A link type counts as a blocker only when its inward words are "is blocked by". A site that renamed them has no blockers here.
 - An image leaves nothing in the text but its alt words. A cell that spans several rows is given once, so the cells below it move left.
 - A Jira link card is its address. In Repo reality `prerequisite:` needs the key typed as text.
