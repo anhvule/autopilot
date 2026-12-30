@@ -20,7 +20,7 @@ import owner_token  # noqa: E402
 import verification  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
-from support import AGENT_ENVS, Repo, racing  # noqa: E402
+from support import AGENT_ENVS, Repo, asks_again, racing  # noqa: E402
 
 
 class Killed(BaseException):
@@ -2628,6 +2628,18 @@ class Answer(unittest.TestCase):
         self.assertEqual((self.state(), self.state("waiting_reason")), ("owner", "may I drop the table?"))
         self.assertNotIn("answered through roci", (self.r.run_dir / "journal.md").read_text())
         self.assertEqual(self.tokens(), [])
+
+    def test_an_answer_is_not_told_as_applied_when_the_terminal_answered_a_newer_question(self):
+        for verb, reason, forced, newer in (("clear", "pick a colour", {}, "may I DROP THE TABLE?"),
+                                            ("another-round", "Review round 3 ended", self.CAP, "Review round 4 ended")):
+            with self.subTest(verb):
+                mark = self.asks(reason, **forced)
+                with mock.patch.object(ap, "HARNESS", racing(self.r, *asks_again(verb), first=True)):
+                    self.assertEqual(self.answer(mark), (self.LATE, "ABC-1: too late, already answered or no longer open"))
+                self.assertEqual((self.state(), self.state("waiting_reason"), self.state("review_extra")), ("owner", newer, ""))
+                [token] = self.tokens()  # the owner's own, for the newer question
+                self.assertEqual(token["details"]["words"], "yes in a terminal")
+                verification.spend(self.r.main, token)
 
     def r_state(self):
         return owner_token.waiting_run("ABC-1", {"repo": "ios"}, {"ios": {"path": str(self.r.main)}})[1]

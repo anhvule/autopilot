@@ -20,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "autopilot"))
 import autopilot  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
-from support import HARNESS, Repo, racing  # noqa: E402
+from support import HARNESS, Repo, asks_again, racing  # noqa: E402
 
 GUARD = Path(__file__).resolve().parents[1] / "hooks" / "guard.py"
 
@@ -1254,6 +1254,22 @@ class AnswerTap(unittest.TestCase):
                 self.assertEqual((self.state("waiting"), self.state("waiting_reason")), ("owner", then))
                 self.assertEqual(self.state("review_extra"), "")
                 self.assertTrue(self.spent())
+
+    def test_a_tap_is_not_told_as_applied_when_the_terminal_answered_a_newer_question(self):
+        cap = {"review_cap_head": "abc", "review_cap_round": "3"}
+        for verb, reason, forced, newer in (("clear", "may I rename the column?", {}, "may I DROP THE TABLE?"),
+                                            ("another-round", "Review round 3 ended", cap, "Review round 4 ended")):
+            with self.subTest(verb):
+                self.wait(reason)
+                self.r.force_state(**forced)
+                [(_, data)] = self.buttons()
+                with patch.object(tw, "HARNESS", racing(self.r, *asks_again(verb), first=True)):
+                    self.assertEqual(self.tap(data), self.CLOSED)
+                self.assertEqual((self.state("waiting"), self.state("waiting_reason"), self.state("review_extra")),
+                                 ("owner", newer, ""))
+                [token] = verification.live_tokens(self.r.main, "ABC-1", verb)  # the owner's own, for the newer question
+                self.assertEqual(token["details"]["words"], "yes in a terminal")
+                verification.spend(self.r.main, token)
 
     def test_a_tap_gives_up_when_another_answer_hangs(self):
         self.wait()

@@ -313,9 +313,19 @@ class Repo:
         self.tmp.cleanup()
 
 
-def racing(repo: Repo, *meanwhile: str) -> Path:
+def asks_again(verb: str, ticket: str = "ABC-1") -> tuple[str, str]:
+    """For `racing`: the run asks a newer question, and the owner makes a token for it in a terminal."""
+    ask = ("review_rounds.open_cap(r, 4, 'def', 'ended')" if verb == "another-round" else
+           "r.set(waiting='owner', waiting_reason='may I DROP THE TABLE?', waiting_since=core.now())")
+    return "-c", (f"import sys; sys.path.insert(0, {str(HARNESS.parent)!r}); import core, owner_token, review_rounds; "
+                  f"r = core.Run({ticket!r}); {ask}; "
+                  f"owner_token.mint(r, {verb!r}, {{'words': 'yes in a terminal'}}, 'owner')")
+
+
+def racing(repo: Repo, *meanwhile: str, first: bool = False) -> Path:
     """A harness.py that is raced: as soon as its command has used an Owner token, another process runs `harness
-    <meanwhile>`, or `python <meanwhile>` when that starts with `-c`. Only then does the command go on."""
+    <meanwhile>`, or `python <meanwhile>` when that starts with `-c`. Only then does the command go on.
+    With `first`, that process runs before the command has read anything."""
     other = [sys.executable, *([] if meanwhile[0] == "-c" else [str(HARNESS)]), *meanwhile]
     path = repo.main.parent / "raced_harness.py"
     path.write_text(textwrap.dedent(f"""\
@@ -329,6 +339,9 @@ def racing(repo: Repo, *meanwhile: str) -> Path:
             subprocess.run({other!r}, capture_output=True)
             return used
 
+        if {first!r}:
+            raced = spend
+            subprocess.run({other!r}, capture_output=True)
         verification.spend = raced
         sys.exit(harness.main())
         """))
