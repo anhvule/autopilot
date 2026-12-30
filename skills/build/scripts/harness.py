@@ -337,6 +337,8 @@ def cmd_init(a) -> int:
         raise core.Usage("--investigate waits on the owner at the diagnosis gate; it cannot run --unattended")
     if a.investigate and a.contract:
         raise core.Usage("--investigate takes no --contract: the Diagnosis writes the run's contract")
+    if a.evidence and not a.investigate:
+        raise core.Usage("--evidence is what an Incident starts from: it goes with --investigate")
     r = core.Run(key)
     if a.release_branch is not None:
         if not a.investigate and not diagnosis.investigates(r.state()):
@@ -344,6 +346,9 @@ def cmd_init(a) -> int:
         hotfix.check_name(r, a.release_branch)
     if a.deployed and not a.investigate and not diagnosis.investigates(r.state()):
         raise core.Usage("--deployed names the broken release: it belongs to an --investigate run")
+    given = Path(a.evidence or "").expanduser()
+    # A run that goes on has its evidence already.
+    handed = diagnosis.evidence_files(given, r.config["secrets"]["patterns"]) if a.evidence and not r.exists() else []
     core.ensure_excludes(r.main)
     cfg = r.config["repo"]
 
@@ -409,7 +414,8 @@ def cmd_init(a) -> int:
             print(line)
     inputs = r.dir / "inputs.md"
     if not inputs.exists():
-        inputs.write_text(f"# {key} inputs (verbatim, append-only)\n\n")
+        head = f"# {key} inputs (verbatim, append-only)\n\n".encode()
+        inputs.write_bytes(head + (diagnosis.take_evidence(r, given, handed) if handed else b""))
     if contract and a.contract:
         # The source is often a scratch path. The run keeps its own copy, and state names that copy.
         dest = (r.dir / "contract.md").resolve()
@@ -456,9 +462,12 @@ def watcher_state(s: core.State) -> dict:
     ended = {"verdict": s.closed_verdict} if closed else {}
     # The Verifier sent this claim back. The time tells one return from the next.
     back = {"returned": s.review_returned_at} if s.review_returned_at and s.status == "work" else {}
+    # The owner's stop at the Diagnosis gate: the Verdict they saw. What Autopilot started ends delivered with it.
+    stopped = {"stopped": s.verdict} if s.status == "stopped" and s.gate == "stop" and s.verdict else {}
     return {
         **ended,
         **back,
+        **stopped,
         "status": s.status,
         "waiting": s.waiting,
         "waiting_reason": s.waiting_reason,
@@ -521,6 +530,8 @@ def cmd_wait(a) -> int:
         return 0
     if not a.reason:
         raise core.Usage("a waiting state needs a reason")
+    if a.who == "owner" and a.reason == diagnosis.GATE_WAIT and diagnosis.investigates(r.state()):
+        diagnosis.write_result(r)  # before the wait, so whoever sees the gate finds it
     with r.hold():
         s = r.state()
         if a.who != "owner" and s.waiting == "owner":
@@ -1220,6 +1231,8 @@ def cmd_prove(a) -> int:
         row["cites"] = [{**c, "text": scrub(c["text"])} for c in cites]
     with (r.dir / "verify" / "proofs.jsonl").open("a") as f:
         f.write(json.dumps(row) + "\n")
+    if a.reproduction:
+        diagnosis.write_result(r)
     shown = f"{a.item} companion {result}" if companion else f"{a.item} {result}"
     print(f"PROOF {shown} [{a.method}] on {build[:12]}{' · ' + note if note else ''}"
           f"{' · ' + class_note if class_note else ''}{' → ' + evidence if evidence else ''}")
@@ -1928,6 +1941,8 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--hub", help="hub task slug whose spec this run reads")
     s.add_argument("--contract", help="path to the ticket contract file")
     s.add_argument("--unattended", action="store_true")
+    s.add_argument("--evidence", metavar="DIR",
+                   help="with --investigate: a folder of evidence to copy into the run, unchanged")
     s.add_argument("--investigate", action="store_true",
                    help="start from an Incident: phase 0 writes a Diagnosis, then the owner says go")
     s.add_argument("--deployed", metavar="REF",

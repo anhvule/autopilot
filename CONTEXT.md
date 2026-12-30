@@ -95,8 +95,12 @@ _Avoid_: repro test, regression test
 A Diagnosis's conclusion, exactly one of: fix (the cause is in this repo), not-code (config, infra, data or a third party; no PR), cannot-reproduce, or elsewhere (the cause is in another repo or needs several tickets).
 _Avoid_: outcome, result, status
 
+**Result file**:
+The one file of an investigate run that another program reads (`result.json`): the Verdict, whether the Reproduction is proven, the suspect, what was tried, and the evidence. The harness writes it from the Diagnosis at the gate.
+_Avoid_: report, summary
+
 **Diagnosis gate**:
-Where an investigate run waits for the owner: go, redirect or stop. Go is refused until the Diagnosis passes its checker and a cold read of that exact Diagnosis is recorded. A go or redirect ends the gate's own wait, or the one that was open when its token was made. Any newer question, a run cap, a Retry cap and a round cap stay open.
+Where an investigate run waits for the owner: go, redirect or stop. Go is refused until the Diagnosis passes its checker and a cold read of that exact Diagnosis is recorded. A go or redirect ends the gate's own wait, or the one that was open when its token was made. Any newer question, a run cap, a Retry cap and a round cap stay open. In the Owner channel it is answered with `autopilot answer --gate`, for the one Diagnosis that was shown. A stop there ends a run that Autopilot started as delivered with its Verdict.
 _Avoid_: approval step, checkpoint
 
 **Hotfix**:
@@ -325,7 +329,7 @@ The autopilot's own record of every ticket it knows about, claimed before any te
 _Avoid_: queue, state file
 
 **Request**:
-One ticket the owner asked for with `autopilot start`, kept in a file of its own until a pass takes it. It skips the wait for the next look at Jira and none of the ready checks: the Owner's edit still decides. A full cap, a pause or an outage keeps it waiting. A failed check ends it with the reason.
+One ticket the owner asked for with `autopilot start`, kept in a file of its own until a pass takes it. It skips the wait for the next look at Jira and none of the ready checks: the Owner's edit still decides. A full cap, a pause or an outage keeps it waiting. A failed check ends it with the reason. One made with `--investigate --evidence` starts an investigation: its evidence is kept beside the requests, and the ticket stays an investigation after a refusal.
 _Avoid_: order, job, trigger (that is the Owner's edit)
 
 **Port ledger**:

@@ -1,8 +1,8 @@
 ---
 name: build
-description: One ticket → one worktree → proven, independently reviewed draft PR with a handoff. Usage — /harness:build <TICKET> [--hub <slug>] [--unattended] [--fix] [--ci] | /harness:build --adhoc <slug> | /harness:build --investigate <TICKET> | --investigate --adhoc <slug>
+description: One ticket → one worktree → proven, independently reviewed draft PR with a handoff. Usage — /harness:build <TICKET> [--hub <slug>] [--unattended] [--fix] [--ci] | /harness:build --adhoc <slug> | /harness:build --investigate <TICKET> [--evidence <dir>] | --investigate --adhoc <slug>
 disable-model-invocation: true
-argument-hint: <TICKET> [--hub <slug>] [--unattended] [--fix] [--ci] [--returned] [--answered] [--investigate]
+argument-hint: <TICKET> [--hub <slug>] [--unattended] [--fix] [--ci] [--returned] [--answered] [--investigate] [--evidence <dir>]
 ---
 
 # Build

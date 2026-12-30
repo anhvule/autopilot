@@ -2,9 +2,12 @@
 from __future__ import annotations
 
 import hashlib
+import json
+import os
 import re
 import shutil
 import subprocess
+from pathlib import Path
 
 import core
 import escape
@@ -15,6 +18,7 @@ KIND = "investigate"
 VERDICTS = ("fix", "not-code", "cannot-reproduce", "elsewhere")
 ANSWERS = ("go", "redirect", "stop")
 GATE_WAIT = "diagnosis"  # the reason of `harness wait <T> owner "diagnosis"`, which the run waits with at the gate
+RESULT = "result.json"  # what another program reads of an investigate run, and all it reads (ADR 0008)
 DRAFT = "draft-contract.md"  # an `elsewhere` run's contract for the other repo
 
 # Lenient about markdown around the label, so a second, bolded verdict is still counted.
@@ -45,6 +49,47 @@ def builds(verdict: str, gate: str) -> bool:
 
 def investigates(state: core.State) -> bool:
     return state.kind == KIND
+
+
+def at_gate(state: core.State) -> bool:
+    """Whether the run waits on the owner's go, redirect or stop."""
+    return investigates(state) and (state.waiting, state.waiting_reason) == ("owner", GATE_WAIT)
+
+
+def evidence_files(folder: Path, secret: list[str] = ()) -> list[str]:
+    """What a folder of handed-over evidence holds, as paths in it. Refuses what may not go into a run folder."""
+    if not folder.is_dir():
+        raise core.Usage(f"--evidence {folder}: no such folder")
+    found = []
+    for path in sorted(folder.rglob("*")):
+        rel = path.relative_to(folder).as_posix()
+        if path.is_symlink() or not (path.is_dir() or path.is_file()):
+            raise core.Usage(f"--evidence: {rel} is a link or no plain file; give a copy of what it names")
+        if path.is_dir() or path.name == ".DS_Store":  # the Finder writes that one, not who hands it over
+            continue
+        if core.is_secret(rel, secret):
+            raise core.Usage(f"--evidence: {rel} is named like a secret, which no run may read")
+        found.append(rel)
+    if not found:
+        raise core.Usage(f"--evidence {folder}: there is no file in it")
+    return found
+
+
+def copy_evidence(source: Path, files: list[str], into: Path) -> None:
+    for rel in files:
+        (into / rel).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source / rel, into / rel)
+
+
+def take_evidence(r, source: Path, files: list[str]) -> bytes:
+    """Copy the evidence into the run, byte for byte. Gives what `inputs.md` says of it: every file by name, and the
+    whole text of each `.md`, which is what somebody wrote and not a log."""
+    copy_evidence(source, files, r.dir / "evidence")
+    out = ("Evidence handed over at the start:\n" + "".join(f"- evidence/{rel}\n" for rel in files)).encode()
+    for rel in files:
+        if rel.lower().endswith(".md"):
+            out += f"\n## evidence/{rel}\n\n".encode() + (source / rel).read_bytes() + b"\n"
+    return out
 
 
 def resolve_ref(r, ref: str) -> str:
@@ -259,6 +304,40 @@ def problems(r) -> list[str]:
             out.append("## Reproduction is empty: say which check fails because of the Incident")
         out += contract_problems(r)
     return out
+
+
+def result(r) -> dict:
+    """What `result.json` says, from the Diagnosis and its Proofs as they are now. The keys never change."""
+    text, verdict, _ = read(r)
+    parts = core.sections(text)
+
+    def told(name: str) -> list[str]:
+        return [BULLET.sub("", claim) for claim in claims(parts.get(name, ""))]
+
+    named, proven = culprit(text)[0], reproductions(r)[1]
+    return {"verdict": verdict,
+            "reproduction": "proven" if proven and all(p["result"] == "pass" for p in proven) else "not-verified",
+            "control": "not-run",
+            "suspect": "\n".join([*told("cause"), *([f"Culprit: {named}"] if named else [])]),
+            "tried": told("tried"),
+            "evidence": [str(p) for p in sorted((r.dir / "evidence").rglob("*")) if p.is_file() and p.name != ".DS_Store"],
+            "notes": parts.get("notes", "").strip()}
+
+
+def write_result(r) -> None:
+    path = r.dir / RESULT
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(result(r), indent=2) + "\n")
+    os.replace(tmp, path)
+
+
+def saved_result(r) -> dict:
+    """`result.json` as it was last written. Empty when there is none that can be read."""
+    try:
+        found = json.loads((r.dir / RESULT).read_text())
+    except (OSError, ValueError):
+        return {}
+    return found if isinstance(found, dict) else {}
 
 
 def fingerprint(r) -> str:
@@ -487,7 +566,7 @@ def ends_wait(state: core.State, mark: str) -> bool:
     """Whether a go or redirect ends what the run waits on: the gate's own wait, or the one with this mark, which was
     open when the owner's token was made. Never a run cap: only `wait clear` lets a run go on past it."""
     import owner_token  # it reads this module
-    if (state.waiting, state.waiting_reason) == ("owner", GATE_WAIT):
+    if at_gate(state):
         return True
     return owner_token.wait_mark(state) == mark and not state.waiting_reason.startswith(core.RUN_CAP)
 
@@ -552,6 +631,10 @@ def answer(r, kind: str, said: dict) -> str:
             if ends_wait(now, said.get("question", "")):
                 values.update(core.wait_ended(now))
         r.set(**values)
+    if kind == "redirect":  # that Diagnosis was sent back, so it is no result
+        (r.dir / RESULT).unlink(missing_ok=True)
+    else:
+        write_result(r)
     r.journal("decided", f"diagnosis gate: owner {kind} (Verdict {verdict or '-'}{moved}): {words}")
     named, layer, _ = culprit(text)
     if kind == "go" and named:  # only a Diagnosis the owner accepted puts a fault on another run
