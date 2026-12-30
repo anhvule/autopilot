@@ -2,7 +2,7 @@
 
 ## The contract and its Repo reality table
 
-- If the ticket lives in Linear and has no contract file, run `autopilot ticket <ID> --contract <file>` and pass that file to `--contract`. `init` copies it into the run folder and records that path. The contract's shape is in [ticket-contract.md](ticket-contract.md).
+- If the ticket lives in Linear or Jira and has no contract file, run `autopilot ticket <ID> --contract <file>` and pass that file to `--contract`. `init` copies it into the run folder and records that path. The contract's shape is in [ticket-contract.md](ticket-contract.md).
 - The contract carries a `## Repo reality` table: each type, screen or module mapped to a `file:line` on base, or `MISSING — prerequisite: <ticket>`. `init` refuses a missing table, a `file:line` that is not on base, or a MISSING row with no prerequisite, and it stops before planning. `--no-reality-check` is the owner's override: it proceeds and journals the skip. An unattended run cannot pass it. `hub reality <repo> <contract>` runs the cold reader, which prints the table; the command writes it. The checker never calls a model.
 
 ## Another session holds the run
