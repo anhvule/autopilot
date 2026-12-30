@@ -589,6 +589,16 @@ class TapAndTerminal(InProcess):
         self.assertNotIsInstance(told, owner_token.Closed)
         self.assertEqual((self.run_.state().waiting, self.tokens()), ("owner", []))
 
+    @each_verb
+    def test_nor_one_whose_command_found_its_question_and_could_not_write(self, verb):
+        mark = self.asks(verb, 3)
+        with patch.object(core.Run, "set", side_effect=core.Fail("the state was not written")) as written:
+            told = self.tap(verb, mark)
+        self.assertTrue(written.called)
+        self.assertIsInstance(told, core.Fail)
+        self.assertNotIsInstance(told, owner_token.Closed)
+        self.assertEqual((self.run_.state().waiting, self.tokens()), ("owner", []))
+
     def test_the_question_is_an_argument_of_the_two_verbs_that_answer_one(self):
         self.asks("clear", 3)
         for args in (["wait", KEY, "owner", "why", "--question", "abc"], ["owner", KEY, "go", "yes", "--question", "abc"],
@@ -709,6 +719,8 @@ def answer(by_hand):
                 tell("applied", n)
         except owner_token.Closed:
             tell("too late", n)
+        except TimeoutError:
+            tell("busy", n)  # other answers held it for ten seconds: a very slow machine
         except (core.Fail, core.Usage) as e:
             tell(str(e), n)
 
@@ -774,8 +786,8 @@ class ManyAtOnce(InProcess):
         return did[3:], tap, hand
 
     def exact(self, did, tap):
-        """Each answer by tap was told as applied exactly when it was, and else as too late."""
-        self.assertEqual({kind for one in did for kind, _ in one} - {"applied", "too late"}, set())
+        """Each answer by tap was told as applied exactly when it was, and else as too late, or that others are first."""
+        self.assertEqual({kind for one in did for kind, _ in one} - {"applied", "too late", "busy"}, set())
         self.assertEqual(Counter(n for one in did for kind, n in one if kind == "applied"), tap)
 
     def test_no_question_is_lost_and_each_answer_is_applied_once_or_too_late(self):

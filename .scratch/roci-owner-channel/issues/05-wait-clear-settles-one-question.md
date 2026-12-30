@@ -94,3 +94,6 @@ Looked at, not fixed, as the brief says. `redirect`, `stop`, `fix` and `lane` we
 - The lock was tried on macOS by hand and by CI on Linux. A run folder on a network drive (NFS) may refuse it, and every state write there would then fail.
 - When something else is asked while `ci-fix --rerun` waits on the owner, the line about the run it could not restart is only printed. The next `ci-fix --rerun` says it again.
 - `ManyAtOnce` checks the terminal's own command one way only: what it applied, it said. The other way is the third limit above.
+- When `state.yaml` is removed in the instant an answer is written, the answer is told as applied. Only a cleanup at that moment could do it.
+- When the state cannot be read back, or the output is closed, right after an answer was written, the error shown is that one and not the first. With closed output the owner's other token for the same question stays usable until it expires.
+- `ManyAtOnce` fails with "that was no race" on a machine slowed about 35 times (macOS background priority), because it cannot get its answers in 90 seconds. At 3 times slower it needs about 5.
