@@ -29,7 +29,7 @@ Four more things came out of the check:
 | Q3 | Spendly is the iOS repo again, so JAC-6 is the figure before. `cosmos-transit-backend` is the API repo |
 | Q4 | The reviewer baseline, 42 runs, is in this plan and runs before any Live trial. The owner agreed to the runs |
 | Q5 | Two Live trials. The first is ticket 13 as written. The second, after the first one's fixes, has one scenario for each newer capability |
-| Q6 | tower-m3-m4 05 is opened again. Live trial 1 starts its shadow week |
+| Q6 | Replaced by Q24. Was: tower-m3-m4 05 is opened again. Live trial 1 starts its shadow week |
 | Q7 | No structural work without a finding that points to it. `adapters/api.py` and `harness.py` are not split here |
 | Q8 | The dev checkout moves to `main`. Its `pyver` patch and old copies of tickets are put away in a stash. Only worktrees and branches that are clean and wholly in `main` are removed |
 | Q9 | This plan, plus numbered tickets under `.scratch/live-proving/`, landed by its own PR. Ticket 13 keeps Live trial 1's checklist |
@@ -38,15 +38,16 @@ Four more things came out of the check:
 | Q12 | `feat/pr-lifecycle`, three older stashes and five other local branches hold commits that are not in `main`. They are left as they are (see Owner actions) |
 | Q13 | Scratch tickets go in the Linear team JAC-6 came from. Keys are the owner's to enter; `autopilot check` passes and a dry run reads Linear before a trial starts |
 | Q14 | Live trial 1: four tickets, two for each repo, attended, dispatched by Autopilot from Linear |
-| Q15 | Tower stays in shadow through both trials. The cost review and live sends stay with tower-m3-m4 05, outside this plan |
+| Q15 | Replaced by Q24. Was: Tower stays in shadow through both trials. The cost review and live sends stay with tower-m3-m4 05, outside this plan |
 | Q16 | Every failure, stall or manual rescue is a row in `live-run-findings.md`. P1 and P2 rows become tickets here and are fixed before the next trial. P3 rows are parked. Opus builds the tickets and Fable reviews them |
 | Q17 | One improvement ticket now: the CI selftest under 8 minutes, down from about 11–15, with no test removed or weakened. It runs beside the baseline |
 | Q18 | New glossary term: **Live trial** |
 | Q19 | One Spendly ticket in Live trial 1 is a visible UI change, for the iOS design review #118 owes. The other is logic only |
 | Q20 | Live trial 2 runs in `cosmos-transit-backend`. Its Incident is planted on a tagged commit unless trial 1 turns up a real one. Evidence is pasted unless the owner adds a key for Render's logs. The owner creates the release branch |
 | Q21 | The baseline changes no prompt. Reviewer prompt work opens only when a Live trial finding is an Escape with layer `review` |
-| Q22 | Stop condition as below. A third trial, Unattended runs and Tower's live sends each need a new grilling |
+| Q22 | Stop condition as below. A third trial, Unattended runs and Tower's notices each need a new grilling |
 | Q23 | Order as in the ticket table |
+| Q24 | Added 2026-12-29: Roci is the owner channel and calls Autopilot; Tower does not run ([ADR 0008](../adr/0008-roci-is-the-owner-channel.md)). This replaces Q6 and Q15. The [roci-owner-channel](../../.scratch/roci-owner-channel/spec.md) tickets come before Live trial 1 |
 
 ## Tickets
 
@@ -55,7 +56,7 @@ Four more things came out of the check:
 | 01 | [The selftest is green on macOS](../../.scratch/live-proving/issues/01-selftest-green-on-macos.md) | agent | — |
 | 02 | [The reviewers have a committed baseline score](../../.scratch/live-proving/issues/02-reviewer-baseline-scores.md) | agent | — |
 | 03 | [The CI selftest takes under 8 minutes](../../.scratch/live-proving/issues/03-ci-selftest-under-eight-minutes.md) | agent | — |
-| 04 | [Setup for Live trial 1](../../.scratch/live-proving/issues/04-live-trial-setup.md) | owner | 01 |
+| 04 | [Setup for Live trial 1](../../.scratch/live-proving/issues/04-live-trial-setup.md) | owner | 01, roci-owner-channel 04 |
 | 05 | [Live trial 1](../../.scratch/live-proving/issues/05-live-trial-1.md) | owner, attended | 02, 04 |
 | 06 | [Live trial 1's findings are fixed](../../.scratch/live-proving/issues/06-trial-1-findings-fixed.md) | agent | 05 |
 | 07 | [What Live trial 2 needs in cosmos-transit-backend](../../.scratch/live-proving/issues/07-trial-2-prerequisites.md) | owner | 05 |
@@ -90,7 +91,8 @@ Added to CONTEXT.md by this plan's PR: **Live trial**.
 
 ## Owner actions
 
-- [ ] Enter the Linear key and the Telegram bot token in the Keychain, and write Autopilot's config and Tower's `chat_id` (ticket 04).
+- [x] Enter the Linear key in the Keychain and write Autopilot's config (ticket 04). Tower's token and `chat_id` are not needed (Q24).
+- [ ] Say what happens to Roci's `build-cairn` worker (roci-owner-channel 04).
 - [ ] Decide what happens to the local work that is not in `main`. Nothing here was changed:
   - branches `feat/pr-lifecycle` (8 commits, in the `.worktrees/pr-lifecycle` worktree), `feat/pr-lifecycle-docs` (8), `feat/pr-lifecycle-stale` (5), `feat/pr-lifecycle-repro` (2), `ticket/03-api-secrets-out-of-model-context` (3) and `ticket/04-tower-new-work-slack-run-linear-notice` (1). They look like earlier copies of work that merged from other branches
   - the dev checkout's old branch, `ticket/04-api-localhost-prove-redacted-auth`

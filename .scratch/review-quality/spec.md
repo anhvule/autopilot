@@ -157,7 +157,7 @@ The owner reads every PR the harness delivers, and relies on two things to decid
 ### Review rounds
 
 - A Review round is one commit covered by every required reviewer: fresh in the quick lane, code and fresh in the full lane, and security when its trigger fires.
-- A findings file states the commit its review started from. A reviewer's first review starts at the base, and each later one starts at the commit it last covered. Coverage of HEAD is an unbroken chain. A file with no starting commit counts as a whole-diff review, which keeps older run folders valid.
+- A findings file states the commit its review started from. A reviewer's first review starts at the base, and each later one starts at the commit it last covered. Coverage of HEAD is an unbroken chain. A file with no starting commit counts as a whole-diff review only when it is that reviewer's first. A later one is refused, and one already in an older run folder covers nothing (gate-integrity 04; the owner kept this rule on 2026-12-29).
 - A command (proposed: `harness review` status) lists the reviewers this round needs and the range each still has to read. The build skill dispatches what it lists.
 - The cap is checked when a round's last required reviewer is recorded. Round 3 or later with a P1/P2 open sets an owner wait, writes one Needs-you entry and exits 3, like the Retry cap.
 - The owner's answer is an owner event (proposed `another-round`) that allows one more round. Until it exists, a review at a new commit is refused, and clearing the wait does not lift the cap. It does not lower the Grade.

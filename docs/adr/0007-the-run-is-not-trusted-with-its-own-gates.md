@@ -11,7 +11,7 @@ A run has a shell under the owner's user account. No guard rule and no key on di
 - **The run's `done` is a claim.** A run still ends when the Done checker exits 0, but that no longer delivers anything.
 - **A Verifier decides delivery.** The Verifier is a harness process that the run did not start: Autopilot, CI, or the owner's own terminal. It works from the PR head in a fresh worktree and trusts nothing in the run folder. It runs the checks again, replays each Proof it can replay, and dispatches the required reviewers itself. Its result is a Verification, kept where the run cannot write.
 - **Only a Verification sets Run status to delivered.** Autopilot calls a ticket delivered from the Verification, never from the run's state file, and Tower from Autopilot's ledger.
-- **Owner verbs need the owner.** `owner go`, `owner another-round`, `owner fix`, `wait clear` and a Waiver are accepted only with an Owner token, which comes from a Tower tap or from the Verifier's terminal, never from the run's session.
+- **Owner verbs need the owner.** `owner go`, `owner another-round`, `owner fix`, `wait clear` and a Waiver are accepted only with an Owner token, which comes from a Tower tap or from the Verifier's terminal, never from the run's session. (Since 2026-12-29 also from the owner's answer in Roci: ADR 0008.)
 - **The cheap layer stays.** The guard still denies the obvious writes and the CLI still refuses script-owned keys. These catch a fallible run early and cost nothing. They are not the security boundary.
 
 ## Consequences

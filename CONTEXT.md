@@ -287,7 +287,7 @@ The loop that picks up tickets the owner has made ready, starts one run per tick
 _Avoid_: mc-autopilot, scheduler, dispatcher
 
 **Live trial**:
-A scripted, attended sitting in which Autopilot dispatches several runs against live services, with Tower in shadow, and every failure, stall or manual rescue is recorded as a finding. A Live trial proves the harness, not a ticket; what it finds is fixed under the selftests.
+A scripted, attended sitting in which Autopilot dispatches several runs against live services, with the owner reached through the Owner channel, and every failure, stall or manual rescue is recorded as a finding. A Live trial proves the harness, not a ticket; what it finds is fixed under the selftests.
 _Avoid_: session, live run (a run is one ticket), dogfood
 
 **PR watch**:
@@ -298,8 +298,12 @@ _Avoid_: CI monitor, babysitting
 The most tokens or hours one run may use before it waits on the owner, set per repo (`token_cap`, `hours_cap` in Autopilot's config; 0 is no cap). One the owner did not set is computed: 3 times the median tokens of the repo's finished runs, from their Scorecards, and 4 hours. With no Scorecard to compute from there is none. At a cap Autopilot records an owner wait (`run cap: tokens` or `run cap: hours`), types one message that tells the run to stop, and tells the owner once. It closes, interrupts and blocks nothing. Tokens are input, output and cache writes, without cache reads. Hours are only the time the run was seen working, not the time it waited on the owner or was delivered. The owner's answer lets the run go on past that cap; the other one, or a higher one set later, still holds. The owner raises one ticket's cap with `autopilot extend`; it is a new total, kept in the Ledger. An adopted run is counted and never capped.
 _Avoid_: budget, timeout, limit; cap alone (that is how many runs go at once), Retry cap (that is one failure class)
 
+**Owner channel**:
+The one program that carries a run's questions and news to the owner and brings their answers back. It is Roci, the owner's orchestrator, which lives in its own repo and calls Autopilot (see `docs/adr/0008-roci-is-the-owner-channel.md`). Autopilot stays the one that starts, verifies and watches runs.
+_Avoid_: bot, front end
+
 **Tower**:
-The owner's phone channel. It carries Needs-you items, clarify questions and PR-ready notices to the owner, and it spots new work in chat and trackers. It starts nothing without the owner's tap. A blocked notice may carry one button, to allow one more Review round or to clear the wait; the tap mints an Owner token and applies it at once. The only outward write is a drafted Slack reply posted after an explicit Send tap (see `docs/adr/0003-tower-first-outward-slack-write.md`); Don't send drops the draft. One Tower runs at a time, and it takes taps only from the owner, in a private chat.
+This harness's own phone channel. It does not run where Roci is the Owner channel. It carries Needs-you items, clarify questions and PR-ready notices to the owner, and it spots new work in chat and trackers. It starts nothing without the owner's tap. A blocked notice may carry one button, to allow one more Review round or to clear the wait; the tap mints an Owner token and applies it at once. The only outward write is a drafted Slack reply posted after an explicit Send tap (see `docs/adr/0003-tower-first-outward-slack-write.md`); Don't send drops the draft. One Tower runs at a time, and it takes taps only from the owner, in a private chat.
 _Avoid_: bot, inbox, Major Tom
 
 **Tower rule**:
