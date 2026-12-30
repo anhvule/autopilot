@@ -22,6 +22,7 @@ import verification  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
 import fake_jira as fj  # noqa: E402
 from support import AGENT_ENVS, Repo, asks_again, racing  # noqa: E402
+from test_investigate import BUG, CONTRACT, DIAGNOSIS, ENDINGS  # noqa: E402
 
 
 class Killed(BaseException):
@@ -3531,6 +3532,430 @@ class Start(unittest.TestCase):
             self.assertIn(text, part)
         for name in ("requests", "asked_at", "waits_for"):
             self.assertIn(f"`{name}`", doc)
+
+
+class Runs(Fake):
+    """The usual fake, on the run folders and the harness of a real repo."""
+    harness_state, cleaned, run_used_at = ap.Runs.harness_state, ap.Real.cleaned, ap.Real.run_used_at
+
+    def existing(self, path, t, skip=frozenset()):
+        folder = (Path(path) / "task" / t / "state.yaml").exists()
+        return "run folder" if folder and "run folder" not in skip else super().existing(path, t, skip)
+
+
+class Investigate(unittest.TestCase):
+    """`start --investigate --evidence`, and the Diagnosis gate for another program (bug-reproduction 01)."""
+    call = Start.call
+    DONE, REFUSED, USAGE, LATE = 0, 1, 2, 3
+    ISSUE, CRASH = b"# A tester's issue\r\nIt shouts.\n", b'{"frames": ["greet.py:2"]}\x00\n'
+
+    def setUp(self):
+        self.r = Repo(files={"greet.py": BUG})
+        self.addCleanup(self.r.close)
+        for name in AGENT_ENVS:  # the owner's channel is no agent session
+            self.r.env.pop(name, None)
+        env = mock.patch.dict(os.environ, self.r.env, clear=True)
+        env.start()
+        self.addCleanup(env.stop)
+        self.sha = self.r.sh("git", "rev-parse", "HEAD")
+        ap.home().mkdir(parents=True)
+        self.path = ap.home() / "ledger.json"
+        (ap.home() / "config.toml").write_text(f'owner = "me"\n[repos.ios]\npath = "{self.r.main}"\nprefix = "ABC"\n')
+        self.d = Runs()
+        self.d.tickets = [ticket(1, id="ABC-1", team="")]
+        self.given = self.r.main.parent / "given"
+        (self.given / "events").mkdir(parents=True)
+        (self.given / "issue.md").write_bytes(self.ISSUE)
+        (self.given / "events" / "crash.json").write_bytes(self.CRASH)
+
+    # helpers
+    def start(self, *more, code=0):
+        got, out, err = self.call("start", "ABC-1", *(more or ("--investigate", "--evidence", str(self.given))))
+        self.assertEqual(got, code, out + err)
+        return (out + err).strip()
+
+    def once(self, *more):
+        code, out, err = self.call("run", "--once", *more)
+        self.assertEqual((code, err), (0, ""))
+        return out
+
+    def rec(self): return ap.Ledger(self.path).tickets.get("ABC-1", {})
+
+    def sent(self):
+        """What was typed since the last time this was asked."""
+        found, self.d.terminal.sent = [text for _, text in self.d.terminal.sent], []
+        return found
+
+    def kept(self): return sorted(p.relative_to(ap.home()).as_posix() for p in (ap.home() / "evidence").rglob("*") if p.is_file())
+
+    def shown(self):
+        code, out, err = self.call("status", "--json")
+        self.assertEqual((code, err), (0, ""))
+        found = json.loads(out)
+        self.assertEqual(found["version"], 1)
+        return next((t for t in found["tickets"] if t["id"] == "ABC-1"), {})
+
+    def answer(self, mark, *more, via="roci"):
+        code, out, err = self.call("answer", "ABC-1", "--question", mark, "--via", via, *more)
+        said, silent = (out, err) if code == 0 else (err, out)
+        self.assertEqual(silent, "")
+        if code != self.USAGE:
+            self.assertRegex(said, r"\A[^\n]+\n\Z")
+        return code, said.strip()
+
+    def state(self, key): return self.r.h("state", "ABC-1", "--get", key)[1].strip()
+
+    def tokens(self):
+        return [token for verb in owner_token.VERBS for token in verification.live_tokens(self.r.main, "ABC-1", verb)]
+
+    def runs(self):
+        """Autopilot starts the run, and the run does what the typed command says."""
+        self.start()
+        self.once()
+        [typed] = self.sent()
+        args = typed.split()
+        self.assertEqual(args[:2], ["/harness:build", "ABC-1"])
+        code, out = self.r.h("init", *args[1:], "--deployed", self.sha)
+        self.assertEqual(code, 0, out)
+        return typed
+
+    def to_gate(self, verdict="fix", contract=CONTRACT, cold=True):
+        """The run reaches the gate and a pass has seen it. Gives what `status --json` has on the ticket."""
+        self.runs()
+        self.diagnose(verdict, contract, cold)
+        self.once()
+        return self.shown()
+
+    def diagnose(self, verdict="fix", contract=CONTRACT, cold=True, n=1):
+        text = DIAGNOSIS.replace("{sha}", self.sha).replace("Verdict: fix", f"Verdict: {verdict}")
+        (self.r.run_dir / "diagnosis.md").write_text(text.replace("evidence/report.txt", "evidence/issue.md"))
+        if contract:
+            (self.r.run_dir / "contract.md").write_text(contract)
+        if cold:
+            path = self.r.review("diagnosis", self.sha, n=n)
+            self.assertEqual(self.r.h("review", "ABC-1", "record", "--file", path)[0], 0)
+        self.assertEqual(self.r.h("wait", "ABC-1", "owner", "diagnosis")[0], 3)
+
+    # the start
+    def test_it_starts_an_attended_run_with_the_evidence_verbatim(self):
+        said = self.start()
+        self.assertIn("as an investigation", said)
+        subprocess.run(["rm", "-r", str(self.given)], check=True)  # the caller's folder may go
+        self.once()
+        [typed] = self.sent()
+        self.assertRegex(typed, r"\A/harness:build ABC-1 --investigate --evidence \S+\Z")
+        self.assertEqual((self.rec()["status"], self.d.tracker.started, self.d.approved), ("dispatched", ["ABC-1"], {}))
+        code, out = self.r.h("init", *typed.split()[1:])
+        self.assertEqual(code, 0, out)
+        self.assertEqual((self.state("kind"), self.state("unattended")), ("investigate", "false"))
+        inputs, evidence = (self.r.run_dir / "inputs.md").read_bytes(), self.r.run_dir / "evidence"
+        self.assertEqual((evidence / "issue.md").read_bytes(), self.ISSUE)
+        self.assertEqual((evidence / "events" / "crash.json").read_bytes(), self.CRASH)
+        self.assertIn(self.ISSUE, inputs)
+        self.assertIn(b"# ABC-1 \xe2\x80\x94 Add a greeting screen now", inputs)  # the ticket's own text
+        self.once()
+        self.assertEqual((self.rec()["status"], self.sent()), ("running", []))
+
+    def test_every_start_check_holds(self):
+        good = self.d.tickets
+        for change, why in (({"assignee": "mate"}, "not-assigned-to-owner"), ({"description": "x"}, "no-ready-marker"),
+                            ({"description_history": Start.MATE}, "last-edit-not-owner"),
+                            ({"state_type": "completed"}, "ticket-closed"),
+                            ({"description": "x\n\nOwner's notes\n- agent: ready\n"}, "Repo reality"),
+                            ({"blocked_by": [{"id": "ABC-9", "state_type": "started"}]}, "blocked-by-ABC-9")):
+            with self.subTest(why):
+                self.d.tickets = [{**good[0], **change}]
+                self.assertIn(why, self.start(code=self.REFUSED))
+                self.assertEqual((ap.requests(), self.kept()), ({}, []))
+                self.d.tickets = good
+                self.start()
+                self.d.tickets = [{**good[0], **change}]
+                self.once()  # the pass checks again
+                self.assertEqual((self.rec(), self.sent(), ap.requests()), ({}, [], {}))
+                self.call("reset", "ABC-1")
+                self.assertEqual(self.kept(), [])
+                self.d.tickets = good
+
+    def test_a_ticket_refused_once_is_still_an_investigation_when_it_is_ready(self):
+        """Else the loop would give an Incident to an unattended build as soon as the owner has edited the ticket."""
+        good = self.d.tickets
+        self.start()
+        self.d.tickets = [{**good[0], "description_history": Start.MATE}]
+        self.once()
+        self.d.tickets = good
+        self.once()
+        self.assertIn("--investigate --evidence", self.sent()[0])
+
+    def test_the_two_flags_go_together(self):
+        for flags in (("--investigate",), ("--evidence", str(self.given)), ("--investigate", "--evidence", str(self.given), "--unattended")):
+            with self.subTest(flags=flags):
+                self.start(*flags, code=self.USAGE)
+        self.assertEqual((ap.requests(), self.kept()), ({}, []))
+
+    def test_what_is_no_evidence_is_refused_with_the_reason(self):
+        def refused(words):
+            self.assertIn(words, self.start(code=self.REFUSED))
+            self.assertEqual((ap.requests(), self.kept()), ({}, []))
+        (self.given / "link.md").symlink_to("/etc/hosts")
+        refused("link.md")
+        (self.given / "link.md").unlink()
+        (self.given / "ABC-1.md").write_text("taken")  # the name the ticket's own text gets
+        refused("ABC-1.md")
+        subprocess.run(["rm", "-r", str(self.given)], check=True)
+        refused("no such folder")
+
+    def test_newer_evidence_wins_while_the_request_waits(self):
+        self.start()
+        (self.given / "issue.md").write_bytes(b"newer\n")
+        self.start()
+        self.once()
+        folder = Path(self.sent()[0].split()[-1])
+        self.assertEqual((folder / "issue.md").read_bytes(), b"newer\n")
+
+    def test_a_ticket_it_has_is_not_started_twice(self):
+        self.start()
+        self.once()
+        self.assertIn("not added", self.start())
+        self.call("reset", "ABC-1")
+
+    def test_an_ordinary_run_is_never_called_an_investigation(self):
+        self.call("start", "ABC-1")
+        self.once()
+        self.assertIn("--unattended", self.sent()[0])
+        self.assertIn("ordinary", self.start(code=self.REFUSED))
+        self.assertEqual(self.r.h("init", "ABC-1")[0], 0)
+        self.path.unlink()  # its run folder is there, and the Autopilot does not know it
+        self.assertIn("ordinary", self.start(code=self.REFUSED))
+        self.assertEqual(self.kept(), [])
+
+    def test_a_dry_run_says_so_and_changes_nothing(self):
+        self.start()
+        before = self.kept()
+        self.assertIn("would pick up ABC-1 \u2192 ios, to investigate", self.once("--dry-run"))
+        self.assertEqual((self.kept(), self.rec(), self.sent()), (before, {}, []))
+
+    def test_reset_keeps_an_investigation_that_failed_and_forgets_one_that_ended(self):
+        self.start()
+        self.d.terminal.fail_start = True
+        self.once()
+        self.assertEqual(self.rec()["status"], "failed")
+        self.d.terminal.fail_start = False
+        self.call("reset", "ABC-1")
+        self.once()
+        self.assertIn("--investigate --evidence", self.sent()[0])
+        ledger = ap.Ledger(self.path)
+        ledger.tickets["ABC-1"].update(status="delivered", verdict="not-code")
+        ledger.save()
+        self.call("reset", "ABC-1")
+        self.assertEqual(self.kept(), [])
+
+    # the gate
+    def test_the_gate_the_verdict_and_the_result_are_in_the_status(self):
+        shown = self.to_gate()
+        result = self.r.run_dir / "result.json"
+        self.assertRegex(shown.pop("gate_mark"), r"^[0-9a-f]{12}$")
+        self.assertEqual({name: shown[name] for name in ("status", "gate", "verdict", "result", "detail")},
+                         {"status": "blocked", "gate": "waiting", "verdict": "fix", "result": str(result),
+                          "detail": "ABC-1 needs you: diagnosis"})
+        self.assertNotIn("question", shown)  # no one tap answers it, so an older reader shows no button
+        self.assertEqual(json.loads(result.read_text())["verdict"], "fix")
+
+    def test_before_the_gate_there_is_nothing_to_show(self):
+        self.runs()
+        self.once()
+        self.assertFalse({"gate", "gate_mark", "verdict", "result"} & set(self.shown()))
+
+    def test_an_ordinary_run_has_none_of_it(self):
+        self.assertEqual(self.r.h("init", "ABC-1")[0], 0)
+        self.r.h("wait", "ABC-1", "owner", "diagnosis")
+        self.path.write_text(json.dumps({"tickets": {"ABC-1": {"status": "blocked", "repo": "ios", "detail": "ABC-1 needs you: diagnosis"}}}))
+        self.assertEqual(set(self.shown()), {"id", "repo", "status", "detail", "question"})
+
+    def test_a_result_that_cannot_be_read_costs_only_itself(self):
+        self.to_gate()
+        for text in ("{", "[]", '"x"', "\xff"):
+            (self.r.run_dir / "result.json").write_bytes(text.encode("latin-1"))
+            shown = self.shown()
+            self.assertEqual((shown["gate"], shown["status"]), ("waiting", "blocked"))
+            self.assertFalse({"gate_mark", "verdict", "result"} & set(shown), text)
+
+    def test_go_settles_the_gate_and_the_run_is_told(self):
+        mark = self.to_gate()["gate_mark"]
+        code, said = self.answer(mark, "--gate", "go")
+        self.assertEqual((code, said), (self.DONE, "ABC-1: go recorded"))
+        self.assertEqual((self.state("gate"), self.state("waiting"), self.tokens()), ("go", "", []))
+        self.assertIn("answered through roci", (self.r.run_dir / "journal.md").read_text())
+        self.once()
+        self.assertEqual((self.sent(), self.rec()["status"]), (["/harness:build ABC-1 --investigate --answered"], "running"))
+        shown = self.shown()
+        self.assertEqual((shown["gate"], shown["verdict"], shown["status"]), ("answered", "fix", "running"))
+        self.assertNotIn("gate_mark", shown)
+
+    def test_redirect_needs_words_and_the_run_gets_them(self):
+        mark = self.to_gate()["gate_mark"]
+        self.assertEqual(self.answer(mark, "--gate", "redirect")[0], self.USAGE)
+        self.assertEqual(self.answer(mark, "--words", "look again")[0], self.USAGE)
+        self.assertEqual(self.answer(mark, "--gate", "redirect", "--words", "look at the web app")[0], self.DONE)
+        self.assertRegex((self.r.run_dir / "journal.md").read_text(), r"redirect .*look at the web app \(answered through roci\)")
+        self.once()
+        self.assertEqual(self.sent(), ["/harness:build ABC-1 --investigate --answered"])
+        shown = self.shown()
+        self.assertEqual(shown["gate"], "answered")
+        self.assertFalse({"verdict", "result", "gate_mark"} & set(shown))  # that Diagnosis was sent back
+        self.diagnose("elsewhere", n=2)
+        self.once()
+        shown = self.shown()
+        self.assertEqual((shown["gate"], shown["verdict"]), ("waiting", "elsewhere"))
+        self.assertNotEqual(shown["gate_mark"], mark)
+
+    def test_stop_delivers_the_verdict_with_no_pr(self):
+        mark = self.to_gate()["gate_mark"]
+        self.assertEqual(self.answer(mark, "--gate", "stop", "--words", "not worth it")[0], self.DONE)
+        self.d.notes.clear()
+        self.once()
+        self.once()
+        self.assertEqual((self.rec()["status"], self.d.notes), ("delivered", ["ABC-1 delivered \u00b7 Verdict fix"]))
+        self.assertEqual((self.sent(), self.d.verified), ([], []))
+        shown = self.shown()
+        self.assertEqual((shown["status"], shown["verdict"], shown["gate"]), ("delivered", "fix", "answered"))
+        self.assertNotIn("pr", shown)
+        self.assertEqual(ap.Ledger(self.path).live(), 0)
+        self.assertIn("delivered (fix)", self.call("status")[1])
+
+    def test_a_stop_on_another_verdict_is_delivered_and_the_run_writes_its_handoff(self):
+        mark = self.to_gate("cannot-reproduce")["gate_mark"]
+        self.answer(mark, "--gate", "stop")
+        self.d.terminal.windows["ABC-1"]["status"] = "busy"
+        self.once()
+        self.assertEqual((self.rec()["status"], self.sent()), ("delivered", []))
+        self.d.terminal.windows["ABC-1"]["status"] = "idle"
+        self.once()
+        self.once()
+        self.assertEqual(self.sent(), ["/harness:build ABC-1 --investigate --answered"])
+        (self.r.run_dir / "handoff.md").write_text(ENDINGS["cannot-reproduce"])
+        self.d.notes.clear()
+        code, out = self.r.h("done", "ABC-1")
+        self.assertEqual(code, 0, out)
+        self.once()
+        self.assertEqual((self.shown()["verdict"], self.d.notes), ("cannot-reproduce", []))
+
+    def test_a_go_on_a_verdict_that_builds_nothing_ends_delivered(self):
+        mark = self.to_gate("not-code", contract=None)["gate_mark"]
+        self.answer(mark, "--gate", "go")
+        self.once()
+        self.assertEqual(self.sent(), ["/harness:build ABC-1 --investigate --answered"])
+        (self.r.run_dir / "handoff.md").write_text(ENDINGS["not-code"])
+        self.assertEqual(self.r.h("done", "ABC-1")[0], 0)
+        self.once()
+        self.assertEqual((self.rec()["status"], self.shown()["verdict"], self.sent()), ("delivered", "not-code", []))
+        self.assertEqual(self.r.h("cleanup", "ABC-1")[0], 0)
+        self.d.terminal.windows.clear()
+        self.once()
+        self.assertEqual((self.rec()["status"], self.shown()["verdict"]), ("cleaned", "not-code"))
+
+    def test_the_wrong_kind_of_answer_changes_nothing(self):
+        mark = self.to_gate()["gate_mark"]
+        code, said = self.answer(mark)
+        self.assertEqual(code, self.REFUSED)
+        self.assertIn("--gate", said)
+        self.assertEqual(self.answer("0123456789ab", "--gate", "go")[0], self.LATE)
+        self.assertEqual(self.answer(mark, "--gate", "maybe")[0], self.USAGE)
+        self.assertEqual((self.state("gate"), self.state("waiting"), self.tokens()), ("", "owner", []))
+        self.r.h("wait", "ABC-1", "owner", "pick a colour")
+        code, said = self.answer(mark, "--gate", "stop")
+        self.assertEqual(code, self.LATE)
+        self.assertIn("pick a colour", said)
+        self.assertEqual((self.state("status"), self.tokens()), ("intake", []))
+
+    def test_a_second_answer_is_too_late(self):
+        mark = self.to_gate()["gate_mark"]
+        self.assertEqual(self.answer(mark, "--gate", "stop")[0], self.DONE)
+        self.assertEqual(self.answer(mark, "--gate", "go")[0], self.LATE)
+        self.assertEqual((self.state("gate"), self.state("status")), ("stop", "stopped"))
+
+    def test_an_answer_is_for_the_diagnosis_that_was_shown(self):
+        mark = self.to_gate()["gate_mark"]
+        with (self.r.run_dir / "contract.md").open("a") as f:
+            f.write("\nand more\n")
+        self.assertEqual(self.answer(mark, "--gate", "go")[0], self.LATE)
+        path = self.r.run_dir / "diagnosis.md"
+        path.write_text(path.read_text().replace("Verdict: fix", "Verdict: elsewhere"))
+        self.assertNotIn("gate_mark", self.shown())  # the result still says `fix`
+        self.assertEqual((self.state("gate"), self.tokens()), ("", []))
+
+    def test_a_diagnosis_that_changes_while_the_token_is_made_gets_no_answer(self):
+        mark, mint = self.to_gate()["gate_mark"], owner_token.mint
+
+        def slow(*args):
+            with (self.r.run_dir / "contract.md").open("a") as f:
+                f.write("\nand more\n")
+            return mint(*args)
+
+        with mock.patch.object(owner_token, "mint", slow):
+            self.assertEqual(self.answer(mark, "--gate", "stop")[0], self.LATE)
+        self.assertEqual((self.state("gate"), self.tokens()), ("", []))
+
+    def test_a_go_the_harness_refuses_says_why_and_the_gate_stays_open(self):
+        mark = self.to_gate(cold=False)["gate_mark"]
+        code, said = self.answer(mark, "--gate", "go")
+        self.assertEqual(code, self.REFUSED)
+        self.assertIn("plan-reviewer", said)
+        self.assertEqual((self.state("gate"), self.state("waiting"), self.tokens()), ("", "owner", []))
+        self.assertEqual(self.shown()["gate_mark"], mark)
+
+    def test_an_answer_takes_back_an_unused_one_from_the_terminal(self):
+        mark = self.to_gate()["gate_mark"]
+        self.assertEqual(self.r.token("go", "yes")[0], 0)
+        self.assertEqual(self.answer(mark, "--gate", "stop")[0], self.DONE)
+        self.assertEqual(self.tokens(), [])
+        self.assertEqual(self.r.h("owner", "ABC-1", "go")[0], 1)
+        self.assertEqual(self.state("status"), "stopped")
+
+    def test_it_refuses_in_an_agent_session(self):
+        mark = self.to_gate()["gate_mark"]
+        with mock.patch.dict(os.environ, {"CLAUDECODE": "1"}):
+            code, said = self.answer(mark, "--gate", "go")
+        self.assertEqual((code, self.state("gate")), (self.REFUSED, ""), said)
+
+    def test_an_investigation_the_owner_started_shows_its_gate_and_stays_theirs(self):
+        self.assertEqual(self.r.h("init", "ABC-1", "--investigate", "--deployed", self.sha)[0], 0)
+        (self.r.run_dir / "evidence" / "issue.md").write_text("it shouts\n")
+        self.once()
+        self.diagnose()
+        self.once()
+        shown = self.shown()
+        self.assertEqual((shown["status"], shown["gate"], shown["verdict"]), ("adopted", "waiting", "fix"))
+        self.assertNotIn("gate_mark", shown)
+        self.assertEqual(self.r.owner("stop", "no")[0], 0)
+        self.once()
+        self.assertEqual((self.shown()["status"], self.sent()), ("adopted", []))
+
+    def test_every_command_typed_to_it_is_attended(self):
+        """`--unattended` is refused for an investigation, so a command with it would end at `init`."""
+        fake, pr = Fake(), "https://x/1"
+        run = {"status": "work", "waiting": "", "waiting_reason": "", "pr": pr, "done": False}
+        ledger = ap.Ledger(self.path)
+        cfg = ap.load_config()
+        for status, state, flag in (("blocked", {}, "--answered"), ("running", {"returned": "t"}, "--returned"),
+                                    ("delivered", {"done": True, "status": "delivered"}, "--ci")):
+            with self.subTest(flag):
+                fake.terminal.windows, fake.terminal.sent = {"ABC-1": {"cwd": "", "status": "idle"}}, []
+                fake.states["ABC-1"] = {**run, **state}
+                fake.found["ABC-1", "a" * 40] = {"result": "pass", "problems": []}
+                fake.health = {"health": "red", "failing": ["unit"]}
+                ledger.tickets["ABC-1"] = {"status": status, "repo": "ios", "evidence": "/e", "claimed_at": 0, "detail": "x"}
+                with contextlib.redirect_stdout(io.StringIO()):
+                    ap.Pass(cfg, ledger, fake).watch()
+                self.assertEqual(fake.terminal.sent, [("ABC-1", f"/harness:build ABC-1 --investigate {flag}")])
+
+    def test_the_skills_describe_it(self):
+        doc = (ap.PLUGIN / "skills" / "autopilot" / "SKILL.md").read_text()
+        for text in ("autopilot start <T> --investigate --evidence <dir>", "--gate go|redirect|stop", "`gate`", "`gate_mark`",
+                     "`result`", "`waiting`", "`answered`", "`tried`", "`suspect`", "`control`", "`reproduction`"):
+            self.assertIn(text, doc)
+        doc = (ap.PLUGIN / "skills" / "build" / "references" / "investigate.md").read_text()
+        for text in ("--evidence <dir>", "never open a dialog", "## Tried", "## Notes"):
+            self.assertIn(text, doc)
 
 
 if __name__ == "__main__":

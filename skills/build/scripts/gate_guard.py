@@ -22,6 +22,7 @@ from shell_words import join_continuations, take_balanced
 # Each gate file of a run that the core reads, and what writes it. An adapter names its own in `Adapter.gate_files`.
 GATE_FILES = {
     "state.yaml": "`harness state {key} --set <key>=<value>`, or the command that owns the key (`--set` names it)",
+    "result.json": "`harness wait {key} owner \"diagnosis\"`, which writes it from diagnosis.md",
     "reports/reviews.json": "`harness review {key} record --file <findings>`, or `harness review {key} resolve <finding>`",
     "reports/verification.json": "nothing in the run: the Verifier writes it. Fix what it says, then run `harness done {key}`",
     "verify/proofs.jsonl": "`harness prove {key} <item> --method <method> …`",
@@ -337,7 +338,7 @@ def _autopilot_problem(args: list[str]) -> str:
         return ("a run does not start other runs: `autopilot start` is for the owner and the program that carries their word. "
                 "When this ticket needs another one, put that under Needs you in the handoff.")
     import owner_token
-    key = (_positional(args[1:], "--question", "--via") or ["<T>"])[0]
+    key = (_positional(args[1:], "--question", "--via", "--gate", "--words") or ["<T>"])[0]
     return ("a run cannot answer for the owner, and `autopilot answer` is for the program that carries their answer. Give them "
             f"this line to type in their own terminal: `{owner_token.command(key, '<verb>')}`")
 

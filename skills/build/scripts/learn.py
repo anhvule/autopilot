@@ -198,6 +198,8 @@ def cmd_owner(a) -> int:
         raise core.Usage("--build is for accept-retry-pass")
     if a.question is not None and a.kind != "another-round":
         raise core.Usage("--question goes with another-round")
+    if a.diagnosis is not None and a.kind not in diagnosis.ANSWERS:
+        raise core.Usage("--diagnosis goes with go, redirect and stop")
     own = {"device-result": cmd_device_result, owner_token.WAIVE: cmd_waive, owner_token.ACCEPT: cmd_accept_retry_pass}
     if a.kind in own:
         return own[a.kind](a)
@@ -219,7 +221,7 @@ def with_token(a, given: dict) -> int:
     """`go`, `redirect`, `stop`, `another-round` and `fix`."""
     r, _ = run_dir(a.key)
     now = {}
-    at_once = a.question is not None
+    at_once = a.question is not None or a.diagnosis is not None
     if a.kind == "another-round":
         now = {"question": a.question if at_once else owner_token.question(r.state(), a.kind)}
         if not now["question"]:
@@ -228,6 +230,8 @@ def with_token(a, given: dict) -> int:
         diagnosis.answerable(r.require(), a.kind)  # a gate is only answered on a live run
     if a.kind == "go":
         now = {"read": diagnosis.fingerprint(r)}
+    if at_once and a.kind in diagnosis.ANSWERS:
+        now["gate"] = a.diagnosis
     with owner_token.use(r, a.kind, given, now, at_once) as said:
         blocked = ""
         if a.kind in diagnosis.ANSWERS:
@@ -847,6 +851,8 @@ def register(sub) -> None:
     s.add_argument("--base", choices=diagnosis.hotfix.BASES,
                    help="for go: build the fix on this base instead of the one the Diagnosis proposes")
     s.add_argument("--question", metavar="MARK", help=f"for another-round, {owner_token.QUESTION_HELP}")
+    s.add_argument("--diagnosis", metavar="MARK", help="for go, redirect and stop, only for `autopilot answer`, which adds it "
+                                                       "itself: the one Diagnosis to answer")
     s.add_argument("--layer", choices=LAYERS, help="the layer that should have caught it; `review` on a change request drafts a review check")
     s.set_defaults(fn=cmd_owner)
 

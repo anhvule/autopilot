@@ -93,6 +93,15 @@ def owner_asked(state: core.State) -> bool:
     return state.waiting == "owner" or bool(state.waiting_cap)
 
 
+def gate_question(r: core.Run) -> str:
+    """A mark for the Diagnosis the owner is asked about now, for go, redirect or stop. '' when the gate does not wait,
+    or when `result.json` does not say what the Diagnosis says: the owner would answer what they have not read."""
+    state, shown = r.state(), diagnosis.saved_result(r)
+    if not diagnosis.at_gate(state) or not shown.get("verdict") or shown != diagnosis.result(r):
+        return ""
+    return hashlib.sha256(f"{wait_mark(state)}\0{diagnosis.fingerprint(r)}".encode()).hexdigest()[:12]
+
+
 def tappable(state: core.State) -> tuple[str, str]:
     """(verb, button) when one tap can answer what the run waits for, or ('', '')."""
     if state.waiting != "owner":
@@ -209,11 +218,35 @@ def answer(r: core.Run, verb: str, mark: str, words: str, by: str, harness: Path
     return did
 
 
+def answer_gate(r: core.Run, verb: str, mark: str, words: str, by: str, harness: Path, run=subprocess.run) -> str:
+    """The same for the Diagnosis gate: go, redirect or stop, on the Diagnosis with this mark (`gate_question`)."""
+    with verification.one_answer(r.main, r.key):
+        if gate_question(r) != mark:
+            raise Closed(CLOSED)
+        token = mint(r, verb, {"words": words, "gate": mark, "at_once": True}, by)
+        try:
+            p = run([sys.executable, str(harness), "owner", r.key, verb, "--diagnosis", mark], cwd=r.main,
+                    capture_output=True, text=True)
+        finally:
+            verification.spend(r.main, token)
+        # The state says it, not the exit code: a go that then waits for a release branch is recorded, and exits 3.
+        if gate_question(r) == mark or r.state().gate != verb:
+            if p.returncode == LATE:
+                raise Closed(CLOSED)
+            raise core.Fail((p.stdout or p.stderr or "").strip())
+        for old in [token for name in GATE for token in verification.live_tokens(r.main, r.key, name)]:
+            verification.spend(r.main, old)  # an answer from the terminal nobody applied yet: this one is newer
+    more = [line for line in p.stdout.splitlines() if line.startswith(("STILL OPEN", "BLOCKED"))]
+    return " · ".join([f"{verb} recorded", *more])
+
+
 # ---------------------------------------------------------------- minting
 
 def mint(r: core.Run, verb: str, details: dict, by: str) -> dict:
     """Store a token after checking that it says all the verb needs. It replaces an unused one about the same thing."""
     details = {**details, **_bound(r, verb, details)}
+    if details.get("gate") and gate_question(r) != details["gate"]:  # after `_bound`, which read the Diagnosis too
+        raise Closed(CLOSED)
     replaced = GATE if verb in GATE else (verb,)  # a `stop` takes back an unused `go`
     for old in [token for name in replaced for token in verification.live_tokens(r.main, r.key, name)]:
         if all(old["details"].get(k) == details.get(k) for k in SUBJECT):

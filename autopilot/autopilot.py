@@ -3,11 +3,11 @@
 
   autopilot.py run [--once] [--dry-run] | status [--json] | check | reset <T> | adopt <T> | ticket <T> --contract <file>
   autopilot.py extend <T> --tokens <n> | --hours <n>
-  autopilot.py start <T>
-  autopilot.py answer <T> --question <mark> --via <name>
+  autopilot.py start <T> [--investigate --evidence <dir>]
+  autopilot.py answer <T> --question <mark> --via <name> [--gate go|redirect|stop [--words "<theirs>"]]
 
 Machine config and state live in ~/.harness/autopilot/ (override with $HARNESS_HOME):
-config.toml · ledger.json · events.log · autopilot.lock · loop · requests/ · PAUSE. It never decides product questions, never
+config.toml · ledger.json · events.log · autopilot.lock · loop · requests/ · evidence/ · PAUSE. It never decides product questions, never
 writes into a run folder, and writes to Jira once per ticket: the move to "In Progress". A run's `done` is only a
 claim: the Autopilot runs the Verifier on it, and calls the ticket delivered when the Verification passes. It watches
 a delivered PR until the merge, and says when a check fails or the PR conflicts with its base. It sends such a PR back
@@ -16,6 +16,7 @@ its repo's token or hours cap is told to stop and waits on the owner; it is neve
 one computed from its Scorecards; `check` shows the caps in force. `extend` is the owner's: it raises one ticket's cap.
 `answer` is the owner's too: a program that carries their answer calls it (ADR 0008), never a run. `start` asks for one
 ticket: it leaves a request, and the next pass takes it. It skips the wait for the next look at Jira, and no check.
+With --investigate the run starts from the evidence and stops at the Diagnosis gate, which `answer --gate` settles.
 """
 from __future__ import annotations
 
@@ -32,6 +33,7 @@ import fcntl
 import json
 import math
 import re
+import shutil
 import statistics
 import subprocess
 import time
@@ -43,6 +45,7 @@ PLUGIN = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PLUGIN / "skills" / "build" / "scripts"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import core  # noqa: E402
+import diagnosis  # noqa: E402
 import jira  # noqa: E402
 import learn  # noqa: E402
 import owner_token  # noqa: E402
@@ -278,6 +281,30 @@ def drop_request(ticket: str, request: dict | None = None) -> None:
         print(f"cannot remove the request {path}: {e}", file=sys.stderr)
 
 
+def kept_evidence(ticket: str) -> Path | None:
+    """The evidence `start --investigate` left for this ticket, the newest when it did so twice. While it is there, the
+    ticket is an investigation, whoever asks for it: an Incident must not go to an unattended build after a refusal."""
+    copies = [path for path in (home() / "evidence" / ticket).glob("*") if path.name.isdigit()]
+    return max(copies, key=lambda path: int(path.name), default=None)
+
+
+def keep_evidence(ticket: str, source: Path, files: list[str]) -> Path:
+    """Copy it, whole or not at all: the caller's folder may be gone when a pass starts the run."""
+    folder = home() / "evidence" / ticket
+    tmp = folder / f".{os.getpid()}"  # no number, so nobody reads it as evidence
+    try:
+        diagnosis.copy_evidence(source, files, tmp)
+        return tmp.rename(folder / str(time.time_ns()))
+    except OSError:
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise
+
+
+def drop_evidence(ticket: str) -> None:
+    if trigger.TICKET_RE.fullmatch(ticket):  # `reset` takes any text, and this is a folder name
+        shutil.rmtree(home() / "evidence" / ticket, ignore_errors=True)
+
+
 def note_loop() -> None:
     """Say that this process loops. `start` reads it: trying the lock could make a `run` that starts just then fail."""
     (home() / "loop").write_text(f"{os.getpid()} {session.process_started(os.getpid())}")
@@ -466,7 +493,13 @@ class Real(Runs):
 
 def build_command(tid: str, rec: dict) -> str:
     hub = f" --hub {rec['hub']}" if rec.get("hub") else ""
-    return f"/harness:build {tid} --unattended --contract {rec['contract']}{hub}"
+    given = f"--evidence {rec['evidence']}" if rec.get("evidence") else f"--contract {rec['contract']}"
+    return f"{go_on(tid, rec, given)}{hub}"
+
+
+def go_on(tid: str, rec: dict, flags: str) -> str:
+    """A build command for this ticket's run. An investigation is attended, through whoever answers its gate."""
+    return f"/harness:build {tid} {'--investigate' if rec.get('evidence') else '--unattended'} {flags}"
 
 
 def passed(found: dict | None) -> bool:
@@ -642,12 +675,15 @@ class Pass:
                 (self.wait if tid in self.asked else self.refuse)(tid, full)
                 continue
             self.ledger.data["refusals"].pop(tid, None)
+            evidence = kept_evidence(tid)
             if self.dry:
-                print(f"would pick up {tid} → {repo}")
+                print(f"would pick up {tid} → {repo}{', to investigate' if evidence else ''}")
                 continue
             resume = "run folder" in skip
             contract = home() / "contracts" / f"{tid}.md"
-            if not resume:  # a run that goes on keeps the contract it started with. 0.7.55 and older did not sign it
+            if evidence:  # the Diagnosis writes this run's contract, so the ticket's text is evidence and approves none
+                (evidence / contract.name).write_text(contract_text(t))
+            elif not resume:  # a run that goes on keeps the contract it started with. 0.7.55 and older did not sign it
                 contract.parent.mkdir(parents=True, exist_ok=True)
                 contract.write_text(contract_text(t))
                 # Signed before the run exists: a run can edit the file, and the Verifier does not read it.
@@ -656,7 +692,8 @@ class Pass:
             self.ledger.tickets[tid] = {"status": "claimed", "repo": repo, "ai": rcfg["ai"], "tracker": "jira",
                                         "title": t.get("title", ""), "claimed_at": self.d.now(), "typing": False,
                                         "hub": notes.get("mc", ""), "contract": str(contract),
-                                        **({"resume": True} if resume else {})}
+                                        **({"resume": True} if resume else {}),
+                                        **({"evidence": str(evidence)} if evidence else {})}
             self.save()
             self.dispatch(tid, close="terminal window" in skip)
         for tid in self.asked:  # not at the claim: a pass that dies there may release the ticket again
@@ -819,8 +856,7 @@ class Pass:
         if rec.get("active") != active:
             rec["active"] = active
             self.save()
-        # Only an owner can start an investigate run, so one that ends without a PR is always an adopted one.
-        # No state means the run folder was archived: keep what was last seen.
+        # The owner started this one by hand. No state means the run folder was archived: keep what was last seen.
         if s and rec.get("verdict") != s.get("verdict"):
             rec["verdict"] = s.get("verdict")
             self.save()
@@ -840,6 +876,8 @@ class Pass:
         s = self.d.harness_state(path, tid)
         self.keep_pr(rec, s)
         if s is None:
+            if rec.get("verdict"):  # it ended without a PR, so no merge starts its cleanup: the owner did
+                return self.set_status(tid, rec, "cleaned", f"{tid} cleaned")
             if term in ("missing", "dead"):
                 return self.set_status(tid, rec, "lost", f"{tid} lost: agent gone before a run folder existed")
             if self.d.now() - rec["claimed_at"] > GRACE_SECONDS and not rec.get("no_state_notified"):
@@ -858,8 +896,12 @@ class Pass:
             if s["waiting"]:
                 return self.watch_question(tid, rec, s["waiting_reason"] or s["waiting"])
             rec.pop("asks", None)
+            verdict = s.get("verdict") or s.get("stopped")
+            if verdict and rec.get("evidence") and not s["pr"]:  # an ordinary run that says so is not believed
+                return self.settle_verdict(tid, rec, s, verdict, term)
             return self.settle_claim(tid, rec, path, s["pr"])
-        rec.pop("verified_head", None)  # working again: its next claim is a new one
+        for name in ("verified_head", "verdict", "ending"):  # working again: its next claim is a new one
+            rec.pop(name, None)
         if term in ("missing", "dead") and not s["pr"]:
             return self.set_status(tid, rec, "lost", f"{tid} lost: agent gone before a PR")
         if s.get("returned") and term == "idle" and self.d.pr_state(path, s["pr"]) == "MERGED":
@@ -869,6 +911,21 @@ class Pass:
                 return
             self.found_started(tid, rec, s)
         self.watch_open(tid, rec, s, term)
+
+    def settle_verdict(self, tid: str, rec: dict, s: dict, verdict: str, term: str) -> None:
+        """An investigation ended without a PR. There is no head to verify: the owner's answer at the gate closes it.
+
+        After a stop, a run whose Verdict is not `fix` still owes its handoff, so it is told once. `ending` says it was.
+        """
+        if rec["status"] != "delivered" or rec.get("verdict") != verdict:
+            rec["verdict"] = verdict
+            self.set_status(tid, rec, "delivered", f"{tid} delivered · Verdict {verdict}", notify=True)
+        if s["status"] == "stopped" and verdict != "fix" and term == "idle" and not rec.get("ending"):
+            if self.dry:
+                return print(f"would tell {tid} to write its handoff")
+            if self.tell(tid, go_on(tid, rec, "--answered")):
+                rec["ending"] = True
+                self.save()
 
     def watch_question(self, tid: str, rec: dict, reason: str) -> None:
         """A finished run waits on the owner, as after a CI restart that was refused. They are told once, and nothing is
@@ -902,7 +959,7 @@ class Pass:
             if rec["status"] == "blocked" and (term == "idle" or term == "busy" and rec.get("run_cap")):
                 if self.dry:
                     return print(f"would tell {tid} to go on")
-                if not self.tell(tid, f"/harness:build {tid} --unattended --answered"):
+                if not self.tell(tid, go_on(tid, rec, "--answered")):
                     return
             self.set_status(tid, rec, "running", f"{tid} running")
 
@@ -920,7 +977,7 @@ class Pass:
             return True
         if not gone.get("told"):
             self.set_status(tid, rec, "blocked", f"{tid} may go on, but its window is gone and nothing works on it. Start an "
-                            f"agent in its repo and type `/harness:build {tid} --unattended {flag}`", notify=True,
+                            f"agent in its repo and type `{go_on(tid, rec, flag)}`", notify=True,
                             window_gone={**gone, "told": True})
         return False
 
@@ -989,7 +1046,7 @@ class Pass:
             return
         if self.dry:
             return print(f"would send {tid} back to its run")
-        if not self.tell(tid, f"/harness:build {tid} --unattended --returned"):
+        if not self.tell(tid, go_on(tid, rec, "--returned")):
             return
         rec["returned"] = s["returned"]
         self.set_status(tid, rec, "running", f"{tid} not verified {s['pr']}: sent back to the run")
@@ -1115,7 +1172,7 @@ class Pass:
         rec["ci_turns"] = {"pr": pr, "sent": turns.get("sent", 0) + 1, "head": now["head"], "health": health,
                            "detail": rec["detail"], "checks": max(now["checks"], len(now["failing"]))}
         self.save()
-        if not self.tell(tid, f"/harness:build {tid} --unattended --ci"):
+        if not self.tell(tid, go_on(tid, rec, "--ci")):
             rec.pop("ci_turns")  # nothing was typed, so it is no turn
             if turns:
                 rec["ci_turns"] = turns
@@ -1200,6 +1257,23 @@ def board(ledger: Ledger) -> str:
     return "\n".join(fmt.format(*r) for r in rows)
 
 
+def investigation(tid: str, rec: dict, repos: dict) -> dict:
+    """What `status --json` adds for an investigate run, from its run folder. Empty for any other ticket."""
+    r, state = owner_token.waiting_run(tid, rec, repos)
+    if not r or not diagnosis.investigates(state):
+        return {}
+    waiting, found, mark = diagnosis.at_gate(state), {}, ""
+    try:
+        found = diagnosis.saved_result(r)
+        if rec["status"] == "blocked" and state.waiting_reason in (rec.get("detail") or ""):  # as `open_question` has it
+            mark = owner_token.gate_question(r)
+    except (core.Fail, core.Usage, OSError, ValueError):  # a file that is gone or no text costs only what it says
+        pass
+    return {"gate": "waiting" if waiting else "answered" if state.gate else "", "gate_mark": mark if waiting else "",
+            "result": str(r.dir / diagnosis.RESULT) if found else "",
+            "verdict": rec.get("verdict") or found.get("verdict")}
+
+
 def status_json(ledger: Ledger, repos: dict, asked: dict) -> dict:
     """Where every ticket stands, for another program (ADR 0008). `skills/autopilot/SKILL.md` describes the fields.
 
@@ -1214,7 +1288,8 @@ def status_json(ledger: Ledger, repos: dict, asked: dict) -> dict:
                   "status": "delivered" if rec.get("verdict") else rec["status"],  # as on the board
                   "detail": rec.get("detail"), "pr": rec.get("pr"), "verdict": rec.get("verdict"),
                   "usage": {name: round(use[name]) for name in ("tokens", "seconds") if name in use},
-                  "question": owner_token.open_question(tid, rec, repos)}
+                  "question": owner_token.open_question(tid, rec, repos),
+                  **investigation(tid, rec, repos)}
         tickets.append({name: value for name, value in fields.items() if value})
     waiting, paused, answered = [], (home() / "PAUSE").exists(), ledger.data.get("answered", {})
     asked = {tid: request for tid, request in asked.items() if answered.get(tid) != request["stamp"]}
@@ -1297,9 +1372,9 @@ def channel(name: str) -> str:
     return name
 
 
-def cmd_answer(ledger: Ledger, repos: dict, tid: str, mark: str, via: str) -> int:
+def cmd_answer(ledger: Ledger, repos: dict, tid: str, mark: str, via: str, gate: str = "", words: str = "") -> int:
     """The owner's answer to the question `status --json` shows with this mark. It writes no Ledger: the next pass sees
-    that the run goes on."""
+    that the run goes on. With `gate` it is their go, redirect or stop, and the mark is the `gate_mark`."""
     def refused(why, code: int = 1) -> int:
         print(f"{tid}: {owner_token.squash(why)}", file=sys.stderr)
         return code
@@ -1311,7 +1386,10 @@ def cmd_answer(ledger: Ledger, repos: dict, tid: str, mark: str, via: str) -> in
     if inside := session.inside_run(r) if r else session.by_agent():
         return refused(f"a run cannot answer for the owner: {inside}")
     asked = owner_token.open_question(tid, rec, repos)
-    if asked.get("mark") != mark:
+    at_gate = investigation(tid, rec, repos).get("gate_mark")
+    if not gate and at_gate == mark:
+        return refused("the Diagnosis gate takes --gate go, redirect or stop")
+    if (at_gate if gate else asked.get("mark")) != mark:
         if not r and rec["status"] == "blocked":
             return refused("its run folder cannot be read")
         waits = state.waiting == "owner"
@@ -1320,8 +1398,14 @@ def cmd_answer(ledger: Ledger, repos: dict, tid: str, mark: str, via: str) -> in
                            f"the owner's own words, from their terminal: {state.waiting_reason}")
         now = f". It now waits on: {state.waiting_reason}" if waits else ""
         return refused(f"too late, already answered or no longer open{now}", TOO_LATE)
+    by = f"answered through {via}"
     try:
-        print(f"{tid}: {owner_token.answer(r, asked['verb'], mark, f'answered through {via}', via, HARNESS)}")
+        if gate:
+            did = owner_token.squash(owner_token.answer_gate(
+                r, gate, mark, f"{owner_token.squash(words)} ({by})" if words else by, via, HARNESS))
+        else:
+            did = owner_token.answer(r, asked["verb"], mark, by, via, HARNESS)
+        print(f"{tid}: {did}")
     except owner_token.Closed as e:
         return refused(f"too late, {e}", TOO_LATE)
     except (core.Fail, core.Usage, OSError, ValueError) as e:
@@ -1335,8 +1419,9 @@ def ticket_id(text: str) -> str:
     return text.upper()
 
 
-def cmd_start(cfg: dict, ledger: Ledger, deps, tid: str) -> int:
-    """Ask for this ticket: leave a request for the next pass, or say why it will not start.
+def cmd_start(cfg: dict, ledger: Ledger, deps, tid: str, evidence: str = "") -> int:
+    """Ask for this ticket: leave a request for the next pass, or say why it will not start. With `evidence`, a folder,
+    the run investigates that.
 
     It takes no lock and writes no Ledger, because a loop has both. The pass checks again before it starts anything.
     """
@@ -1344,11 +1429,19 @@ def cmd_start(cfg: dict, ledger: Ledger, deps, tid: str) -> int:
         print(f"{tid}: {owner_token.squash(why)}", file=sys.stderr)
         return 1
 
+    def ordinary(rec: dict) -> bool:
+        """A run is there, or on its way, and it is no investigation."""
+        r, state = owner_token.waiting_run(tid, rec, cfg["repos"])
+        return not diagnosis.investigates(state) if r else "status" in rec and not rec.get("evidence")
+
     if rec := ledger.tickets.get(tid):
         last = f"{status_text(rec)}{' · ' * bool(rec.get('detail'))}{rec.get('detail') or ''}"
         if rec["status"] in RETRYABLE:
             return refused(f"not started again, it is {last}. The owner's `autopilot reset {tid}` comes first")
-        print(f"{tid}: the Autopilot has it already, {owner_token.squash(last)}")
+        if evidence and ordinary(rec):
+            return refused(f"not investigated, the Autopilot has it already as an ordinary run, {last}")
+        print(f"{tid}: the Autopilot has it already, {owner_token.squash(last)}"
+              + (". The evidence given now is not added to it" if evidence else ""))
         return 0
     try:
         look = Pass(cfg, ledger, deps or Real(cfg))
@@ -1362,7 +1455,23 @@ def cmd_start(cfg: dict, ledger: Ledger, deps, tid: str) -> int:
         if why:  # the pass answers an older request, in the Ledger, where whoever made it looks
             older = "" if tid not in requests() else ". The next pass ends the earlier request, and `status --json` then says why"
             return refused(f"will not start [{why}]{older}")
-        ask_for(tid)
+        if evidence:
+            if ordinary({"repo": repo}):
+                return refused(f"not investigated, {repo} has a run folder of an ordinary run on it: clean that up first")
+            source, added = Path(evidence).expanduser(), None
+            try:
+                files = diagnosis.evidence_files(source, core.Run(tid, Path(cfg["repos"][repo]["path"])).config["secrets"]["patterns"])
+                if f"{tid}.md" in files:
+                    return refused(f"not asked for, the evidence has a {tid}.md: that name is for the ticket's own text")
+                added = keep_evidence(tid, source, files)
+            except (core.Fail, core.Usage, OSError, ValueError) as e:
+                return refused(f"not asked for: {e}")
+        try:
+            ask_for(tid)
+        except OSError:
+            if evidence:
+                shutil.rmtree(added, ignore_errors=True)
+            raise
     except OSError as e:
         return refused(f"not asked for, {home() / 'requests'} cannot be used: {e}")
     paused, full, left = (home() / "PAUSE").exists(), look.full(repo), ledger.data.get("requests", {}).get(tid)
@@ -1370,7 +1479,7 @@ def cmd_start(cfg: dict, ledger: Ledger, deps, tid: str) -> int:
                                    ("no `autopilot run` is looping", not looping()),
                                    (f"there is no room now [{full}]", full),
                                    (f"the last pass left it [{left}], and the next one looks again", left and not paused and not full)) if so]
-    print(f"{tid}: asked for" + (f", and it waits: {', and '.join(waits)}" if waits else ". A pass takes it within seconds"))
+    print(f"{tid}: asked for{', as an investigation' if kept_evidence(tid) else ''}" + (f", and it waits: {', and '.join(waits)}" if waits else ". A pass takes it within seconds"))
     return 0
 
 
@@ -1412,8 +1521,12 @@ def main(argv: list[str] | None = None, deps=None) -> int:
     s.add_argument("ticket")
     s.add_argument("--question", required=True, type=marked, metavar="<mark>", help="the question's `mark`")
     s.add_argument("--via", required=True, type=channel, metavar="<name>", help="what carried the answer, as in `roci`")
+    s.add_argument("--gate", choices=diagnosis.ANSWERS, help="at the Diagnosis gate: their answer. --question is then the `gate_mark`")
+    s.add_argument("--words", default="", help="with --gate: what they said. A redirect needs it")
     s = sub.add_parser("start", help="ask for one ticket: the next pass picks it up, or this says why not (never a run's call)")
     s.add_argument("ticket", type=ticket_id)
+    s.add_argument("--investigate", action="store_true", help="find the cause of an Incident first, and wait at the Diagnosis gate")
+    s.add_argument("--evidence", default="", metavar="<dir>", help="with --investigate: the folder of evidence it starts from")
     s = sub.add_parser("ticket", help="read one Jira issue and write a contract file")
     s.add_argument("ticket")
     s.add_argument("--contract", required=True, help="file to write")
@@ -1421,6 +1534,10 @@ def main(argv: list[str] | None = None, deps=None) -> int:
     asked = {cap: getattr(a, cap) for cap in RUN_CAPS if getattr(a, cap, None) is not None}
     if a.cmd == "extend" and not asked:
         p.error("extend needs --tokens <n>, --hours <n> or both")
+    if a.cmd == "start" and a.investigate != bool(a.evidence):
+        p.error("--investigate and --evidence <dir> go together")
+    if a.cmd == "answer" and (a.words.strip() and not a.gate or a.gate == "redirect" and not a.words.strip()):
+        p.error("--words goes with --gate, and a redirect needs the owner's words")
     try:
         cfg = load_config()
     except (OSError, ValueError) as e:
@@ -1438,9 +1555,9 @@ def main(argv: list[str] | None = None, deps=None) -> int:
             print(f"cannot read {ledger_path} or the requests beside it: {e}", file=sys.stderr)
             return 1
         if a.cmd == "answer":
-            return cmd_answer(ledger, cfg["repos"], a.ticket.upper(), a.question, a.via)
+            return cmd_answer(ledger, cfg["repos"], a.ticket.upper(), a.question, a.via, a.gate or "", a.words.strip())
         if a.cmd == "start":
-            return cmd_start(cfg, ledger, deps, a.ticket)
+            return cmd_start(cfg, ledger, deps, a.ticket, a.evidence)
         print(json.dumps(status_json(ledger, cfg["repos"], asked_for), indent=2))
         return 0
     if a.cmd == "status":
@@ -1477,7 +1594,10 @@ def main(argv: list[str] | None = None, deps=None) -> int:
             if a.cmd == "extend":
                 return cmd_extend(cfg, ledger, deps or Runs(), t, asked)
             if a.cmd == "reset":
+                known = t in ledger.tickets
                 ledger.forget(t)
+                if not (known and t in ledger.restarts):  # one that may start again is still an investigation
+                    drop_evidence(t)
             else:
                 ledger.restarts.pop(t, None)
                 ledger.tickets[t] = {"status": "adopted", "repo": "-", "adopted_from": "by hand"}

@@ -573,6 +573,150 @@ class CannotReproduceGo(NonFix):
         self.assertIn("draft PR", self.done()[1])
 
 
+class HandedOver(Investigation):
+    """`init --investigate --evidence <dir>`: evidence another program hands over (bug-reproduction 01)."""
+    ISSUE = b"# From a tester\n\n## Steps\n1. Open it\r\n2. It shouts: \xff\n"
+    CRASH = b'{"frames": ["greet.py:2"]}\n\x00\x01'
+
+    def setUp(self):
+        super().setUp()
+        self.given = self.r.main.parent / "given"
+        (self.given / "events").mkdir(parents=True)
+        (self.given / "issue.md").write_bytes(self.ISSUE)
+        (self.given / "events" / "crash.json").write_bytes(self.CRASH)
+
+    def init(self, *more, given=None):
+        return self.r.h("init", "ABC-1", "--investigate", "--evidence", str(given or self.given), *more)
+
+    def test_the_evidence_is_in_the_run_verbatim(self):
+        code, out = self.init("--deployed", "deployed")
+        self.assertEqual(code, 0, out)
+        evidence, inputs = self.r.run_dir / "evidence", (self.r.run_dir / "inputs.md").read_bytes()
+        self.assertEqual((evidence / "issue.md").read_bytes(), self.ISSUE)
+        self.assertEqual((evidence / "events" / "crash.json").read_bytes(), self.CRASH)
+        self.assertIn(self.ISSUE, inputs)
+        self.assertIn(b"evidence/events/crash.json", inputs)
+        self.assertNotIn(self.CRASH, inputs)  # a log is named there, as when the owner pastes one
+        self.diagnose(DIAGNOSIS.replace("evidence/report.txt", "evidence/events/crash.json:1"))
+        self.assertEqual(self.check()[0], 0, self.check()[1])
+
+    def test_a_resume_changes_nothing_and_needs_no_folder(self):
+        self.assertEqual(self.init()[0], 0)
+        with (self.r.run_dir / "inputs.md").open("a") as f:
+            f.write("redirected\n")
+        before = (self.r.run_dir / "inputs.md").read_bytes()
+        (self.given / "issue.md").unlink()
+        code, out = self.init()
+        self.assertEqual(code, 0, out)
+        code, out = self.init(given=self.given / "gone")
+        self.assertEqual(code, 0, out)
+        self.assertEqual((self.r.run_dir / "inputs.md").read_bytes(), before)
+
+    def test_what_is_no_evidence_is_refused_and_nothing_is_made(self):
+        def link(folder): (folder / "notes.md").symlink_to(self.r.main / "README.md")
+        def linked_folder(folder): (folder / "more").symlink_to(self.r.main)
+        def secret(folder): (folder / ".env").write_text("KEY=1\n")
+        for n, (spoil, words) in enumerate(((link, "notes.md"), (linked_folder, "more"), (secret, ".env"))):
+            with self.subTest(spoil.__name__):
+                folder = self.given.with_name(f"given{n}")
+                folder.mkdir()
+                (folder / "issue.md").write_text("it shouts\n")
+                spoil(folder)
+                code, out = self.init(given=folder)
+                self.assertEqual(code, 2, out)
+                self.assertIn(words, out)
+        empty = self.given.with_name("empty")
+        empty.mkdir()
+        for folder in (empty, self.given.with_name("gone"), self.given / "issue.md"):
+            with self.subTest(folder.name):
+                self.assertEqual(self.init(given=folder)[0], 2)
+        self.assertFalse(self.r.run_dir.exists())
+
+    def test_it_belongs_to_an_attended_investigation(self):
+        code, out = self.r.h("init", "ABC-1", "--evidence", str(self.given))
+        self.assertEqual(code, 2, out)
+        self.assertIn("--evidence", out)
+        code, out = self.init("--unattended")
+        self.assertEqual(code, 2, out)
+        self.assertIn("--unattended", out)
+        self.assertFalse(self.r.run_dir.exists())
+
+
+class ResultFile(NonFix):
+    """`result.json`, the one file of the run folder another program reads (bug-reproduction 01)."""
+    KEYS = {"verdict", "reproduction", "control", "suspect", "tried", "evidence", "notes"}
+
+    @property
+    def path(self):
+        return self.r.run_dir / "result.json"
+
+    def result(self):
+        found = json.loads(self.path.read_text())
+        self.assertEqual(set(found), self.KEYS)
+        return found
+
+    def test_the_gate_writes_it_from_the_diagnosis(self):
+        self.start()
+        self.assertFalse(self.path.exists())
+        self.diagnose(DIAGNOSIS + "\n## Tried\n- the plain steps\n- low memory\n\n## Notes\nOnly on old phones.\n")
+        self.cold_read()
+        self.assertEqual(self.r.h("wait", "ABC-1", "owner", "which colour?")[0], 3)
+        self.assertFalse(self.path.exists())
+        self.assertEqual(self.r.h("wait", "ABC-1", "owner", "diagnosis")[0], 3)
+        self.assertEqual(self.result(), {
+            "verdict": "fix", "reproduction": "not-verified", "control": "not-run",
+            "suspect": "greet() returns upper case (greet.py:2)", "tried": ["the plain steps", "low memory"],
+            "evidence": [str(self.r.run_dir / "evidence" / "report.txt")], "notes": "Only on old phones."})
+
+    def test_a_named_culprit_is_in_the_suspect(self):
+        self.start()
+        self.diagnose(DIAGNOSIS.replace("Deployed:", "Culprit: #12\nDeployed:"))
+        self.r.h("wait", "ABC-1", "owner", "diagnosis")
+        self.assertEqual(self.result()["suspect"], "greet() returns upper case (greet.py:2)\nCulprit: #12")
+
+    def test_an_ordinary_run_that_waits_for_that_has_none(self):
+        self.assertEqual(self.r.h("init", "ABC-1")[0], 0)
+        self.assertEqual(self.r.h("wait", "ABC-1", "owner", "diagnosis")[0], 3)
+        self.assertFalse(self.path.exists())
+
+    def test_a_redirect_takes_it_away_and_the_next_gate_writes_it_again(self):
+        self.to_gate()
+        self.assertEqual(self.result()["verdict"], "fix")
+        self.assertEqual(self.owner("redirect", "look at the web app")[0], 0)
+        self.assertFalse(self.path.exists())
+        self.diagnose(DIAGNOSIS.replace("Verdict: fix", "Verdict: elsewhere"), contract=None)
+        self.r.h("wait", "ABC-1", "owner", "diagnosis")
+        self.assertEqual(self.result()["verdict"], "elsewhere")
+
+    def test_it_says_proven_once_the_reproduction_is(self):
+        self.to_gate()
+        self.assertEqual(self.owner("go")[0], 0)
+        (self.r.run_dir / "intent.md").write_text(INTENT)
+        self.r.write("test_greet.py", TEST_GREET)
+        prove = ("prove", "ABC-1", "A1", "--method", "unit", "--reproduction", "--cmd", REPRO)
+        self.assertEqual(self.r.h(*prove)[0], 1)  # not fixed yet
+        self.assertEqual(self.result()["reproduction"], "not-verified")
+        self.r.write("greet.py", FIXED)
+        code, out = self.r.h(*prove)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.result()["reproduction"], "proven")
+
+    def test_only_the_harness_writes_it(self):
+        self.to_gate()
+        code, said = self.r.guard("Write", {"file_path": str(self.path), "content": "{}"})
+        self.assertEqual(code, 2, said)
+        self.assertIn("result.json", said)
+
+    def test_a_stop_says_its_verdict_to_a_watcher(self):
+        for verdict in ("fix", "cannot-reproduce"):
+            with self.subTest(verdict):
+                self.setUp()
+                self.answered(verdict, kind="stop", contract=CONTRACT)
+                state = json.loads(self.r.h("state", "ABC-1", "--json")[1])
+                self.assertEqual((state["done"], state["status"], state["stopped"]), (True, "stopped", verdict))
+                self.assertNotIn("verdict", state)  # a run the owner started by hand shows as before
+
+
 class DeployedRef(Investigation):
     def bare_start(self):
         code, out = self.r.h("init", "ABC-1", "--investigate")
