@@ -1,6 +1,7 @@
 """Gate integrity 11: only the owner answers for the owner. Each owner verb needs an Owner token (ADR 0007)."""
 import json
 import os
+import subprocess
 import sys
 import time
 import unittest
@@ -11,6 +12,8 @@ from support import HARNESS, Repo
 from test_harness import AUTH_INTENT, LifecycleBase, contract_of
 
 sys.path.insert(0, str(HARNESS.parent))
+import core  # noqa: E402
+import owner_token  # noqa: E402
 import verification  # noqa: E402
 
 MINUTE = 60 * 10 ** 9
@@ -151,6 +154,113 @@ class Tokens(LifecycleBase):
     def test_feedback_that_opens_no_gate_needs_no_token(self):
         self.assertEqual(self.r.h("owner", "ABC-1", "change-request", "also show the unit")[0], 0)
         self.assertEqual(self.r.h("owner", "ABC-1", "correction")[0], 2)
+
+
+class WaitingRun(unittest.TestCase):
+    """The ticket id and the repo path come from outside, and lead to a run folder or nowhere."""
+
+    def setUp(self):
+        self.r = Repo()
+        self.addCleanup(self.r.close)
+        self.assertEqual(self.r.h("init", "ABC-1")[0], 0)
+
+    def found(self, key, path):
+        return owner_token.waiting_run(key, {"repo": "ios"}, {"ios": {"path": str(path)}})[0]
+
+    def test_a_ticket_id_does_not_leave_the_run_folder(self):
+        self.assertIsNotNone(self.found("ABC-1", self.r.main))
+        outside = self.r.main / "outside"
+        outside.mkdir()
+        (outside / "state.yaml").write_text((self.r.run_dir / "state.yaml").read_text())
+        for key in ("../outside", str(outside), "../task/ABC-1", "ABC-1/", "."):
+            with self.subTest(key):
+                self.assertIsNone(self.found(key, self.r.main))
+
+    def test_a_repo_path_is_absolute(self):
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.r.main)
+        for path in (".", "", f"../{self.r.main.name}"):
+            with self.subTest(path):
+                self.assertIsNone(self.found("ABC-1", path))
+
+
+class AnswerAtOnce(unittest.TestCase):
+    """`owner_token.answer`, which Tower and `autopilot answer` share: what happens between its check and its verb."""
+
+    def setUp(self):
+        self.r = Repo()
+        self.addCleanup(self.r.close)
+        env = patch.dict(os.environ, {k: self.r.env[k] for k in ("HARNESS_HOME", "PATH")})
+        env.start()
+        self.addCleanup(env.stop)
+        self.assertEqual(self.r.h("init", "ABC-1")[0], 0)
+        self.r.h("wait", "ABC-1", "owner", "pick a colour")
+        self.run_ = core.Run("ABC-1", self.r.main)
+
+    def answer(self, meanwhile):
+        def run(*args, **kwargs):
+            meanwhile()
+            return subprocess.run(*args, **kwargs)
+        mark = owner_token.question(self.run_.state(), "clear")
+        try:
+            return owner_token.answer(self.run_, "clear", mark, "tapped", "test", HARNESS, run)
+        finally:
+            self.assertEqual(verification.live_tokens(self.r.main, "ABC-1", "clear"), [])
+
+    def test_a_wait_that_ended_in_between_is_not_reported_as_answered(self):
+        with self.assertRaises(owner_token.Closed):
+            self.answer(lambda: self.r.force_state(waiting="", waiting_reason="", waiting_since=""))
+
+    def test_a_question_that_changed_in_between_stays_open(self):
+        with self.assertRaises(owner_token.Closed):
+            self.answer(lambda: self.r.h("wait", "ABC-1", "owner", "may I drop the table?"))
+        self.assertEqual(self.run_.state().waiting_reason, "may I drop the table?")
+
+    def test_a_verb_refuses_the_token_of_a_question_that_is_no_longer_open(self):
+        for verb, asks, newer in (
+                ("clear", {"waiting_reason": "pick a colour"}, {"waiting_reason": "may I drop the table?"}),
+                ("another-round", {"waiting_reason": "Review round 3 ended", "review_cap_head": "abc", "review_cap_round": "3"},
+                 {"waiting_reason": "Review round 4 ended", "review_cap_head": "def", "review_cap_round": "4"})):
+            with self.subTest(verb):
+                self.r.force_state(waiting="owner", **asks)
+                owner_token.mint(self.run_, verb, {"words": "yes"}, "test")
+                self.r.force_state(**newer)
+                before = (self.r.run_dir / "state.yaml").read_text()
+                code, out = self.r.h(*(("wait", "ABC-1", "clear") if verb == "clear" else ("owner", "ABC-1", verb)))
+                self.assertEqual(code, 1, out)
+                self.assertIn("what the owner answered has changed", out)
+                self.assertEqual((self.r.run_dir / "state.yaml").read_text(), before)
+
+    def test_a_round_allowed_while_the_run_asks_something_else_leaves_that_question_open(self):
+        self.r.force_state(waiting_reason="Review round 3 ended", review_cap_head="abc", review_cap_round="3")
+        mark, mint = owner_token.question(self.run_.state(), "another-round"), owner_token.mint
+
+        def slow(*args):
+            self.r.h("wait", "ABC-1", "owner", "may I drop the table?")
+            return mint(*args)
+
+        with patch.object(owner_token, "mint", slow):
+            owner_token.answer(self.run_, "another-round", mark, "tapped", "test", HARNESS)
+        state = self.run_.state()
+        self.assertEqual((state.waiting, state.waiting_reason, bool(state.review_extra)),
+                         ("owner", "may I drop the table?", True))
+
+    def test_a_wait_that_ends_while_the_token_is_made_is_closed(self):
+        mark, mint = owner_token.question(self.run_.state(), "clear"), owner_token.mint
+
+        def slow(*args):
+            self.r.force_state(waiting="", waiting_reason="", waiting_since="")
+            return mint(*args)
+
+        with patch.object(owner_token, "mint", slow), self.assertRaises(owner_token.Closed):
+            owner_token.answer(self.run_, "clear", mark, "tapped", "test", HARNESS)
+
+    def test_a_command_that_cannot_start_leaves_no_token(self):
+        def fails():
+            raise OSError("no such program")
+        with self.assertRaises(OSError):
+            self.answer(fails)
+        self.assertEqual(self.run_.state().waiting, "owner")
 
 
 class Waivers(unittest.TestCase):

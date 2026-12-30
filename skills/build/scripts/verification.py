@@ -6,6 +6,8 @@ or about something else is never a pass.
 """
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import hashlib
 import hmac
 import json
@@ -256,6 +258,7 @@ def close_fixes(main: Path, ticket: str, numbers: list[int], head: str) -> None:
 
 TOKEN = "owner-token"
 TOKEN_NS = 15 * 60 * 10 ** 9
+ANSWER_WAIT = 10  # seconds. An answer takes under one, or two on a busy machine. Tower's loop waits here too
 
 
 def _tokens(main: Path, ticket: str) -> Path:
@@ -268,6 +271,25 @@ def add_token(main: Path, ticket: str, verb: str, details: dict, by: str) -> dic
     token = {"kind": TOKEN, "ticket": ticket, "id": secrets.token_hex(8), "verb": verb, "details": details, "by": by}
     _write(main, _tokens(main, ticket) / f"{token['id']}.json", token)
     return token
+
+
+@contextlib.contextmanager
+def one_answer(main: Path, ticket: str):
+    """One answer to this ticket at a time: the next waits here until this one is over. A process that dies lets go.
+    One that hangs does not, so after ANSWER_WAIT this raises TimeoutError."""
+    path = _tokens(main, ticket) / "answering.lock"
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with path.open("w") as lock:
+        until = time.monotonic() + ANSWER_WAIT
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() > until:
+                    raise TimeoutError("another answer to this ticket is being given") from None
+                time.sleep(0.05)
+        yield
 
 
 def live_tokens(main: Path, ticket: str, verb: str) -> list[dict]:

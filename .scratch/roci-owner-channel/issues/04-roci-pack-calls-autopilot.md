@@ -4,7 +4,7 @@
 
 - **Start:** a `harness-build` goal runs `autopilot start <T>`. A refusal reaches the owner with its reason, and the goal is parked.
 - **Follow:** a trigger reads `autopilot status --json` and turns each change into one event with a key that never repeats, so a restart sends nothing twice. A `version` it does not know is an error the owner sees.
-- **Ask:** a blocked ticket with a `question` becomes a Roci question with that button. The tap runs `autopilot answer`. An answer that came too late is said to be too late. A blocked ticket with no `question` is a message with the reason and the terminal command.
+- **Ask:** a blocked ticket with a `question` becomes a Roci question with that button. The tap runs `autopilot answer <T> --question <mark> --via roci`, from Roci's own process: under an agent session, with `CLAUDECODE` or the like set, it is refused. Exit 3 means too late, and the owner is told so. Exit 1 is told with its reason. A blocked ticket with no `question` is a message with the reason and the terminal command.
 - **End:** `delivered` ends the goal with the PR, and the Verdict when there is one (only an investigation has one). `failed` and `lost` park it with the reason.
 - **A PR that goes red or conflicts after delivery** is told too, though its goal has ended.
 - **A ticket Autopilot picked up from Linear by itself** gets a goal of its own, so it reaches the owner in the same way.

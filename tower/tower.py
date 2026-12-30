@@ -59,7 +59,6 @@ import core  # noqa: E402  (reads only: Tower writes a run folder only through `
 import keychain  # noqa: E402
 import owner_token  # noqa: E402
 import tracker  # noqa: E402
-import verification  # noqa: E402
 from markers import (  # noqa: E402
     TOWER_READONLY_TOOLS,
     TOWER_SESSION_MARKER,
@@ -980,19 +979,15 @@ def handle_answer_tap(parts: list[str], run=subprocess.run) -> str | None:
     verb, tid, asked = parts
     ledger = home() / "autopilot" / "ledger.json"
     rec = json.loads(ledger.read_text()).get("tickets", {}).get(tid, {}) if ledger.exists() else {}
-    r, state = owner_token.waiting_run(tid, rec, autopilot_repos())
-    if owner_token.tappable(state)[0] != verb or owner_token.question(state, verb) != asked:
-        return f"{tid}: already answered or no longer open"
+    r, _ = owner_token.waiting_run(tid, rec, autopilot_repos())
     try:
-        token = owner_token.mint(r, verb, {"words": "tapped in Tower"}, "tower")
-    except (core.Fail, core.Usage) as e:
+        if not r:
+            raise owner_token.Closed(owner_token.CLOSED)
+        return f"{tid}: {owner_token.answer(r, verb, asked, 'tapped in Tower', 'tower', HARNESS, run)}"
+    except owner_token.Closed as e:
+        return f"{tid}: {e}"
+    except (core.Fail, core.Usage, TimeoutError) as e:
         return f"{tid}: failed: {e}"
-    command = ["wait", tid, "clear"] if verb == owner_token.CLEAR else ["owner", tid, verb]
-    p = run([sys.executable, str(HARNESS), *command], cwd=r.main, capture_output=True, text=True)
-    if p.returncode:
-        verification.spend(r.main, token)  # the tap is over, so nothing may use its token later
-        return f"{tid}: failed: {(p.stdout or p.stderr or '').strip()}"
-    return f"{tid}: {'one more round allowed' if verb == 'another-round' else 'wait cleared'}"
 
 
 def in_doubt(did: str, draft: dict) -> Ask:

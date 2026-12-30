@@ -186,7 +186,7 @@ A passed Proof the Verifier could not replay on the PR head, so only the run vou
 _Avoid_: unverified, trusted
 
 **Owner token**:
-What an owner verb must carry to be accepted: one verb on one ticket, with everything the owner said, used once within 15 minutes. The owner mints it with `harness owner-token` from a terminal that is not the run's, or by a tap in Tower; the run may then apply the verb, but only as the token says. It covers go, redirect, stop, another-round, fix, a device result, a Waiver, an accepted retry-pass, ending an owner wait, lowering a Lane and dismissing a Verifier's finding.
+What an owner verb must carry to be accepted: one verb on one ticket, with everything the owner said, used once within 15 minutes. The owner mints it with `harness owner-token` from a terminal that is not the run's, by a tap in Tower, or by an answer in the Owner channel, which calls `autopilot answer`; the run may then apply the verb, but only as the token says. It covers go, redirect, stop, another-round, fix, a device result, a Waiver, an accepted retry-pass, ending an owner wait, lowering a Lane and dismissing a Verifier's finding.
 _Avoid_: approval code, permission
 
 **Unattended**:

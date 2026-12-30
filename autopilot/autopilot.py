@@ -3,6 +3,7 @@
 
   autopilot.py run [--once] [--dry-run] | status [--json] | check | reset <T> | adopt <T> | ticket <T> --contract <file>
   autopilot.py extend <T> --tokens <n> | --hours <n>
+  autopilot.py answer <T> --question <mark> --via <name>
 
 Machine config and state live in ~/.harness/autopilot/ (override with $HARNESS_HOME):
 config.toml · ledger.json · events.log · autopilot.lock · PAUSE. It never decides product questions, never
@@ -12,6 +13,7 @@ a delivered PR until the merge, and says when a check fails or the PR conflicts 
 to its idle run, at most twice without green in between, and then it is the owner's. A run that reaches
 its repo's token or hours cap is told to stop and waits on the owner; it is never killed. A repo with no cap set gets
 one computed from its Scorecards; `check` shows the caps in force. `extend` is the owner's: it raises one ticket's cap.
+`answer` is the owner's too: a program that carries their answer calls it (ADR 0008), never a run.
 """
 from __future__ import annotations
 
@@ -41,6 +43,7 @@ import core  # noqa: E402
 import learn  # noqa: E402
 import owner_token  # noqa: E402
 import pr_health  # noqa: E402
+import session  # noqa: E402
 import tracker  # noqa: E402
 import trigger  # noqa: E402
 import verification  # noqa: E402
@@ -54,6 +57,7 @@ RUN_CAPS = {"tokens": "token_cap", "hours": "hours_cap"}  # each one's key in [r
 DEFAULT_TIMES, DEFAULT_HOURS = 3, 4  # a cap nobody set: this many times the median tokens per run, and these hours
 OVER = RETRYABLE | {"cleaning", "cleaned"}  # no run is left to work on
 STATUS_VERSION = 1  # of `status --json`
+TOO_LATE = 3  # what `answer` exits with when the question is not open any more; argparse has 2
 CI_TURNS = 2  # how often a red or conflicted PR goes back to its run without being green in between
 
 
@@ -186,6 +190,29 @@ class Ledger:
                    if ((t["status"] in LIVE and not (t.get("pr_health") or t.get("asks")))
                        or (t["status"] == "adopted" and t.get("active")))
                    and (repo is None or t["repo"] == repo))
+
+
+def readable(path: Path) -> Ledger:
+    """The Ledger for a command that answers another program. ValueError when what it reads there has another shape."""
+    def right(rec) -> bool:
+        use = rec.get("usage") or {} if isinstance(rec, dict) else None
+        return (isinstance(use, dict) and isinstance(rec.get("status"), str)
+                and all(isinstance(rec.get(name), str | None) for name in ("repo", "title", "detail", "pr", "verdict"))
+                and all(isinstance(use[name], int | float) and math.isfinite(use[name])
+                        for name in ("tokens", "seconds") if name in use))
+
+    try:
+        ledger = Ledger(path)
+    except AttributeError:  # valid JSON, and no object
+        raise ValueError("it is not a Ledger") from None
+    refusals = ledger.data["refusals"]
+    if not isinstance(ledger.tickets, dict) or not isinstance(refusals, dict):
+        raise ValueError("it is not a Ledger")
+    wrong = [tid for tid, rec in ledger.tickets.items() if not right(rec)]
+    wrong += [tid for tid, reasons in refusals.items() if not isinstance(reasons, list)]
+    if wrong:
+        raise ValueError(f"what it has on {wrong[0]} is not what the Autopilot writes")
+    return ledger
 
 
 # ---------------------------------------------------------------- real dependencies
@@ -756,7 +783,7 @@ class Pass:
             if self.goes_on_elsewhere(tid, rec, "--answered"):
                 self.set_status(tid, rec, "running", f"{tid} running")
         elif rec["status"] != "running":
-            # Answered from Tower: nobody has told the run. A busy one was told in its window, but after a run cap
+            # Answered by a tap: nobody has told the run. A busy one was told in its window, but after a run cap
             # the message to stop may still be queued there, and the run would obey it after the answer.
             if rec["status"] == "blocked" and (term == "idle" or term == "busy" and rec.get("run_cap")):
                 if self.dry:
@@ -1105,10 +1132,57 @@ def cmd_extend(cfg: dict, ledger: Ledger, deps, tid: str, asked: dict) -> int:
     if not (state and state["waiting"]):
         print("The next pass uses it.")
     elif state["waiting_reason"].startswith("run cap: "):
-        print(f"It still waits on you. To let it go on, tap \"Clear the wait\" in Tower, or run\n"
+        print(f"It still waits on you. To let it go on, tap \"Clear the wait\" in Roci or Tower, or run\n"
               f"  harness owner-token {tid} clear\n  harness wait {tid} clear\nin its repo, from your own terminal.")
     else:
         print(f"It still waits on you for something else: {state['waiting_reason']}")
+    return 0
+
+
+def marked(mark: str) -> str:
+    if not mark.strip():
+        raise argparse.ArgumentTypeError("an empty mark names no question")
+    return mark
+
+
+def channel(name: str) -> str:
+    """The name after `--via`. The token and the journal keep it, so it never says that the answer came another way."""
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{0,19}", name):
+        raise argparse.ArgumentTypeError("a short plain name: letters, digits and dashes, at most 20")
+    if name.lower() in ("tower", "owner"):  # who made the token of a tap in Tower, and of `harness owner-token`
+        raise argparse.ArgumentTypeError(f"{name!r} is the name of another way to answer")
+    return name
+
+
+def cmd_answer(ledger: Ledger, repos: dict, tid: str, mark: str, via: str) -> int:
+    """The owner's answer to the question `status --json` shows with this mark. It writes no Ledger: the next pass sees
+    that the run goes on."""
+    def refused(why, code: int = 1) -> int:
+        print(f"{tid}: {owner_token.squash(why)}", file=sys.stderr)
+        return code
+
+    rec = ledger.tickets.get(tid)
+    if rec is None:
+        return refused("the Autopilot has no such ticket")
+    r, state = owner_token.waiting_run(tid, rec, repos)
+    if inside := session.inside_run(r) if r else session.by_agent():
+        return refused(f"a run cannot answer for the owner: {inside}")
+    asked = owner_token.open_question(tid, rec, repos)
+    if asked.get("mark") != mark:
+        if not r and rec["status"] == "blocked":
+            return refused("its run folder cannot be read")
+        waits = state.waiting == "owner"
+        if waits and mark in (owner_token.question(state, verb) for verb in (owner_token.CLEAR, "another-round")):
+            return refused("`status --json` shows no question for what it waits on, so it is not answered here. It may need "
+                           f"the owner's own words, from their terminal: {state.waiting_reason}")
+        now = f". It now waits on: {state.waiting_reason}" if waits else ""
+        return refused(f"too late, already answered or no longer open{now}", TOO_LATE)
+    try:
+        print(f"{tid}: {owner_token.answer(r, asked['verb'], mark, f'answered through {via}', via, HARNESS)}")
+    except owner_token.Closed as e:
+        return refused(f"too late, {e}", TOO_LATE)
+    except (core.Fail, core.Usage, OSError, ValueError) as e:
+        return refused(f"not answered: {e}")
     return 0
 
 
@@ -1147,6 +1221,10 @@ def main(argv: list[str] | None = None, deps=None) -> int:
     s.add_argument("ticket")
     for cap in RUN_CAPS:
         s.add_argument(f"--{cap}", metavar="<n>", help=f"the new total of {cap} this run may use, not an addition")
+    s = sub.add_parser("answer", help="give the owner's answer to the question `status --json` shows (never a run's call)")
+    s.add_argument("ticket")
+    s.add_argument("--question", required=True, type=marked, metavar="<mark>", help="the question's `mark`")
+    s.add_argument("--via", required=True, type=channel, metavar="<name>", help="what carried the answer, as in `roci`")
     s = sub.add_parser("ticket", help="read one Linear issue and write a contract file")
     s.add_argument("ticket")
     s.add_argument("--contract", required=True, help="file to write")
@@ -1156,15 +1234,21 @@ def main(argv: list[str] | None = None, deps=None) -> int:
         p.error("extend needs --tokens <n>, --hours <n> or both")
     if a.cmd == "ticket":
         return cmd_ticket(a.ticket, a.contract, deps.linear if deps is not None else None)
-    cfg = load_config()
+    try:
+        cfg = load_config()
+    except (OSError, ValueError) as e:
+        print(f"cannot read {home() / 'config.toml'}: {e}", file=sys.stderr)
+        return 1
     ledger_path = home() / "ledger.json"
 
-    if a.cmd == "status" and a.json:
+    if a.cmd == "answer" or a.cmd == "status" and a.json:
         try:
-            ledger = Ledger(ledger_path)
+            ledger = readable(ledger_path)
         except (OSError, ValueError) as e:  # never "no tickets"
             print(f"cannot read {ledger_path}: {e}", file=sys.stderr)
             return 1
+        if a.cmd == "answer":
+            return cmd_answer(ledger, cfg["repos"], a.ticket.upper(), a.question, a.via)
         print(json.dumps(status_json(ledger, cfg["repos"]), indent=2))
         return 0
     if a.cmd == "status":

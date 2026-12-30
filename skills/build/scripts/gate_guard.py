@@ -303,8 +303,8 @@ def _writes(tokens: list[str]) -> tuple[list[str], list[str]]:
 
 # ---------------------------------------------------------------- owner verbs
 
-def _harness_args(tokens: list[str]) -> list[str]:
-    """What follows `harness` in this command, however it is started. Empty when it is another program."""
+def _args_of(program: str, tokens: list[str]) -> list[str]:
+    """What follows `harness` or `autopilot` in this command, however it is started. Empty when it is another program."""
     words = list(tokens)
     if words[:2] == ["uv", "run"]:
         words = words[2:]
@@ -312,7 +312,10 @@ def _harness_args(tokens: list[str]) -> list[str]:
         words = words[1:]
         while words and words[0].startswith("-"):
             words = words[2 if words[0] in ("-X", "-W") else 1:]
-    return words[1:] if words and Path(words[0]).name in ("harness", "harness.py") else []
+    # `python3 -m autopilot.autopilot` names it by its module, and `--` may stand before the command.
+    if not words or Path(words[0]).name.removesuffix(".py").rpartition(".")[2] != program:
+        return []
+    return words[2:] if words[1:2] == ["--"] else words[1:]
 
 
 def _positional(args: list[str], *with_value: str) -> list[str]:
@@ -326,9 +329,21 @@ def _positional(args: list[str], *with_value: str) -> list[str]:
     return out
 
 
+def _autopilot_problem(args: list[str]) -> str:
+    """The same for a command of the Autopilot. Its other commands are not the owner's answer."""
+    if args[:1] != ["answer"] or {"-h", "--help"} & set(args):
+        return ""
+    import owner_token
+    key = (_positional(args[1:], "--question", "--via") or ["<T>"])[0]
+    return ("a run cannot answer for the owner, and `autopilot answer` is for the program that carries their answer. Give them "
+            f"this line to type in their own terminal: `{owner_token.command(key, '<verb>')}`")
+
+
 def verb_problem(main: Path, tokens: list[str]) -> str:
     """Why this command answers for the owner, with the line the owner types instead. '' when it does not."""
-    args = _harness_args(tokens)
+    if found := _autopilot_problem(_args_of("autopilot", tokens)):
+        return found
+    args = _args_of("harness", tokens)
     if not args or {"-h", "--help"} & set(args):
         return ""
     command, rest = args[0], args[1:]
