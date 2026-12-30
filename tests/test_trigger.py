@@ -7,7 +7,7 @@ from pathlib import Path
 from support import PLUGIN
 
 TRIGGER = PLUGIN / "skills" / "build" / "scripts" / "trigger.py"
-FIXTURES = Path(__file__).resolve().parent / "fixtures" / "linear"
+FIXTURES = Path(__file__).resolve().parent / "fixtures" / "tickets"
 
 
 def check(name, ticket="ABC-7", owner="u-owner"):
@@ -38,6 +38,10 @@ class OwnersEdit(unittest.TestCase):
 
     def test_a_fixture_for_another_ticket_is_a_usage_error(self):
         self.assertEqual(check("ready", ticket="ABC-8")[0], 2)
+
+    def test_its_help_names_the_account_that_jira_gives(self):
+        p = subprocess.run([sys.executable, str(TRIGGER), "check", "--help"], capture_output=True, text=True)
+        self.assertIn("owner's Jira account id", p.stdout)
 
     def test_only_a_notes_block_counts(self):
         from importlib import util

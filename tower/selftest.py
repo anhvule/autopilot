@@ -53,22 +53,6 @@ class MemSlack:
         return {"ok": True}
 
 
-class MemLinear:
-    """In-memory Linear: pull + still_true re-fetch."""
-
-    def __init__(self, issues=None):
-        self.issues = list(issues or [])
-
-    def pull(self):
-        return [{"id": i["id"], "title": i.get("title", "")} for i in self.issues]
-
-    def issue(self, tid):
-        for i in self.issues:
-            if i["id"] == tid:
-                return dict(i)
-        return None
-
-
 class Tower(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -585,7 +569,7 @@ class Tower(unittest.TestCase):
         boom = lambda *a, **k: self.fail("must not ask")  # noqa: E731
         self.assertIsNone(tw.handle_update(self.msg("hi", chat=7), self.cfg, ask=boom))
 
-    def test_slack_and_linear_still_true_rechecks_live_state(self):
+    def test_slack_still_true_rechecks_live_state(self):
         slack = MemSlack([{"channel": "eng", "ts": "1.0", "text": "please look", "mention": False}])
         ev = {"source": "slack", "channel": "eng", "ts": "1.0", "msg_text": "please look"}
         self.assertTrue(tw.still_true(ev, self.ledger, slack=slack))
@@ -594,14 +578,6 @@ class Tower(unittest.TestCase):
         slack.msgs.clear()
         self.assertFalse(tw.still_true(ev, self.ledger, slack=slack))
         self.assertFalse(tw.still_true(ev, self.ledger, slack=None))
-
-        linear = MemLinear([{"id": "A-9", "title": "Wire it", "state_type": "unstarted"}])
-        lev = {"source": "linear", "ticket": "A-9"}
-        self.assertTrue(tw.still_true(lev, self.ledger, linear=linear))
-        linear.issues[0]["state_type"] = "started"
-        self.assertFalse(tw.still_true(lev, self.ledger, linear=linear))
-        linear.issues.clear()
-        self.assertFalse(tw.still_true(lev, self.ledger, linear=linear))
 
     def test_my_work_slack_offers_a_run_button(self):
         class FakeSlack:
@@ -672,35 +648,6 @@ class Tower(unittest.TestCase):
         self.assertNotRegex(slug.upper(), r"\b[A-Z][A-Z0-9]+-\d+\b")
         self.assertEqual(slug, "please-fix-eng-flaky")
         self.assertIn("ENG-123", (tasks[0].parent / "inputs.md").read_text())
-
-    def test_linear_new_work_is_notice_only_with_no_run(self):
-        linear = MemLinear([{"id": "A-9", "title": "Wire the payment form", "state_type": "unstarted"}])
-        seen = tw.Seen(tw.tower_dir() / "seen.log")
-        events = tw.linear_events(linear, seen)
-        self.assertEqual(len(events), 1)
-        self.assertEqual(events[0]["source"], "linear")
-        self.assertEqual(events[0]["key"], "linear:A-9")
-        self.assertIn("A-9", events[0]["text"])
-        self.assertIn("Wire the payment form", events[0]["text"])
-        self.assertEqual(events[0]["buttons"], [])
-        self.assertFalse(any(label == "Run" for label, _ in events[0]["buttons"]))
-
-        self.set_ledger()
-        tw.run_pass(self.cfg, self.s, shadow=False, linear=linear)
-        self.assertEqual([t for _, t, buttons in self.s.sent],
-                         ["new work · A-9: Wire the payment form"])
-        self.assertEqual(self.s.sent[0][2], [])
-
-    def test_linear_never_dispatches_a_run(self):
-        linear = MemLinear([{"id": "A-9", "title": "Wire the payment form", "state_type": "unstarted"}])
-        boom = lambda *a, **k: self.fail("linear must not start hub or build")  # noqa: E731
-        # no Run callback exists for linear notices; a forged tap must not dispatch
-        self.cfg["hub_root"] = str(Path(os.environ["HARNESS_HOME"]) / "hub")
-        self.assertIsNone(tw.handle_update(self.tap("run|missing"), self.cfg, boom))
-        self.set_ledger()
-        tw.run_pass(self.cfg, self.s, shadow=False, linear=linear)
-        # surviving path is notice text only — never a build/claim command
-        self.assertTrue(all("build" not in t.lower() for _, t, _ in self.s.sent))
 
     def test_my_work_slack_reaches_phone_with_draft_send_buttons(self):
         sorter = lambda msg: "my_work"
@@ -1008,6 +955,16 @@ class Tower(unittest.TestCase):
         tw.main(["run", "--once", "--shadow"], sender=Sender(), slack_factory=Factory,
                 sorter=lambda m: "silent", token_lookup=lambda: "xoxp-keychain")
         self.assertEqual(opened, ["init"])
+
+    def test_an_old_config_that_asks_for_linear_notices_still_runs_and_asks_no_tracker(self):
+        self._write_tower_config("chat_id = 42\nshadow = true\nlinear_notices = true\n")
+        self._without_slack_env()
+        self.set_ledger(**{"A-1": {"status": "blocked", "repo": "ios", "detail": "x"}})
+        with (patch.dict(os.environ, {"TOWER_LINEAR_OWNER": "me"}),
+              patch("keychain.secret", side_effect=AssertionError("asked the Keychain")),
+              patch("urllib.request.urlopen", side_effect=AssertionError("asked the network"))):
+            self.assertEqual(tw.main(["run", "--once"], token_lookup=lambda: ""), 0)
+        self.assertIn("would send: needs you \u00b7 x", (tw.tower_dir() / "shadow.log").read_text())
 
     def test_main_skips_slack_when_nothing_is_configured(self):
         self._write_tower_config("chat_id = 42\nshadow = true\n")

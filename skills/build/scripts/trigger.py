@@ -10,7 +10,7 @@ Anything else exits 1 with `REFUSE [reason]`.
 The ticket JSON is read from a file, never fetched here, so tests run on recorded history:
   {"id": "ABC-1", "assignee": "<id>", "state_type": "started",
    "description": "...", "description_history": [{"at": "<iso>", "editor": "<id>"}, ...]}
-The Autopilot writes this file from Linear; this script never talks to Linear.
+This script never talks to Jira.
 """
 from __future__ import annotations
 
@@ -89,7 +89,7 @@ def main(argv: list[str] | None = None) -> int:
     s = sub.add_parser("check", help="exit 0 only for an Owner's edit on a ready ticket")
     s.add_argument("ticket")
     s.add_argument("--from", dest="source", required=True, help="ticket JSON file")
-    s.add_argument("--owner", default=os.environ.get("HARNESS_OWNER", ""), help="owner's Linear user id")
+    s.add_argument("--owner", default=os.environ.get("HARNESS_OWNER", ""), help="owner's Jira account id")
     s.add_argument("--repo", help="target checkout; file:line rows must exist at its base")
     a = p.parse_args(argv)
     if not TICKET_RE.match(a.ticket):
