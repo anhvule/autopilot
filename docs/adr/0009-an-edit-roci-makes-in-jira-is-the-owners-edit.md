@@ -1,6 +1,6 @@
 # An edit Roci makes in Jira is the Owner's edit
 
-**Status:** proposed (2026-12-30; for the owner to accept)
+**Status:** accepted (owner, 2026-12-30)
 
 A run starts only on the Owner's edit: the ticket is assigned to the owner, carries the ready marker, and the owner made the last change to its description. The owner's tickets are in Jira now, and Roci is to plan a feature into Jira subtasks. The owner approves the feature's tickets in Roci, and Roci then writes the ready marker, one ticket at a time.
 

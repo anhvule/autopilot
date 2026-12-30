@@ -311,7 +311,7 @@ A filter the owner approved with one tap (mute a channel, keyword or repo), appl
 _Avoid_: preference, memory
 
 **Owner's edit**:
-The trigger for a run: the ticket is assigned to the owner, its description carries the ready marker, and the owner's Jira account made the last edit to that description. An edit by any other account starts nothing. Roci uses the owner's account, so its edit counts as theirs (`docs/adr/0009-an-edit-roci-makes-in-jira-is-the-owners-edit.md`, proposed).
+The trigger for a run: the ticket is assigned to the owner, its description carries the ready marker, and the owner's Jira account made the last edit to that description. An edit by any other account starts nothing. Roci uses the owner's account, so its edit counts as theirs (`docs/adr/0009-an-edit-roci-makes-in-jira-is-the-owners-edit.md`).
 
 **Repo reality**:
 The `## Repo reality` table in a ticket contract: each type, screen or module the ticket assumes, mapped to a `file:line` at base or to MISSING with a prerequisite ticket. Checked before the ready marker is accepted.

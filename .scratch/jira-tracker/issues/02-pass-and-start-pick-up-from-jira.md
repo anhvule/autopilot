@@ -11,7 +11,7 @@
 
 **Blocked by:** 01.
 
-**Status:** ready-for-human (built; ADR 0009 waits for the owner)
+**Status:** done (the owner accepted ADR 0009 on 2026-12-30; what is not yet tried on live Jira is ticket 04's)
 
 - [x] A ready subtask assigned to the owner is picked up by the next pass, once, and moved to In Progress
 - [x] Each failed check prints its reason on a Jira ticket, for the pass and for `start`
@@ -30,7 +30,7 @@
 - **The move.** Only a ticket in "To Do" is moved, to the first transition that leads to a status of the category "In Progress". One that is there already, as in "In Review", stays. Jira has to confirm the move with 204. Anything else is told once, and the run goes on.
 - **A ticket in the Ledger has `tracker: jira`.** One without it came from Linear. Nothing about it is asked or written in Jira, where the same key can be another issue.
 - **`check`** names a missing `owner`, `site` or `email`. It does not look for the token, so that it never opens the Keychain. A pass or a `start` without a token says so.
-- **ADR 0009 is proposed,** for the owner to accept.
+- **ADR 0009** was proposed with this ticket. The owner accepted it on 2026-12-30.
 
 ## What differs
 

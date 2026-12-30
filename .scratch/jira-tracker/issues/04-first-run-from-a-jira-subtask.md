@@ -7,7 +7,9 @@
 - One scratch subtask under a scratch Jira ticket, assigned to the owner with the ready marker, goes from `autopilot start` to a draft PR.
 - The same once more with the marker written through Roci's Jira account, to show that such an edit counts as the owner's.
 
-**Blocked by:** 02.
+**Blocked by:** 02, and 05 before any run is started.
+
+**One sitting (owner, 2026-12-30):** the two run boxes below are ticked together with the last boxes of roci-owner-channel 04 and live-proving 04: the subtask is asked for in Telegram, and its marker is written through Roci.
 
 **Status:** ready-for-human (live Jira and the owner's steps)
 
