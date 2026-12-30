@@ -3,7 +3,7 @@
 The owner mints one with `harness owner-token`, from a terminal that is not the run's, by a tap in Tower, or by an
 answer that reaches `autopilot answer` (ADR 0008). It holds one verb on one ticket and everything the owner said with
 it: the words, the item, the base. The run may then apply the verb, and only as the token says. It works once, for 15
-minutes. A tap and `autopilot answer` apply it at once, through `answer` here.
+minutes. A tap and `autopilot answer` apply it at once, through `answer` here, and no other command can use theirs.
 
 It stops a fallible run. A process that runs as the owner can still read the key and sign one (ADR 0007).
 """
@@ -38,8 +38,8 @@ USAGE = {
     WAIVE: '<item> "<their words>"', ACCEPT: '"<the command>" --build <build> --note "<their words>"',
     CLEAR: '["<their words>"]', LANE: 'quick "<their words>"', DISMISS: '<finding> --note "<why>"',
 }
-# A second token for the same one of these replaces the first.
-SUBJECT = ("item", "finding", "row")
+# A second token for the same ones of these replaces the first. `at_once` is one that `answer` made for its own command.
+SUBJECT = ("item", "finding", "row", "at_once")
 SAFE_KEY = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")  # a ticket id that names a run folder and nothing outside it
 
 
@@ -131,6 +131,7 @@ def open_question(key: str, rec: dict, repos: dict) -> dict:
 # ---------------------------------------------------------------- answering at once
 
 CLOSED = "already answered or no longer open"
+QUESTION_HELP = "only for `autopilot answer` and a tap in Tower, which add it themselves: the one question to settle"
 LATE = 3  # what a verb exits with when its question is gone, as for any other wait
 
 
@@ -138,18 +139,39 @@ class Closed(core.Fail):
     """Too late: the question was answered, or the run asks something else by now."""
 
 
+def _check_asked(r: core.Run, verb: str, mark: str) -> None:
+    """Raise Closed when the run does not ask the question with this mark any more."""
+    state = r.state()
+    if question(state, verb) != mark:
+        raise Closed(f"too late, so nothing was changed: {r.key} now waits on {state.waiting}: {state.waiting_reason}"
+                     if state.waiting else f"too late, so nothing was changed: {CLOSED}")
+
+
 @contextlib.contextmanager
-def still_asked(r: core.Run, verb: str, mark: str):
+def still_asked(r: core.Run, verb: str, mark: str, at_once: bool = False):
     """Settle the question with this mark in the block, or raise Closed when the run does not ask it any more.
 
-    The state is held from the check to the write, so no question can come between them and be settled unseen.
+    The state is held from the check to the write, so no question can come between them and be settled unseen. For the
+    same reason a question that is gone at the end was settled here: `at_once` tells `answer` so, whatever fails next.
     """
-    with r.hold():
-        state = r.state()
-        if question(state, verb) != mark:
-            raise Closed(f"too late, so nothing was changed: {r.key} now waits on {state.waiting}: {state.waiting_reason}"
-                         if state.waiting else f"too late, so nothing was changed: {CLOSED}")
-        yield
+    settled = False
+    try:
+        with r.hold():
+            _check_asked(r, verb, mark)
+            try:
+                yield
+            finally:
+                settled = bool(mark) and question(r.state(), verb) != mark
+    finally:
+        if settled and at_once:
+            print(_settled(mark), flush=True)
+        for token in verification.live_tokens(r.main, r.key, verb) if settled else ():
+            if token["details"].get("question") == mark:  # the owner's other answer to it has nothing left to settle
+                verification.spend(r.main, token)
+
+
+def _settled(mark: str) -> str:
+    return f"SETTLED {mark}"
 
 
 def answer(r: core.Run, verb: str, mark: str, words: str, by: str, harness: Path, run=subprocess.run) -> str:
@@ -166,18 +188,20 @@ def answer(r: core.Run, verb: str, mark: str, words: str, by: str, harness: Path
     with verification.one_answer(r.main, r.key):
         if not is_open():
             raise Closed(CLOSED)
-        token = mint(r, verb, {"words": words, "question": mark}, by)
+        token = mint(r, verb, {"words": words, "question": mark, "at_once": True}, by)
         command = ["wait", r.key, "clear"] if verb == CLEAR else ["owner", r.key, verb]
         try:
-            p = run([sys.executable, str(harness), *command], cwd=r.main, capture_output=True, text=True)
+            p = run([sys.executable, str(harness), *command, "--question", mark], cwd=r.main, capture_output=True, text=True)
         finally:
-            unused = verification.spend(r.main, token)  # the answer is over, so nothing may use its token later
-        # The verb came too late, or did not use this token: `wait clear` with nothing open succeeds and does nothing.
-        if (p.returncode or unused) and not is_open():
-            raise Closed(CLOSED)
-        if p.returncode or unused:
+            verification.spend(r.main, token)  # the answer is over, so nothing may use its token later
+        if _settled(mark) not in (p.stdout or "").splitlines():  # only that says what became of this question
+            if not is_open():
+                raise Closed(CLOSED)
             raise core.Fail((p.stdout or p.stderr or "").strip())
-    return "one more round allowed" if verb == "another-round" else "wait cleared"
+    did = "one more round allowed" if verb == "another-round" else "wait cleared"
+    if p.returncode:
+        did += f", but its command failed after that: {((p.stderr or '').strip() or f'exit {p.returncode}').splitlines()[-1]}"
+    return did
 
 
 # ---------------------------------------------------------------- minting
@@ -246,15 +270,18 @@ def waivable(r: core.Run, item: str) -> str:
 # ---------------------------------------------------------------- using one
 
 @contextlib.contextmanager
-def use(r: core.Run, verb: str, given: dict | None = None, now: dict | None = None):
+def use(r: core.Run, verb: str, given: dict | None = None, now: dict | None = None, at_once: bool = False):
     """Run one owner verb on the owner's token, and give what the token says.
 
     `given` is what the caller typed: anything the token does not say is refused. `now` is what must not have
     changed since the token was minted. A verb that is refused leaves the token unused, unless its question is gone.
+    The command `answer` runs says `at_once`: it uses the token made for it, and no other command does.
     """
     given, why = {k: squash(v) for k, v in (given or {}).items() if squash(v)}, ""
     for token in verification.live_tokens(r.main, r.key, verb):
         details = token["details"]
+        if bool(details.get("at_once")) != at_once:
+            continue
         wrong = [k for k, v in given.items() if details.get(k) != v]
         stale = [k for k, v in (now or {}).items() if details.get(k) != v]
         if not wrong and not stale and verification.spend(r.main, token):
@@ -263,6 +290,8 @@ def use(r: core.Run, verb: str, given: dict | None = None, now: dict | None = No
                       "the token's own is used" if wrong else
                       "what the owner answered has changed since the token was minted" if stale else "")
     else:
+        if asked := (now or {}).get("question"):
+            _check_asked(r, verb, asked)  # another answer settled it, and used this token up
         why = why or "it comes from the owner's own terminal, a tap in Tower or `autopilot answer`"
         raise core.Fail(f"`{verb}` on {r.key} needs an Owner token: {why}. The owner runs `{command(r.key, verb)}`")
     try:

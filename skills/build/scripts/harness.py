@@ -504,13 +504,15 @@ def cmd_note(a) -> int:
 
 def cmd_wait(a) -> int:
     r = core.Run(a.key).require()
-    s = r.state()
+    at_once = a.question is not None
+    if at_once and a.who != "clear":
+        raise core.Usage("--question goes with `clear`")
     if a.who == "clear":  # the owner's answer to a Retry cap too: its class may run again
-        caps, asked = s.waiting_cap, owner_token.question(s, owner_token.CLEAR)
-        given = (owner_token.use(r, owner_token.CLEAR, {"words": a.reason}, {"question": asked}) if asked
-                 else contextlib.nullcontext({}))
-        with given as said, owner_token.still_asked(r, owner_token.CLEAR, asked):
-            words = said.get("words", "")
+        asked = a.question if at_once else owner_token.question(r.state(), owner_token.CLEAR)
+        given = (owner_token.use(r, owner_token.CLEAR, {"words": a.reason}, {"question": asked}, at_once)
+                 if asked or at_once else contextlib.nullcontext({}))
+        with given as said, owner_token.still_asked(r, owner_token.CLEAR, asked, at_once):
+            words, caps = said.get("words", ""), r.state().waiting_cap
             r.set(waiting="", waiting_reason="", waiting_since="", waiting_cap=[])
             r.journal("resumed", "waiting cleared" + (f"; {', '.join(caps)} may run again" if caps else "")
                       + (f". Owner: {words}" if words else ""))
@@ -1957,6 +1959,7 @@ def parser() -> argparse.ArgumentParser:
                                  "(an owner's wait needs an Owner token)")
     s.add_argument("who", choices=["owner", "clarify", "clear"])
     s.add_argument("reason", nargs="?")
+    s.add_argument("--question", metavar="MARK", help=owner_token.QUESTION_HELP)
 
     keyed("intent", cmd_intent, "check intent.md: risk areas, tags, and 2-6 acceptance items")
 

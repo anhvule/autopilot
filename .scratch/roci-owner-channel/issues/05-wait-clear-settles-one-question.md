@@ -12,6 +12,7 @@ Found in the review of [02](02-autopilot-answer.md). The window was about a tent
 - [x] `autopilot answer` then exits 3, and Tower says "already answered or no longer open"
 - [x] The token used for it is spent, and applies to nothing else
 - [x] `owner <T> another-round` is checked for the same gap, and closed or shown not to have it
+- [x] An answer is told as applied exactly when the question it was for got it, with the owner in a terminal at the same moment too (review)
 - [x] An ordinary answer works as before; `python3 selftest.py` passes; plugin version bumped
 
 ## Decided
@@ -22,7 +23,24 @@ Found in the review of [02](02-autopilot-answer.md). The window was about a tent
 - **It costs about 0.02 ms** for an ordinary `Run.set`: 0.25 ms instead of 0.23 ms (median of 3,000, three times).
 - **`owner_token.still_asked`** is the check at the write, for `wait clear` and `another-round`. When the question is not the one the token was used for, it raises `Closed`, and nothing is written, not even in the journal.
 - **Exit code 3**, "waiting on a question", for an answer that came too late. `harness` prints what the run waits on now. `use` does not give the token back then. A token that was already old when the command started is refused with exit 1 and not used, as before.
-- **`owner_token.answer`** says too late whenever its verb did not end well, or did not use its token, and the question is gone. Before, it said "not answered" for some of those.
+- **`owner_token.answer`** says "applied" only when its own command says that it settled this question. Else it says too late when the question is gone, and "not answered" when it is still open.
+
+### After the review: told as applied, and it was not
+
+`ManyAtOnce` failed once in 17 runs. The cause, shown with the order forced, for both verbs and through `autopilot answer` and Tower:
+
+1. A tap for question 3 makes its token. The run asks question 4, and the owner answers that in a terminal. That token took the place of the tap's.
+2. The tap's command starts, reads question 4, finds the terminal's token for it and settles 4. That was right for 4.
+3. `answer` saw exit 0 and its own token gone, and said that the answer to 3 went through.
+
+What is so now:
+
+- **The command knows its question.** `answer` runs `harness wait <T> clear --question <mark>`, or `owner <T> another-round --question <mark>`. When the run asks another one by then, the command changes nothing and exits 3. The argument is for `answer` only, and its help says so.
+- **A tap's token and a terminal's are apart.** The token `answer` makes is used only by the command `answer` runs. One does not replace the other, so the owner's token for the newer question stays usable. A command in the terminal cannot use up a tap's token, which was the same mistake the other way round: the answer was applied and told as too late.
+- **The command says what it settled**, with a line `SETTLED <mark>`, written as soon as the state is. `answer` goes by that line and not by the exit code. So an answer that was applied is told so when its command fails afterwards, with the failure behind it. Before, that was told as too late.
+- **Once a question is settled, every other token for it is spent.** Else a cap that opens again with the same mark could take the owner's second yes to the first.
+- A command in the terminal that finds its token used up because a tap was first says too late and exits 3, not "needs an Owner token".
+- The guard reads past `--question` when it looks for the ticket and the verb. `docs/REPO_OVERVIEW.md` needs nothing.
 
 ## Every place that writes what `question()` reads
 
@@ -60,16 +78,19 @@ Looked at, not fixed, as the brief says. `redirect`, `stop`, `fix` and `lane` we
 
 ## Shown by
 
-- `tests/test_late_answers.py`. `Interleaved` has a second process ask at every read and every write of the state, and each time the lock is let go, one at a time, with a plain question, a Retry cap and a round cap. It covers each command of the first table that could lose a question. Before the change about 200 of its cases failed at a read or a write (the reviewer counted 192 with the first version of the file). `ManyAtOnce` has six processes at once for 4 seconds, twice. `TooLate` and `TheLock` have the messages, the token, a holder that hangs and one that dies.
+- `tests/test_late_answers.py`. `Interleaved` has a second process ask at every read and every write of the state, and each time the lock is let go, one at a time, with a plain question, a Retry cap and a round cap. It covers each command of the first table that could lose a question. Before the change about 200 of its cases failed at a read or a write (the reviewer counted 192 with the first version of the file). `ManyAtOnce` has six processes at once for 4 seconds, twice. `TapAndTerminal` forces each order of a tap and a terminal. `TooLate` and `TheLock` have the messages, the token, a holder that hangs and one that dies.
 - `Answer` in `autopilot/selftest.py` and `AnswerTap` in `tower/selftest.py`: a question asked while the verb runs, for both verbs in Tower.
-- Each safety was taken out once in a copy, 29 in all, and a test failed for it. Two were missed at first, and got a test.
+- Each safety was taken out once in a copy, 29 in all, and a test failed for it. Two were missed at first, and got a test. The review's fix had the same: 17 taken out, each caught in the end; one part of the fix turned out not to be needed and went, and one check was missing and was added.
+- `ManyAtOnce` after the review's fix: 40 runs of both tests on the final code, 4 at once, with other tests running, on a load of about 23 on 10 cores. No failure. 40 more just before the last simplification, on a load of up to 48, had none either. The count is exact again: what the taps were told as applied is what the run's journal has from them, question by question. A race counts only with at least 20 answers by tap, 10 too late and, in the second test, 10 by hand. It goes on past 4 seconds until it has them, for at most 90.
 
 ## Known limits
 
 - A run has one place for a question. When it asks two, the newer takes the place of the older, and the owner sees only that. Caps stay on record.
 - `handoff.md` is not under the lock, except where `wait clear` changes it. Two caps at the same moment can lose one of the two Needs-you lines. Both caps stay in the state.
-- When the owner answers one question in a terminal and by a tap at the same moment, one command may use the token of the other. The question is answered once, and either command can say that it did it.
-- When `another-round` is applied and its command then crashes, for example while it writes the scorecard, `autopilot answer` says too late, not applied. The round is allowed.
+- When the owner answers one question in a terminal and by a tap at the same moment, the first one is applied, with its own words, and the other is told that it was too late, or in a terminal that no question or token is left. One case says less: `harness wait <T> clear` in a terminal, started when nothing is open any more, says `RESUMED` as it always did, though the tap ended the wait.
+- When the command of an answer is killed in the instant between its write and its `SETTLED` line, `autopilot answer` says too late, not applied.
+- A process that adds the right `--question` by itself can use a tap's token in the moment it exists. The tap is then told that it was too late, though its words were applied. A run has no reason to, and ADR 0007 is about a fallible run.
+- When `autopilot answer` or Tower dies before its command has used the token, nothing else can use it. The question stays open, and the owner answers again.
 - The lock was tried on macOS by hand and by CI on Linux. A run folder on a network drive (NFS) may refuse it, and every state write there would then fail.
 - When something else is asked while `ci-fix --rerun` waits on the owner, the line about the run it could not restart is only printed. The next `ci-fix --rerun` says it again.
-- `ManyAtOnce` checks less strictly than its first version: with an answer in the terminal in the mix, it shows that nothing is told as applied that was not, and not the exact count. That is the third limit above.
+- `ManyAtOnce` checks the terminal's own command one way only: what it applied, it said. The other way is the third limit above.
