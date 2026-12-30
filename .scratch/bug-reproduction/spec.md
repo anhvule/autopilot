@@ -52,6 +52,11 @@ Phase 0 gains a control ref (`--good <ref>`), on which the Reproduction must pas
 4. The ladder and the bisect.
 5. The app notes.
 
+## Open decisions (from ticket 01)
+
+- **A ready bug ticket may start as an ordinary build first.** The loop picks up any ticket with the Ready marker. A marker in the ticket that says "investigate" would close this. The owner decides.
+- **A bug ticket still needs its `## Repo reality` table.** Whoever writes the bug ticket, the home's Roci workflow included, has to give one.
+
 ## Out of Scope
 
 - Reading a release's whole crash list, ranking, bug reports in a tracker: Roci's `bug` pack.
