@@ -1,0 +1,491 @@
+"""An owner's answer settles only the question it was given for, whatever the run asks meanwhile (roci-owner-channel 05).
+
+`Interleaved` puts a new question of a second process at every read and every write of a command, one at a time.
+`ManyAtOnce` lets processes race for a few seconds.
+"""
+import contextlib
+import io
+import json
+import os
+import select
+import shutil
+import signal
+import subprocess
+import sys
+import time
+import unittest
+from collections import Counter
+from pathlib import Path
+from unittest.mock import patch
+
+from support import HARNESS, Repo, racing
+
+sys.path.insert(0, str(HARNESS.parent))
+import ci_fix  # noqa: E402
+import core  # noqa: E402
+import diagnosis  # noqa: E402
+import forward_port  # noqa: E402
+import harness  # noqa: E402
+import learn  # noqa: E402
+import owner_token  # noqa: E402
+import pr_health  # noqa: E402
+import stale_base  # noqa: E402
+import verification  # noqa: E402
+import verifier  # noqa: E402
+
+KEY, HEAD = "ABC-1", "a" * 40
+THEN = "2030-01-01T00:00:00"  # when the second process asks
+
+# A second process that asks the owner something each time it is told to, and says when it has.
+ASKER = f"""
+import contextlib, io, sys
+sys.path.insert(0, {str(HARNESS.parent)!r})
+import core, harness, review_rounds
+core.now = lambda: {THEN!r}
+r = core.Run({KEY!r})
+print("ready", flush=True)
+for line in sys.stdin:
+    with contextlib.redirect_stdout(io.StringIO()):
+        if line == "plain\\n":
+            harness.main(["wait", {KEY!r}, "owner", "may I drop the table?"])
+        elif line == "retry\\n":
+            harness.write_needs_you(r, "TEST_FAIL", 3, "boom")
+        elif line == "round\\n":
+            review_rounds.open_cap(r, 4, "def", "ended with open findings")
+    print("asked", flush=True)
+"""
+ASKED = {
+    "plain": {"waiting": "owner", "waiting_reason": "may I drop the table?", "waiting_since": THEN},
+    "retry": {"waiting": "owner", "waiting_reason": "TEST_FAIL 3 in a row. Last evidence: boom", "waiting_since": THEN},
+    "round": {"waiting": "owner", "waiting_reason": "Review round 4 ended with open findings", "waiting_since": THEN,
+              "review_cap_head": "def", "review_cap_round": "4", "review_extra": ""},
+}
+OPEN = {"waiting": "owner", "waiting_reason": "pick a colour", "waiting_since": "2029-01-01T00:00:00"}
+ROUND = {**OPEN, "waiting_reason": "Review round 3 ended", "review_cap_head": "abc", "review_cap_round": "3"}
+HUB = {**OPEN, "waiting": "clarify", "waiting_reason": "Q1 which unit?"}
+
+
+class InProcess(unittest.TestCase):
+    """A real run, and commands of the harness in this process."""
+
+    def setUp(self):
+        self.r = Repo()
+        self.addCleanup(self.r.close)
+        env = patch.dict(os.environ, {**self.r.env, "HARNESS_HEARTBEAT_SECONDS": "0"})
+        env.start()
+        self.addCleanup(env.stop)
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.r.main)
+        self.assertEqual(self.r.h("init", KEY)[0], 0)
+        self.run_ = core.Run(KEY)
+
+    def tokens(self):
+        return [token for verb in owner_token.VERBS for token in verification.live_tokens(self.r.main, KEY, verb)]
+
+    def journal(self):
+        return (self.r.run_dir / "journal.md").read_text()
+
+    def state(self, *names):
+        text = self.run_.state().text
+        return {name: text.get(name, "") for name in names}
+
+    def background(self, code, *args):
+        proc = subprocess.Popen([sys.executable, "-c", code, *args], cwd=self.r.main, env=self.r.env, text=True,
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+
+        def end():
+            proc.kill()
+            proc.communicate()
+        self.addCleanup(end)
+        self.assertEqual(proc.stdout.readline(), "ready\n")
+        return proc
+
+
+class Interleaved(InProcess):
+    BLOCKED = 0.25  # seconds to wait for a second process that may be waiting for this one
+
+    def setUp(self):
+        super().setUp()
+        self.asker = self.background(ASKER)
+        self.kept = self.r.main.parent / "kept"
+        # What only takes time here: git and `ps` for who and where this is, and a scorecard, which writes no state.
+        for where, name, value in ((core, "main_root", lambda start=None: self.r.main), (harness, "touch_holder", lambda key: False),
+                                   (learn, "write_scorecard", lambda r, d: {"grade": "A"})):
+            fast = patch.object(where, name, value)
+            fast.start()
+            self.addCleanup(fast.stop)
+
+    def answered(self, seconds):
+        """Whether the second process has asked."""
+        if self.due and select.select([self.asker.stdout], [], [], seconds)[0]:
+            self.assertEqual(self.asker.stdout.readline(), "asked\n")
+            self.due = False
+        return not self.due
+
+    def during(self, action, kind, moment, nth):
+        """Run the action, with the question put after its nth read of the state or before its nth write. Returns
+        (its result, whether it got that far)."""
+        self.due, seen, fired = False, 0, False
+        read, write = core.read_state, core.write_state
+
+        def here(which):
+            nonlocal seen, fired
+            seen += which == moment
+            if which == moment and seen == nth:
+                fired = self.due = True
+                self.asker.stdin.write(f"{kind}\n")
+                self.asker.stdin.flush()
+                self.answered(self.BLOCKED)
+
+        def reads(path):
+            state = read(path)
+            here("read")
+            return state
+
+        def writes(path, state):
+            here("write")
+            write(path, state)
+
+        with patch.object(core, "read_state", reads), patch.object(core, "write_state", writes), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            result = action()
+        self.assertTrue(self.answered(10) or not fired, "the second process never got to ask")
+        return result, fired
+
+    def everywhere(self, action, kinds=tuple(ASKED), verb="", after=None, **state):
+        """The new question is open at the end with all its fields, wherever in the action it came."""
+        self.r.force_state(**{**dict.fromkeys(("waiting", "waiting_reason", "waiting_since", "waiting_cap", "review_cap_head",
+                                               "review_cap_round", "review_cap_by", "review_extra"), ""), **state})
+        shutil.rmtree(self.kept, ignore_errors=True)
+        shutil.copytree(self.r.run_dir, self.kept)
+        for kind in kinds:
+            for moment in ("read", "write"):
+                for nth in range(1, 40):
+                    shutil.rmtree(self.r.run_dir)
+                    shutil.copytree(self.kept, self.r.run_dir)
+                    if verb:
+                        owner_token.mint(self.run_, verb, {"words": "yes"}, "test")
+                    result, fired = self.during(action, kind, moment, nth)
+                    if not fired:
+                        self.assertGreater(nth, 1, f"the action has no {moment}")
+                        break
+                    with self.subTest(kind=kind, moment=moment, nth=nth):
+                        self.assertEqual(self.state(*ASKED[kind]), ASKED[kind])
+                        if kind == "retry":
+                            self.assertIn("TEST_FAIL", self.run_.state().waiting_cap)
+                            self.assertIn("- [risk] TEST_FAIL 3 in a row", (self.r.run_dir / "handoff.md").read_text())
+                        if after:
+                            after(kind, result)
+
+    def cli(self, *args):
+        return lambda: harness.main(list(args))
+
+    def test_wait_clear(self):
+        def after(kind, code):
+            self.assertIn(code, (0, 3))
+            self.assertEqual("resumed" in self.journal(), code == 0)
+            self.assertEqual(self.tokens(), [])
+        self.everywhere(self.cli("wait", KEY, "clear"), verb="clear", after=after, **OPEN)
+
+    def test_wait_clear_at_a_retry_cap(self):
+        def after(kind, code):
+            cleared = code == 0
+            self.assertEqual("BUILD_FAIL" not in self.run_.state().waiting_cap, cleared)
+            self.assertEqual("BUILD_FAIL may run again" in self.journal(), cleared)
+            self.assertEqual("BUILD_FAIL 3 in a row" not in (self.r.run_dir / "handoff.md").read_text(), cleared)
+        with contextlib.redirect_stdout(io.StringIO()):
+            harness.write_needs_you(self.run_, "BUILD_FAIL", 3, "no such file")
+        self.everywhere(self.cli("wait", KEY, "clear"), verb="clear", after=after, waiting_cap="BUILD_FAIL",
+                        **{**OPEN, "waiting_reason": "BUILD_FAIL 3 in a row"})
+
+    def test_wait_clear_on_a_wait_the_run_may_end(self):
+        self.everywhere(self.cli("wait", KEY, "clear"), **HUB)
+
+    def test_wait_clear_with_nothing_open(self):
+        self.everywhere(self.cli("wait", KEY, "clear"))
+
+    def test_another_round(self):
+        def after(kind, code):
+            self.assertIn(code, (0, 3))
+            if kind != "round":  # the round cap is still the one the owner answered
+                self.assertEqual((code, self.run_.state().review_extra), (0, True))
+            events = self.r.run_dir / "owner-events.jsonl"
+            self.assertEqual(events.exists(), code == 0)
+            self.assertEqual("another-round" in self.journal(), code == 0)
+            self.assertEqual(self.tokens(), [])
+        self.everywhere(self.cli("owner", KEY, "another-round"), verb="another-round", after=after, **ROUND)
+
+    def test_another_round_when_the_verifier_opened_the_cap(self):
+        self.everywhere(self.cli("owner", KEY, "another-round"), verb="another-round", **ROUND, review_cap_by="verifier")
+
+    def test_a_wait_on_the_hub(self):
+        self.everywhere(self.cli("wait", KEY, "clarify", "Q1"))
+
+    def test_a_question_to_the_hub(self):
+        ask = ("clarify", KEY, "ask", "--blocking", "--context", "which unit?", "--options", "A / B")
+        self.everywhere(self.cli(*ask), unattended="true")
+
+    def test_an_answer_from_the_hub(self):
+        for _ in range(2):
+            core.add_question(self.run_, "which unit?", "A / B", blocking=True)
+        for qid in ("Q1", "Q2"):  # with another one open, and the last one
+            self.everywhere(self.cli("clarify", KEY, "answer", qid, "A", "--by", "hub", "--source", "session"),
+                            **{**HUB, "waiting_reason": f"{qid} which unit?"})
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.cli("clarify", KEY, "answer", qid, "A", "--by", "hub", "--source", "session", "--replace")()
+
+    def test_commands_about_something_else(self):
+        self.everywhere(self.cli("state", KEY, "--set", "note=1"))
+        self.everywhere(self.cli("lane", KEY, "--touches", "ui"))
+
+    def test_the_end_of_a_run(self):
+        self.everywhere(lambda: harness.close_run(self.run_, "done", core.CLAIMED), **HUB)
+
+    def test_the_end_of_the_extra_round(self):
+        clean = [{"kind": "fresh", "head": HEAD, "findings": []}]
+        self.everywhere(lambda: harness.end_round(self.run_, clean, ["fresh"], HEAD), review_cap_head="abc",
+                        review_cap_round="3", review_extra="1")
+
+    def test_a_passing_verification(self):
+        passed = {"result": verification.PASS, "head": HEAD, "problems": []}
+        self.everywhere(lambda: verifier.settle(self.run_, core.CLAIMED, passed, False, "passed"), status=core.CLAIMED,
+                        **ROUND, review_cap_by="verifier")
+
+    def test_a_fix_the_owner_reported(self):
+        # It starts the Review rounds over, so a round cap ends with it.
+        self.everywhere(lambda: learn.record_event(KEY, "fix", {"words": "wrong", "layer": "review"}),
+                        kinds=("plain", "retry"), status="delivered", **ROUND)
+
+    def test_a_forward_port_that_goes_on(self):
+        port = self.r.root
+        with patch.object(forward_port, "owed", lambda s: True), patch.object(diagnosis, "build_problems", lambda r: []), \
+                patch.object(forward_port, "_make_worktree", lambda r: port), \
+                patch.object(forward_port, "_dirty", lambda path: False):
+            self.everywhere(self.cli("forward-port", KEY), **{**OPEN, "waiting_reason": f"{forward_port.CONFLICT} in a.py"},
+                            base_sha="0" * 40, forward_port_picked=self.run_.head())
+
+    def test_a_ci_fix_after_a_delivery(self):
+        seen = {"health": pr_health.RED, "head": HEAD, "failing": ["unit"], "base": "main"}
+        with patch.object(verification, "passing", lambda *a: True):
+            self.everywhere(lambda: ci_fix._reopen(self.run_, seen, "CI red: unit"), status="delivered")
+            self.assertEqual(self.run_.state().status, "work")
+
+    def test_what_asks_only_when_nothing_else_is_open(self):
+        def after(kind, code):
+            self.assertEqual(code, 3)
+            self.assertEqual("waiting on owner: " in self.journal().replace(ASKED[kind]["waiting_reason"], ""),
+                             "x.py" in self.journal())
+        self.everywhere(lambda: stale_base._park(self.run_, ["x.py"]), after=after)
+        self.everywhere(lambda: ci_fix._park(self.run_, "x.py is red"), after=after)
+
+    def test_two_retry_caps_at_once_are_both_kept(self):
+        def both(kind, _):
+            self.assertEqual(sorted(self.run_.state().waiting_cap), ["BUILD_FAIL", "TEST_FAIL"])
+        # The newer question takes the place of the older one, so only the caps are compared.
+        with patch.dict(ASKED, retry={}):
+            self.everywhere(lambda: harness.write_needs_you(self.run_, "BUILD_FAIL", 3, "no such file"), ("retry",), after=both)
+
+
+class TooLate(InProcess):
+    """What the one who answered is told when the run asks something else after the token was used."""
+
+    def answer(self, *args, meanwhile=("wait", KEY, "owner", "may I drop the table?")):
+        script = racing(self.r, *meanwhile)
+        p = subprocess.run([sys.executable, str(script), *args], capture_output=True, text=True)
+        return p.returncode, p.stdout + p.stderr
+
+    def test_wait_clear_says_that_it_came_too_late(self):
+        self.r.h("wait", KEY, "owner", "pick a colour")
+        token = owner_token.mint(self.run_, "clear", {"words": "blue"}, "owner")
+        code, out = self.answer("wait", KEY, "clear")
+        self.assertEqual(code, 3, out)
+        self.assertIn("too late", out)
+        self.assertIn("may I drop the table?", out)
+        self.assertEqual(self.state("waiting", "waiting_reason"), {"waiting": "owner", "waiting_reason": "may I drop the table?"})
+        self.assertTrue(self.state("waiting_since")["waiting_since"])
+        self.assertNotIn("blue", self.journal())
+        # The token is spent, and answers nothing else.
+        self.assertFalse(verification.spend(self.r.main, token))
+        code, out = self.r.h("wait", KEY, "clear")
+        self.assertEqual((code, "needs an Owner token" in out), (1, True), out)
+
+    def test_another_round_says_so_too(self):
+        self.r.force_state(**ROUND)
+        owner_token.mint(self.run_, "another-round", {"words": "one more"}, "owner")
+        newer = f"import sys; sys.path.insert(0, {str(HARNESS.parent)!r}); import core, review_rounds; " \
+                f"review_rounds.open_cap(core.Run({KEY!r}), 4, 'def', 'ended')"
+        code, out = self.answer("owner", KEY, "another-round", meanwhile=("-c", newer))
+        self.assertEqual(code, 3, out)
+        self.assertIn("too late", out)
+        self.assertIn("Review round 4", out)
+        self.assertEqual(self.state("review_cap_head", "review_extra"), {"review_cap_head": "def", "review_extra": ""})
+        self.assertFalse((self.r.run_dir / "owner-events.jsonl").exists())
+        self.assertEqual(self.tokens(), [])
+
+    def test_a_question_that_was_answered_elsewhere_is_too_late_as_well(self):
+        self.r.h("wait", KEY, "owner", "pick a colour")
+        owner_token.mint(self.run_, "clear", {"words": "blue"}, "owner")
+        newer = f"import sys; sys.path.insert(0, {str(HARNESS.parent)!r}); import core; " \
+                f"core.Run({KEY!r}).set(waiting='', waiting_reason='', waiting_since='')"
+        code, out = self.answer("wait", KEY, "clear", meanwhile=("-c", newer))
+        self.assertEqual(code, 3, out)
+        self.assertIn("already answered", out)
+        self.assertNotIn("resumed", self.journal())
+
+
+class TheLock(InProcess):
+    HOLDER = f"import sys, time; sys.path.insert(0, {str(HARNESS.parent)!r}); import core\n" \
+             f"with core.Run({KEY!r}).hold():\n    print('ready', flush=True)\n    time.sleep(60)"
+
+    def test_a_holder_that_hangs_is_an_error_and_one_that_dies_is_not(self):
+        holder = self.background(self.HOLDER)
+        os.kill(holder.pid, signal.SIGSTOP)
+        self.r.h("state", KEY)  # reading needs no lock
+        began = time.monotonic()
+        with patch.object(core, "STATE_WAIT", 0.3), self.assertRaisesRegex(core.Fail, "ABC-1.*not written"):
+            self.run_.set(note="1")
+        self.assertLess(time.monotonic() - began, 5)
+        self.assertEqual(self.state("note"), {"note": ""})
+        holder.kill()
+        holder.wait()
+        self.run_.set(note="1")
+        self.assertEqual(self.state("note"), {"note": "1"})
+
+    def test_an_answer_that_cannot_get_the_lock_keeps_its_token(self):
+        self.r.h("wait", KEY, "owner", "pick a colour")
+        owner_token.mint(self.run_, "clear", {"words": "blue"}, "owner")
+        self.background(self.HOLDER)
+        with patch.object(core, "STATE_WAIT", 0.2), contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(harness.main(["wait", KEY, "clear"]), 1)
+        self.assertIn("not written", out.getvalue())
+        self.assertEqual(len(self.tokens()), 1)
+        self.assertEqual(self.state("waiting"), {"waiting": "owner"})
+
+    def test_it_can_be_held_twice_in_one_process_and_is_let_go_once_done(self):
+        with verification.one_answer(self.r.main, KEY), self.run_.hold():
+            with core.Run(KEY).hold():
+                self.run_.set(note="1")
+            self.run_.set(note="2")
+        with self.assertRaises(ValueError), self.run_.hold():
+            raise ValueError
+        with patch.object(core, "STATE_WAIT", 2):
+            self.assertEqual(self.r.h("state", KEY, "--set", "note=3")[0], 0)
+        self.assertEqual(self.state("note"), {"note": "3"})
+
+    def test_it_leaves_no_file(self):
+        before = {p.name for p in self.r.run_dir.iterdir()}
+        self.run_.set(note="1")
+        self.assertEqual({p.name for p in self.r.run_dir.iterdir()}, before)
+
+
+# One process of the race. Each says what it did, as JSON lines, when its time is up.
+RACER = f"""
+import contextlib, io, json, random, sys, time, types
+sys.path.insert(0, {str(HARNESS.parent)!r})
+import core, harness, owner_token, review_rounds
+role, seconds, seed = sys.argv[1], float(sys.argv[2]), int(sys.argv[3])
+random.seed(seed)
+r, did = core.Run({KEY!r}), []
+print("ready", flush=True)
+sys.stdin.readline()
+until = time.monotonic() + seconds
+
+def number(state):
+    found = state.waiting_reason.rpartition("#")[2]
+    return int(found) if state.waiting and found.isdigit() else 0
+
+def command(cmd, **_):
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+        code = harness.main(cmd[2:])
+    return types.SimpleNamespace(returncode=code, stdout=out.getvalue(), stderr="")
+
+def ask():
+    n = 0
+    while time.monotonic() < until:
+        n += 1
+        with contextlib.redirect_stdout(io.StringIO()):
+            if n % 5 == 0:
+                review_rounds.open_cap(r, n, f"head{{n}}", f"#{{n}}")
+            elif n % 5 == 1:
+                harness.write_needs_you(r, "TEST_FAIL", 3, f"#{{n}}")
+            else:
+                harness.main(["wait", r.key, "owner", f"#{{n}}"])
+        patience = time.monotonic() + random.choice((0.001, 0.01, 0.2))
+        while (seen := number(r.state())) == n and time.monotonic() < patience:
+            time.sleep(0.0005)
+        if seen != n:
+            did.append(("gone", n))  # nobody but an answer to it may end it
+    did.append(("last", n))
+
+def answer(by_hand):
+    while time.monotonic() < until:
+        state = r.state()
+        verb, _ = owner_token.tappable(state)
+        n = number(state)
+        if not verb or not n:
+            time.sleep(0.0005)
+            continue
+        mark = owner_token.question(state, verb)
+        try:
+            if by_hand:
+                owner_token.mint(r, verb, {{"words": f"yes to #{{n}}", "question": mark}}, "owner")
+                code = command(["", "", *(["wait", r.key, "clear"] if verb == "clear" else ["owner", r.key, verb])]).returncode
+                did.append(("by hand", code))
+            else:
+                owner_token.answer(r, verb, mark, f"yes to #{{n}}", "test", "harness.py", command)
+                did.append(("applied", n))
+        except owner_token.Closed:
+            did.append(("too late", n))
+        except core.Usage:
+            did.append(("by hand", 2))
+
+def write():
+    n = 0
+    while time.monotonic() < until:
+        n += 1
+        r.set(**{{f"note{{seed}}": n}})
+        time.sleep(0.001)
+    did.append(("wrote", n))
+
+{{"ask": ask, "answer": lambda: answer(False), "by hand": lambda: answer(True), "write": write}}[role]()
+print(json.dumps(did), flush=True)
+"""
+
+
+class ManyAtOnce(InProcess):
+    SECONDS = 4
+
+    def test_no_question_is_lost_and_each_answer_is_applied_once_or_too_late(self):
+        roles = ["ask", "answer", "answer", "by hand", "write", "write"]
+        racers = [self.background(RACER, role, str(self.SECONDS), str(seed)) for seed, role in enumerate(roles)]
+        for racer in racers:
+            racer.stdin.write("go\n")
+            racer.stdin.flush()
+        said = [racer.communicate(timeout=60)[0] for racer in racers]
+        self.assertEqual([racer.returncode for racer in racers], [0] * len(racers))
+        did = [json.loads(text) for text in said]
+        # What the run's own files say was applied: `clear` in the journal, another round in the owner's events.
+        lines = self.journal().splitlines()
+        applied = Counter(int(line.rpartition("yes to #")[2].split()[0]) for line in lines
+                          if "yes to #" in line and ("**resumed**" in line or "owner another-round" in line))
+        told = Counter(n for kind, n in did[1] + did[2] if kind == "applied")
+        late = [n for kind, n in did[1] + did[2] if kind == "too late"]
+        gone, last = [n for kind, n in did[0] if kind == "gone"], did[0][-1][1]
+        self.assertEqual([n for n in gone if n not in applied], [], "questions that ended with no answer to them")
+        self.assertEqual([n for n, times in applied.items() if times > 1], [], "questions answered twice")
+        self.assertEqual([n for n in told if n not in applied], [], "answers told as applied that were not")
+        self.assertEqual(sum(applied.values()), sum(told.values()) + did[3].count(["by hand", 0]))
+        self.assertTrue(last in applied or f"#{last}" in self.run_.state().waiting_reason, "the last question")
+        for seed in (4, 5):
+            self.assertEqual(self.state(f"note{seed}")[f"note{seed}"], str(did[seed][-1][1]), "a lost write")
+        # The race was one: enough questions, and both ends for an answer.
+        self.assertGreater(len(told), 5)
+        self.assertGreater(last, 20)
+        if os.environ.get("SHOW_RACE"):
+            print(f"\nasked {last}, ended {len(gone)}, applied {sum(applied.values())}, told {len(told)}, late {len(late)}, "
+                  f"by hand {Counter(code for _, code in did[3])}, writes {did[4][-1][1]} and {did[5][-1][1]}")
+
+
+if __name__ == "__main__":
+    unittest.main()

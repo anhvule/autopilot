@@ -20,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "autopilot"))
 import autopilot  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
-from support import Repo  # noqa: E402
+from support import HARNESS, Repo, racing  # noqa: E402
 
 GUARD = Path(__file__).resolve().parents[1] / "hooks" / "guard.py"
 
@@ -1237,6 +1237,23 @@ class AnswerTap(unittest.TestCase):
             self.assertEqual(self.tap(data), self.CLOSED)
         self.assertEqual((self.state("waiting"), self.state("waiting_reason")), ("owner", "may I DROP THE TABLE?"))
         self.assertTrue(self.spent())
+
+    def test_a_tap_does_not_answer_a_question_asked_while_its_verb_runs(self):
+        cap = {"review_cap_head": "abc", "review_cap_round": "3"}
+        newer = (f"import sys; sys.path.insert(0, {str(HARNESS.parent)!r}); import core, review_rounds; "
+                 "review_rounds.open_cap(core.Run('ABC-1'), 4, 'def', 'ended')")
+        for reason, forced, meanwhile, then in (
+                ("may I rename the column?", {}, ("wait", "ABC-1", "owner", "may I DROP THE TABLE?"), "may I DROP THE TABLE?"),
+                ("Review round 3 ended", cap, ("-c", newer), "Review round 4 ended")):
+            with self.subTest(reason):
+                self.wait(reason)
+                self.r.force_state(**forced)
+                [(_, data)] = self.buttons()
+                with patch.object(tw, "HARNESS", racing(self.r, *meanwhile)):
+                    self.assertEqual(self.tap(data), self.CLOSED)
+                self.assertEqual((self.state("waiting"), self.state("waiting_reason")), ("owner", then))
+                self.assertEqual(self.state("review_extra"), "")
+                self.assertTrue(self.spent())
 
     def test_a_tap_gives_up_when_another_answer_hangs(self):
         self.wait()

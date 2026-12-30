@@ -20,7 +20,7 @@ import owner_token  # noqa: E402
 import verification  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
-from support import AGENT_ENVS, Repo  # noqa: E402
+from support import AGENT_ENVS, Repo, racing  # noqa: E402
 
 
 class Killed(BaseException):
@@ -2619,6 +2619,15 @@ class Answer(unittest.TestCase):
         self.changes_nothing(self.LATE, old)
         now = owner_token.question(self.r_state(), "clear")
         self.changes_nothing(self.FAILED, now, "may I drop the table?")
+
+    def test_a_question_asked_while_the_answer_is_applied_stays_open(self):
+        mark = self.asks()
+        raced = racing(self.r, "wait", "ABC-1", "owner", "may I drop the table?")
+        with mock.patch.object(ap, "HARNESS", raced):
+            self.assertEqual(self.answer(mark), (self.LATE, "ABC-1: too late, already answered or no longer open"))
+        self.assertEqual((self.state(), self.state("waiting_reason")), ("owner", "may I drop the table?"))
+        self.assertNotIn("answered through roci", (self.r.run_dir / "journal.md").read_text())
+        self.assertEqual(self.tokens(), [])
 
     def r_state(self):
         return owner_token.waiting_run("ABC-1", {"repo": "ios"}, {"ios": {"path": str(self.r.main)}})[1]

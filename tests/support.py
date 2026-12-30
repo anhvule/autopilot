@@ -313,6 +313,28 @@ class Repo:
         self.tmp.cleanup()
 
 
+def racing(repo: Repo, *meanwhile: str) -> Path:
+    """A harness.py that is raced: as soon as its command has used an Owner token, another process runs `harness
+    <meanwhile>`, or `python <meanwhile>` when that starts with `-c`. Only then does the command go on."""
+    other = [sys.executable, *([] if meanwhile[0] == "-c" else [str(HARNESS)]), *meanwhile]
+    path = repo.main.parent / "raced_harness.py"
+    path.write_text(textwrap.dedent(f"""\
+        import subprocess, sys
+        sys.path.insert(0, {str(HARNESS.parent)!r})
+        import harness, verification
+        spend = verification.spend
+
+        def raced(*args):
+            used = spend(*args)
+            subprocess.run({other!r}, capture_output=True)
+            return used
+
+        verification.spend = raced
+        sys.exit(harness.main())
+        """))
+    return path
+
+
 def fake_python_bin(dir_path: Path, name: str, version: str | None = None, real: str | None = None) -> Path:
     """Write a PATH entry that reports `version` to launch.py, or execs `real`."""
     dir_path.mkdir(parents=True, exist_ok=True)
