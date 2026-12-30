@@ -60,7 +60,7 @@ Looked at, not fixed, as the brief says. `redirect`, `stop`, `fix` and `lane` we
 
 ## Shown by
 
-- `tests/test_late_answers.py`. `Interleaved` has a second process ask at every read and every write of the state, and each time the lock is let go, one at a time, with a plain question, a Retry cap and a round cap. It covers each command of the first table that could lose a question. Before the change 233 of its cases failed at a read or a write. `ManyAtOnce` has six processes at once for 4 seconds, twice. `TooLate` and `TheLock` have the messages, the token, a holder that hangs and one that dies.
+- `tests/test_late_answers.py`. `Interleaved` has a second process ask at every read and every write of the state, and each time the lock is let go, one at a time, with a plain question, a Retry cap and a round cap. It covers each command of the first table that could lose a question. Before the change about 200 of its cases failed at a read or a write (the reviewer counted 192 with the first version of the file). `ManyAtOnce` has six processes at once for 4 seconds, twice. `TooLate` and `TheLock` have the messages, the token, a holder that hangs and one that dies.
 - `Answer` in `autopilot/selftest.py` and `AnswerTap` in `tower/selftest.py`: a question asked while the verb runs, for both verbs in Tower.
 - Each safety was taken out once in a copy, 29 in all, and a test failed for it. Two were missed at first, and got a test.
 
@@ -70,3 +70,6 @@ Looked at, not fixed, as the brief says. `redirect`, `stop`, `fix` and `lane` we
 - `handoff.md` is not under the lock, except where `wait clear` changes it. Two caps at the same moment can lose one of the two Needs-you lines. Both caps stay in the state.
 - When the owner answers one question in a terminal and by a tap at the same moment, one command may use the token of the other. The question is answered once, and either command can say that it did it.
 - When `another-round` is applied and its command then crashes, for example while it writes the scorecard, `autopilot answer` says too late, not applied. The round is allowed.
+- The lock was tried on macOS by hand and by CI on Linux. A run folder on a network drive (NFS) may refuse it, and every state write there would then fail.
+- When something else is asked while `ci-fix --rerun` waits on the owner, the line about the run it could not restart is only printed. The next `ci-fix --rerun` says it again.
+- `ManyAtOnce` checks less strictly than its first version: with an answer in the terminal in the mix, it shows that nothing is told as applied that was not, and not the exact count. That is the third limit above.
