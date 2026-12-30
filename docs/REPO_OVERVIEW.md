@@ -182,7 +182,7 @@ Present in-tree (not only vocabulary). Machine config defaults under `~/.harness
 - State: `~/.harness/autopilot/` — `config.toml`, `ledger.json`, `events.log`, `autopilot.lock`, optional `PAUSE`.
 - CLI: `check` (config valid, and each repo's run caps) · `run` [`--once`] [`--dry-run`] · `status` · `adopt <T>` · `reset <T>` · `extend <T> --tokens <n> | --hours <n>` (raise one ticket's run cap) · `answer <T> --question <mark> --via <name>` (the owner's answer, from the program that carries it) · `ticket <T> --contract <file>` (read one issue, from Jira when the config has `[jira]` and else from Linear, and write a contract).
 - Picks tickets only after `trigger.check` passes; claims in the ledger before opening a terminal (`claimed` → `dispatched` → `running` ⇄ `blocked` → `delivered` → `cleaning` → `cleaned`; hand-started runs become `adopted`). A delivered PR that goes red in CI or conflicts with its base is `blocked` until it is green again (PR watch), and goes back to its idle run with `--ci`, at most twice. A run that reaches its repo's `token_cap` or `hours_cap`, set or computed from Scorecards, is told to stop and is `blocked` until the owner answers (Run cap).
-- Drives builds through [`autopilot/terminal.py`](../autopilot/terminal.py) (tmux first: one window per ticket id). Never writes into a run folder or decides product questions; one Linear write per ticket (move to “started”).
+- Drives builds through [`autopilot/terminal.py`](../autopilot/terminal.py) (tmux first: one window per ticket id). Never writes into a run folder or decides product questions; one Jira write per ticket (the move to “In Progress”).
 
 ### Tower
 

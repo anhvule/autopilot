@@ -42,31 +42,45 @@ class Jira:
 
     def get(self, *path: str, **query) -> dict | None:
         """What Jira has at this path, or None when there is no such thing. Any other failure is a RuntimeError."""
+        found = self.ask(path, query)
+        if found is not None and not isinstance(found, dict):
+            raise RuntimeError(f"Jira at {self.site} gave JSON that is no object")
+        return found
+
+    def post(self, body: dict, *path: str) -> None:
+        """A write that Jira answers with nothing. Any other answer is a RuntimeError."""
+        self.ask(path, {}, body)
+
+    def ask(self, path: tuple[str, ...], query: dict, body: dict | None = None):
         for value, name in ((self.site, "[jira] site in config.toml"), (self.email, "[jira] email in config.toml"),
                             (self.token, f"an API token, in {self.TOKEN} or the Keychain entry {self.SERVICE}")):
             if not value:
                 raise RuntimeError(f"Jira cannot be read without {name}")
         url = f"https://{self.site}/rest/api/3/" + "/".join(urllib.parse.quote(part, safe="") for part in path)
         login = base64.b64encode(f"{self.email}:{self.token}".encode()).decode()
+        headers = {"Authorization": f"Basic {login}", "Accept": "application/json"}
         try:
-            req = urllib.request.Request(f"{url}?{urllib.parse.urlencode(query)}",
-                                         headers={"Authorization": f"Basic {login}", "Accept": "application/json"})
+            if body is None:
+                req = urllib.request.Request(f"{url}?{urllib.parse.urlencode(query)}", headers=headers)
+            else:
+                req = urllib.request.Request(url, json.dumps(body).encode(), {**headers, "Content-Type": "application/json"})
             with urllib.request.urlopen(req, timeout=30) as r:
-                body = json.load(r)
+                if body is None:
+                    return json.load(r)
+                if r.status != 204:  # as after a redirect, which drops what was sent
+                    raise RuntimeError(f"Jira at {self.site} did not confirm the change")
+                return None
         except urllib.error.HTTPError as e:
             # Jira reads an issue for nobody in particular too, so a refused token can look like an issue that is not there.
             if "AUTHENTICAT" in (e.headers.get("X-Seraph-LoginReason") or ""):
                 raise RuntimeError(f"Jira refused the login of {self.email}") from None
-            if e.code == 404:
+            if e.code == 404 and body is None:
                 return None
             raise RuntimeError(f"Jira said {e.code}: {self.said(e)}") from None
         except ValueError:
             raise RuntimeError(f"Jira at {self.site} gave an answer that is no JSON") from None
         except (OSError, http.client.HTTPException) as e:
             raise RuntimeError(f"Jira cannot be reached at {self.site}: {e}") from None
-        if not isinstance(body, dict):
-            raise RuntimeError(f"Jira at {self.site} gave JSON that is no object")
-        return body
 
     @staticmethod
     def said(e: urllib.error.HTTPError) -> str:

@@ -113,7 +113,7 @@ class FakeJira:
                                           "isLast": start + size >= len(every), "values": every[start:start + size]})
         fields = {name: value for name, value in self.issues[key].items() if name in query["fields"].split(",")}
         body = {"id": "10002", "key": key, "fields": json.loads(json.dumps(fields)),
-                **({"transitions": self.moves} if query.get("expand") == "transitions" else {})}
+                **({"transitions": list(self.moves)} if query.get("expand") == "transitions" else {})}
         if self.after_issue:
             self.after_issue()
         return self.answer(req, 200, body)
