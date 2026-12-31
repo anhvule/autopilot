@@ -428,6 +428,7 @@ def release_wait(r: "Run", about: str = "") -> None:
         state = r.state()
         if state.waiting_reason.startswith(about):
             r.set(**wait_ended(state))
+            ask_next(r)
 
 
 def active_runs(main: Path) -> list[State]:
@@ -699,19 +700,69 @@ def parse_clarify(path: Path) -> list[dict]:
     return blocks
 
 
-def add_question(r: Run, context: str, options: str, blocking: bool, assumed: str = "", stage: str = "work") -> str:
-    """Append one `## Qn` block to the run's clarify file and return its id."""
+def add_question(r: Run, context: str, options: str, blocking: bool, assumed: str = "", stage: str = "work",
+                 earlier: tuple[str, str] = ("", "")) -> str:
+    """Append one `## Qn` block to the run's clarify file and return its id. A blocking one then waits on the owner in a
+    run Autopilot started: see `ask_next`. `earlier` is an answer the owner gave before, and where they said it."""
     path = clarify_path(r)
     qid = f"Q{len(parse_clarify(path)) + 1}"
     block = (f"\n## {qid}\nstatus: OPEN\nblocking: {str(blocking).lower()}\n"
              f"asked: {now()} ({stage})\ncontext: {context}\noptions: {options}\n"
+             + (f"earlier: {earlier[0]}\nsaid: {earlier[1]}\n" if earlier[0] else "") +
              f"assumed: {assumed}\nanswer:\nsource:\nanswered:\nanswered_by:\ncause:\n")
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a") as f:
         f.write(block)
     r.journal("blocked" if blocking else "decided",
               f"{qid} {'blocking' if blocking else 'assumed: ' + assumed} → {path}")
+    ask_next(r)
     return qid
+
+
+def autopilot_status(main: Path, key: str) -> str:
+    """What Autopilot's Ledger says of this run, '' when it has none. `unknown` when it cannot be read."""
+    home = Path(os.environ.get("HARNESS_HOME") or Path.home() / ".harness") / "autopilot"
+    try:
+        if not (home / "ledger.json").exists():
+            return ""
+        rec = (json.loads((home / "ledger.json").read_text()).get("tickets") or {}).get(key)
+        if not rec:
+            return ""
+        path = tomllib.loads((home / "config.toml").read_text())["repos"][rec["repo"]]["path"]
+        return rec["status"] if Path(path).expanduser().resolve() == Path(main).resolve() else ""
+    except KeyError:  # the repo was taken out of the config, or an adopted ticket never had one
+        return rec.get("status", "unknown")
+    except (OSError, ValueError, AttributeError, TypeError):
+        return "unknown"
+
+
+def by_autopilot(r: Run) -> bool:
+    """Whether Autopilot started this run and still drives it. The owner is then not in its session, so its questions
+    have to reach them, and only an Owner token answers for them (ADR 0007). One they adopted, or that Autopilot gave
+    up, is theirs. A Ledger that cannot be read counts as Autopilot's: nobody can say that the owner is there."""
+    return autopilot_status(r.main, r.key) not in ("", "adopted", "failed", "lost", "cleaned")
+
+
+def open_questions(r: Run) -> list[dict]:
+    return [q for q in parse_clarify(clarify_path(r)) if q.get("blocking") == "true" and q.get("status") != "ANSWERED"]
+
+
+def question_wait(q: dict) -> str:
+    """The reason of the owner wait this question sets: the question itself, because that is what the owner is told."""
+    return f"{q['id']}: {' '.join(q.get('context', '').split())}"
+
+
+def ask_next(r: Run) -> None:
+    """In a run Autopilot started, the first open blocking question becomes the owner wait, unless one is open already.
+
+    So every command that ends a wait calls this: a question asked meanwhile is never lost.
+    """
+    if not open_questions(r) or not by_autopilot(r):
+        return
+    with r.hold():
+        s, still = r.state(), open_questions(r)
+        if still and s.waiting != "owner" and s.status not in ("stopped", "cleaned"):
+            r.set(waiting="owner", waiting_reason=question_wait(still[0]), waiting_since=now())
 
 
 # ---------------------------------------------------------------- checks (adapter commands)

@@ -4247,7 +4247,8 @@ class BlockingQuestion(unittest.TestCase):
                 self.assertEqual((self.question(), self.state("waiting"), self.tokens()), (before, "owner", []))
 
     def test_a_plain_wait_takes_no_choice(self):
-        self.runs()
+        self.once()
+        self.r.h("init", "ABC-1", "--unattended")
         self.r.h("wait", "ABC-1", "owner", "pick a colour")
         self.once()
         mark = self.shown()["question"]["mark"]

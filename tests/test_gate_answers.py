@@ -150,6 +150,30 @@ class OnlyItsOwnWait(AtTheGate):
                 self.assertEqual((sent, ledger.tickets[KEY]["status"]),
                                  ([f"/harness:build {KEY} --unattended --answered"], "running"))
 
+    def test_a_question_that_follows_a_run_cap_is_told_and_its_answer_wakes_a_busy_window(self):
+        with self.waits("go", RUN_CAP):
+            sent, told, ledger = [], [], autopilot.Ledger(self.r.main / "ledger.json")
+            ledger.tickets[KEY] = {"status": "blocked", "repo": "demo", "run_cap": "run cap: hours", "claimed_at": 0,
+                                   "detail": f"{KEY} needs you: run cap: hours · 9.0 of 8 hours"}
+            window = types.SimpleNamespace(status=lambda tid: "busy", send=lambda tid, text: sent.append(text))
+            deps = types.SimpleNamespace(terminal=window, now=lambda: 0, has_folder=lambda path: True,
+                                         harness_state=lambda path, tid: harness.watcher_state(self.run_.state()))
+            pilot = autopilot.Pass({"repos": {"demo": {"path": str(self.r.main)}}}, ledger, deps)
+            pilot.caps, pilot.save = lambda rec: {}, lambda: None
+            pilot.event = lambda text, notify=False: told.append(text)
+            pilot.watch()
+            self.assertEqual(told, [])  # the cap was told when it stopped the run
+            self.run_.set(waiting="owner", waiting_reason="Q1: which unit?")
+            pilot.watch()
+            pilot.watch()
+            self.assertEqual((told, sent), ([f"{KEY} needs you: Q1: which unit?"], []))
+            self.assertNotIn("run cap", autopilot.board(ledger))
+            self.run_.set(**core.wait_ended(self.run_.state()))
+            pilot.watch()
+            self.assertEqual((sent, ledger.tickets[KEY]["status"]),
+                             ([f"/harness:build {KEY} --unattended --answered"], "running"))
+            self.assertNotIn("run_cap", ledger.tickets[KEY])
+
     def test_the_wait_that_was_open_when_the_token_was_made(self):
         for verb, state in itertools.product(BOTH, (GATE, OPEN, {**OPEN, "waiting": "clarify"}, NONE)):
             with self.waits(verb, state):

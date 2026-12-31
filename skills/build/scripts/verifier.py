@@ -358,6 +358,7 @@ def end_wait(r: core.Run, by: str, finding: str = "") -> None:
         if not asks_about_it(state) or finding and (finding not in named or left & set(named)):
             return
         r.set(**core.wait_ended(state))
+        core.ask_next(r)
     r.journal("resumed", f"{by} ended the wait on the owner: {state.waiting_reason}")
     print(f"WAIT ENDED {r.key} {state.waiting_reason}")
 

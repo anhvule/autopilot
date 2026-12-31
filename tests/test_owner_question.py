@@ -209,6 +209,28 @@ class Question(Asked, unittest.TestCase):
                                          "answer: dollars\nsource: session\nanswered_by: owner\n")
         self.ask(*ASK, "--earlier", "dollars", "--said", "task/KAN-7/clarify.md Q1", code=1)
 
+    def test_a_clarify_file_that_cannot_be_read_shows_nothing_and_breaks_nothing(self):
+        self.autopilot()
+        self.ask()
+        (self.r.run_dir / "clarify.md").write_bytes(b"\xff\xfe## Q1\n")
+        rec = {"repo": "ios", "status": "blocked", "detail": "ABC-1 needs you: Q1: which unit?"}
+        for shown in (owner_token.blocking_question, owner_token.open_question):
+            self.assertEqual(shown("ABC-1", rec, {"ios": {"path": str(self.r.main)}}), {})
+
+    def test_a_damaged_file_of_another_run_does_not_stop_an_earlier_answer(self):
+        self.autopilot()
+        for name, text in (("inputs.md", b"# Inputs\n\ndollars, always\n"), ("clarify.md", b"\xff\xfe## Q1\n")):
+            path = self.r.main / "task" / "adhoc-pay" / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(text)
+        self.ask(*ASK, "--earlier", "dollars", "--said", "task/adhoc-pay/inputs.md:3")
+
+    def test_a_ledger_that_cannot_be_read_counts_as_autopilots(self):
+        self.autopilot()
+        (Path(self.r.env["HARNESS_HOME"]) / "autopilot" / "ledger.json").write_text("{")
+        self.ask()
+        self.assertEqual(self.r.h("clarify", "ABC-1", "answer", "Q1", "A cents", *AS_OWNER)[0], 1)
+
     def test_done_refuses_while_it_is_open(self):
         self.autopilot()
         self.ask()
@@ -270,7 +292,7 @@ class ReleaseBranch(Asked, Release):
         self.autopilot()
         code, out = self.go()
         self.assertEqual(code, 3, out)
-        self.assertEqual(out.count("Q1"), out.count("BLOCKED by Q1"), out)  # said once
+        self.assertEqual((out.count("Which release branch"), out.count("STILL OPEN")), (1, 0), out)  # said once
         self.assertEqual(self.state(), "owner")
         self.assertTrue(self.state("waiting_reason").startswith("Q1: Which release branch"))
         return self.shown()

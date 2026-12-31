@@ -49,6 +49,7 @@ try:
     import probes
     import replay
     import pull_request
+    import questions
     import api_calls
     import core
     import same_command
@@ -538,6 +539,7 @@ def cmd_wait(a) -> int:
             r.journal("resumed", "waiting cleared" + (f"; {', '.join(caps)} may run again" if caps else "")
                       + (f". Owner: {words}" if words else ""))
             _drop_cap_needs(r, caps)  # here, so that it never drops the line of a cap that opens next
+        core.ask_next(r)
         print(f"RESUMED {a.key}")
         return 0
     if not a.reason:
@@ -635,39 +637,61 @@ def set_clarify_block(path: Path, qid: str, fields: dict) -> None:
 
 
 def answer_clarify(r: core.Run, path: Path, qs: list[dict], a) -> int:
-    """Record one answer. A second answer needs --replace, and the journal keeps the old text."""
+    """Record one answer. A second answer needs --replace, and the journal keeps the old text.
+
+    In a run Autopilot started, a blocking question takes an Owner token, and so does any other answer in the owner's
+    name: the words are then the token's (ADR 0007).
+    """
     qid = (a.qid or "").strip()
     if re.fullmatch(r"(?i)q\d+", qid):
         qid = qid.upper()
     text = (a.text or "").strip()
     who = (a.by or "").strip()
+    found = next((q for q in qs if q["id"] == qid), {})
+    at_once = a.question is not None
+    if at_once or found and (found.get("blocking") == "true" or who.lower() == "owner") and core.by_autopilot(r):
+        if not found:
+            raise core.Fail(f"no {qid} in {path}")
+        if at_once and questions.mark(found) != a.question:
+            raise owner_token.Closed(f"too late, so nothing was changed: {owner_token.CLOSED}")
+        if found.get("status") == "ANSWERED" and not a.replace:
+            raise core.Fail(f"{qid} already has an answer; pass --replace to change it")
+        now = {"asked": questions.mark(found)}
+        with owner_token.use(r, owner_token.ANSWER, {"item": qid, "words": text}, now, at_once) as said:
+            return record_answer(r, path, qid, said["words"], "owner", said.get("via") or "owner-token", now["asked"])
     if not (qid and text and who and a.source):
         raise core.Usage('clarify answer needs <Qn> "<text>" --by <who> --source session|jira|telegram')
     if any(c in text + who for c in "\n\r"):
         raise core.Usage("the answer and --by are one line; join line breaks with spaces")
-    found = next((q for q in qs if q["id"] == qid), None)
-    if found is None:
+    if not found:
         raise core.Fail(f"no {qid} in {path}")
-    old = found.get("answer") or ""
     if found.get("status") == "ANSWERED" and not a.replace:
         raise core.Fail(f"{qid} already has an answer; pass --replace to change it")
-    set_clarify_block(path, qid, {
-        "status": "ANSWERED",
-        "answer": text,
-        "source": a.source,
-        "answered": core.now(),
-        "answered_by": who,
-    })
-    if found.get("status") == "ANSWERED":
-        r.journal("decided", f"{qid} replaced by {who} ({a.source}): {text} (was: {old})")
-    else:
-        r.journal("decided", f"{qid} answered by {who} ({a.source}): {text}")
-    still_blocking = [
-        q for q in core.parse_clarify(path)
-        if q.get("blocking") == "true" and q.get("status") != "ANSWERED"
-    ]
+    return record_answer(r, path, qid, text, who, a.source)
+
+
+def record_answer(r: core.Run, path: Path, qid: str, text: str, who: str, source: str, mark: str = "") -> int:
+    """Write the answer, and end the wait for it. With `mark`, only while the question is still the one with that mark."""
     with r.hold():
+        found = questions.find(r, qid)
+        if mark and questions.mark(found) != mark:
+            raise owner_token.Closed(f"too late, so nothing was changed: {owner_token.CLOSED}")
+        set_clarify_block(path, qid, {
+            "status": "ANSWERED",
+            "answer": text,
+            "source": source,
+            "answered": core.now(),
+            "answered_by": who,
+        })
+        if found.get("status") == "ANSWERED":
+            r.journal("decided", f"{qid} replaced by {who} ({source}): {text} (was: {found.get('answer') or ''})")
+        else:
+            r.journal("decided", f"{qid} answered by {who} ({source}): {text}")
+        still_blocking = core.open_questions(r)
         state = r.state()
+        if (state.waiting, state.waiting_reason) == ("owner", core.question_wait(found)):
+            r.set(**core.wait_ended(state))
+            core.ask_next(r)
         if state.waiting == "clarify":
             if not still_blocking:
                 r.set(waiting="", waiting_reason="", waiting_since="")
@@ -688,7 +712,16 @@ def cmd_clarify(a) -> int:
             raise core.Usage("clarify ask needs --context and --options")
         if not a.blocking and not a.assumed:
             raise core.Usage("a non-blocking question needs --assumed (what the run does meanwhile)")
-        qid = core.add_question(r, a.context, a.options, a.blocking, a.assumed or "", a.stage)
+        if bool(a.earlier) != bool(a.said):
+            raise core.Usage("--earlier is what the owner said before, and --said is where: they go together")
+        earlier = questions.cite(r, a.earlier, a.said) if a.earlier else ("", "")
+        qid = core.add_question(r, a.context, a.options, a.blocking, a.assumed or "", a.stage, earlier)
+        if a.blocking and core.by_autopilot(r):
+            print(f"WAITING-OWNER {r.key} {core.question_wait(questions.find(r, qid))}\n"
+                  "End the turn. The owner answers through the program that carries their answers, or with "
+                  f"`{owner_token.question_command(r.key, qid)}` from their own terminal and then `harness clarify {r.key} "
+                  f"answer {qid}`. Once they have, `harness clarify {r.key} status` has their answer.")
+            return 3
         if a.blocking and r.state().unattended:
             with r.hold():
                 if r.state().waiting != "owner":  # answering the question must not end an owner wait
@@ -698,7 +731,7 @@ def cmd_clarify(a) -> int:
         print(f"ASKED {qid} {path}")
         return 0
     # status
-    open_blocking = [q for q in qs if q.get("blocking") == "true" and q.get("status") != "ANSWERED"]
+    open_blocking = core.open_questions(r)
     for q in qs:
         print(f"{q['id']} {q.get('status', '?')} blocking={q.get('blocking')} answer={q.get('answer') or '-'}")
     if open_blocking:
@@ -2036,8 +2069,11 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--blocking", action="store_true")
     s.add_argument("--assumed")
     s.add_argument("--stage", default="work")
+    s.add_argument("--earlier", help="for ask: what the owner answered before, in their words. It is their first choice")
+    s.add_argument("--said", metavar="WHERE", help="for --earlier: `task/<T>/inputs.md:<line>` or `task/<T>/clarify.md <Qn>`")
     s.add_argument("--by", help="who answered")
-    s.add_argument("--source", choices=["session", "jira", "telegram", "linear"],
+    s.add_argument("--question", metavar="MARK", help=owner_token.QUESTION_HELP)
+    s.add_argument("--source", choices=questions.TYPED,
                    help="where the answer came from; `linear` is from before Jira")
     s.add_argument("--replace", action="store_true",
                    help="replace an answer; the journal keeps the old text")

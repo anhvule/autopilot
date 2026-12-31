@@ -141,6 +141,9 @@ def ask_deployed(r) -> str:
     asked = [q for q in core.parse_clarify(core.clarify_path(r)) if q.get("context") == DEPLOYED_QUESTION]
     qid = asked[-1]["id"] if asked else core.add_question(
         r, DEPLOYED_QUESTION, "a tag, branch or sha", blocking=True, stage="diagnosis")
+    if core.by_autopilot(r):
+        return (f"{qid}: {DEPLOYED_QUESTION} It waits on the owner: end the turn. Once they have answered, "
+                f"`harness clarify {r.key} status` has their answer. Then `harness init {r.key} --deployed <ref>`")
     return (f"{qid} ({core.clarify_path(r)}): ask the owner, record the answer with `harness clarify`, "
             f"then `harness init {r.key} --deployed <ref>`")
 
@@ -665,6 +668,8 @@ def answer(r, kind: str, said: dict) -> str:
             if ends_wait(now, said.get("question", "")):
                 values.update(core.wait_ended(now))
         r.set(**values)
+        if kind != "stop":
+            core.ask_next(r)
     if kind == "redirect":  # that Diagnosis was sent back, so it is no result
         control_ref.forget(r)
         ladder.forget(r)

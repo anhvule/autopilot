@@ -63,7 +63,7 @@ Skill: [`/harness:build`](../skills/build/SKILL.md). `harness` means `python3 �
 2. **Read** — contract, repo guides, `.harness/review-checks.md`, iOS rules when `adapter = "ios"`.
 3. **Lane** — `harness lane` picks **quick** vs **full** from consequence categories (auth, value-transfer, etc.), not model judgment.
 4. **Intent** — `task/<T>/intent.md`: one acceptance item → one proof method. Full lane: plan-reviewer before code.
-5. **Questions** — blocking forks → `harness clarify` (or ask owner when attended). Unattended never opens a dialog.
+5. **Questions** — blocking forks → `harness clarify` (or ask owner when attended). Unattended never opens a dialog. In a run Autopilot started a blocking one waits on the owner, and only their Owner token or `autopilot answer` closes it.
 6. **Build** — edit only under `ROOT`; small commits; `harness tripwire` before commit.
 7. **Review** — cold reviewers (author never reviews itself); record via `harness review`.
 8. **Verify** — `harness checks`, per-item `harness prove`, `harness verify-index`. Known-red on base must be disclosed.

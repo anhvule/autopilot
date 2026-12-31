@@ -66,8 +66,12 @@ _Avoid_: red team, critique
 The recorded outcome of one break-it finding: fixed, asked, rejected with reason, or handed.
 
 **Clarify file**:
-The per-ticket file through which a run parks questions for the hub; the only place a run may write in the hub.
+The per-ticket file through which a run parks questions for the hub; the only place a run may write in the hub. Without a hub it is in the run folder.
 _Avoid_: inbox, questions file
+
+**Blocking question**:
+A question in the Clarify file that the run cannot go on without: a fork that changes meaning and that no source settles. In a run Autopilot started it is an owner wait, with a hub too: `status --json` shows its text and choices as `blocking_question`, and only an Owner token or the Owner channel closes it. An earlier answer of the owner that fits is the first choice, marked with where they said it; it never answers by itself. One question is asked at a time, and one asked during another wait follows it. In a run the owner drives, the run records their answer. `done` refuses while one is open.
+_Avoid_: clarification, blocker
 
 ## Building
 
@@ -214,11 +218,11 @@ A passed Proof the Verifier could not replay on the PR head, so only the run vou
 _Avoid_: unverified, trusted
 
 **Owner token**:
-What an owner verb must carry to be accepted: one verb on one ticket, with everything the owner said, used once within 15 minutes. The owner mints it with `harness owner-token` from a terminal that is not the run's, by a tap in Tower, or by an answer in the Owner channel, which calls `autopilot answer`; the run may then apply the verb, but only as the token says. A tap and the Owner channel apply theirs at once, and no other command can use that token. It covers go, redirect, stop, another-round, fix, a device result, a Waiver, an accepted retry-pass, ending an owner wait, lowering a Lane, dismissing a Verifier's finding and keeping App notes. One that ends a wait or allows another Review round answers only the question it was made for: when the run asks something else first, the answer is too late, and the token is spent.
+What an owner verb must carry to be accepted: one verb on one ticket, with everything the owner said, used once within 15 minutes. The owner mints it with `harness owner-token` from a terminal that is not the run's, by a tap in Tower, or by an answer in the Owner channel, which calls `autopilot answer`; the run may then apply the verb, but only as the token says. A tap and the Owner channel apply theirs at once, and no other command can use that token. It covers go, redirect, stop, another-round, fix, a device result, a Waiver, an accepted retry-pass, ending an owner wait, answering a Blocking question, lowering a Lane, dismissing a Verifier's finding and keeping App notes. One that ends a wait, answers a question or allows another Review round answers only the question it was made for: when the run asks something else first, the answer is too late, and the token is spent.
 _Avoid_: approval code, permission
 
 **Unattended**:
-A run that never opens a dialog: it parks questions in the clarify file and records its waiting state on disk.
+A run that never opens a dialog: it parks questions in the clarify file and records its waiting state on disk. One that Autopilot started waits on the owner with a Blocking question, any other on the hub.
 _Avoid_: headless, background
 
 **Team repo**:

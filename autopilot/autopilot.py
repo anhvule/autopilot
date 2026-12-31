@@ -5,6 +5,7 @@
   autopilot.py extend <T> --tokens <n> | --hours <n>
   autopilot.py start <T> [--investigate --evidence <dir>]
   autopilot.py answer <T> --question <mark> --via <name> [--gate go|redirect|stop [--words "<theirs>"]]
+  autopilot.py answer <T> --question <mark> --via <name> --choice <n> | --words "<theirs>"
 
 Machine config and state live in ~/.harness/autopilot/ (override with $HARNESS_HOME):
 config.toml · ledger.json · events.log · autopilot.lock · loop · requests/ · evidence/ · PAUSE. It never decides product questions, never
@@ -972,8 +973,11 @@ class Pass:
         working = not s["waiting"] and term in ("busy", "idle")
         self.count_usage(tid, rec, working)
         if s["waiting"]:
-            if rec["status"] != "blocked" or rec.get("window_gone"):  # the second is a new question after an answer
-                self.set_status(tid, rec, "blocked", f"{tid} needs you: {s['waiting_reason']}", notify=True)
+            # Also when the run asks something else than what was told: an answer to the gate can open a question at once.
+            if rec["status"] != "blocked" or rec.get("window_gone") or s["waiting_reason"] not in rec.get("detail", ""):
+                # A run cap stays noted: its message to stop may still be queued in the window when this is answered.
+                self.set_status(tid, rec, "blocked", f"{tid} needs you: {s['waiting_reason']}", notify=True,
+                                run_cap=rec.get("run_cap", "") if rec["status"] == "blocked" else "")
         elif working and self.stop_at_cap(tid, rec):
             return
         elif s.get("returned") and rec.get("returned") != s["returned"]:
@@ -1273,7 +1277,8 @@ def status_text(rec: dict) -> str:
 def board(ledger: Ledger) -> str:
     rows = [("ticket", "repo", "ai", "status", "usage")]
     for t, r in sorted(ledger.tickets.items()):
-        why = r.get("asks") or (r["pr_health"]["reason"] if r.get("pr_health") else r.get("run_cap"))
+        cap = r.get("run_cap", "")  # still noted while a question that came after it is open
+        why = r.get("asks") or (r["pr_health"]["reason"] if r.get("pr_health") else cap if cap in (r.get("detail") or cap) else "")
         status = f"{r['status']} ({why})" if why and not r.get("verdict") else status_text(r)
         if r.get("pr_health") and (turns := r.get("ci_turns")):
             status += (f" · yours now, after {turns['sent']} --ci turns" if turns.get("told")
@@ -1317,6 +1322,7 @@ def status_json(ledger: Ledger, repos: dict, asked: dict) -> dict:
                   "detail": rec.get("detail"), "pr": rec.get("pr"), "verdict": rec.get("verdict"),
                   "usage": {name: round(use[name]) for name in ("tokens", "seconds") if name in use},
                   "question": owner_token.open_question(tid, rec, repos),
+                  "blocking_question": owner_token.blocking_question(tid, rec, repos),
                   **investigation(tid, rec, repos)}
         tickets.append({name: value for name, value in fields.items() if value})
     waiting, paused, answered = [], (home() / "PAUSE").exists(), ledger.data.get("answered", {})
@@ -1400,9 +1406,11 @@ def channel(name: str) -> str:
     return name
 
 
-def cmd_answer(ledger: Ledger, repos: dict, tid: str, mark: str, via: str, gate: str = "", words: str = "") -> int:
+def cmd_answer(ledger: Ledger, repos: dict, tid: str, mark: str, via: str, gate: str = "", words: str = "",
+               choice: int | None = None) -> int:
     """The owner's answer to the question `status --json` shows with this mark. It writes no Ledger: the next pass sees
-    that the run goes on. With `gate` it is their go, redirect or stop, and the mark is the `gate_mark`."""
+    that the run goes on. With `gate` it is their go, redirect or stop, and the mark is the `gate_mark`. To a
+    `blocking_question` it is the number of one of its choices, or their words."""
     def refused(why, code: int = 1) -> int:
         print(f"{tid}: {owner_token.squash(why)}", file=sys.stderr)
         return code
@@ -1415,9 +1423,18 @@ def cmd_answer(ledger: Ledger, repos: dict, tid: str, mark: str, via: str, gate:
         return refused(f"a run cannot answer for the owner: {inside}")
     asked = owner_token.open_question(tid, rec, repos)
     at_gate = investigation(tid, rec, repos).get("gate_mark")
+    blocking = owner_token.blocking_question(tid, rec, repos)
+    if blocking.get("mark") == mark:
+        choices = [found["text"] for found in blocking.get("choices", [])]
+        if gate or not (words or choice is not None):
+            return refused(f"{blocking['id']} takes --choice <n> or --words \"<theirs>\"")
+        if choice is not None and not 1 <= choice <= len(choices):
+            return refused(f"{blocking['id']} has {len(choices)} choices, and no {choice}")
+    elif not gate and (words or choice is not None) and mark in (asked.get("mark"), at_gate):
+        return refused("--choice and --words answer a blocking question, and --words goes with --gate too", 2)
     if not gate and at_gate == mark:
         return refused("the Diagnosis gate takes --gate go, redirect or stop")
-    if (at_gate if gate else asked.get("mark")) != mark:
+    if (at_gate if gate else blocking.get("mark") or asked.get("mark")) != mark:
         if not r and rec["status"] == "blocked":
             return refused("its run folder cannot be read")
         waits = state.waiting == "owner"
@@ -1431,6 +1448,8 @@ def cmd_answer(ledger: Ledger, repos: dict, tid: str, mark: str, via: str, gate:
         if gate:
             did = owner_token.squash(owner_token.answer_gate(
                 r, gate, mark, f"{owner_token.squash(words)} ({by})" if words else by, via, HARNESS))
+        elif blocking:
+            did = owner_token.answer_question(r, mark, words or choices[choice - 1], via, HARNESS)
         else:
             did = owner_token.answer(r, asked["verb"], mark, by, via, HARNESS)
         print(f"{tid}: {did}")
@@ -1552,7 +1571,9 @@ def main(argv: list[str] | None = None, deps=None) -> int:
     s.add_argument("--question", required=True, type=marked, metavar="<mark>", help="the question's `mark`")
     s.add_argument("--via", required=True, type=channel, metavar="<name>", help="what carried the answer, as in `roci`")
     s.add_argument("--gate", choices=diagnosis.ANSWERS, help="at the Diagnosis gate: their answer. --question is then the `gate_mark`")
-    s.add_argument("--words", default="", help="with --gate: what they said. A redirect needs it")
+    s.add_argument("--choice", type=int, metavar="<n>", help="to a `blocking_question`: which of its `choices`, from 1")
+    s.add_argument("--words", default="", help="to a `blocking_question`: their own words. With --gate: what they said, and a "
+                                               "redirect needs it")
     s = sub.add_parser("start", help="ask for one ticket: the next pass picks it up, or this says why not (never a run's call)")
     s.add_argument("ticket", type=ticket_id)
     s.add_argument("--investigate", action="store_true", help="find the cause of an Incident first, and wait at the Diagnosis gate")
@@ -1566,8 +1587,10 @@ def main(argv: list[str] | None = None, deps=None) -> int:
         p.error("extend needs --tokens <n>, --hours <n> or both")
     if a.cmd == "start" and a.investigate != bool(a.evidence):
         p.error("--investigate and --evidence <dir> go together")
-    if a.cmd == "answer" and (a.words.strip() and not a.gate or a.gate == "redirect" and not a.words.strip()):
-        p.error("--words goes with --gate, and a redirect needs the owner's words")
+    if a.cmd == "answer" and a.gate == "redirect" and not a.words.strip():
+        p.error("a redirect needs the owner's words")
+    if a.cmd == "answer" and a.choice is not None and (a.gate or a.words.strip()):
+        p.error("--choice goes alone: without --gate and without --words")
     try:
         cfg = load_config()
     except (OSError, ValueError) as e:
@@ -1585,7 +1608,7 @@ def main(argv: list[str] | None = None, deps=None) -> int:
             print(f"cannot read {ledger_path} or the requests beside it: {e}", file=sys.stderr)
             return 1
         if a.cmd == "answer":
-            return cmd_answer(ledger, cfg["repos"], a.ticket.upper(), a.question, a.via, a.gate or "", a.words.strip())
+            return cmd_answer(ledger, cfg["repos"], a.ticket.upper(), a.question, a.via, a.gate or "", a.words.strip(), a.choice)
         if a.cmd == "start":
             return cmd_start(cfg, ledger, deps, a.ticket, a.evidence)
         print(json.dumps(status_json(ledger, cfg["repos"], asked_for), indent=2))

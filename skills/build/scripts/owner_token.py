@@ -23,6 +23,7 @@ import core
 import diagnosis
 import flaky
 import owner_fix
+import questions
 import review_rounds
 import session
 import verification
@@ -30,14 +31,16 @@ import verifier_reviews
 
 GATE = diagnosis.ANSWERS
 WAIVE, ACCEPT, CLEAR, LANE, DISMISS, NOTES = "waive", "accept-retry-pass", "clear", "lane", "dismiss", "app-notes"
-VERBS = (*GATE, "another-round", "fix", "device-result", WAIVE, ACCEPT, CLEAR, LANE, DISMISS, NOTES)
+ANSWER = "answer"  # a question of the clarify file
+VERBS = (*GATE, "another-round", "fix", "device-result", WAIVE, ACCEPT, CLEAR, LANE, DISMISS, NOTES, ANSWER)
 # How each verb is applied once its token exists.
 APPLY = {CLEAR: "harness wait {key} clear", LANE: "harness lane {key} --touches <categories>",
-         DISMISS: "harness verify {key} --dismiss {finding}"}
+         DISMISS: "harness verify {key} --dismiss {finding}", ANSWER: "harness clarify {key} answer {subject}"}
 USAGE = {
     "fix": '"<the report>" --layer <layer>', "device-result": '<item> pass|fail --note "<what you saw>"',
     WAIVE: '<item> "<their words>"', ACCEPT: '"<the command>" --build <build> --note "<their words>"',
     CLEAR: '["<their words>"]', LANE: 'quick "<their words>"', DISMISS: '<finding> --note "<why>"',
+    ANSWER: '<Qn> "<their words>"',
 }
 # A second token for the same ones of these replaces the first. `at_once` is one that `answer` made for its own command.
 SUBJECT = ("item", "finding", "row", "at_once")
@@ -53,11 +56,15 @@ def command(key: str, verb: str, usage: str = "") -> str:
     return f"harness owner-token {key} {verb} {usage or USAGE.get(verb, chr(34) + '<their words>' + chr(34))}"
 
 
+def question_command(key: str, qid: str) -> str:
+    return command(key, ANSWER, f'{qid} "<their words>"')
+
+
 def said(verb: str, text, note: str | None = "", **options) -> dict:
     """What a command line says about a verb. The same shape for the token and for the command that applies it."""
     text = list(text or [])
     out = {name: squash(value) for name, value in options.items()}
-    if verb in ("device-result", WAIVE, DISMISS):
+    if verb in ("device-result", WAIVE, DISMISS, ANSWER):
         out["finding" if verb == DISMISS else "item"] = text.pop(0) if text else ""
     if verb in ("device-result", LANE):
         out["result" if verb == "device-result" else "lane"] = text.pop(0) if text else ""
@@ -134,13 +141,36 @@ def open_question(key: str, rec: dict, repos: dict) -> dict:
     """What one tap can answer for a blocked ticket: {"mark", "verb", "label"}, or {}. Tower and Autopilot both ask here.
 
     The mark ties the answer to that question. There is none when the run asks something newer than the ticket's
-    `detail` says: the owner would answer what they have not read.
+    `detail` says: the owner would answer what they have not read. A blocking question takes more than a tap: see
+    `blocking_question`.
     """
-    state = waiting_run(key, rec, repos)[1] if rec.get("status") == "blocked" else core.State()
-    if not state.waiting_reason or state.waiting_reason not in (rec.get("detail") or ""):
-        return {}
-    verb, label = tappable(state)
+    state, asked = _told(key, rec, repos)
+    verb, label = tappable(state) if not asked else ("", "")
     return {"mark": question(state, verb), "verb": verb, "label": label} if verb else {}
+
+
+def _told(key: str, rec: dict, repos: dict) -> tuple[core.State, dict]:
+    """(what a blocked ticket's run waits on, the blocking question that is). Both empty when the ticket's `detail` says
+    something else, or a file of the run cannot be read."""
+    r, state = waiting_run(key, rec, repos) if rec.get("status") == "blocked" else (None, core.State())
+    try:
+        if r and state.waiting_reason and state.waiting_reason in (rec.get("detail") or ""):
+            return state, questions.asked(r)
+    except (OSError, ValueError):
+        pass
+    return core.State(), {}
+
+
+def blocking_question(key: str, rec: dict, repos: dict) -> dict:
+    """The blocking question a blocked ticket waits on the owner with: {"mark", "id", "text", "choices"}, or {}.
+
+    The first choice is an earlier answer of the owner when there is one, with `owner_said`: where they said it.
+    """
+    q = _told(key, rec, repos)[1]
+    if not q:
+        return {}
+    choices = questions.choices(q)
+    return {"mark": questions.mark(q), "id": q["id"], "text": q.get("context", ""), **({"choices": choices} if choices else {})}
 
 
 # ---------------------------------------------------------------- answering at once
@@ -241,6 +271,25 @@ def answer_gate(r: core.Run, verb: str, mark: str, words: str, by: str, harness:
     return " · ".join([f"{verb} recorded", *more])
 
 
+def answer_question(r: core.Run, mark: str, words: str, by: str, harness: Path, run=subprocess.run) -> str:
+    """The same for the blocking question with this mark: the owner's choice or words close it."""
+    with verification.one_answer(r.main, r.key):
+        q = questions.asked(r)
+        if not q or questions.mark(q) != mark:
+            raise Closed(CLOSED)
+        token = mint(r, ANSWER, {"item": q["id"], "words": squash(words), "asked": mark, "via": by, "at_once": True}, by)
+        try:
+            p = run([sys.executable, str(harness), "clarify", r.key, ANSWER, q["id"], "--question", mark], cwd=r.main,
+                    capture_output=True, text=True)
+        finally:
+            verification.spend(r.main, token)
+        if p.returncode == LATE:
+            raise Closed(CLOSED)
+        if p.returncode:
+            raise core.Fail((p.stdout or p.stderr or "").strip())
+    return f"{q['id']} answered: {squash(words)}"
+
+
 # ---------------------------------------------------------------- minting
 
 def mint(r: core.Run, verb: str, details: dict, by: str) -> dict:
@@ -275,6 +324,15 @@ def _bound(r: core.Run, verb: str, d: dict) -> dict:
         raise core.Usage(f"a fix is an escape: {command(r.key, verb)}")
     if verb == "fix":
         return owner_fix.pin(r)
+    if verb == ANSWER:
+        q = questions.find(r, d.get("item", ""))
+        if not q:
+            raise core.Usage(f"{r.key} has asked no {d.get('item') or 'question without an id'}: {command(r.key, verb)}")
+        if d.get("asked", questions.mark(q)) != questions.mark(q):
+            raise Closed(CLOSED)
+        return {"asked": questions.mark(q)}
+    if verb == CLEAR and (q := questions.asked(r)):
+        raise core.Usage(f"{r.key} asks a question, and a clear does not answer it: {question_command(r.key, q['id'])}")
     if verb in ("another-round", CLEAR):
         asked = question(state, verb)
         if d.get("question", asked) != asked:  # an answer to one question, and the run has asked another since
@@ -362,9 +420,11 @@ def cmd_owner_token(a) -> int:
     details = token["details"]
     if a.verb == CLEAR:
         print(f"ASKED {approval.shown(r.state().waiting_reason)}")
+    if a.verb == ANSWER:
+        print(f"ASKED {approval.shown(core.question_wait(questions.find(r, details['item'])))}")
     print(f"OWNER TOKEN {r.key} {a.verb}, once, for 15 minutes:")
     for name, value in details.items():
-        if name not in ("read", "question", "row", "notes"):
+        if name not in ("read", "question", "asked", "row", "notes"):
             print(f"  {name}: {approval.shown(value)}")
     if a.verb == NOTES:
         print(f"  it adds to {core.APP_NOTES}:\n" + "\n".join(app_notes.shown(app_notes.proposed(r))))
