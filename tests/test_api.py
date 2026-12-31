@@ -2959,7 +2959,7 @@ class ContractDoneGate(unittest.TestCase):
         (r.run_dir / "handoff.md").write_text(
             "# ABC-1 handoff\n\n"
             "## Needs you\n"
-            "Nothing needs you. Good to ship.\n\n"
+            "Nothing needs you from this run. It is claimed done, not yet verified.\n\n"
             "## Decided for you\n"
             f"{decided}\n"
         )

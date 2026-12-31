@@ -34,7 +34,7 @@ HANDOFF = """\
 # ABC-1 handoff
 
 ## Needs you
-Nothing needs you. Good to ship.
+Nothing needs you from this run. It is claimed done, not yet verified.
 
 ## Decided for you
 - Kept the greeting lowercase.
@@ -381,6 +381,73 @@ class Rules(unittest.TestCase):
         self.assertIn("statements, not questions", out)
 
 
+OLD_NOTHING = "Nothing needs you. Good to ship."
+NEW_NOTHING = "Nothing needs you from this run. It is claimed done, not yet verified."
+OLD_HANDOFF = HANDOFF.replace(NEW_NOTHING, OLD_NOTHING)
+
+
+class ClosingSentence(LifecycleBase):
+    """With no open item the handoff says what the run may say: a claim, not a verdict."""
+
+    def hand_off(self, text):
+        (self.r.run_dir / "handoff.md").write_text(text)
+        return self.r.h("handoff-check", "ABC-1")
+
+    def test_a_run_that_has_not_claimed_needs_the_new_sentence(self):
+        self.deliver(self.start())
+        self.assertEqual(self.hand_off(HANDOFF)[0], 0)
+        code, out = self.hand_off(OLD_HANDOFF)
+        self.assertEqual(code, 1, out)
+        self.assertIn(f"exactly '{NEW_NOTHING}'", out)
+        code, out = self.r.h("done", "ABC-1")
+        self.assertEqual(code, 1, out)
+        self.assertIn("FAIL handoff shape", out)
+        self.assertIn(f"exactly '{NEW_NOTHING}'", self.hand_off(HANDOFF.replace(NEW_NOTHING, ""))[1])
+
+    def test_a_run_claimed_before_the_change_keeps_its_old_sentence(self):
+        self.deliver(self.start())
+        code, out = self.r.h("done", "ABC-1")
+        self.assertEqual(code, 0, out)
+        code, out = self.hand_off(OLD_HANDOFF)
+        self.assertEqual(code, 0, out)
+        code, out = self.r.h("done", "ABC-1")
+        self.assertEqual(code, 0, out)
+        # A run from before claims has only `delivered`.
+        self.r.force_state(status="delivered", claimed="", delivered="2026-12-01T10:00:00")
+        self.assertEqual(self.hand_off(OLD_HANDOFF)[0], 0)
+        # Taken back, it has to claim again, and then with the new sentence.
+        self.r.force_state(status="work", claimed="", delivered="")
+        self.assertEqual(self.hand_off(OLD_HANDOFF)[0], 1)
+
+    def test_neither_sentence_sits_beside_items(self):
+        self.deliver(self.start())
+        self.assertEqual(self.r.h("done", "ABC-1")[0], 0)
+        item = "- [risk] The rounding differs from the web app. Recommended: keep it."
+        for sentence in (OLD_NOTHING, NEW_NOTHING):
+            with self.subTest(sentence=sentence):
+                out = self.hand_off(HANDOFF.replace(NEW_NOTHING, f"{sentence}\n{item}"))[1]
+                self.assertIn("cannot sit beside items", out)
+
+    def test_an_item_the_harness_adds_replaces_either_sentence(self):
+        sys.path.insert(0, str(HARNESS.parent))
+        import core
+        for text in (OLD_HANDOFF, HANDOFF):
+            with self.subTest(text=text):
+                got = core.insert_needs(text, "- [risk] TEST_FAIL 3 in a row.", "TEST_FAIL")
+                self.assertIn("## Needs you\n- [risk] TEST_FAIL 3 in a row.\n", got)
+                self.assertNotIn("Nothing needs you", got)
+
+    def test_only_the_check_for_old_runs_knows_the_old_words(self):
+        """No program or instruction of this plugin says it, so none can send it."""
+        root = Path(__file__).resolve().parents[1]
+        files = [f for sub in ("skills", "agents", "hooks", "autopilot", "tower") for f in (root / sub).rglob("*")
+                 if f.suffix in {".py", ".md", ".sh", ".json", ".toml"} and "selftest" not in f.name]
+        said = [f"{f.relative_to(root)}: {line.strip()}" for f in files
+                for line in f.read_text().splitlines() if "good to ship" in line.lower()]
+        self.assertEqual(len(said), 1, said)
+        self.assertTrue(said[0].startswith("skills/build/scripts/core.py: "), said)
+
+
 class WatcherAndLock(unittest.TestCase):
     def setUp(self):
         self.r = Repo()
@@ -519,7 +586,7 @@ class TestCountGate(unittest.TestCase):
         self.assertEqual(code, 0, out)
         decided = ["- Kept the greeting lowercase.", *(f"- {line}" for line in handoff_lines)]
         (r.run_dir / "handoff.md").write_text(
-            "# ABC-1 handoff\n\n## Needs you\nNothing needs you. Good to ship.\n\n## Decided for you\n"
+            "# ABC-1 handoff\n\n## Needs you\nNothing needs you from this run. It is claimed done, not yet verified.\n\n## Decided for you\n"
             + "\n".join(decided) + "\n")
         return head
 
@@ -780,14 +847,14 @@ class RiskAreas(unittest.TestCase):
         self.assertEqual(r.h("pr", "ABC-1", "--title", "ABC-1: greeting",
                              "--body-file", str(r.run_dir / "pr-body.md"))[0], 0)
         (r.run_dir / "handoff.md").write_text(
-            "# ABC-1 handoff\n\n## Needs you\nNothing needs you. Good to ship.\n\n"
+            "# ABC-1 handoff\n\n## Needs you\nNothing needs you from this run. It is claimed done, not yet verified.\n\n"
             "## Decided for you\n- A2 stays not verified until a phone is around.\n")
         code, out = r.h("handoff-check", "ABC-1")
         self.assertEqual(code, 1, out)
         self.assertIn("WAIVED", out)
         self.assertIn("A2", out)
         (r.run_dir / "handoff.md").write_text(
-            "# ABC-1 handoff\n\n## Needs you\nNothing needs you. Good to ship.\n\n"
+            "# ABC-1 handoff\n\n## Needs you\nNothing needs you from this run. It is claimed done, not yet verified.\n\n"
             '## Decided for you\n- A2 WAIVED: owner said "no phone this week".\n')
         exempt = r.run_dir / "reports" / "plan-exempt.json"
         exempt.write_text(json.dumps({
@@ -850,7 +917,7 @@ class RiskAreas(unittest.TestCase):
         code, out = r.h("pr", "ABC-1", "--title", "ABC-1: greeting", "--body-file", str(r.run_dir / "pr-body.md"))
         self.assertEqual(code, 0, out)
         (r.run_dir / "handoff.md").write_text(
-            "# ABC-1 handoff\n\n## Needs you\nNothing needs you. Good to ship.\n\n"
+            "# ABC-1 handoff\n\n## Needs you\nNothing needs you from this run. It is claimed done, not yet verified.\n\n"
             "## Decided for you\n"
             f'- A2 WAIVED: "{quote}"\n'
             "- A2 PASS until a phone is around.\n")
@@ -1237,7 +1304,7 @@ class FailureClasses(unittest.TestCase):
         self.assertEqual(r.h("checks", "ABC-1")[0], 0)
         handoff = (r.run_dir / "handoff.md").read_text()
         self.assertNotIn("evidence-line", handoff)
-        self.assertIn("Nothing needs you. Good to ship.", handoff)
+        self.assertIn("Nothing needs you from this run. It is claimed done, not yet verified.", handoff)
         self.assertNotIn("waiting: owner", r.h("state", "ABC-1")[1])
 
     def test_a_pass_does_not_clear_a_different_class_cap(self):

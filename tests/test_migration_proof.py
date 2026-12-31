@@ -105,7 +105,7 @@ class MigrationProof(unittest.TestCase):
         self.assertEqual(self.gate(), f"PASS {GATE}")
 
         handoff = self.r.run_dir / "handoff.md"
-        text = "# ABC-1 handoff\n\n## Needs you\nNothing needs you. Good to ship.\n\n## Decided for you\n"
+        text = "# ABC-1 handoff\n\n## Needs you\nNothing needs you from this run. It is claimed done, not yet verified.\n\n## Decided for you\n"
         handoff.write_text(text + "- A2 is not verified.\n")
         code, out = self.r.h("handoff-check", "ABC-1")
         self.assertEqual(code, 1, out)
