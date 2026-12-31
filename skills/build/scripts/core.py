@@ -121,6 +121,13 @@ def fetch(main: Path, remote: str, branch: str) -> str:
     return git(main, "rev-parse", ref)
 
 
+def default_branch(main: Path, remote: str) -> str:
+    """The branch the remote itself calls its default. '' when it cannot be asked."""
+    listed = git_run(main, "ls-remote", "--symref", remote, "HEAD").stdout
+    found = re.search(r"(?m)^ref: refs/heads/(\S+)\s+HEAD$", listed)
+    return found.group(1) if found else ""
+
+
 def main_root(start: Path | None = None) -> Path:
     """The main checkout. Derived from --git-common-dir: --show-toplevel returns a worktree."""
     start = start or Path.cwd()

@@ -332,7 +332,7 @@ def cmd_bootstrap(a) -> int:
     print(f"MERGED {added} secret deny rule(s) into {settings.relative_to(main)}")
     unapproved = approval.warning(main, cfg)
     if unapproved:
-        print(f"UNAPPROVED {unapproved}. No run here is verified until then")
+        print(f"{'UNCOMMITTED' if approval.solo(cfg) else 'UNAPPROVED'} {unapproved}. No run here is verified until then")
     return 0
 
 
@@ -641,7 +641,7 @@ def cmd_doctor(a) -> int:
         print(f"{'FAIL' if problem else 'PASS'} {name}" + "".join(f" — {text}" for text in (problem, detail) if text))
     if hub:
         print(f"WARN hub remote — {hub}")
-    for name, warning in (("approved config", lambda: approval.warning(c.main, c.cfg)),
+    for name, warning in (("committed config" if approval.solo(c.cfg) else "approved config", lambda: approval.warning(c.main, c.cfg)),
                           ("sensitive", lambda: globs_warning(c.main, c.cfg)),
                           ("plugin", plugin_warning)):
         text = warning()

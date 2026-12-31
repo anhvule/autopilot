@@ -45,6 +45,7 @@ from pathlib import Path
 PLUGIN = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PLUGIN / "skills" / "build" / "scripts"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import approval  # noqa: E402
 import core  # noqa: E402
 import diagnosis  # noqa: E402
 import jira  # noqa: E402
@@ -397,6 +398,14 @@ class Runs:
     def has_folder(self, repo_path: str) -> bool:
         return os.path.isdir(repo_path)
 
+    def config_problem(self, repo_path: str) -> str:
+        """Why the Verifier would have no config to check a run of this repo with, and the way out, or ''."""
+        main = Path(repo_path)
+        try:
+            return approval.refusal(main, core.load_config(main))
+        except (core.Fail, core.Usage, OSError, ValueError) as e:  # `init` would refuse it too
+            return f"its config cannot be used: {e}"
+
     def harness_state(self, repo_path: str, ticket: str) -> dict | None:
         p = subprocess.run([sys.executable, str(HARNESS), "state", ticket, "--json"], cwd=repo_path,
                            capture_output=True, text=True)
@@ -521,6 +530,7 @@ class Pass:
         self.asked: dict[str, dict] = {}  # the requests as this pass found them
         self.waits: dict[str, str] = {}  # what each one that stays waits for
         self.computed: dict[str, dict] = {}  # each repo's default caps, computed at most once in a pass
+        self.configs: dict[str, str] = {}  # what is wrong with each repo's config, asked at most once in a pass
 
     def caps(self, rec: dict) -> dict:
         def defaults(repo: str) -> dict:
@@ -600,8 +610,8 @@ class Pass:
     def ready(self, t: dict) -> tuple[str, str, dict]:
         """The checks a ticket has to pass before it starts, the same for a pass and for `start`.
 
-        Gives why it may not start ('' when it may), its repo and its notes. The blockers are looked at last. When an
-        earlier check fails there is no repo, so nothing there is looked at either.
+        Gives why it may not start ('' when it may), its repo and its notes. The repo's config and the blockers are
+        looked at last. When an earlier check fails there is no repo, so nothing there is looked at either.
         """
         repo = self.route(t, trigger.parse_notes(t.get("description", "")))
         ok, reason, notes = trigger.check(t, self.cfg["owner"], files=False)
@@ -619,6 +629,10 @@ class Pass:
         ok, reason, notes = trigger.check(t, self.cfg["owner"], Path(path))
         if not ok:
             return reason, "", notes
+        if repo not in self.configs:
+            self.configs[repo] = self.d.config_problem(path)
+        if self.configs[repo]:
+            return self.configs[repo], repo, notes
         blockers = [b["id"] for b in t.get("blocked_by", []) if b["state_type"] != "completed"]
         return f"blocked-by-{blockers[0]}" if blockers else "", repo, notes
 
@@ -1586,6 +1600,8 @@ def main(argv: list[str] | None = None, deps=None) -> int:
         if not bad:
             print("".join(f"{line}\n" for line in cap_lines(cfg, deps or Runs())), end="")
         problems += bad
+        problems += [f"[repos.{n}] no run starts here: {why}" for n, r in cfg["repos"].items()
+                     if (why := (deps or Runs()).config_problem(r["path"]))]
         problems += [] if cfg["owner"] else ["config: owner (Jira account id) is empty"]
         site = cfg["jira"] if isinstance(cfg.get("jira"), dict) else {}
         problems += [f"config: [jira] {name} is missing, as in {like}" for name, like in

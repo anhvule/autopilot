@@ -95,17 +95,16 @@ def base_config(main: Path, local: dict) -> Trusted:
     approved = approval.approved(main)
     repo = (approved or local)["repo"]
     remote = repo["remote"]
-    listed = core.git_run(main, "ls-remote", "--symref", remote, "HEAD").stdout
-    default = re.search(r"(?m)^ref: refs/heads/(\S+)\s+HEAD$", listed)
+    default = core.default_branch(main, remote)
     if not default and not approved:
         raise core.Usage(f"cannot read the default branch of {remote}")
-    for branch in dict.fromkeys(filter(None, (default.group(1) if default else "", repo["base"] if approved else ""))):
+    for branch in dict.fromkeys(filter(None, (default, repo["base"] if approved else ""))):
         # `tip` raises for a branch that cannot be fetched: that is not one without a config.
         found = committed_config(main, remote, branch, lambda name: tip(main, remote, name))
         if found:
             return found
     if not approved:
-        raise core.Fail(f"{remote}/{default.group(1)} has no {core.CONFIG_PATH}, and {approval.missing(main)}. Read the "
+        raise core.Fail(f"{remote}/{default} has no {core.CONFIG_PATH}, and {approval.missing(main)}. Read the "
                         f"main checkout's, run `{approval.COMMAND}` from your own terminal, then verify again")
     return Trusted(approved, repo["base"], tip(main, remote, repo["base"]),
                    f"{approval.WHERE} (the base has none committed)", approval.differs(main))

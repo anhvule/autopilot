@@ -339,6 +339,12 @@ class TeamRepo(Claimed):
         self.assertEqual(code, 0, out)
         return out
 
+    def claim_unapproved(self):
+        """A claim with nothing approved. No run starts that way, so the approval goes once the run has claimed."""
+        self.approve()
+        self.claim()
+        verification.config_path(self.r.main).unlink()
+
     def not_verified(self, words):
         """Refused for a reason that is the owner's to settle: no pass, and nothing goes back to the run."""
         code, out = self.verify()
@@ -382,7 +388,7 @@ class TeamRepo(Claimed):
         self.assertIn("cannot be read", self.record()["config_differs"][0])
 
     def test_nothing_approved_or_an_altered_copy_does_not_pass(self):
-        self.claim()
+        self.claim_unapproved()
         self.not_verified("no copy of .harness/config.toml is approved")
         self.approve()
         stored = verification.config_path(self.r.main)
@@ -403,7 +409,7 @@ class TeamRepo(Claimed):
 
     def test_a_base_only_the_run_names_is_not_used(self):
         """The run pushes a branch with an easy config and calls it the base."""
-        self.claim()
+        self.claim_unapproved()
         self.push("broken")
         easy = self.easy.replace('base = "main"', 'base = "easy"')
         self.r.write(".harness/config.toml", easy)
@@ -428,7 +434,7 @@ class TeamRepo(Claimed):
         self.r.sh("git", "add", "-f", ".harness/config.toml")
         self.r.sh("git", "commit", "-q", "-m", "config")
         self.r.sh("git", "push", "-q", "origin", "develop")
-        self.claim()
+        self.claim_unapproved()
         self.not_verified("origin/main has no .harness/config.toml")
         self.approve()
         code, out = self.verify()
@@ -444,7 +450,9 @@ class TeamRepo(Claimed):
         self.r.env["CLAUDECODE"] = "1"
         refused("$CLAUDECODE is set")
         del self.r.env["CLAUDECODE"]
+        self.approve()  # no run starts without one
         self.start()  # this test's own process now holds ABC-1
+        verification.config_path(self.r.main).unlink()
         refused("which holds ABC-1")
         self.held_elsewhere()
         self.assertIn("+[commands]", self.approve())

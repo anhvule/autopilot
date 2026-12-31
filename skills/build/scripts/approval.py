@@ -56,14 +56,55 @@ def differs(main: Path) -> list[str]:
     return [] if text == before else changes(before, text, str(path)) or ["only the line endings differ"]
 
 
+def solo(cfg: dict) -> bool:
+    return cfg["repo"].get("policy") == "solo"
+
+
+def not_committed(main: Path, repo: dict) -> str:
+    """The branch that has no config where the Verifier looks for a committed one, or '' when it finds one.
+
+    It looks where `verifier.base_config` does. With no answer from the remote, what was fetched last decides.
+    """
+    remote = repo["remote"]
+    if core.git_run(main, "remote", "get-url", remote).returncode:
+        remote = ""
+
+    def has(branch: str) -> bool:
+        ref = f"refs/remotes/{remote}/{branch}" if remote else branch
+        return core.git_run(main, "cat-file", "-e", f"{ref}:{core.CONFIG_PATH}").returncode == 0
+
+    branches = [(remote and core.default_branch(main, remote)) or repo["base"]]
+    if copy := approved(main):
+        branches.append(copy["repo"]["base"])
+    for branch in branches:
+        if has(branch) or (remote and core.fetch(main, remote, branch) and has(branch)):
+            return ""
+    return f"{remote}/{branches[0]}" if remote else branches[0]
+
+
+def refusal(main: Path, cfg: dict) -> str:
+    """Why no run starts in this repo, and the way out, or '': the Verifier would have no config to check it with.
+
+    A Solo repo commits its config, and an approved copy does not stand in for that. A repo with no config at all is
+    not set up, which `doctor` says.
+    """
+    if not (main / core.CONFIG_PATH).exists() or not (branch := not_committed(main, cfg["repo"])):
+        return ""
+    if solo(cfg):
+        return (f"this is a Solo repo, and {branch} has no {core.CONFIG_PATH}: the owner commits the harness files "
+                f"(`.harness/`) and pushes them there")
+    why = missing(main)
+    return f"{why}, and {branch} has none: the owner runs `{COMMAND}` from their own terminal" if why else ""
+
+
 def warning(main: Path, cfg: dict) -> str:
-    """What `bootstrap` and `doctor` say about the approval, or ''. A repo that commits its config needs none."""
-    if cfg["repo"].get("policy") == "solo" or not (main / core.CONFIG_PATH).exists():
-        return ""
-    if core.git_run(main, "ls-files", "--error-unmatch", "--", core.CONFIG_PATH).returncode == 0:
-        return ""
-    why = missing(main) or (f"the approved copy is behind {core.CONFIG_PATH}" if differs(main) else "")
-    return f"{why}: the owner runs `{COMMAND}` from their own terminal" if why else ""
+    """What `bootstrap` and `doctor` say about the config the Verifier uses, or ''."""
+    said = refusal(main, cfg)
+    if said or solo(cfg) or not (main / core.CONFIG_PATH).exists():
+        return said
+    if differs(main) and not_committed(main, cfg["repo"]):
+        return f"the approved copy is behind {core.CONFIG_PATH}: the owner runs `{COMMAND}` from their own terminal"
+    return ""
 
 
 def cmd_approve_config(_a) -> int:
