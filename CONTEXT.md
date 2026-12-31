@@ -108,7 +108,7 @@ The search for the first bad commit between the Control ref and the deployed ref
 _Avoid_: git bisect (the harness chooses the commits itself)
 
 **Control ref**:
-A commit believed not to have the Incident's bug, such as the last good release, where the Reproduction has to pass in phase 0. A check that fails there too is "also present", not a failure. Its log is evidence of that commit, never of the run's build. When that commit does not have the feature the bug is in, the control is not applicable: nothing was compared, and the result says so with the reason instead of "passed".
+A commit believed not to have the Incident's bug, such as the last good release, where the Reproduction has to pass in phase 0. A check that fails there too is "also present", not a failure. Its log is evidence of that commit, never of the run's build. When that commit does not have the feature the bug is in, the control is not applicable: nothing was compared, and the result and the handoff say so with the reason, instead of "passed" or "also present". The harness proposes it when that commit has none of the files the Culprit cites. The run gives the reason in the Diagnosis, or says why the feature is there all the same.
 _Avoid_: good ref, baseline, base
 
 **Culprit**:

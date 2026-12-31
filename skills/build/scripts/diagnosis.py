@@ -305,6 +305,7 @@ def problems(r) -> list[str]:
         for claim in found:
             out += citation_problems(r, claim)
     out += control_ref.culprit_problems(r, sections.get("culprit", "")) + control_ref.left_behind(r)
+    out += control_ref.applicable_problems(r, text)
     out += ladder.problems(r, text)
     if verdict == "fix":
         if not sections.get("reproduction", "").strip():
@@ -314,7 +315,8 @@ def problems(r) -> list[str]:
 
 
 def result(r) -> dict:
-    """What `result.json` says, from the Diagnosis and its Proofs as they are now. The keys never change."""
+    """What `result.json` says, from the Diagnosis and its Proofs as they are now. The keys never change:
+    `control_reason` is there only beside a control that is not applicable."""
     import control_ref  # it reads this module
     import ladder  # so does this one
     text, verdict, _ = read(r)
@@ -327,10 +329,12 @@ def result(r) -> dict:
     # Before a fix there is no Proof on this build, and the control ref says whether the check shows the Incident.
     proven = proven or ([tried] if tried else [])
     seen = core.adapter(r).recorded_crash(r)
-    present = tried["note"] if tried.get("result") == control_ref.ALSO_PRESENT else ""
+    uncompared = control_ref.not_applicable(r, text)
+    present = tried["note"] if tried.get("result") == control_ref.ALSO_PRESENT and not uncompared else ""
     return {"verdict": verdict,
             "reproduction": "proven" if proven and all(p["result"] == "pass" for p in proven) else "not-verified",
-            "control": tried["control"]["result"] if tried else "not-run",
+            "control": control_ref.NOT_APPLICABLE if uncompared else tried["control"]["result"] if tried else "not-run",
+            **({"control_reason": uncompared} if uncompared else {}),
             "suspect": "\n".join([*told("cause"), *(f"Culprit: {claim}" for claim in told("culprit")),
                                   *([f"Culprit: {named}"] if named else [])]),
             "tried": [*ladder.tried(r), *told("tried"), *([seen["said"]] if seen else [])],

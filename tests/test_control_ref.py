@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 
 from support import PLUGIN, remembered
-from test_investigate import BUG, CONTRACT, DIAGNOSIS, FIXED, INTENT, REPRO, TEST_GREET, Investigation
+from test_investigate import BUG, DIAGNOSIS, ENDINGS, FIXED, INTENT, REPRO, TEST_GREET, Investigation
 
 UNSETTLED = "\n## Culprit\nThe diff did not settle it: two changes touch greet().\n"
 NAMED = "\n## Culprit\n- greet() was changed to upper case (greet.py:2)\n"
@@ -249,6 +249,140 @@ class NamesTheCulprit(Controlled):
         text = (PLUGIN / "CONTEXT.md").read_text()
         for word in ("**Control ref**:", "**Culprit**:"):
             self.assertIn(word, text)
+
+
+NEW_FILE = "\n## Culprit\n- the greeting of the new screen is upper case (added.py:1)\n"
+BOTH_FILES = NEW_FILE + "- greet() was changed with it (greet.py:2)\n"
+WHY = "The new screen came after good."
+KEYS = {"verdict", "reproduction", "control", "suspect", "tried", "evidence", "notes"}
+
+
+class NotApplicable(Controlled):
+    """`good` and `older` have no `added.py`: a Culprit in it alone was not there to compare (live-trial-1-fixes 07)."""
+
+    def says(self, *lines, culprit=NEW_FILE, verdict="fix"):
+        head = "".join(f"{line}\n" for line in (f"Verdict: {verdict}", *lines))
+        self.diagnose(DIAGNOSIS.replace("Verdict: fix\n", head) + culprit)
+
+    def assert_control(self, value, reason=None):
+        found = self.wait()
+        self.assertEqual((found["control"], found.get("control_reason")), (value, reason))
+        self.assertEqual(set(found), KEYS | ({"control_reason"} if reason else set()))
+        return found
+
+    def test_a_ref_without_the_culprits_files_is_proposed_as_not_applicable(self):
+        self.passed()
+        self.says()
+        code, out = self.check()
+        self.assertEqual(code, 1, out)
+        for words in ("good", "added.py", "Control: not applicable, <", "Control: applicable, <"):
+            self.assertIn(words, out)
+
+    def test_the_result_has_the_value_and_the_runs_reason(self):
+        self.passed()
+        self.says(f"Control: not applicable, {WHY}")
+        code, out = self.check()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.assert_control("not-applicable", WHY)["reproduction"], "proven")
+
+    def test_until_the_run_answers_the_result_says_what_is_missing_and_never_passed(self):
+        self.passed()
+        self.says()
+        found = self.wait()
+        self.assertEqual(found["control"], "not-applicable")
+        self.assertIn("added.py", found["control_reason"])
+
+    def test_the_run_may_say_that_the_ref_has_the_feature_all_the_same(self):
+        self.passed()
+        self.says("Control: applicable, greet() was there, in another file.")
+        code, out = self.check()
+        self.assertEqual(code, 0, out)
+        self.assert_control("passed")
+
+    def test_a_ref_with_the_files_is_as_before(self):
+        self.passed()
+        self.says(culprit=NAMED)
+        self.assertEqual(self.check()[0], 0)
+        self.assert_control("passed")
+        self.says(f"Control: not applicable, {WHY}", culprit=NAMED)
+        code, out = self.check()
+        self.assertEqual(code, 1, out)
+        self.assertIn("Control: not applicable", out)
+        self.assert_control("passed")
+
+    def test_with_some_of_the_files_there_nobody_asks_and_the_run_may_say_it(self):
+        self.passed()
+        self.says(culprit=BOTH_FILES)
+        self.assertEqual(self.check()[0], 0)
+        self.assert_control("passed")
+        self.says(f"Control: not applicable, {WHY}", culprit=BOTH_FILES)
+        self.assertEqual(self.check()[0], 0)
+        self.assert_control("not-applicable", WHY)
+
+    def test_it_is_not_also_present_either(self):
+        self.ready()
+        self.assertEqual(self.prove(good="older")[0], 0)
+        self.tidy()
+        self.says(f"Control: not applicable, {WHY}")
+        self.assertEqual(self.check()[0], 0)
+        self.assertNotIn("also present", self.assert_control("not-applicable", WHY)["notes"])
+
+    def test_a_check_that_could_not_load_there_had_nothing_to_compare(self):
+        self.ready()
+        self.r.write("test_greet.py", "import added\n" + TEST_GREET)
+        self.assertEqual(self.prove()[0], 0)
+        self.assertEqual(self.row()["control"]["result"], "not-run")
+        self.says(f"Control: not applicable, {WHY}")
+        self.assert_control("not-applicable", WHY)
+
+    def test_a_control_ref_that_was_never_run_stays_not_run(self):
+        self.ready()
+        self.says()
+        self.assert_control("not-run")
+        self.assertEqual(self.prove(cmd="python3 -c \"print('Ran 1 tests')\"")[0], 0)  # it does not fail on deployed
+        self.assert_control("not-run")
+
+    def test_the_line_is_written_once_and_with_a_reason(self):
+        self.passed()
+        for lines in (("Control: not applicable",), ("Control: applicable",), ("Control: not applicable, ",),
+                      (f"Control: not applicable, {WHY}", "Control: applicable, it is there.")):
+            with self.subTest(lines=lines):
+                self.says(*lines)
+                code, out = self.check()
+                self.assertEqual(code, 1, out)
+                self.assertIn("Control: not applicable, <", out)
+                self.assertEqual(self.wait()["control"], "not-applicable")
+
+    def test_the_cold_read_covers_the_line(self):
+        self.passed()
+        self.says("Control: applicable, greet() was there, in another file.")
+        self.cold_read()
+        self.says(f"Control: not applicable, {WHY}")
+        code, out = self.owner("go")
+        self.assertEqual(code, 1, out)
+        self.assertIn("changed after the plan-reviewer read it", out)
+
+    def test_the_handoff_says_that_nothing_was_compared(self):
+        self.passed()
+        self.says(f"Control: not applicable, {WHY}", verdict="not-code")
+        self.cold_read()
+        self.assertEqual(self.owner("go", "seen")[0], 0)
+        self.assertEqual(self.result().get("control_reason"), WHY)
+        handoff = self.r.run_dir / "handoff.md"
+        handoff.write_text(ENDINGS["not-code"])
+        code, out = self.r.h("done", "ABC-1")
+        self.assertEqual(code, 1, out)
+        self.assertIn("nothing was compared", out)
+        handoff.write_text(ENDINGS["not-code"] + f"- The control is not applicable, nothing was compared: {WHY}\n")
+        code, out = self.r.h("done", "ABC-1")
+        self.assertEqual(code, 0, out)
+
+    def test_the_docs_have_the_words(self):
+        for doc, words in (("autopilot/SKILL.md", ("`not-applicable`", "`control_reason`")),
+                           ("build/references/investigate.md", ("Control: not applicable, <", "nothing was compared"))):
+            text = (PLUGIN / "skills" / doc).read_text()
+            for word in words:
+                self.assertIn(word, text)
 
 
 if __name__ == "__main__":
