@@ -21,6 +21,7 @@ import ci_pass
 import ci_proofs
 import core
 import docs_pass
+import hotfix
 import owner_fix
 import owner_token
 import recheck
@@ -127,14 +128,16 @@ def view_pr(claimed: core.Run) -> dict:
     return json.loads(p.stdout)
 
 
-def pr_problems(key: str, pr: dict, config: dict, base: str) -> list[str]:
-    """Why the PR the run names is not this ticket's PR onto the base."""
-    own, hotfix = config["repo"]["branch_prefix"] + key.lower(), f"hotfix/{key}"
+def pr_problems(key: str, pr: dict, trusted: Trusted) -> list[str]:
+    """Why the PR the run names is not this ticket's PR onto the base, or a Hotfix's onto a release branch."""
+    own, target = trusted.config["repo"]["branch_prefix"] + key.lower(), pr["baseRefName"]
     out = []
-    if pr["headRefName"] not in (own, hotfix):
+    if pr["headRefName"] not in (own, f"hotfix/{key}"):
         out.append(f"the PR's branch is {pr['headRefName']}, not {own}: it is not this ticket's PR")
-    elif pr["headRefName"] == own and pr["baseRefName"] != base:
-        out.append(f"the PR targets {pr['baseRefName']}, not {base}")
+    elif target != trusted.base and pr["headRefName"] == own:
+        out.append(f"the PR targets {target}, not {trusted.base}")
+    elif target != trusted.base:
+        out += filter(None, [hotfix.target_problem(trusted.config, target, trusted.where)])
     if pr["state"] == "CLOSED":
         out.append("the PR is closed")
     return out
@@ -198,9 +201,10 @@ def overstated(r: core.Run, c: Candidate, found: dict, head: str) -> list[dict]:
     return out
 
 
-def check_head(claimed: core.Run | None, c: Candidate, head: str, base_sha: str, body: str,
+def check_head(claimed: core.Run | None, c: Candidate, head: str, base_sha: str, fork: str, body: str,
                claims: replay.Claims, settled: dict[str, dict] | None = None) -> tuple[dict, list[str]]:
-    """Decide everything that needs no model, on fresh worktrees of the PR head and of where it left the base.
+    """Decide everything that needs no model, on fresh worktrees of the PR head and of `fork`, where it left the
+    branch it targets. The contract on the base counts, also for a Hotfix: `base_sha` is that base's newest commit.
 
     CI calls it with no run folder (`claimed` None) and with the Proofs the PR lists (`ci.py`); `settled` are those
     with nothing to replay there. Returns (the Verification's `checks`, `proofs`, `test_count`, `extra` and `gates`, problems).
@@ -209,7 +213,7 @@ def check_head(claimed: core.Run | None, c: Candidate, head: str, base_sha: str,
     names = [name for name in CHECKS if (c.config["commands"].get(name) or "").strip()]
     if not names:
         return found, ["no check commands are configured on the base"]
-    fork, ad = core.git(c.main, "merge-base", head, base_sha), core.adapter(c)
+    ad = core.adapter(c)
     c.set(base_sha=fork)  # what an adapter hook measures the change from
     ev = recheck.Evidence(c.key, head, fork, body, recheck.contracts(c.main, c.key, base_sha),
                           recheck.claimed_contract(claimed) if claimed else "")
@@ -240,10 +244,10 @@ def check_head(claimed: core.Run | None, c: Candidate, head: str, base_sha: str,
     return found, failed + fewer + unproven + broken + refused
 
 
-def finish_head(claimed: core.Run, c: Candidate, head: str, base_sha: str, body: str, claims: replay.Claims,
+def finish_head(claimed: core.Run, c: Candidate, head: str, base_sha: str, fork: str, body: str, claims: replay.Claims,
                 passed: ci_pass.Pass) -> tuple[dict, list[str]]:
     """The same answer as `check_head`, when a CI run has decided most of it: only what CI could not do is done here."""
-    fork, ad = core.git(c.main, "merge-base", head, base_sha), core.adapter(c)
+    ad = core.adapter(c)
     c.set(base_sha=fork)
     ev = recheck.Evidence(c.key, head, fork, body, recheck.contracts(c.main, c.key, base_sha),
                           recheck.claimed_contract(claimed))
@@ -255,14 +259,10 @@ def finish_head(claimed: core.Run, c: Candidate, head: str, base_sha: str, body:
     return {**passed.found(c.config), "proofs": rows, "gates": passed.gates() + gates}, unproven + refused
 
 
-def docs_problems(main: Path, config: dict, pr: dict, body: str) -> list[str]:
-    """The docs pass on the PR's own diff, from where it left the branch it targets. That is the base, except for a
-    Hotfix, whose release branch holds commits that are not the run's.
-    """
+def docs_problems(main: Path, config: dict, head: str, fork: str, body: str) -> list[str]:
+    """The docs pass on the PR's own diff."""
     if docs_pass.watch(config) == {}:
         return []
-    head = pr["headRefOid"]
-    fork = core.git(main, "merge-base", head, tip(main, config["repo"]["remote"], pr["baseRefName"]))
     return docs_pass.problems(config, main, head, stale_base.changed(main, fork, head), body)
 
 
@@ -423,7 +423,8 @@ def cmd_verify(a) -> int:
         return check_claim(r, store, bool(a.dismiss))
 
 
-def decide_head(r: core.Run, c: Candidate, pr: dict, base: str, base_sha: str, body: str) -> tuple[dict, list[str], dict]:
+def decide_head(r: core.Run, c: Candidate, pr: dict, base: str, base_sha: str, fork: str,
+                body: str) -> tuple[dict, list[str], dict]:
     """The checks and the replay, from a CI run whose pass counts, or done here. The last part says which it was."""
     head, problems = pr["headRefOid"], []
     try:
@@ -433,11 +434,11 @@ def decide_head(r: core.Run, c: Candidate, pr: dict, base: str, base_sha: str, b
     passed, why = ci_pass.find(c.main, c.config, pr, base, base_sha)
     if passed:
         print(f"CI passed on {head[:12]}, so its checks and replay count: {passed.url}")
-        found, wrong = finish_head(r, c, head, base_sha, body, claims, passed)
+        found, wrong = finish_head(r, c, head, base_sha, fork, body, claims, passed)
         return found, problems + wrong, {"url": passed.url, "harness": passed.record["harness"]}
     if why:
         print(f"CI does not count: {why}. The checks and the replay run here")
-    found, wrong = check_head(r, c, head, base_sha, body, claims)
+    found, wrong = check_head(r, c, head, base_sha, fork, body, claims)
     return found, problems + wrong, {"why": why} if why else {}
 
 
@@ -449,7 +450,8 @@ def check_claim(r: core.Run, store: Path, dismissed: bool) -> int:
             print(f"{r.key} has not claimed done: its next claim is checked with this answer")
             return 0
         raise core.Fail(f"{r.key} has not claimed done (status {status or '-'}): there is no claim to verify")
-    config, base, base_sha, source, differs = base_config(r.main, r.config)
+    trusted = base_config(r.main, r.config)
+    config, base, base_sha, source, differs = trusted
     pr = view_pr(r)
     head = pr["headRefOid"]
     if status == "work" and head != returned:
@@ -457,7 +459,7 @@ def check_claim(r: core.Run, store: Path, dismissed: bool) -> int:
             print(f"The PR has moved on from {returned[:12]}: {r.key}'s next claim is checked with this answer")
             return 0
         raise core.Fail(f"{r.key} has not claimed done again since the Verifier sent it back at {returned[:12]}")
-    refused, own, errors, found, reviews = pr_problems(r.key, pr, config, base), [], [], {}, []
+    refused, own, errors, found, reviews = pr_problems(r.key, pr, trusted), [], [], {}, []
     false_claims: list[dict] = []
     body, ci = ci_proofs.strip(pr.get("body") or ""), {}
     print(f"VERIFY {r.key} {pr['url']} at {head[:12]} · checks from {source}")
@@ -469,11 +471,16 @@ def check_claim(r: core.Run, store: Path, dismissed: bool) -> int:
         pushed = core.fetch(r.main, remote, pr["headRefName"])
         if pr["state"] == "OPEN" and pushed != head:  # a PR in another repo, or a push a moment ago
             refused = [f"the PR head is not {remote}/{pr['headRefName']} ({pushed[:12] or 'missing'})"]
-    moved = None
+    moved, target, target_sha, fork = None, base, base_sha, ""
     if not refused:
         if core.git_run(r.main, "cat-file", "-e", f"{head}^{{commit}}").returncode:
             raise core.Usage(f"cannot fetch the PR head {head[:12]}")
         moved = stale_base.of_pr(r.main, r.key, pr, base, base_sha, f"{config['repo']['remote']}/{base}")
+        if pr["baseRefName"] != base:  # a Hotfix: its release branch holds commits that are not the run's
+            target, target_sha = pr["baseRefName"], tip(r.main, config["repo"]["remote"], pr["baseRefName"])
+        fork = core.git(r.main, "merge-base", head, target_sha)
+        if target != base:
+            print(f"MEASURED from {target} at {fork[:12]}, the branch this Hotfix targets")
     stale = bool(moved and moved.stale)
     if stale:  # the code has to change anyway, so no check, Proof or reviewer is spent on it
         own = stale_base.problems(moved)
@@ -484,21 +491,21 @@ def check_claim(r: core.Run, store: Path, dismissed: bool) -> int:
         if moved and moved.commits:
             print(f"BASE moved {stale_base.count(moved.commits)} since the run left it, no overlap")
         c = Candidate(r, config, store)
-        found, own, ci = decide_head(r, c, pr, base, base_sha, body)
+        found, own, ci = decide_head(r, c, pr, base, base_sha, fork, body)
         found["reproductions"], unseen = owner_fix.verify(r, c, pr["url"], head)
         own += unseen
         false_claims = overstated(r, c, {**found, "base_sha": base_sha}, head)
-        own += docs_problems(r.main, config, pr, body)  # also when a CI pass counts: CI does not ask it
+        own += docs_problems(r.main, config, head, fork, body)  # also when a CI pass counts: CI does not ask it
         own += replay.body_problems(body, found["proofs"])
         own += owner_fix.body_problems(body, {row["fix"]: row["result"] for row in found["reproductions"]
                                               if row["result"] in owner_fix.SAY})
-        reviews, filed, errors = verifier_reviews.review_head(r, c, head, base_sha)
+        reviews, filed, errors = verifier_reviews.review_head(r, c, head, base_sha, fork)
         own += filed
     results, proofs, gates = found.get("checks", []), found.get("proofs", []), found.get("gates", [])
     problems, said = refused + own + errors, claimed_checks(r)
     record = {
-        "ticket": r.key, "head": head, "pr": pr["url"], "base": base, "base_sha": base_sha, "config": source,
-        "config_differs": differs, "ci": ci,
+        "ticket": r.key, "head": head, "pr": pr["url"], "base": target, "base_sha": target_sha, "fork": fork,
+        "config": source, "config_differs": differs, "ci": ci,
         "base_moved": {"commits": moved.commits, "overlap": moved.overlap, "conflicts": moved.conflicts} if moved else {},
         "claim": {"status": status, "checks": said}, "overstated": false_claims, "checks": results, "proofs": proofs,
         "reproductions": found.get("reproductions", []),

@@ -128,7 +128,7 @@ What runs learnt about moving through the app, kept in the main checkout's `.har
 _Avoid_: learnings, memory, tips
 
 **Hotfix**:
-A fix whose base is the deployed ref instead of main, because production lags main. It names where a fix lands, never the Incident itself.
+A fix whose base is the deployed ref instead of main, because production lags main. It names where a fix lands, never the Incident itself. Its PR targets a release branch, and the Verifier measures it from there, but only when `[release] branch_template` of the config it trusts can give that branch's name.
 _Avoid_: patch, urgent fix
 
 **Forward-port**:
@@ -198,11 +198,11 @@ The rule, in a repo that opts in with `[docs] watch`, that a change to watched c
 _Avoid_: docs waiver (a Waiver is about a risk item)
 
 **Verifier**:
-The harness process, not started by the run, that decides whether a run is delivered. Autopilot starts it when a run claims done; the owner starts it with `harness verify`. It takes the tree from the PR head and the check commands from the base (or from the Approved config when the base has none), runs each Proof's command again there, decides the test count, `[done] extra` and the adapter's done gates again, dispatches the reviewers the Lane requires itself, and reads the run folder only for the claim it is checking. It refuses a Stale base before all of that.
+The harness process, not started by the run, that decides whether a run is delivered. Autopilot starts it when a run claims done; the owner starts it with `harness verify`. It takes the tree from the PR head and the check commands from the base (or from the Approved config when the base has none), runs each Proof's command again there, decides the test count, `[done] extra` and the adapter's done gates again, dispatches the reviewers the Lane requires itself, and reads the run folder only for the claim it is checking. What it compares with is the commit where the PR left the base, or, for a Hotfix, its release branch. It refuses a Stale base before all of that.
 _Avoid_: auditor, second run
 
 **Verification**:
-The Verifier's record for one PR head: how far the base had moved, what the checks did there, what each replayed Proof did, how many tests ran there and on the base, what each adapter gate said, which items and gates are Run-attested, what the Verifier's own reviewers found, and pass or fail. The run's own reviews and its rejections do not count in it: only the owner dismisses a finding. It is kept under the owner's home, never in the repo. One that is missing, altered or about another head is never a pass.
+The Verifier's record for one PR head: the branch and the commit it was measured from, how far the base had moved, what the checks did there, what each replayed Proof did, how many tests ran there and on the base, what each adapter gate said, which items and gates are Run-attested, what the Verifier's own reviewers found, and pass or fail. The run's own reviews and its rejections do not count in it: only the owner dismisses a finding. It is kept under the owner's home, never in the repo. One that is missing, altered or about another head is never a pass.
 _Avoid_: verdict (that is a Diagnosis's conclusion), attestation
 
 **CI pass**:

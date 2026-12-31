@@ -214,12 +214,16 @@ class Verify(Claimed):
         self.assertIn("stale base", self.verify()[1])
 
     def test_a_hotfix_onto_a_release_branch_is_not(self):
+        with (self.r.main / ".harness" / "config.toml").open("a") as f:
+            f.write('\n[release]\nbranch_template = "release/{major}.{minor}"\n')
+        self.r.sh("git", "commit", "-q", "-am", "release branches")
         self.r.sh("git", "push", "-q", "origin", "main:refs/heads/release/1.4")
         move_base(self.r, "README.md")
         self.r.sh("git", "-C", str(self.r.root), "push", "-q", "origin", "HEAD:refs/heads/hotfix/ABC-1")
         self.gh(headRefName="hotfix/ABC-1", head="hotfix/ABC-1", baseRefName="release/1.4", base="release/1.4")
         self.assertNotIn("stale base", self.verify()[1])
         self.assertEqual(self.record()["base_moved"], {})
+        self.assertTrue(self.record()["checks"])
 
 
 if __name__ == "__main__":

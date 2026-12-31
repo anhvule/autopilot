@@ -30,7 +30,7 @@ disable-model-invocation: true
    - **Run the Verifier's checks in CI?** Offer this only for a solo repo, or a team repo whose `.harness/config.toml` is committed on the base, on GitHub, and only when no check command uses `{sim}`. It adds `.github/workflows/harness-verify.yml`: on each PR a run opens, GitHub runs the checks and replays the Proofs, with no secret. Say what it costs: the PR body then carries the Proof commands in a hidden block that anyone who can read the PR can read, and it uses Actions minutes. Recommend yes when the checks need no secret and no copied file. Without a clear yes, write nothing.
    - **Production investigation?** (optional; ask on first setup only, when `inspect` shows no config, or when the owner asks.) These feed `/harness:build --investigate`, and skipping all of them is fine:
      - **Deployed ref:** a command whose last output line is the tag, branch or sha in production. Without one, the owner passes `--deployed <ref>`.
-     - **Release branch:** the template a Hotfix PR targets, from `{ref}`, `{version}`, `{major}`, `{minor}` of the deployed ref's name (`release/{major}.{minor}`). Without one, the run asks.
+     - **Release branch:** the template a Hotfix PR targets, from `{ref}`, `{version}`, `{major}`, `{minor}` of the deployed ref's name (`release/{major}.{minor}`). Without one, the run asks, and the Verifier refuses the Hotfix.
      - **Probes:** read-only production reads, each a script that holds its own key. Offer the adapter's suggestion from `harness detect` (crash reports for iOS, logs for API; none for generic). Declare only a script that exists or that the owner says they will write; never ask for or write a key.
 4. **Write.**
    ```
