@@ -165,6 +165,11 @@ class Check(Recording):
                 code, out = self.record("check", "--crash", str(log), "--incident", str(path))
                 self.assertEqual(code, 2, out)
 
+    def test_an_earlier_recording_of_this_run_is_not_the_incident(self):
+        self.compare(self.recorded())
+        code, out = self.compare(self.recorded(), "recording-1.ips")
+        self.assertEqual(code, 2, out)
+
     def test_a_crash_log_is_apples(self):
         self.recorded()
         code, out = self.compare(self.evidence / "report.txt")
@@ -194,6 +199,12 @@ class Recorder(Recording):
         code, out = self.record("start")
         self.assertEqual(code, 1, out)
         self.assertIn("Error creating the image", out)
+
+    def test_a_device_with_two_screens_is_told_which(self):
+        self.assertEqual(self.record("start", "--display", "3")[0], 0)
+        self.assertEqual(self.record("stop")[0], 0)
+        calls = json.loads((self.r.main.parent / "simctl.json").read_text())["calls"]
+        self.assertIn("--display=3", next(call for call in calls if call[0] == "io"))
 
     def test_one_at_a_time_and_none_is_checked_while_it_runs(self):
         self.assertEqual(self.record("start")[0], 0)

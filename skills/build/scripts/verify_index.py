@@ -153,7 +153,9 @@ def why_not_replayed(row: dict, config: dict, ad, *, own_server: bool = False) -
     method = str(row.get("method", ""))
     base = method.split(":")[0]
     if not core.REPLAYS.get(base):
-        return f"a {base} result cannot be replayed"
+        seen = row.get("deployed") or {}
+        return f"a {base} result cannot be replayed" + (
+            f"; what the script said of the recording is in {seen['log']}" if seen.get("recording") else "")
     cmd = row.get("replay") or row.get("cmd") or ""
     if not cmd:
         return "" if base == "static" else "only an evidence file was recorded, with no command to replay"

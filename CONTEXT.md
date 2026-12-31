@@ -33,7 +33,7 @@ The copy of a Team repo's harness config the Verifier checks with: signed into t
 _Avoid_: config backup, config snapshot
 
 **Gate file**:
-A file in the run folder that a gate reads and only a harness command writes: the state file, the review records, the Proof rows, the checks result, the others in `gate_guard.GATE_FILES`, and those each adapter names in `gate_files` (the design review's result, the contract diff). The guard refuses a hand edit of one. That stops a fallible run; the Verifier does not trust these files either way.
+A file in the run folder that a gate reads and only a harness command writes: the state file, the review records, the Proof rows, the checks result, the others in `gate_guard.GATE_FILES`, and those each adapter names in `gate_files` (the design review's result, the contract diff, the last recording). The guard refuses a hand edit of one. That stops a fallible run; the Verifier does not trust these files either way.
 _Avoid_: evidence file, protected file
 
 **Wave**:
@@ -90,6 +90,10 @@ _Avoid_: RCA, investigation report, findings
 **Reproduction**:
 The acceptance item that captures an Incident as a check, proven only when it fails on the deployed ref and passes on the fixed tree; one that never failed is not verified. An owner `fix` has one too, for each fix: a check that fails on the PR head the owner saw when they minted the token, and passes after the fix. The Verifier runs that one again on both commits. An Incident's earlier failure is still the run's word.
 _Avoid_: repro test, regression test
+
+**Recording check**:
+A script's comparison of a crash recorded on the run's simulator with the Incident (`harness ios record check`). It passes only when the crash log's time is inside the recording and the top frames of the app's own code are the Incident's. Other frames are a different Incident, never a pass. A `sim` Reproduction rests on one, and is Run-attested.
+_Avoid_: crash proof, video proof
 
 **Verdict**:
 A Diagnosis's conclusion, exactly one of: fix (the cause is in this repo), not-code (config, infra, data or a third party; no PR), cannot-reproduce, or elsewhere (the cause is in another repo or needs several tickets).

@@ -315,11 +315,12 @@ def result(r) -> dict:
         return [BULLET.sub("", claim) for claim in claims(parts.get(name, ""))]
 
     named, proven = culprit(text)[0], reproductions(r)[1]
+    seen = core.adapter(r).recorded_crash(r)
     return {"verdict": verdict,
             "reproduction": "proven" if proven and all(p["result"] == "pass" for p in proven) else "not-verified",
             "control": "not-run",
             "suspect": "\n".join([*told("cause"), *([f"Culprit: {named}"] if named else [])]),
-            "tried": told("tried"),
+            "tried": [*told("tried"), *([seen["said"]] if seen else [])],
             "evidence": [str(p) for p in sorted((r.dir / "evidence").rglob("*")) if p.is_file() and p.name != ".DS_Store"],
             "notes": parts.get("notes", "").strip()}
 
@@ -440,7 +441,24 @@ def check_reproduction_args(r, a, method: str) -> None:
         refused.append(f"no deployed ref: `harness init {r.key} --deployed <ref>`")
     if refused:
         raise core.Fail("; ".join(refused))
-    check_command(a, method, "the deployed ref")
+    if not by_recording(a, method):
+        check_command(a, method, "the deployed ref")
+
+
+def by_recording(a, method: str) -> bool:
+    """Whether this Reproduction rests on a recorded crash: a `sim` item has no command to run on two trees."""
+    return method == "sim" and a.result == "pass" and not a.cmd and not a.forward_port
+
+
+def recorded_on_deployed(r) -> dict:
+    """The half of a `sim` Reproduction on the deployed ref, from the script that checked the recording."""
+    seen = core.adapter(r).recorded_crash(r)
+    if not seen:
+        raise core.Fail("a [sim] Reproduction needs a recording of the crash that a script has checked "
+                        f"(iOS: `harness ios record start|stop|check {r.key}`)")
+    if seen["why"]:
+        raise core.Fail(f"the recording does not show the Incident: {seen['why']}")
+    return {"sha": seen["sha"], "log": seen["log"], "recording": seen["recording"], "carried": []}
 
 
 def check_command(a, method: str, where: str) -> None:

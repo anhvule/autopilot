@@ -68,7 +68,8 @@ except Exception as e:  # an adapter that cannot load is an environment error, n
 TICKET_RE = re.compile(r"^[A-Za-z][A-Za-z0-9]*-[0-9]+$")
 SLUG_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+){0,3}$")
 # Files the harness itself writes in `verify/`: never evidence for an item.
-HARNESS_RECORDS = {"proofs.jsonl", "INDEX.md", "checks.json", "flaky.jsonl", "forward-port.jsonl", "owner-fix.jsonl"}
+HARNESS_RECORDS = {"proofs.jsonl", "INDEX.md", "checks.json", "flaky.jsonl", "forward-port.jsonl", "owner-fix.jsonl",
+                   "recording.json"}
 EVIDENCE_METHODS = {"sim", "mock", "tx", "device"}  # a pass needs an evidence file
 NEEDS_TAGS = ("[device]", "[product]", "[approval]", "[risk]")
 
@@ -1147,6 +1148,8 @@ def cmd_prove(a) -> int:
     class_note, capped = "", None
     cites, calls = [], None
     deployed, unseen = None, ""
+    if a.reproduction and diagnosis.by_recording(a, base_method):
+        deployed = diagnosis.recorded_on_deployed(r)
     # With --cmd the run may turn into a pass, so its citations are checked before it starts.
     if base_method == "static" and (a.cmd or result == "pass"):
         cites = cited_lines(r.root, a.note or "")
@@ -1246,7 +1249,8 @@ def cmd_prove(a) -> int:
     if deployed:
         carried = f" with {', '.join(deployed['carried'])}" if deployed["carried"] else ""
         seen = failure_evidence(Path(deployed["log"]).read_text())
-        print(f"DEPLOYED {deployed['sha'][:12]} exit {deployed['exit']}{carried} · {seen} → {deployed['log']}")
+        how = "recorded" if "recording" in deployed else f"exit {deployed['exit']}"
+        print(f"DEPLOYED {deployed['sha'][:12]} {how}{carried} · {seen} → {deployed['log']}")
     if capped:
         write_needs_you(r, *capped)
         return 3
