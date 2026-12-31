@@ -1,0 +1,60 @@
+{
+  "version": 1,
+  "tickets": [
+    {
+      "id": "IOS-1",
+      "repo": "ios",
+      "title": "Add a greeting",
+      "status": "blocked",
+      "detail": "IOS-1 needs you: pick a colour",
+      "pr": "https://x/7",
+      "usage": {
+        "tokens": 1200000,
+        "seconds": 5400
+      },
+      "question": {
+        "mark": "0190eb83c199",
+        "verb": "clear",
+        "label": "Clear the wait"
+      }
+    },
+    {
+      "id": "IOS-2",
+      "repo": "ios",
+      "status": "blocked",
+      "detail": "IOS-2 needs you: TEST_FAIL 3 in a row. Last evidence: boom",
+      "question": {
+        "mark": "135f08147306",
+        "verb": "clear",
+        "label": "Allow one more try"
+      }
+    },
+    {
+      "id": "IOS-3",
+      "repo": "ios",
+      "status": "lost",
+      "detail": "IOS-3 lost: agent gone before a PR"
+    },
+    {
+      "id": "IOS-4",
+      "repo": "ios",
+      "status": "delivered",
+      "verdict": "not-code"
+    }
+  ],
+  "refusals": [
+    {
+      "id": "IOS-9",
+      "reasons": [
+        "no-repo"
+      ]
+    }
+  ],
+  "requests": [
+    {
+      "id": "IOS-8",
+      "asked_at": "2026-12-29T23:40:00+08:00",
+      "waits_for": "repo-cap-ios"
+    }
+  ]
+}
