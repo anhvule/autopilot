@@ -154,10 +154,35 @@ class Proposed(AppNotes):
             ("Edit", {"file_path": str(self.path), "old_string": "", "new_string": LEARNT}),
             ("Bash", {"command": "echo '- tap twice' >> .harness/app-notes.md"}),
             ("Bash", {"command": f"cp task/ABC-1/diagnosis.md {self.path}"}),
+            ("Bash", {"command": "rm .harness/app-notes.md"}),
         ):
             code, said = self.r.guard(tool, call)
             self.assertEqual(code, 2, f"{tool} {call}: {said}")
             self.assertIn('harness owner-token <T> app-notes "<their words>"', said)
+
+    def test_a_path_the_guard_cannot_read_is_refused_too(self):
+        self.to_gate()
+        code, said = self.r.guard("Bash", {"command": 'echo "- tap twice" >> "$MAIN/.harness/app-notes.md"'})
+        self.assertEqual(code, 2, said)
+        self.assertIn(".harness/app-notes.md", said)
+
+    def test_with_no_run_at_work_the_file_is_the_owners_to_edit(self):
+        code, said = self.r.guard("Write", {"file_path": str(self.path), "content": KEPT})
+        self.assertEqual(code, 0, said)
+
+    def test_a_redirect_sends_the_notes_back_with_the_diagnosis(self):
+        self.to_gate()
+        self.assertEqual(self.r.token("app-notes", "yes")[0], 0)
+        self.assertEqual(self.owner("redirect", "look at the web app")[0], 0)
+        code, out = self.keep()
+        self.assertEqual(code, 2, out)
+        self.assertIn("has not shown", out)
+        self.assertFalse(self.path.exists())
+        # The next gate shows them again, and the token is still the owner's word for those notes.
+        self.assertEqual(self.r.h("wait", "ABC-1", "owner", "diagnosis")[0], 3)
+        code, out = self.keep()
+        self.assertEqual(code, 0, out)
+        self.assertIn(LEARNT, self.path.read_text())
 
     def test_a_run_cannot_keep_them_without_the_owner(self):
         self.to_gate()
