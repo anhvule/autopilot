@@ -3958,5 +3958,160 @@ class Investigate(unittest.TestCase):
             self.assertIn(text, doc)
 
 
+class Marked(unittest.TestCase):
+    """A ready ticket whose notes say `- kind: investigate` waits for `start --investigate` (bug-reproduction 06)."""
+    call, ISSUE, CRASH = Start.call, Investigate.ISSUE, Investigate.CRASH
+    start, once, rec, sent, kept, state = (Investigate.start, Investigate.once, Investigate.rec, Investigate.sent,
+                                           Investigate.kept, Investigate.state)
+    DONE, REFUSED = 0, 1
+    NOTES = "\nOwner's notes\n- agent: ready\n- kind: investigate\n"
+    WAITS = "autopilot start ABC-1 --investigate --evidence <dir>"
+
+    def setUp(self):
+        Investigate.setUp(self)
+        self.plain = self.d.tickets
+        self.d.tickets = [ticket(1, id="ABC-1", team="", description=READY_BODY + self.NOTES)]
+
+    def configure(self, cap):
+        (ap.home() / "config.toml").write_text(f'owner = "me"\n[repos.ios]\npath = "{self.r.main}"\nprefix = "ABC"\ncap = {cap}\n')
+
+    def shown(self):
+        code, out, err = self.call("status", "--json")
+        self.assertEqual((code, err), (0, ""))
+        return json.loads(out)
+
+    def untouched(self):
+        """Nothing was started, and nobody was told."""
+        log = ap.home() / "events.log"
+        self.assertEqual((self.rec(), self.sent(), self.d.notes, self.d.tracker.started, self.d.approved), ({}, [], [], [], {}))
+        self.assertEqual((self.d.terminal.started, log.read_text() if log.exists() else ""), ([], ""))
+
+    # a pass
+    def test_a_pass_leaves_it_alone_and_tells_nobody_with_and_without_a_free_cap(self):
+        for cap in (1, 0):
+            with self.subTest(cap=cap):
+                self.configure(cap)
+                for _ in range(2):
+                    said = self.once()
+                    self.assertIn("ABC-1", said)
+                    self.assertIn(self.WAITS, said)
+                    self.assertNotIn("not picked up", said)
+                    self.untouched()
+                # A reader that does not know the marker sees nothing of it, and the same version.
+                self.assertEqual(self.shown(), {"version": 1, "tickets": [], "refusals": []})
+
+    def test_a_dry_run_names_it_and_says_what_it_waits_for(self):
+        said = self.once("--dry-run")
+        self.assertRegex(said, rf"(?m)^ABC-1 .*`kind: investigate`.*{re.escape(self.WAITS)}")
+        self.assertNotIn("would pick up", said)
+        self.untouched()
+
+    def test_one_that_is_not_ready_is_refused_as_any_other(self):
+        self.d.tickets = [{**self.d.tickets[0], "blocked_by": [{"id": "ABC-9", "state_type": "started"}]}]
+        self.once()
+        self.assertEqual(self.d.notes, ["not picked up ABC-1 [blocked-by-ABC-9]"])
+
+    def test_work_that_is_there_already_is_adopted_as_before(self):
+        self.assertEqual(self.r.h("init", "ABC-1", "--investigate", "--deployed", self.r.sh("git", "rev-parse", "HEAD"))[0], 0)
+        self.once()
+        self.assertEqual(self.rec()["status"], "adopted")
+
+    # the start
+    def test_start_with_evidence_starts_the_investigation_and_a_later_pass_keeps_it_one(self):
+        self.assertIn("as an investigation", self.start())
+        self.once()
+        [typed] = self.sent()
+        self.assertRegex(typed, r"\A/harness:build ABC-1 --investigate --evidence \S+\Z")
+        self.assertEqual((self.rec()["status"], self.d.approved), ("dispatched", {}))
+        code, out = self.r.h("init", *typed.split()[1:])
+        self.assertEqual(code, 0, out)
+        self.once()
+        self.assertEqual((self.rec()["status"], self.state("kind"), self.sent()), ("running", "investigate", []))
+        self.assertTrue(self.rec()["evidence"])
+
+    def test_it_waits_at_a_full_cap_as_a_request_and_is_then_an_investigation(self):
+        self.configure(0)
+        self.start()
+        self.once()
+        self.assertEqual((self.shown()["requests"][0]["waits_for"], self.sent(), self.d.notes), ("repo-cap-ios", [], []))
+        self.configure(1)
+        self.once()
+        self.assertIn("--investigate --evidence", self.sent()[0])
+
+    def test_start_without_investigate_is_refused_and_names_the_marker(self):
+        code, out, err = self.call("start", "ABC-1")
+        self.assertEqual((code, out), (self.REFUSED, ""))
+        self.assertRegex(err, r"\A[^\n]+\n\Z")
+        self.assertIn("[kind-is-investigate]", err)
+        self.assertIn("--investigate --evidence <dir>", err)
+        self.assertEqual((ap.requests(), self.kept()), ({}, []))
+        self.once()
+        self.untouched()
+
+    def test_a_request_made_before_the_ticket_was_marked_ends_with_the_reason(self):
+        marked, self.d.tickets = self.d.tickets, self.plain
+        (ap.home() / "PAUSE").touch()
+        self.assertEqual(self.call("start", "ABC-1")[0], self.DONE)
+        (ap.home() / "PAUSE").unlink()
+        self.d.tickets = marked
+        self.once()
+        self.assertEqual((self.rec(), self.sent(), ap.requests()), ({}, [], {}))
+        self.assertEqual(self.d.notes, ["not picked up ABC-1 [kind-is-investigate]"])
+        self.assertEqual(self.shown()["refusals"], [{"id": "ABC-1", "reasons": ["kind-is-investigate"]}])
+        self.once()  # it waits on, and the reason stays where whoever asked looks
+        self.assertEqual((self.sent(), len(self.d.notes)), ([], 1))
+        self.assertEqual(self.shown()["refusals"], [{"id": "ABC-1", "reasons": ["kind-is-investigate"]}])
+
+    def test_once_its_evidence_is_kept_everything_is_as_before(self):
+        """Asked for with evidence, refused, and ready later: a pass takes it by itself, and a plain `start` may ask."""
+        marked = self.d.tickets
+        self.start()
+        self.d.tickets = [{**marked[0], "description_history": Start.MATE}]
+        self.once()
+        self.assertEqual((self.rec(), self.sent()), ({}, []))
+        self.d.tickets = marked
+        code, out, err = self.call("start", "ABC-1")
+        self.assertEqual((code, err), (self.DONE, ""))
+        self.assertIn("as an investigation", out)
+        self.once()
+        self.assertIn("--investigate --evidence", self.sent()[0])
+
+    def test_when_a_reset_ends_the_investigation_it_waits_again(self):
+        """Without the marker the next pass would start it as an ordinary build."""
+        self.start()
+        self.once()
+        self.assertIn("--investigate", self.sent()[0])
+        ledger = ap.Ledger(self.path)
+        ledger.tickets["ABC-1"].update(status="delivered", verdict="not-code")
+        ledger.save()
+        self.call("reset", "ABC-1")
+        self.d.terminal.windows.clear()
+        self.d.notes.clear()
+        self.assertEqual(self.kept(), [])
+        self.assertIn(self.WAITS, self.once())
+        self.assertEqual((self.rec(), self.sent(), self.d.notes), ({}, [], []))
+
+    def test_a_kind_it_does_not_know_is_refused_in_every_path(self):
+        self.d.tickets = [ticket(1, id="ABC-1", team="", description=READY_BODY + "\nOwner's notes\n- agent: ready\n- kind: investigat\n")]
+        self.assertIn("[kind-is-investigat]", self.call("start", "ABC-1")[2])
+        self.assertIn("[kind-is-investigat]", self.start(code=self.REFUSED))
+        self.assertEqual((ap.requests(), self.kept()), ({}, []))
+        self.once()
+        self.assertEqual((self.rec(), self.sent(), self.d.notes), ({}, [], ["not picked up ABC-1 [kind-is-investigat]"]))
+
+    def test_the_docs_say_what_the_marker_is_and_who_writes_it(self):
+        doc = (ap.PLUGIN / "skills" / "autopilot" / "SKILL.md").read_text()
+        part = doc.split("- **An investigation from a program**")[1].split("\n- **")[0]
+        for text in ("`- kind: investigate`", "Owner's notes", "writes it when it creates the ticket", "`kind-is-investigate`",
+                     "`run --dry-run`"):
+            self.assertIn(text, part)
+        self.assertNotIn("so ask in the same moment", doc)  # the marker closed that gap
+        glossary = (ap.PLUGIN / "CONTEXT.md").read_text()
+        self.assertIn("**Investigate marker**", glossary)
+        self.assertIn("`- kind: investigate`", glossary.split("**Investigate marker**")[1].split("\n\n")[0])
+        self.assertIn("- kind: investigate", (ap.PLUGIN / "docs" / "REPO_OVERVIEW.md").read_text())
+        self.assertIn("kind: investigate", ap.__doc__)
+
+
 if __name__ == "__main__":
     unittest.main()

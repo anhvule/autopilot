@@ -53,5 +53,61 @@ class OwnersEdit(unittest.TestCase):
                          {"agent": "retry"})
 
 
+class InvestigateMarker(unittest.TestCase):
+    """`- kind: investigate` in the Owner's notes (bug-reproduction 06)."""
+    BODY = json.loads((FIXTURES / "ready.json").read_text())
+
+    def setUp(self):
+        from importlib import util
+        spec = util.spec_from_file_location("trigger", TRIGGER)
+        self.m = util.module_from_spec(spec)
+        spec.loader.exec_module(self.m)
+
+    def ticket(self, *lines, **more):
+        return {**self.BODY, "description": self.BODY["description"] + "".join(f"{line}\n" for line in lines), **more}
+
+    def check(self, *lines, **more):
+        ok, reason, notes = self.m.check(self.ticket(*lines, **more), "u-owner", files=False)
+        return ok, reason, self.m.investigates(notes)
+
+    def test_a_ready_ticket_with_the_marker_passes_and_is_marked(self):
+        self.assertEqual(self.check("- kind: investigate"), (True, "ok", True))
+        self.assertEqual(self.check("- kind: investigate   # Roci wrote this"), (True, "ok", True))
+        self.assertEqual(self.check("* Kind : investigate"), (True, "ok", True))
+
+    def test_a_ticket_without_it_is_not_marked(self):
+        self.assertEqual(self.check(), (True, "ok", False))
+        self.assertFalse(self.m.investigates({}))
+
+    def test_only_the_last_notes_block_marks_it(self):
+        old = "Owner's notes\n- agent: ready\n- kind: investigate\n\n"
+        ticket = self.ticket()
+        ticket["description"] = old + ticket["description"]
+        ok, reason, notes = self.m.check(ticket, "u-owner", files=False)
+        self.assertEqual((ok, reason, self.m.investigates(notes)), (True, "ok", False))
+
+    def test_a_kind_it_does_not_know_is_refused_and_never_an_ordinary_build(self):
+        """A marker that is misspelt must not send an Incident to an unattended build."""
+        for value in ("investigat", "Investigate", "bug", "investigate now"):
+            with self.subTest(value):
+                self.assertEqual(self.check(f"- kind: {value}")[:2], (False, f"kind-is-{value}"))
+
+    def test_it_is_the_owners_word_as_the_ready_marker_is(self):
+        mate = [*self.BODY["description_history"], {"at": "2026-11-11T09:00:00Z", "editor": "u-mate"}]
+        self.assertEqual(self.check("- kind: investigate", description_history=mate)[:2], (False, "last-edit-not-owner"))
+        self.assertEqual(self.check(description_history=mate)[:2], (False, "last-edit-not-owner"))
+
+    def test_the_command_prints_it_with_the_routing(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "marked.json").write_text(json.dumps(self.ticket("- kind: investigate")))
+            p = subprocess.run([sys.executable, str(TRIGGER), "check", "ABC-7", "--from", str(Path(tmp) / "marked.json"),
+                                "--owner", "u-owner"], capture_output=True, text=True)
+        self.assertEqual((p.returncode, p.stdout.strip()), (0, "OK ABC-7 repo=backend-b mc=new-checkout kind=investigate"))
+
+    def test_its_docstring_says_what_the_marker_is(self):
+        self.assertIn("- kind: investigate", self.m.__doc__)
+
+
 if __name__ == "__main__":
     unittest.main()
