@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""Stand-in for `xcrun simctl list|create|boot|shutdown|delete`, backed by $FAKE_SIMCTL_STATE."""
+"""Stand-in for `xcrun simctl list|create|boot|shutdown|delete|io … recordVideo`, backed by $FAKE_SIMCTL_STATE."""
 import json
 import os
+import signal
 import sys
+import time
 import uuid
 from pathlib import Path
 
@@ -36,6 +38,15 @@ elif args[0] in ("boot", "shutdown"):
         state["devices"][args[1]]["state"] = "Booted" if args[0] == "boot" else "Shutdown"
 elif args[0] == "delete":
     state["devices"].pop(args[1], None)
+elif args[0] == "io" and args[2] == "recordVideo":
+    # The real one says so at the first frame, and writes the file when it is interrupted.
+    if os.environ.get("FAKE_SIMCTL_NO_FRAME"):
+        sys.exit("Error creating the image")
+    state_path.write_text(json.dumps(state))
+    signal.signal(signal.SIGINT, lambda *_: (Path(args[-1]).write_bytes(b"a movie"), sys.exit(0)))
+    print("Recording started", file=sys.stderr, flush=True)
+    time.sleep(60)
+    sys.exit("fake simctl: nobody stopped the recording")
 else:
     sys.exit(f"fake simctl: unsupported {args}")
 state_path.write_text(json.dumps(state))
