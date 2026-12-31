@@ -12,6 +12,22 @@ Read this when `.harness/config.toml` says `adapter = "ios"`. Below, `harness io
 - `/harness:build-cleanup` releases the simulator and stops the mock. To do it mid-run: `harness ios sim release <T>`.
 - A device named in a spec is a preference. A simulator other than the named one is a proof, as long as the evidence names the simulator it ran on.
 
+## Recording an Incident's crash (`--investigate`)
+
+A crash you reproduce on the simulator is your word until a script has compared it with the Incident. So record it, in phase 0, on a build of the deployed ref:
+
+1. `harness ios record start <T>`, then drive the app until it crashes, then `harness ios record stop <T>`. The harness makes the recording itself, on the simulator this run claimed, so its start and end are not yours to say. Add `--display <id>` when the device has more than one screen; the refusal lists them.
+2. Find the crash log macOS wrote, `~/Library/Logs/DiagnosticReports/<App>-<time>.ips`. It can take some seconds.
+3. `harness ios record check <T> --crash <that .ips> --incident task/<T>/evidence/<the Incident's crash log>`. The Incident's log is one that was handed over or that a Probe returned: Apple's `.ips`, or text with frames as Apple and Crashlytics write them (`3  App  0x… Cart.total() + 96`). Never write one yourself.
+
+- **`RECORDING PASS`**: the crash log names the recorded simulator, its time is inside the recording, and the top 3 frames of the app's own code are the Incident's (fewer when the Incident's log has fewer). Frames of the system and the compiler are left out, and so are line numbers.
+- **`RECORDING FAIL … a different Incident`**: you found another crash. Never call it a Reproduction. Say so under `## Tried`, and go on looking for this one.
+- **Any other `RECORDING FAIL`** says what is missing: the time, the simulator, or a log with no symbols. Record again, or get a symbolicated log.
+- The recording, the crash log and what the script said are kept as `evidence/recording-<n>.mov`, `.ips` and `.txt`: cite the `.txt`. What the script said is also added to `tried` in `result.json`. Only the last recording counts.
+- The script cannot see which commit the crashed build came from: name it in the Diagnosis.
+
+When no `unit`, `e2e` or `api` command can show the crash, plan the Reproduction as `[sim]`. After the fix, drive the same steps on this run's build, save what you see under `task/<T>/verify/`, and record `harness prove <T> A1 --method sim --reproduction --result pass --evidence <it>`. It is refused unless the last check passed for this deployed ref. The Verifier cannot replay it, so it is Run-attested: the PR's `## Proof` line says so and gives the first line of the `.txt`.
+
 ## XCUITest as an e2e proof
 
 An XCUITest run by `xcodebuild test-without-building … -only-testing:<UITests>/<Class>/<test>` is a valid `e2e` proof. Record it with `prove <item> --method e2e --cmd "…"`. On a `device` item, record it as the companion, separate from the device result: `prove <item> --method e2e --companion --cmd "…"`. The UI driver is for exploring screens. It is not required for proof.

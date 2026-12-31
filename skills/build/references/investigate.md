@@ -71,6 +71,7 @@ The **Verdicts**, exactly one per Diagnosis:
 - Read the `DEPLOYED` line and its log: the failure must be the Incident, not a missing import or fixture.
 - A command that passes on the deployed ref records `not-verified`, never pass. So do 0 tests, a failed `setup`, a command that is not found or is killed there, a missing import or refused connection, and a failure the adapter classes `BUILD_FAIL`, `ENV_*` or `UNVERIFIABLE`.
 - `{root}` is the tree being run. `{port}` and `{inspector}` are refused: that server runs ROOT's code.
+- **A crash on iOS** is recorded in phase 0, and a script checks it against the Incident ([ios.md](ios.md)). When no command can show the crash, a `[sim]` item rests on that check: `--method sim --reproduction --result pass --evidence <the same steps on this build>`.
 - When no command can show it: `--reproduction --result not-verified --note "<why>"`.
 - `done` wants it proven on the final tree, or `not-verified` and said on one line of the handoff: `The Reproduction is not-verified: <why>`.
 

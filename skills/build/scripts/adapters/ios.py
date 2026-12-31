@@ -20,6 +20,7 @@ import time
 from pathlib import Path
 
 import core
+from adapters import ios_recording
 from adapters.generic import count_tests as _count_tests, failure_class
 from adapters.ios_guard import DEFAULT_VALUE_WORDS, RULES, TX_ARM_MINUTES, capture_for, word_list
 from adapters.protocol import Adapter, Gate, Slot
@@ -406,6 +407,17 @@ def release_sim(r) -> list[str]:
     subprocess.run([*simctl(), "delete", udid], capture_output=True)
     r.set(sim_udid="", sim_name="")
     return [f"RELEASED simulator {udid}"]
+
+
+# ---------------------------------------------------------------- a crash's recording
+
+def cmd_record(a) -> int:
+    r = core.Run(a.key).require()
+    if a.action == "start":
+        return ios_recording.start(r, simctl(), a.display)
+    if a.action == "stop":
+        return ios_recording.stop(r)
+    return ios_recording.check(r, a.crash, a.incident)
 
 
 # ---------------------------------------------------------------- mock backend
@@ -963,7 +975,7 @@ def check_method(r) -> str:
 
 
 def cleanup(r) -> list[str]:
-    return stop_mock(r) + release_sim(r)
+    return ios_recording.stop_recording(r) + stop_mock(r) + release_sim(r)
 
 
 def ui_driver_problem(main: Path) -> str:
@@ -1025,13 +1037,21 @@ def doctor_checks(main: Path, cfg: dict) -> list:
 
 
 def register(sub) -> None:
-    ios = sub.add_parser("ios", help="iOS adapter: simulator, mock backend, tx arming, design review, PR media, seed and OTP typing")
+    ios = sub.add_parser("ios", help="iOS adapter: simulator, crash recording, mock backend, tx arming, design review, PR media, seed and OTP typing")
     isub = ios.add_subparsers(dest="ios_cmd", required=True)
 
     s = isub.add_parser("sim", help="claim (create + boot), release or show this run's own simulator")
     s.add_argument("action", choices=["claim", "release", "status"])
     s.add_argument("key")
     s.set_defaults(fn=cmd_sim)
+
+    s = isub.add_parser("record", help="record this run's simulator, and check the crash in it against the Incident's")
+    s.add_argument("action", choices=["start", "stop", "check"])
+    s.add_argument("key")
+    s.add_argument("--crash", default="", help="check: the .ips log of the crash that was recorded")
+    s.add_argument("--incident", default="", help="check: the Incident's crash log, a file under task/<T>/evidence/")
+    s.add_argument("--display", default="", help="start: which screen, for a device that has more than one")
+    s.set_defaults(fn=cmd_record)
 
     s = isub.add_parser("mock", help="start/stop the mock backend on a scenario pack, or print launch args")
     s.add_argument("action", choices=["start", "stop", "status", "args"])
@@ -1144,7 +1164,9 @@ ADAPTER = Adapter(
     test_notes=test_notes,
     claimed_sim_problem=claimed_sim_problem,
     gates=GATES,
-    gate_files={"reports/design.json": "`harness ios design {key} --file task/{key}/reports/design-review.json`, "
+    recorded_crash=ios_recording.recorded_crash,
+    gate_files={ios_recording.RECORD: "`harness ios record check {key} --crash <.ips> --incident <file>`, after `record start` and `stop`",
+                "reports/design.json": "`harness ios design {key} --file task/{key}/reports/design-review.json`, "
                                        "the file the design reviewer writes"},
     guard=RULES,
     serves=serves,

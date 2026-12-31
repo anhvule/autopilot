@@ -110,7 +110,8 @@ class AdapterFiles(GuardCase):
     """Gate integrity 25: the files the adapters' done gates read, in a repo of any stack."""
     FILES = {"reports/design.json": "harness ios design ABC-1 --file task/ABC-1/reports/design-review.json",
              "verify/contract/breaking.txt": "harness api contract-diff ABC-1",
-             "verify/contract/build.txt": "harness api contract-diff ABC-1"}
+             "verify/contract/build.txt": "harness api contract-diff ABC-1",
+             "verify/recording.json": "harness ios record check ABC-1"}
 
     def setUp(self):
         super().setUp()

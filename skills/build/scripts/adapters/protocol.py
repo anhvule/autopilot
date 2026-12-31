@@ -91,6 +91,8 @@ class Adapter(NamedTuple):
     selected_tests: Callable[[list[str]], tuple | None] = lambda words: None  # what a Proof command selects
     test_notes: Callable[[str], list[str]] = lambda output: []  # lines `checks` prints under the test result
     claimed_sim_problem: Callable[[Any], str] = lambda r: ""
+    recorded_crash: Callable[[Any], dict] = lambda r: {}  # what a script saw of an Incident's crash on the deployed ref:
+    # `why` it is not shown ('' when it is), what the script `said`, the `sha`, its `log` and the `recording`
     redact: Callable[[str, Any], str] | None = None   # (text, run) -> the text that may be kept
     secret_values: Callable[[Any], list[str]] = lambda r: []  # secrets this adapter's config names
     gates: tuple[Gate, ...] = ()
