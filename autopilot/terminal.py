@@ -13,7 +13,7 @@ import time
 
 SESSION = "autopilot"
 BUSY = re.compile(r"esc to interrupt", re.I)
-READY = re.compile(r"bypass permissions on|\? for shortcuts|accept edits on|plan mode on", re.I)
+READY = re.compile(r"bypass permissions on|\? for shortcuts|accept edits on|plan mode on|auto mode on", re.I)
 
 
 class Tmux:
