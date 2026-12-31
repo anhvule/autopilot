@@ -28,6 +28,7 @@ GATE_FILES = {
     "verify/proofs.jsonl": "`harness prove {key} <item> --method <method> …`",
     "verify/forward-port.jsonl": "`harness prove {key} <item> --forward-port …`",
     "verify/control.jsonl": "`harness prove {key} A1 --reproduction --good <ref> …`",
+    "verify/tries.jsonl": "`harness try {key} <rung> …`, or `harness bisect {key}`",
     "verify/owner-fix.jsonl": "`harness prove {key} <item> --reproduction …`",
     "verify/INDEX.md": "`harness verify-index {key}`",
     "verify/checks.json": "`harness checks {key}`",

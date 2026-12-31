@@ -267,6 +267,7 @@ def contract_problems(r, needed_by: str = "Verdict fix", base: str = "") -> list
 
 def problems(r) -> list[str]:
     import control_ref  # it reads this module
+    import ladder  # so does this one
     path = r.dir / "diagnosis.md"
     if not path.exists():
         return [f"missing {path} (see references/run-files.md)"]
@@ -301,6 +302,7 @@ def problems(r) -> list[str]:
         for claim in found:
             out += citation_problems(r, claim)
     out += control_ref.culprit_problems(r, sections.get("culprit", "")) + control_ref.left_behind(r)
+    out += ladder.problems(r, text)
     if verdict == "fix":
         if not sections.get("reproduction", "").strip():
             out.append("## Reproduction is empty: say which check fails because of the Incident")
@@ -311,6 +313,7 @@ def problems(r) -> list[str]:
 def result(r) -> dict:
     """What `result.json` says, from the Diagnosis and its Proofs as they are now. The keys never change."""
     import control_ref  # it reads this module
+    import ladder  # so does this one
     text, verdict, _ = read(r)
     parts = core.sections(text)
 
@@ -327,7 +330,7 @@ def result(r) -> dict:
             "control": tried["control"]["result"] if tried else "not-run",
             "suspect": "\n".join([*told("cause"), *(f"Culprit: {claim}" for claim in told("culprit")),
                                   *([f"Culprit: {named}"] if named else [])]),
-            "tried": [*told("tried"), *([seen["said"]] if seen else [])],
+            "tried": [*ladder.tried(r), *told("tried"), *([seen["said"]] if seen else [])],
             "evidence": [str(p) for p in sorted((r.dir / "evidence").rglob("*")) if p.is_file() and p.name != ".DS_Store"],
             "notes": "\n".join(filter(None, [parts.get("notes", "").strip(), present]))}
 
@@ -509,17 +512,21 @@ def run_on_deployed(r, a, log, regex: str, ad, step: str, redact) -> tuple[dict,
 
 
 def run_on_ref(r, cmd: str, log, regex: str, ad, step: str, redact, *, sha: str, label: str, where: str,
-               tests_from=None) -> tuple[dict, str]:
+               tests_from=None, times: int = 1) -> tuple[dict, str]:
     """Run the Reproduction on a scratch worktree of `sha`, where it should fail.
 
     The tests come from the run's worktree, or from `tests_from` as they differ from `sha`. `passed` in
-    what ran means the command ran properly there and showed no failure.
+    what ran means the command ran properly there and showed no failure. With `times`, it runs again until it
+    does not pass, that often at most; `runs` is then how often it ran, and the log is the last run's.
     """
     notes: list[str] = []
     with core.worktree_at(r, sha, label, notes) as root:
         carried = carry_tests(r, root, tests_from, sha if tests_from else "")
-        res = core.run_command(core._expand_at(cmd, r, root), root, log, regex, ad.count_tests, redact=redact)
-    ran = {"sha": sha, "exit": res["raw_exit"], "log": str(log), "carried": carried}
+        for runs in range(1, times + 1):
+            res = core.run_command(core._expand_at(cmd, r, root), root, log, regex, ad.count_tests, redact=redact)
+            if res["exit"]:
+                break
+    ran = {"sha": sha, "exit": res["raw_exit"], "log": str(log), "carried": carried, **({"runs": runs} if times > 1 else {})}
     short = sha[:12]
     output = log.read_text()
     klass = core.classify_failure(ad, step, output, r) if res["raw_exit"] else ""
@@ -617,6 +624,7 @@ def answer(r, kind: str, said: dict) -> str:
     blocked on, or ''. A question the answer was not for stays open, and refuses nothing.
     """
     import control_ref  # it reads this module
+    import ladder  # so does this one
     answerable(r, kind)
     s, words, base = r.state(), said["words"], said.get("base", "")
     seen = said.get("read") or fingerprint(r)  # before the text is read, so a later change of it shows
@@ -659,6 +667,7 @@ def answer(r, kind: str, said: dict) -> str:
         r.set(**values)
     if kind == "redirect":  # that Diagnosis was sent back, so it is no result
         control_ref.forget(r)
+        ladder.forget(r)
         (r.dir / RESULT).unlink(missing_ok=True)
     else:
         write_result(r)

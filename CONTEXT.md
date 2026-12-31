@@ -53,7 +53,7 @@ The list of repos a spec touches, each tagged as reference (already ships the be
 A capture of a real upstream payload, taken by a script that holds the key itself, and stored as citable evidence for a spec or a Diagnosis. For a Diagnosis it is a `[probes]` script run by `harness probe`, scrubbed before it is stored.
 
 **Probe cap**:
-The limit on Probe calls and their output in phase 0. Hitting it sets the Verdict to cannot-reproduce until the owner redirects.
+The limit on Probe calls and their output in phase 0. A Try of the first three ways counts against it too. Hitting it sets the Verdict to cannot-reproduce until the owner redirects.
 
 **Cold read**:
 A review in which an agent reads a ticket contract exactly as the builder will, and lists only the questions it would have to ask.
@@ -94,6 +94,14 @@ _Avoid_: repro test, regression test
 **Recording check**:
 A script's comparison of a crash recorded on the run's simulator with the Incident (`harness ios record check`). It passes only when the crash log's time is inside the recording and the top frames of the app's own code are the Incident's. Other frames are a different Incident, never a pass. A `sim` Reproduction rests on one, and is Run-attested.
 _Avoid_: crash proof, video proof
+
+**Try**:
+One attempt of phase 0 to make the Incident happen on the deployed ref, made and recorded by `harness try`. The ways go in order: the steps, the conditions of the crash events, sanitizers, then test-only code and a repeat loop. The first three count against the Probe cap. The last two wait on the owner, with the cost named. The first Try that shows a failure ends them, unless the run sets it aside as another failure. The Result file lists every one.
+_Avoid_: attempt, ladder alone (the Fix ladder is the Retro's)
+
+**Bisect**:
+The search for the first bad commit between the Control ref and the deployed ref, with the check that told the two apart (`harness bisect`). The owner is asked first. It builds at most `[investigate] bisect_builds` commits, and then reports the range left.
+_Avoid_: git bisect (the harness chooses the commits itself)
 
 **Control ref**:
 A commit believed not to have the Incident's bug, such as the last good release, where the Reproduction has to pass in phase 0. A check that fails there too is "also present", not a failure. Its log is evidence of that commit, never of the run's build.

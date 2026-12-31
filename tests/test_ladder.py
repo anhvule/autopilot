@@ -22,6 +22,9 @@ class Locale(unittest.TestCase):
     def test_german(self):
         if os.environ.get("APP_LOCALE") == "de":
             self.assertEqual(greet.greet(), "hi")
+
+    def test_is_text(self):
+        self.assertIsInstance(greet.greet(), str)
 """
 IN_GERMAN = "APP_LOCALE=de python3 -m unittest test_locale"
 IN_ENGLISH = "python3 -m unittest test_locale"
@@ -235,6 +238,7 @@ class InOrder(Ladder):
                 self.assertEqual(code, 2, out)
                 self.assertIn(words, out)
         self.assertEqual(self.rows(), [])
+        self.assertEqual(self.state("probe_calls"), "")  # refused before anything was counted
 
     def test_only_in_phase_zero_of_an_investigate_run(self):
         self.to_gate()
@@ -330,10 +334,22 @@ class TheOwnerIsAsked(Ladder):
         self.assertEqual(self.attempt("test-only-code", "a hook", cmd=REPRO)[0], 3)
         # A wait on somebody else with the same words is nobody's yes.
         self.r.force_state(waiting="", waiting_reason="", waiting_since="")
-        self.assertEqual(self.r.h("wait", "ABC-1", "hub", reason)[0], 3)
+        self.assertEqual(self.r.h("wait", "ABC-1", "clarify", reason)[0], 3)
         self.assertEqual(self.r.h("wait", "ABC-1", "clear")[0], 0)
         self.assertEqual(self.attempt("test-only-code", "a hook", cmd=REPRO)[0], 3)
         self.assertEqual([rung for rung, _ in self.ran()].count("test-only-code"), 0)
+
+    def test_asking_again_is_still_the_question_the_owner_answers(self):
+        self.cheap_rungs()
+        self.assertEqual(self.attempt("test-only-code", "a hook", cmd=REPRO)[0], 3)
+        code, out = self.r.token("clear", "yes")
+        self.assertEqual(code, 0, out)
+        self.assertIn("allow test-only code?", out)  # what they are shown before they answer
+        self.assertEqual(self.attempt("test-only-code", "a hook", cmd=REPRO)[0], 3)
+        code, out = self.r.h("wait", "ABC-1", "clear")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.attempt("test-only-code", "a hook", cmd=REPRO)[0], 0)
+        self.assertEqual(self.rows()[-2]["words"], "yes")
 
     def test_a_redirect_is_their_no(self):
         self.cheap_rungs()
@@ -547,7 +563,7 @@ class Bisect(Bisected):
         self.assertEqual((row["result"], row["bad"]), ("found", bad))
         self.assertLessEqual(len(row["steps"]), 3)
         self.assertEqual(len(self.built()), len(row["steps"]))
-        self.assertEqual(self.state("probe_calls"), "0")  # the owner's yes is its limit, not the Probe cap
+        self.assertEqual(self.state("probe_calls"), "")  # the owner's yes is its limit, not the Probe cap
         self.assertEqual([p.name for p in (self.r.main / ".worktrees").iterdir() if p.name.startswith("_")], [])
         (self.r.root / "test_greet.py").rename(self.r.run_dir / "evidence" / "test_greet.py")
         self.diagnose(DIAGNOSIS + "\n## Culprit\n- greet() was changed to upper case (greet.py:2)\n")
