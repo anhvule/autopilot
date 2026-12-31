@@ -266,6 +266,7 @@ def contract_problems(r, needed_by: str = "Verdict fix", base: str = "") -> list
 
 
 def problems(r) -> list[str]:
+    import control_ref  # it reads this module
     path = r.dir / "diagnosis.md"
     if not path.exists():
         return [f"missing {path} (see references/run-files.md)"]
@@ -299,6 +300,7 @@ def problems(r) -> list[str]:
             out.append(f"## {name.title()} is empty")
         for claim in found:
             out += citation_problems(r, claim)
+    out += control_ref.culprit_problems(r, sections.get("culprit", "")) + control_ref.left_behind(r)
     if verdict == "fix":
         if not sections.get("reproduction", "").strip():
             out.append("## Reproduction is empty: say which check fails because of the Incident")
@@ -308,21 +310,26 @@ def problems(r) -> list[str]:
 
 def result(r) -> dict:
     """What `result.json` says, from the Diagnosis and its Proofs as they are now. The keys never change."""
+    import control_ref  # it reads this module
     text, verdict, _ = read(r)
     parts = core.sections(text)
 
     def told(name: str) -> list[str]:
         return [BULLET.sub("", claim) for claim in claims(parts.get(name, ""))]
 
-    named, proven = culprit(text)[0], reproductions(r)[1]
+    named, proven, tried = culprit(text)[0], reproductions(r)[1], control_ref.latest(r)
+    # Before a fix there is no Proof on this build, and the control ref says whether the check shows the Incident.
+    proven = proven or ([tried] if tried else [])
     seen = core.adapter(r).recorded_crash(r)
+    present = tried["note"] if tried.get("result") == control_ref.ALSO_PRESENT else ""
     return {"verdict": verdict,
             "reproduction": "proven" if proven and all(p["result"] == "pass" for p in proven) else "not-verified",
-            "control": "not-run",
-            "suspect": "\n".join([*told("cause"), *([f"Culprit: {named}"] if named else [])]),
+            "control": tried["control"]["result"] if tried else "not-run",
+            "suspect": "\n".join([*told("cause"), *(f"Culprit: {claim}" for claim in told("culprit")),
+                                  *([f"Culprit: {named}"] if named else [])]),
             "tried": [*told("tried"), *([seen["said"]] if seen else [])],
             "evidence": [str(p) for p in sorted((r.dir / "evidence").rglob("*")) if p.is_file() and p.name != ".DS_Store"],
-            "notes": parts.get("notes", "").strip()}
+            "notes": "\n".join(filter(None, [parts.get("notes", "").strip(), present]))}
 
 
 def write_result(r) -> None:
@@ -609,6 +616,7 @@ def answer(r, kind: str, said: dict) -> str:
     `said` is what the owner's token says. Its `base` overrides the Diagnosis's proposal. Returns what the run is now
     blocked on, or ''. A question the answer was not for stays open, and refuses nothing.
     """
+    import control_ref  # it reads this module
     answerable(r, kind)
     s, words, base = r.state(), said["words"], said.get("base", "")
     seen = said.get("read") or fingerprint(r)  # before the text is read, so a later change of it shows
@@ -650,6 +658,7 @@ def answer(r, kind: str, said: dict) -> str:
                 values.update(core.wait_ended(now))
         r.set(**values)
     if kind == "redirect":  # that Diagnosis was sent back, so it is no result
+        control_ref.forget(r)
         (r.dir / RESULT).unlink(missing_ok=True)
     else:
         write_result(r)

@@ -32,7 +32,7 @@
 - `tests/test_recording.py`, committed first; it failed because there was no such command. `AdapterFiles` in `tests/test_gate_guard.py` lists the new gate file.
 - 12 safeties were taken out once each in a copy, and a test failed for each. One had no test at first; it has one now.
 - A live try on 2026-12-31 with a small app on a throwaway iOS simulator, with real `simctl` and a real crash log. The right frames passed, and the same crash against other frames was a different Incident. Two earlier tries crashed in UIKit by accident, and the check refused both.
-- The full suite: 1935 tests, OK, on macOS. Version 0.7.96. In an earlier full run `test_api.HealthWait` failed once on the shared API ports (ap-a48); it passed by itself and in the last full run.
+- The full suite: 1935 tests, OK, on macOS. Version 0.7.98, after the merge with tickets 05 and 02, which took 0.7.96 and 0.7.97. In an earlier full run `test_api.HealthWait` failed once on the shared API ports (ap-a48); it passed by itself and in the last full run.
 
 ## Known limits
 

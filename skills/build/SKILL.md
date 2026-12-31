@@ -52,6 +52,7 @@ Pick your own depth inside this route. The done checker is the bar.
 
 1. **Start.** Run `harness init <T> [--hub <slug>] [--unattended] [--contract <file>]`.
    - `NEW` → append the owner's ask verbatim to `inputs.md`.
+   - `APP_NOTES=<path>` → read that file first: what earlier runs learnt about the app.
    - `RESUME` → read `state.yaml`, the journal tail and `intent.md`, run `harness done <T>`, and continue from the first failing gate.
    - Another session holds the run → stop and ask the owner.
 2. **Read** before changing anything:

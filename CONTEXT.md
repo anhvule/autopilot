@@ -88,12 +88,20 @@ What a run's investigation produces from an Incident: the cause, the evidence th
 _Avoid_: RCA, investigation report, findings
 
 **Reproduction**:
-The acceptance item that captures an Incident as a check, proven only when it fails on the deployed ref and passes on the fixed tree; one that never failed is not verified. An owner `fix` has one too, for each fix: a check that fails on the PR head the owner saw when they minted the token, and passes after the fix. The Verifier runs that one again on both commits. An Incident's earlier failure is still the run's word.
+The acceptance item that captures an Incident as a check, proven only when it fails on the deployed ref and passes on the fixed tree; one that never failed is not verified. Before a fix exists it is proven against a Control ref instead, which does not stand in for the proof on the fix. An owner `fix` has one too, for each fix: a check that fails on the PR head the owner saw when they minted the token, and passes after the fix. The Verifier runs that one again on both commits. An Incident's earlier failure is still the run's word.
 _Avoid_: repro test, regression test
 
 **Recording check**:
 A script's comparison of a crash recorded on the run's simulator with the Incident (`harness ios record check`). It passes only when the crash log's time is inside the recording and the top frames of the app's own code are the Incident's. Other frames are a different Incident, never a pass. A `sim` Reproduction rests on one, and is Run-attested.
 _Avoid_: crash proof, video proof
+
+**Control ref**:
+A commit believed not to have the Incident's bug, such as the last good release, where the Reproduction has to pass in phase 0. A check that fails there too is "also present", not a failure. Its log is evidence of that commit, never of the run's build.
+_Avoid_: good ref, baseline, base
+
+**Culprit**:
+The change that caused the Incident. The Diagnosis names it with citations in the diff between the Control ref and the deployed ref, or says that the diff did not settle it, and names its PR when the evidence shows one.
+_Avoid_: root cause, suspect (that is the result file's key, the cause and the Culprit together)
 
 **Verdict**:
 A Diagnosis's conclusion, exactly one of: fix (the cause is in this repo), not-code (config, infra, data or a third party; no PR), cannot-reproduce, or elsewhere (the cause is in another repo or needs several tickets).
@@ -106,6 +114,10 @@ _Avoid_: report, summary
 **Diagnosis gate**:
 Where an investigate run waits for the owner: go, redirect or stop. Go is refused until the Diagnosis passes its checker and a cold read of that exact Diagnosis is recorded. A go or redirect ends the gate's own wait, or the one that was open when its token was made. Any newer question, a run cap, a Retry cap and a round cap stay open. In the Owner channel it is answered with `autopilot answer --gate`, for the one Diagnosis that was shown. A stop there ends a run that Autopilot started as delivered with its Verdict.
 _Avoid_: approval step, checkpoint
+
+**App notes**:
+What runs learnt about moving through the app, kept in the main checkout's `.harness/app-notes.md` for later runs, which read it first. A run proposes additions under `## Notes` of its Diagnosis, and the Diagnosis gate shows them. Only an Owner token adds them, apart from the answer to the gate. Git does not see the file.
+_Avoid_: learnings, memory, tips
 
 **Hotfix**:
 A fix whose base is the deployed ref instead of main, because production lags main. It names where a fix lands, never the Incident itself.
@@ -194,7 +206,7 @@ A passed Proof the Verifier could not replay on the PR head, so only the run vou
 _Avoid_: unverified, trusted
 
 **Owner token**:
-What an owner verb must carry to be accepted: one verb on one ticket, with everything the owner said, used once within 15 minutes. The owner mints it with `harness owner-token` from a terminal that is not the run's, by a tap in Tower, or by an answer in the Owner channel, which calls `autopilot answer`; the run may then apply the verb, but only as the token says. A tap and the Owner channel apply theirs at once, and no other command can use that token. It covers go, redirect, stop, another-round, fix, a device result, a Waiver, an accepted retry-pass, ending an owner wait, lowering a Lane and dismissing a Verifier's finding. One that ends a wait or allows another Review round answers only the question it was made for: when the run asks something else first, the answer is too late, and the token is spent.
+What an owner verb must carry to be accepted: one verb on one ticket, with everything the owner said, used once within 15 minutes. The owner mints it with `harness owner-token` from a terminal that is not the run's, by a tap in Tower, or by an answer in the Owner channel, which calls `autopilot answer`; the run may then apply the verb, but only as the token says. A tap and the Owner channel apply theirs at once, and no other command can use that token. It covers go, redirect, stop, another-round, fix, a device result, a Waiver, an accepted retry-pass, ending an owner wait, lowering a Lane, dismissing a Verifier's finding and keeping App notes. One that ends a wait or allows another Review round answers only the question it was made for: when the run asks something else first, the answer is too late, and the token is spent.
 _Avoid_: approval code, permission
 
 **Unattended**:

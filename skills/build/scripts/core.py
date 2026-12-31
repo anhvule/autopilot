@@ -43,7 +43,8 @@ NOTHING_LINE = "Nothing needs you. Good to ship."
 ACTIVE_STATUSES = {"intake", "work"}
 CLAIMED = "claimed-done"              # `done` exited 0: the run's own claim, which only a Verification makes delivered
 FINISHED_STATUSES = {CLAIMED, "delivered"}
-EXCLUDES = ("task/", ".worktrees/", ".harness/doctor/")  # the core's own; `excludes()` adds the adapters'
+APP_NOTES = ".harness/app-notes.md"  # what runs learnt about the app, kept on the owner's approval (app_notes.py)
+EXCLUDES = ("task/", ".worktrees/", ".harness/doctor/", APP_NOTES)  # the core's own; `excludes()` adds the adapters'
 SECRET_GLOBS = [".env", ".env.*", ".dev.vars", ".dev.vars.*", "*.pem", "*.key", "*.p12", "*.pfx",
                 "*.keystore", "*.jks", "id_rsa*", "id_ed25519*", "*.secrets", "secrets.*"]
 # What a secret looks like in a text, and what to call it.

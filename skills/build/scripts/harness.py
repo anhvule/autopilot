@@ -32,9 +32,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # adapters/ package
 try:
+    import app_notes
     import approval
     import ci
     import ci_fix
+    import control_ref
     import diagnosis
     import docs_pass
     import flaky
@@ -69,7 +71,7 @@ TICKET_RE = re.compile(r"^[A-Za-z][A-Za-z0-9]*-[0-9]+$")
 SLUG_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+){0,3}$")
 # Files the harness itself writes in `verify/`: never evidence for an item.
 HARNESS_RECORDS = {"proofs.jsonl", "INDEX.md", "checks.json", "flaky.jsonl", "forward-port.jsonl", "owner-fix.jsonl",
-                   "recording.json"}
+                   "recording.json", "control.jsonl"}
 EVIDENCE_METHODS = {"sim", "mock", "tx", "device"}  # a pass needs an evidence file
 NEEDS_TAGS = ("[device]", "[product]", "[approval]", "[risk]")
 
@@ -373,6 +375,8 @@ def cmd_init(a) -> int:
         if diagnosis.investigates(s):
             print(f"KIND=investigate gate={s.gate or 'open'}")
         print(f"ROOT={s.worktree}\nRUN={r.dir}")
+        for line in app_notes.init_lines(r.main):
+            print(line)
         if blocked:
             print(f"BLOCKED by {blocked}")
         return 0
@@ -448,7 +452,7 @@ def cmd_init(a) -> int:
     print(f"NEW {key}\nROOT={root}\nRUN={r.dir}\nCONTRACT={contract or todo}")
     if a.investigate:
         print(f"DEPLOYED={deployed_sha or f'unknown ({no_deployed})'}")
-    for line in core.adapter(r).init_notes(r):
+    for line in (*app_notes.init_lines(r.main), *core.adapter(r).init_notes(r)):
         print(line)
     return 0
 
@@ -1113,6 +1117,8 @@ def cmd_prove(a) -> int:
     if refused:
         print(refused)
         return 3
+    if a.good is not None:
+        return control_ref.prove(r, a)
     if a.forward_port:
         return forward_port.prove(a)
     items = {i["id"]: i for i in core.parse_intent(r.dir / "intent.md")}
@@ -2029,6 +2035,9 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--reproduction", action="store_true",
                    help="--cmd must fail on the deployed ref (an Incident) or on the PR head before an owner fix, "
                         "and pass on this tree")
+    s.add_argument("--good", metavar="REF",
+                   help="with --reproduction, before the diagnosis gate: --cmd must fail on the deployed ref and pass "
+                        "on this ref, which is believed good")
     s.add_argument("--owner-fix", type=int, metavar="N",
                    help="with --reproduction: which open owner fix (default: the oldest with no Reproduction)")
     s.add_argument("--retry-blocked", action="store_true",
