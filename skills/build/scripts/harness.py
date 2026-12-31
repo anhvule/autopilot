@@ -1665,6 +1665,7 @@ def handoff_problems(r: core.Run) -> list[str]:
             problems.append(
                 f"{finding['id']} is pre-existing: name it under ## Needs you as a [risk] item")
     problems += diagnosis.disclosure_problems(r, text)
+    problems += control_ref.disclosure_problems(r, text)
     problems += owner_fix.disclosure_problems(r, text)
     problems += forward_port.disclosure_problems(r, text)
     problems += probes.cap_disclosure_problems(r, text)

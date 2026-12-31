@@ -16,7 +16,12 @@ import diagnosis
 ITEM = "A1"  # the contract's first item is the Reproduction, and in phase 0 there is no intent.md to look it up in
 WHERE = "the control ref"
 ALSO_PRESENT = "also present"
+NOT_APPLICABLE = "not-applicable"
 UNSETTLED = re.compile(r"(?i)^the diff did not settle it\b")
+# The Diagnosis's own word on it: `Control: not applicable, <why>`, or `Control: applicable, <why>`.
+CONTROL_LINE = re.compile(r"(?i)^[\s>#*_-]*control[*_]*\s*:[\s*_`]*(not[ -])?applicable\b[\s*_`,:;.–—-]*(.*)$")
+SAY = ("write one line `Control: not applicable, <why, in one sentence>`, or `Control: applicable, <why the control ref "
+       "has the feature all the same>`")
 
 
 def _path(r):
@@ -143,6 +148,65 @@ def culprit_problems(r, section: str) -> list[str]:
             out.append(f"claim \"{short}\" cites no path:line of a file in `{diff_command(row)}`")
         out += [f"claim \"{short}\": {cite} is on neither side of that diff" for cite in bad]
     return out
+
+
+def _missing(r, text: str) -> tuple[list[str], bool]:
+    """(the files the Culprit cites that the control ref does not have, whether those are all of them)."""
+    row = latest(r)
+    if "log" not in row.get("control", {}):  # the check never ran there
+        return [], False
+    here: dict[str, bool] = {}
+    for claim in diagnosis.claims(core.sections(text).get("culprit", "")):
+        if UNSETTLED.match(diagnosis.BULLET.sub("", claim)):
+            continue
+        for m in core.CITATION.finditer(claim):
+            rel = m.group(1) or m.group(3)
+            deployed, control = (core.git_run(r.main, "cat-file", "-e", f"{row[ref]['sha']}:{rel}").returncode == 0
+                                 for ref in ("deployed", "control"))
+            if deployed or control:  # else it is evidence, or no file at all
+                here[rel] = control
+    missing = [rel for rel, there in here.items() if not there]
+    return missing, bool(missing) and len(missing) == len(here)
+
+
+def _said(text: str) -> list[tuple[bool, str]]:
+    """(applicable, why) for each `Control:` line of the Diagnosis."""
+    found = map(CONTROL_LINE.match, text.splitlines())
+    return [(not m.group(1), m.group(2).strip(" *_`")) for m in found if m]
+
+
+def _proposal(r, missing: list[str]) -> str:
+    control = latest(r)["control"]
+    return f"{control['ref']} ({control['sha'][:12]}) does not have {', '.join(missing)}, which the Culprit names"
+
+
+def not_applicable(r, text: str) -> str:
+    """Why the control run compared nothing, or ''. Until the run has said which, a proposal stands: never "passed"."""
+    missing, every = _missing(r, text)
+    said = _said(text)
+    denied = [why for applicable, why in said if not applicable]
+    if not missing or not denied and (not every or any(why for _, why in said)):
+        return ""
+    return next(filter(None, denied), "") or _proposal(r, missing)
+
+
+def applicable_problems(r, text: str) -> list[str]:
+    """The harness proposes "not applicable" when the control ref has none of the Culprit's files; the run says why."""
+    missing, every = _missing(r, text)
+    said = _said(text)
+    if len(said) > 1 or any(not why for _, why in said):
+        return [f"the `Control:` line is there twice or gives no reason: {SAY}"]
+    if said and not said[0][0] and not missing:
+        return ["`Control: not applicable` needs a control ref the check ran on, and a file under ## Culprit, with its "
+                "path:line, that this ref does not have"]
+    return [f"{_proposal(r, missing)}, so nothing was compared there: {SAY}"] if every and not said else []
+
+
+def disclosure_problems(r, handoff: str) -> list[str]:
+    why = not_applicable(r, diagnosis.read(r)[0]) if diagnosis.investigates(r.state()) else ""
+    if not why or re.search(r"(?i)\bcontrol\b[^\n]*\bnot[- ]applicable\b", handoff):
+        return []
+    return [f"the handoff must say it, on one line: The control is not applicable, nothing was compared: {why}"]
 
 
 def left_behind(r) -> list[str]:
