@@ -157,6 +157,7 @@ class State:
     forward_port_conflict = Text(PORT)
     forward_port_conflict_at = Text(PORT)
     forward_port_pr = Text(PORT)
+    forward_port_choice = Text(PORT)  # what the owner chose: `nothing` to port, or `bring` it
     # checks and Proofs
     fail = Family("fail_", CHECKS, Number, lenient=True)
     fail_step = Family("fail_step_", CHECKS)  # the class a step last failed as

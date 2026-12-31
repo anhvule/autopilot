@@ -655,7 +655,7 @@ def answer(r, kind: str, said: dict) -> str:
               "closed_verdict": "",
               "contract": str(r.dir / "contract.md") if approved else ""}
     if kind == "redirect":  # back to phase 0, with a fresh Probe budget
-        values.update(probe_calls="", probe_tokens="", probe_cap="")
+        values.update(probe_calls="", probe_tokens="", probe_cap="", forward_port_choice="")
     with r.hold():  # git is done, so nothing below is slow
         answerable(r, kind)
         check_unchanged(r, kind, s, seen)

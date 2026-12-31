@@ -22,6 +22,7 @@ import approval
 import core
 import diagnosis
 import flaky
+import forward_port
 import owner_fix
 import questions
 import review_rounds
@@ -32,7 +33,8 @@ import verifier_reviews
 GATE = diagnosis.ANSWERS
 WAIVE, ACCEPT, CLEAR, LANE, DISMISS, NOTES = "waive", "accept-retry-pass", "clear", "lane", "dismiss", "app-notes"
 ANSWER = "answer"  # a question of the clarify file
-VERBS = (*GATE, "another-round", "fix", "device-result", WAIVE, ACCEPT, CLEAR, LANE, DISMISS, NOTES, ANSWER)
+PORT = "forward-port"  # nothing to port, or bring it to the base
+VERBS = (*GATE, "another-round", "fix", "device-result", WAIVE, ACCEPT, CLEAR, LANE, DISMISS, NOTES, ANSWER, PORT)
 # How each verb is applied once its token exists.
 APPLY = {CLEAR: "harness wait {key} clear", LANE: "harness lane {key} --touches <categories>",
          DISMISS: "harness verify {key} --dismiss {finding}", ANSWER: "harness clarify {key} answer {subject}"}
@@ -40,7 +42,7 @@ USAGE = {
     "fix": '"<the report>" --layer <layer>', "device-result": '<item> pass|fail --note "<what you saw>"',
     WAIVE: '<item> "<their words>"', ACCEPT: '"<the command>" --build <build> --note "<their words>"',
     CLEAR: '["<their words>"]', LANE: 'quick "<their words>"', DISMISS: '<finding> --note "<why>"',
-    ANSWER: '<Qn> "<their words>"',
+    ANSWER: '<Qn> "<their words>"', PORT: '|'.join(forward_port.CHOICES) + ' "<their words>"',
 }
 # A second token for the same ones of these replaces the first. `at_once` is one that `answer` made for its own command.
 SUBJECT = ("item", "finding", "row", "at_once")
@@ -68,6 +70,8 @@ def said(verb: str, text, note: str | None = "", **options) -> dict:
         out["finding" if verb == DISMISS else "item"] = text.pop(0) if text else ""
     if verb in ("device-result", LANE):
         out["result" if verb == "device-result" else "lane"] = text.pop(0) if text else ""
+    if verb == PORT:
+        out["choice"] = text.pop(0) if text else ""
     if verb == ACCEPT:
         out["cmd"], text = squash(" ".join(text)), []
     if verb in ("device-result", ACCEPT, DISMISS):
@@ -87,6 +91,8 @@ def question(state: core.State, verb: str) -> str:
     if verb == "another-round":
         asked = [state.saved(k) for k in (core.State.review_cap_head, core.State.review_cap_round, core.State.review_extra)]
         return hashlib.sha256("\0".join(asked).encode()).hexdigest()[:12] if asked[0] else ""
+    if verb == PORT and not forward_port.asks(state):
+        return ""
     return wait_mark(state) if owner_asked(state) else ""
 
 
@@ -119,6 +125,8 @@ def tappable(state: core.State) -> tuple[str, str]:
         return ("another-round", "Allow one more round") if open_cap else ("", "")
     if state.kind == diagnosis.KIND and state.gate not in ("go", "stop"):
         return "", ""  # the diagnosis gate takes go, redirect or stop, in the owner's words
+    if forward_port.asks(state):
+        return "", ""  # one tap cannot say which of the two
     return CLEAR, "Allow one more try" if state.waiting_cap else "Clear the wait"
 
 
@@ -144,29 +152,32 @@ def open_question(key: str, rec: dict, repos: dict) -> dict:
     `detail` says: the owner would answer what they have not read. A blocking question takes more than a tap: see
     `blocking_question`.
     """
-    state, asked = _told(key, rec, repos)
+    _, state, asked = _told(key, rec, repos)
     verb, label = tappable(state) if not asked else ("", "")
     return {"mark": question(state, verb), "verb": verb, "label": label} if verb else {}
 
 
-def _told(key: str, rec: dict, repos: dict) -> tuple[core.State, dict]:
-    """(what a blocked ticket's run waits on, the blocking question that is). Both empty when the ticket's `detail` says
+def _told(key: str, rec: dict, repos: dict) -> tuple[core.Run | None, core.State, dict]:
+    """(a blocked ticket's run, what it waits on, the blocking question that is). All empty when the ticket's `detail` says
     something else, or a file of the run cannot be read."""
     r, state = waiting_run(key, rec, repos) if rec.get("status") == "blocked" else (None, core.State())
     try:
         if r and state.waiting_reason and state.waiting_reason in (rec.get("detail") or ""):
-            return state, questions.asked(r)
+            return r, state, questions.asked(r)
     except (OSError, ValueError):
         pass
-    return core.State(), {}
+    return None, core.State(), {}
 
 
 def blocking_question(key: str, rec: dict, repos: dict) -> dict:
     """The blocking question a blocked ticket waits on the owner with: {"mark", "id", "text", "choices"}, or {}.
 
-    The first choice is an earlier answer of the owner when there is one, with `owner_said`: where they said it.
+    The first choice is an earlier answer of the owner when there is one, with `owner_said`: where they said it. The
+    choice about a Forward-port is one too, with PORT as its id and what each choice `means`.
     """
-    q = _told(key, rec, repos)[1]
+    r, state, q = _told(key, rec, repos)
+    if r and forward_port.asks(state):
+        return {"mark": question(state, PORT), "id": PORT, "text": state.waiting_reason, "choices": forward_port.choices(r)}
     if not q:
         return {}
     choices = questions.choices(q)
@@ -277,17 +288,33 @@ def answer_question(r: core.Run, mark: str, words: str, by: str, harness: Path, 
         q = questions.asked(r)
         if not q or questions.mark(q) != mark:
             raise Closed(CLOSED)
-        token = mint(r, ANSWER, {"item": q["id"], "words": squash(words), "asked": mark, "via": by, "at_once": True}, by)
-        try:
-            p = run([sys.executable, str(harness), "clarify", r.key, ANSWER, q["id"], "--question", mark], cwd=r.main,
-                    capture_output=True, text=True)
-        finally:
-            verification.spend(r.main, token)
-        if p.returncode == LATE:
-            raise Closed(CLOSED)
-        if p.returncode:
-            raise core.Fail((p.stdout or p.stderr or "").strip())
+        _apply(r, ANSWER, {"item": q["id"], "words": squash(words), "asked": mark}, by,
+               [str(harness), "clarify", r.key, ANSWER, q["id"], "--question", mark], run)
     return f"{q['id']} answered: {squash(words)}"
+
+
+def answer_port(r: core.Run, mark: str, choice: int, words: str, by: str, harness: Path, run=subprocess.run) -> str:
+    """The same for the choice about the Forward-port: the number of one of its choices, from 1, and the owner's words."""
+    with verification.one_answer(r.main, r.key):
+        if question(r.state(), PORT) != mark:
+            raise Closed(CLOSED)
+        text, chosen = forward_port.choices(r)[choice - 1]["text"], forward_port.CHOICES[choice - 1]
+        _apply(r, PORT, {"choice": chosen, "words": squash(words) or text, "question": mark}, by,
+               [str(harness), "owner", r.key, PORT, chosen, "--question", mark], run)
+    return f"Forward-port: the owner chose: {text[0].lower()}{text[1:]}"
+
+
+def _apply(r: core.Run, verb: str, details: dict, by: str, command: list[str], run) -> None:
+    """Mint the token of an answer and run the one command that uses it. No token is left, whatever came of it."""
+    token = mint(r, verb, {**details, "via": by, "at_once": True}, by)
+    try:
+        p = run([sys.executable, *command], cwd=r.main, capture_output=True, text=True)
+    finally:
+        verification.spend(r.main, token)
+    if p.returncode == LATE:
+        raise Closed(CLOSED)
+    if p.returncode:
+        raise core.Fail((p.stdout or p.stderr or "").strip())
 
 
 # ---------------------------------------------------------------- minting
@@ -333,10 +360,18 @@ def _bound(r: core.Run, verb: str, d: dict) -> dict:
         return {"asked": questions.mark(q)}
     if verb == CLEAR and (q := questions.asked(r)):
         raise core.Usage(f"{r.key} asks a question, and a clear does not answer it: {question_command(r.key, q['id'])}")
-    if verb in ("another-round", CLEAR):
+    if verb == PORT and d.get("choice") not in forward_port.CHOICES:
+        raise core.Usage(command(r.key, verb))
+    if verb == CLEAR and forward_port.asks(state):
+        raise core.Usage(f"{r.key} waits for a choice, and a clear does not make it: {command(r.key, PORT)}")
+    if verb in ("another-round", CLEAR, PORT):
         asked = question(state, verb)
         if d.get("question", asked) != asked:  # an answer to one question, and the run has asked another since
             raise Closed(CLOSED)
+        if verb == PORT:  # also with nothing asked: the owner may change their choice
+            if why := forward_port.choice_problem(state, d["choice"]):
+                raise core.Usage(f"{r.key}: {why}")
+            return {"question": asked}
         if not asked:
             raise core.Usage("no review round is waiting on the owner" if verb == "another-round" else
                              f"{r.key} is not waiting on the owner")
@@ -418,7 +453,7 @@ def cmd_owner_token(a) -> int:
                         f"{a.verb} …` from their own terminal")
     token = mint(r, a.verb, said(a.verb, a.text, a.note, base=a.base, layer=a.layer, build=a.build), "owner")
     details = token["details"]
-    if a.verb == CLEAR:
+    if a.verb == CLEAR or a.verb == PORT and details["question"]:
         print(f"ASKED {approval.shown(r.state().waiting_reason)}")
     if a.verb == ANSWER:
         print(f"ASKED {approval.shown(core.question_wait(questions.find(r, details['item'])))}")
@@ -438,7 +473,7 @@ def cmd_owner_token(a) -> int:
 def _subject(verb: str, d: dict) -> str:
     if verb == ACCEPT:
         return f"{shlex.quote(d['cmd'])} --build {d['build']}"
-    return " ".join(d[k] for k in ("item", "result") if d.get(k))
+    return " ".join(d[k] for k in ("item", "result", "choice") if d.get(k))
 
 
 def register(sub) -> None:

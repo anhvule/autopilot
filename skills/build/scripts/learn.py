@@ -16,6 +16,7 @@ import app_notes
 import core
 import diagnosis
 import flaky
+import forward_port
 import owner_fix
 import owner_token
 import questions
@@ -211,12 +212,12 @@ def cmd_owner(a) -> int:
     """
     if a.build and a.kind != owner_token.ACCEPT:
         raise core.Usage("--build is for accept-retry-pass")
-    if a.question is not None and a.kind != "another-round":
-        raise core.Usage("--question goes with another-round")
+    if a.question is not None and a.kind not in ("another-round", owner_token.PORT):
+        raise core.Usage("--question goes with another-round and forward-port")
     if a.diagnosis is not None and a.kind not in diagnosis.ANSWERS:
         raise core.Usage("--diagnosis goes with go, redirect and stop")
     own = {"device-result": cmd_device_result, owner_token.WAIVE: cmd_waive, owner_token.ACCEPT: cmd_accept_retry_pass,
-           owner_token.NOTES: cmd_app_notes}
+           owner_token.NOTES: cmd_app_notes, owner_token.PORT: forward_port.cmd_choice}
     if a.kind in own:
         return own[a.kind](a)
     if a.note:
@@ -860,14 +861,14 @@ def register(sub) -> None:
                                      "A verb that opens a gate needs an Owner token (`harness owner-token`)")
     s.add_argument("key")
     s.add_argument("kind", choices=(*EVENT_KINDS, "another-round", "device-result", owner_token.WAIVE, owner_token.ACCEPT,
-                                    owner_token.NOTES, *diagnosis.ANSWERS))
+                                    owner_token.NOTES, owner_token.PORT, *diagnosis.ANSWERS))
     s.add_argument("text", nargs="*", help="what happened; for device-result: <item> pass|fail; for waive: <item>; for "
-                                           "accept-retry-pass: the command. With a token, the words come from it")
+                                           "accept-retry-pass: the command; for forward-port: nothing|bring. With a token, the words come from it")
     s.add_argument("--note", help="for device-result and accept-retry-pass: the owner's words (default: the token's)")
     s.add_argument("--build", help="for accept-retry-pass: the build `done` names")
     s.add_argument("--base", choices=diagnosis.hotfix.BASES,
                    help="for go: build the fix on this base instead of the one the Diagnosis proposes")
-    s.add_argument("--question", metavar="MARK", help=f"for another-round, {owner_token.QUESTION_HELP}")
+    s.add_argument("--question", metavar="MARK", help=f"for another-round and forward-port, {owner_token.QUESTION_HELP}")
     s.add_argument("--diagnosis", metavar="MARK", help="for go, redirect and stop, only for `autopilot answer`, which adds it "
                                                        "itself: the one Diagnosis to answer")
     s.add_argument("--layer", choices=LAYERS, help="the layer that should have caught it; `review` on a change request drafts a review check")

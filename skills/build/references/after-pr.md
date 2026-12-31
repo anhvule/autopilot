@@ -41,7 +41,7 @@ A `fix` that prints no `FIX` line needs none of this: the run has no PR yet, is 
 
 ## `--answered`
 
-**`--answered`** (the owner answered this run's wait from Roci or Tower): the wait is over, and the tap says no more than that. With `--investigate` beside it, the owner may have answered the Diagnosis gate: see [investigate.md](investigate.md). Read the last lines of `journal.md` for what was allowed, and continue where the run stopped. When it was a blocking question, `harness clarify <T> status` has the owner's answer. If you needed a decision in words, ask with `harness clarify <T> ask --blocking`: see [owner.md](owner.md).
+**`--answered`** (the owner answered this run's wait from Roci or Tower): the wait is over, and the tap says no more than that. With `--investigate` beside it, the owner may have answered the Diagnosis gate: see [investigate.md](investigate.md). Read the last lines of `journal.md` for what was allowed, and continue where the run stopped. When it was a blocking question, `harness clarify <T> status` has the owner's answer. When it was the choice about a Forward-port, run `harness forward-port <T>`: it says what they chose, or goes on. If you needed a decision in words, ask with `harness clarify <T> ask --blocking`: see [owner.md](owner.md).
 
 ## The owner's feedback
 

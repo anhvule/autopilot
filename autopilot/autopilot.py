@@ -1410,7 +1410,8 @@ def cmd_answer(ledger: Ledger, repos: dict, tid: str, mark: str, via: str, gate:
                choice: int | None = None) -> int:
     """The owner's answer to the question `status --json` shows with this mark. It writes no Ledger: the next pass sees
     that the run goes on. With `gate` it is their go, redirect or stop, and the mark is the `gate_mark`. To a
-    `blocking_question` it is the number of one of its choices, or their words."""
+    `blocking_question` it is the number of one of its choices, or their words. The one about a Forward-port needs the
+    choice, and may have their words beside it."""
     def refused(why, code: int = 1) -> int:
         print(f"{tid}: {owner_token.squash(why)}", file=sys.stderr)
         return code
@@ -1426,8 +1427,11 @@ def cmd_answer(ledger: Ledger, repos: dict, tid: str, mark: str, via: str, gate:
     blocking = owner_token.blocking_question(tid, rec, repos)
     if blocking.get("mark") == mark:
         choices = [found["text"] for found in blocking.get("choices", [])]
-        if gate or not (words or choice is not None):
-            return refused(f"{blocking['id']} takes --choice <n> or --words \"<theirs>\"")
+        port = blocking["id"] == owner_token.PORT
+        if gate or choice is None and (port or not words):
+            return refused(f"{blocking['id']} takes --choice <n>{', with or without' if port else ' or'} --words \"<theirs>\"")
+        if words and choice is not None and not port:
+            return refused("--choice goes without --words for a question of the clarify file", 2)
         if choice is not None and not 1 <= choice <= len(choices):
             return refused(f"{blocking['id']} has {len(choices)} choices, and no {choice}")
     elif not gate and (words or choice is not None) and mark in (asked.get("mark"), at_gate):
@@ -1448,6 +1452,8 @@ def cmd_answer(ledger: Ledger, repos: dict, tid: str, mark: str, via: str, gate:
         if gate:
             did = owner_token.squash(owner_token.answer_gate(
                 r, gate, mark, f"{owner_token.squash(words)} ({by})" if words else by, via, HARNESS))
+        elif blocking and blocking["id"] == owner_token.PORT:
+            did = owner_token.answer_port(r, mark, choice, words, via, HARNESS)
         elif blocking:
             did = owner_token.answer_question(r, mark, words or choices[choice - 1], via, HARNESS)
         else:
@@ -1572,7 +1578,7 @@ def main(argv: list[str] | None = None, deps=None) -> int:
     s.add_argument("--via", required=True, type=channel, metavar="<name>", help="what carried the answer, as in `roci`")
     s.add_argument("--gate", choices=diagnosis.ANSWERS, help="at the Diagnosis gate: their answer. --question is then the `gate_mark`")
     s.add_argument("--choice", type=int, metavar="<n>", help="to a `blocking_question`: which of its `choices`, from 1")
-    s.add_argument("--words", default="", help="to a `blocking_question`: their own words. With --gate: what they said, and a "
+    s.add_argument("--words", default="", help="to a `blocking_question`: their own words, or for `forward-port` beside --choice. With --gate: what they said, and a "
                                                "redirect needs it")
     s = sub.add_parser("start", help="ask for one ticket: the next pass picks it up, or this says why not (never a run's call)")
     s.add_argument("ticket", type=ticket_id)
@@ -1589,8 +1595,8 @@ def main(argv: list[str] | None = None, deps=None) -> int:
         p.error("--investigate and --evidence <dir> go together")
     if a.cmd == "answer" and a.gate == "redirect" and not a.words.strip():
         p.error("a redirect needs the owner's words")
-    if a.cmd == "answer" and a.choice is not None and (a.gate or a.words.strip()):
-        p.error("--choice goes alone: without --gate and without --words")
+    if a.cmd == "answer" and a.choice is not None and a.gate:
+        p.error("--choice goes without --gate")
     try:
         cfg = load_config()
     except (OSError, ValueError) as e:

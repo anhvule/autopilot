@@ -94,7 +94,7 @@ All build checkers live on one CLI (`skills/build/scripts/harness.py`). Exit cod
 | `ci` | In GitHub Actions: the part of `verify` that needs no model |
 | `owner-token` | Outside the run: let one owner verb be applied once |
 | `approve-config` / `approve-contract` | Outside the run: sign the config or contract the Verifier reads |
-| `diagnosis` / `probe` / `forward-port` | An investigate run's Diagnosis, production reads and second PR |
+| `diagnosis` / `probe` / `forward-port` | An investigate run's Diagnosis, production reads and second PR, or the owner's choice that there is nothing to port |
 | `try` / `bisect` | An investigate run's further ways to reproduce the Incident, and the first bad commit (`ladder.py`) |
 | `cleanup` | Post-merge worktree/branch removal |
 | `inspect` / `bootstrap` / `doctor` / `backup` / `restore` | Per-repo harness setup (`harness-init`) |
