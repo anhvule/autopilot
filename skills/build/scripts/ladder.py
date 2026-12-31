@@ -108,9 +108,14 @@ def allowed(found: list[dict], reason: str) -> bool:
     return sum(row.get("allowed") == reason for row in found) > sum(row.get("asked") == reason for row in found)
 
 
+def asks(reason: str) -> bool:
+    """Whether a wait with this reason asks the owner for a costly step."""
+    return any(reason.startswith(question(name, "")) for name in ASKED)
+
+
 def allow(r, was: core.State, words: str) -> None:
     """The owner's token ended this wait. When the wait asked for a costly step, that was their yes to it."""
-    if was.waiting == "owner" and any(was.waiting_reason.startswith(question(name, "")) for name in ASKED):
+    if was.waiting == "owner" and asks(was.waiting_reason):
         _append(r, {"allowed": was.waiting_reason, "words": words})
 
 

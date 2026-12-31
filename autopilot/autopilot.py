@@ -54,8 +54,10 @@ import learn  # noqa: E402
 import owner_token  # noqa: E402
 import pr_health  # noqa: E402
 import session  # noqa: E402
+import standing  # noqa: E402
 import trigger  # noqa: E402
 import verification  # noqa: E402
+import verifier  # noqa: E402
 
 HARNESS = PLUGIN / "skills" / "build" / "scripts" / "harness.py"
 LIVE = {"claimed", "dispatched", "running", "blocked", "cleaning"}
@@ -317,16 +319,11 @@ def drop_evidence(ticket: str) -> None:
 
 def note_loop() -> None:
     """Say that this process loops. `start` reads it: trying the lock could make a `run` that starts just then fail."""
-    (home() / "loop").write_text(f"{os.getpid()} {session.process_started(os.getpid())}")
+    session.note_process(home() / "loop")
 
 
 def looping() -> bool:
-    """A loop that was killed leaves its note, and its pid may be another process by now, so the start time counts."""
-    try:
-        pid, _, started = (home() / "loop").read_text().partition(" ")
-        return bool(started) and session.process_started(int(pid)) == started
-    except (OSError, ValueError):
-        return False
+    return session.noted_process(home() / "loop")
 
 
 def sleep_until_asked(seconds: float, seen: dict, left: dict) -> None:
@@ -482,6 +479,10 @@ class Real(Runs):
         except subprocess.TimeoutExpired:
             return f"the Verifier ran for {VERIFY_SECONDS // 3600} hours and was stopped"
         return ((p.stdout + p.stderr).strip().splitlines() or ["the Verifier said nothing"])[-1]
+
+    def verifying(self, repo_path: str, ticket: str) -> bool:
+        """Whether a Verifier that this pass did not start works on the ticket."""
+        return bool(verifier.at_work(Path(repo_path), ticket))
 
     def wait_on_owner(self, repo_path: str, ticket: str, reason: str) -> str:
         """Record an owner wait on the run, through the harness. '' when it is recorded, or why it was refused."""
@@ -1068,10 +1069,15 @@ class Pass:
 
     def hand_back(self, tid: str, rec: dict, s: dict, term: str) -> None:
         """Tell the run, once, that its claim failed. The findings are in its run folder."""
+        def says() -> dict:
+            path = self.cfg["repos"][rec["repo"]]["path"]
+            found = self.d.verification(path, tid, self.d.pr_head(path, s["pr"]))
+            return standing.not_verified(tid, found, "", sent_back=True) if found else {}
+
         if term in ("missing", "dead"):
             if rec["status"] != "blocked":
                 self.set_status(tid, rec, "blocked", f"{tid} not verified {s['pr']}, and its window is gone", notify=True,
-                                window_gone={"since": self.d.now(), "told": True})
+                                says=says(), window_gone={"since": self.d.now(), "told": True})
             elif self.goes_on_elsewhere(tid, rec, "--returned"):
                 rec["returned"] = s["returned"]
                 self.set_status(tid, rec, "running", f"{tid} running")
@@ -1081,7 +1087,7 @@ class Pass:
         if not self.tell(tid, go_on(tid, rec, "--returned")):
             return
         rec["returned"] = s["returned"]
-        self.set_status(tid, rec, "running", f"{tid} not verified {s['pr']}: sent back to the run")
+        self.set_status(tid, rec, "running", f"{tid} not verified {s['pr']}: sent back to the run", says=says())
 
     def settle_merged(self, tid: str, rec: dict, term: str) -> None:
         """The owner has merged it, so nothing is left to decide: the Verifier never runs, whatever the window does.
@@ -1111,6 +1117,8 @@ class Pass:
         if not passed(found) and rec.get("verified_head") != head:
             if self.dry:
                 return print(f"would verify {tid} at {head[:12]}")
+            if self.d.verifying(path, tid):
+                return print(f"{tid}: the owner's Verifier is at work on it; looking again on the next pass")
             said = self.d.verify(path, tid)
             found = self.d.verification(path, tid, head)
             if not found and self.d.pr_head(path, pr) != head:
@@ -1126,7 +1134,10 @@ class Pass:
             self.watch_pr(tid, rec, path, pr, head)
         elif said or rec["status"] != "blocked" or rec.get("pr_health"):  # told once
             why = "; ".join(found["problems"]) if found else said or "no Verification"
-            self.set_status(tid, rec, "blocked", f"{tid} not verified {pr}: {why}", notify=True)
+            self.set_status(tid, rec, "blocked", f"{tid} not verified {pr}: {why}", notify=True,
+                            says=standing.not_verified(tid, found, why))
+        elif found:  # the owner ran the Verifier again, and it may name something else now
+            rec["says"] = standing.not_verified(tid, found, "")
 
     def watch_pr(self, tid: str, rec: dict, path: str, pr: str, head: str) -> None:
         """A verified PR is delivered, and blocked while a check fails or it conflicts with its base.
@@ -1228,10 +1239,12 @@ class Pass:
 
     def set_status(self, tid: str, rec: dict, status: str, text: str, notify: bool = False,
                    health: dict | None = None, run_cap: str = "", asks: str = "",
-                   window_gone: dict | None = None) -> None:
-        """`health`, `run_cap`, `asks` and `window_gone` say why it is blocked, so they go with the next status."""
+                   window_gone: dict | None = None, says: dict | None = None) -> None:
+        """`health`, `run_cap`, `asks` and `window_gone` say why it is blocked, so they go with the next status. So does
+        `says`: what `status --json` tells the owner about a claim the Verifier did not pass (`standing.not_verified`)."""
         rec["status"], rec["detail"] = status, text
-        for name, why in (("pr_health", health), ("run_cap", run_cap), ("asks", asks), ("window_gone", window_gone)):
+        for name, why in (("pr_health", health), ("run_cap", run_cap), ("asks", asks), ("window_gone", window_gone),
+                          ("says", says)):
             rec.pop(name, None)
             if why:
                 rec[name] = why
@@ -1307,6 +1320,26 @@ def investigation(tid: str, rec: dict, repos: dict) -> dict:
             "verdict": rec.get("verdict") or found.get("verdict")}
 
 
+def stands(tid: str, rec: dict, repos: dict) -> dict:
+    """What `status --json` tells the owner about a ticket beside its `detail`: `happened`, `evidence`, `command`, the
+    `question` with what its tap means, and `verifying`."""
+    r, state = owner_token.waiting_run(tid, rec, repos)
+    since = verifier.at_work(r.main, tid) if r else ""
+    says = rec.get("says") or {}
+    told, asked, _ = owner_token.told(tid, rec, repos)
+    if told:
+        try:
+            says = standing.waits(told, asked)
+        except (core.Fail, core.Usage, OSError, ValueError, KeyError):  # a file that is spoiled costs only what it says
+            pass
+    if rec["status"] in RETRYABLE:
+        says = {"command": f"autopilot reset {tid}"}
+    question = owner_token.open_question(tid, rec, repos)
+    return {**says, **({"command": ""} if since else {}),  # somebody checks it right now, so there is nothing to run
+            "question": question and {**question, "means": standing.tap(state, question["verb"])},
+            "verifying": since and {"since": since}}
+
+
 def status_json(ledger: Ledger, repos: dict, asked: dict) -> dict:
     """Where every ticket stands, for another program (ADR 0008). `skills/autopilot/SKILL.md` describes the fields.
 
@@ -1321,21 +1354,24 @@ def status_json(ledger: Ledger, repos: dict, asked: dict) -> dict:
                   "status": "delivered" if rec.get("verdict") else rec["status"],  # as on the board
                   "detail": rec.get("detail"), "pr": rec.get("pr"), "verdict": rec.get("verdict"),
                   "usage": {name: round(use[name]) for name in ("tokens", "seconds") if name in use},
-                  "question": owner_token.open_question(tid, rec, repos),
+                  **stands(tid, rec, repos),
                   "blocking_question": owner_token.blocking_question(tid, rec, repos),
                   **investigation(tid, rec, repos)}
         tickets.append({name: value for name, value in fields.items() if value})
     waiting, paused, answered = [], (home() / "PAUSE").exists(), ledger.data.get("answered", {})
+    loops = looping()
     asked = {tid: request for tid, request in asked.items() if answered.get(tid) != request["stamp"]}
     for tid, request in asked.items():
         if tid not in ledger.tickets:  # a pass has it, and drops the request
             fields = {"id": tid, "asked_at": request["asked_at"],
-                      "waits_for": "paused" if paused else ledger.data.get("requests", {}).get(tid)}
+                      "waits_for": "paused" if paused else ledger.data.get("requests", {}).get(tid),
+                      "waits_for_loop": not loops}
             waiting.append({name: value for name, value in fields.items() if value})
     # One adopted since keeps its old refusal in the Ledger, and so does one that was asked for again.
     refusals = [{"id": tid, "reasons": reasons} for tid, reasons in sorted(ledger.data["refusals"].items())
                 if tid not in ledger.tickets and tid not in asked]
-    return {"version": STATUS_VERSION, "tickets": tickets, "refusals": refusals, **({"requests": waiting} if waiting else {})}
+    return {"version": STATUS_VERSION, "looping": loops, "tickets": tickets, "refusals": refusals,
+            **({"requests": waiting} if waiting else {})}
 
 
 def cmd_extend(cfg: dict, ledger: Ledger, deps, tid: str, asked: dict) -> int:

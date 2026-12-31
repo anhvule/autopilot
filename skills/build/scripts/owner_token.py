@@ -152,12 +152,12 @@ def open_question(key: str, rec: dict, repos: dict) -> dict:
     `detail` says: the owner would answer what they have not read. A blocking question takes more than a tap: see
     `blocking_question`.
     """
-    _, state, asked = _told(key, rec, repos)
+    _, state, asked = told(key, rec, repos)
     verb, label = tappable(state) if not asked else ("", "")
     return {"mark": question(state, verb), "verb": verb, "label": label} if verb else {}
 
 
-def _told(key: str, rec: dict, repos: dict) -> tuple[core.Run | None, core.State, dict]:
+def told(key: str, rec: dict, repos: dict) -> tuple[core.Run | None, core.State, dict]:
     """(a blocked ticket's run, what it waits on, the blocking question that is). All empty when the ticket's `detail` says
     something else, or a file of the run cannot be read."""
     r, state = waiting_run(key, rec, repos) if rec.get("status") == "blocked" else (None, core.State())
@@ -175,7 +175,7 @@ def blocking_question(key: str, rec: dict, repos: dict) -> dict:
     The first choice is an earlier answer of the owner when there is one, with `owner_said`: where they said it. The
     choice about a Forward-port is one too, with PORT as its id and what each choice `means`.
     """
-    r, state, q = _told(key, rec, repos)
+    r, state, q = told(key, rec, repos)
     if r and forward_port.asks(state):
         return {"mark": question(state, PORT), "id": PORT, "text": state.waiting_reason, "choices": forward_port.choices(r)}
     if not q:
