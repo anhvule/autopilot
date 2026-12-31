@@ -325,6 +325,43 @@ def send_back(r: core.Run, head: str, problems: list[str], counts: bool = True) 
                                by="verifier")
 
 
+FINDING = r"V\d+-F\d+"
+ABOUT = re.compile(rf"(?:the )?(?:verifier\b|(?:findings? )?{FINDING}\b)|{re.escape(stale_base.WAIT)}", re.IGNORECASE)
+NAMED = re.compile(rf"\W*(?:(?:and|the|verifier(?:'s)?|findings?)\W+)*({FINDING})\b", re.IGNORECASE)
+
+
+def asks_about_it(state: core.State) -> bool:
+    """Whether the run's owner wait is about the Verification, so that a pass answers it.
+
+    How the reason starts says so: with a finding of the Verifier's or its name, as `references/after-pr.md` tells the
+    run to write it, or as `harness sync` writes a Stale base. Any other wait may only mention one, and stays the owner's.
+    """
+    return state.waiting == "owner" and bool(ABOUT.match(state.waiting_reason))
+
+
+def asked_findings(state: core.State) -> list[str]:
+    """The findings the wait's reason starts with: `V1-F1 and V2-F3 are wrong: …` names two."""
+    out, at = [], 0
+    while asks_about_it(state) and (found := NAMED.match(state.waiting_reason, at)):
+        out.append(found[1].upper())
+        at = found.end()
+    return out
+
+
+def end_wait(r: core.Run, by: str, finding: str = "") -> None:
+    """End the owner wait that was about the Verification. With `finding`, only one about that finding and no other
+    that is still open."""
+    left = verifier_reviews.open_ids(r.main, r.key) if finding else set()
+    with r.hold():
+        state = r.state()
+        named = asked_findings(state)
+        if not asks_about_it(state) or finding and (finding not in named or left & set(named)):
+            return
+        r.set(**core.wait_ended(state))
+    r.journal("resumed", f"{by} ended the wait on the owner: {state.waiting_reason}")
+    print(f"WAIT ENDED {r.key} {state.waiting_reason}")
+
+
 def settle(r: core.Run, started: str, record: dict, returned: bool, note: str, counts: bool = True) -> bool:
     """Copy the result into the run's state, for its scorecard and cleanup. No gate reads it from there.
 
@@ -341,6 +378,7 @@ def settle(r: core.Run, started: str, record: dict, returned: bool, note: str, c
         r.set(status="delivered", delivered=core.now(), review_returned="", review_returned_at="")
         if started == "work":
             r.set(claimed=core.now())
+        end_wait(r, f"the Verification of {record['head'][:12]} passed and")
     elif started == "work":
         returned = False  # the owner ran it again by hand: the run has this claim back already
     elif returned:
@@ -419,7 +457,11 @@ def cmd_verify(a) -> int:
                 found = verifier_reviews.dismiss(r.main, r.key, a.dismiss, said["words"])
             r.journal("decided", f"owner dismissed {a.dismiss}: {said['words']}")
             print(f"DISMISSED {a.dismiss} {found['severity']} {found['summary']}")
-        return check_claim(r, store, bool(a.dismiss))
+        try:
+            return check_claim(r, store, bool(a.dismiss))
+        finally:  # not before: Autopilot tells a run whose wait is over to go on, and this checks its claim
+            if a.dismiss:
+                end_wait(r, f"the owner's dismissal of {a.dismiss}", a.dismiss)
 
 
 def decide_head(r: core.Run, c: Candidate, pr: dict, base: str, base_sha: str, fork: str,

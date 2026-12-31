@@ -472,13 +472,15 @@ def watcher_state(s: core.State) -> dict:
     back = {"returned": s.review_returned_at} if s.review_returned_at and s.status == "work" else {}
     # The owner's stop at the Diagnosis gate: the Verdict they saw. What Autopilot started ends delivered with it.
     stopped = {"stopped": s.verdict} if s.status == "stopped" and s.gate == "stop" and s.verdict else {}
+    # Before 0.7.105 a pass left the wait it answered in the file. It asks nothing, and would hide the delivery.
+    moot = s.status == "delivered" and verifier.asks_about_it(s) and not s.waiting_cap
     return {
         **ended,
         **back,
         **stopped,
         "status": s.status,
-        "waiting": s.waiting,
-        "waiting_reason": s.waiting_reason,
+        "waiting": "" if moot else s.waiting,
+        "waiting_reason": "" if moot else s.waiting_reason,
         "pr": s.pr,
         "done": s.status in {*core.FINISHED_STATUSES, "cleaned", "stopped"},
     }

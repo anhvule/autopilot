@@ -202,7 +202,7 @@ The harness process, not started by the run, that decides whether a run is deliv
 _Avoid_: auditor, second run
 
 **Verification**:
-The Verifier's record for one PR head: the branch and the commit it was measured from, how far the base had moved, what the checks did there, what each replayed Proof did, how many tests ran there and on the base, what each adapter gate said, which items and gates are Run-attested, what the Verifier's own reviewers found, and pass or fail. The run's own reviews and its rejections do not count in it: only the owner dismisses a finding. It is kept under the owner's home, never in the repo. One that is missing, altered or about another head is never a pass.
+The Verifier's record for one PR head: the branch and the commit it was measured from, how far the base had moved, what the checks did there, what each replayed Proof did, how many tests ran there and on the base, what each adapter gate said, which items and gates are Run-attested, what the Verifier's own reviewers found, and pass or fail. The run's own reviews and its rejections do not count in it: only the owner dismisses a finding. A pass also ends the owner wait it answers: one whose reason starts with a finding or with the Verifier's name, or that `harness sync` recorded for a Stale base. A dismissal ends the wait about that finding, whatever the check then says. Any other wait stays the owner's. It is kept under the owner's home, never in the repo. One that is missing, altered or about another head is never a pass.
 _Avoid_: verdict (that is a Diagnosis's conclusion), attestation
 
 **CI pass**:
