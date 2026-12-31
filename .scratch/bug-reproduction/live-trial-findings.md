@@ -38,4 +38,6 @@ Rule since this trial: nothing new is built until one bug has gone through live;
 
 After the owner's tap (17:33:20) the agent moved about 3.5 minutes later, and the refusal came 2.5 to 4 minutes after the claim: both fit row 14.
 
+The trial ended on 2026-12-31 at 21:20: after the owner's tap on Q-21 (21:16) the loop reported "KAN-7 delivered" on its next pass and Roci's goal G-51 ended ("KAN-7 is delivered"). One bug has gone through live, from Roci's form to a verified fix (Spendly PR #4, with the empty forward-port PR #5; both still drafts for the owner to merge). The owner was needed nine times after "Fix it": three taps on a paused run, the forward-port choice, `approve-config`, three runs of `verify`, one dismissal, and a last tap to clear a wait that was already answered.
+
 Not looked into: why KAN-6 left Autopilot's status after its second reset; why memory grows about twice what one card image accounts for; whether the app closing itself follows from the leak (inferred, not measured).
