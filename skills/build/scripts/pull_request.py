@@ -68,6 +68,7 @@ def pr_body_problems(r: core.Run, body: str, forward: bool = False) -> list[str]
     if not forward:
         problems += verify_index.undisclosed(proof, verify_index.run_attested(r))
         problems += owner_fix.body_problems(body, owner_fix.states(r))
+        problems += forward_port.body_problems(r, body)
     problems += risk.problems(r, body)
     notes = sec.get("notes", "")
     for finding in review_rounds.pre_existing_of(core.load_reviews(r), ("P3",)):

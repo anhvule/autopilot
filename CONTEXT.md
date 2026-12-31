@@ -70,7 +70,7 @@ The per-ticket file through which a run parks questions for the hub; the only pl
 _Avoid_: inbox, questions file
 
 **Blocking question**:
-A question in the Clarify file that the run cannot go on without: a fork that changes meaning and that no source settles. In a run Autopilot started it is an owner wait, with a hub too: `status --json` shows its text and choices as `blocking_question`, and only an Owner token or the Owner channel closes it. An earlier answer of the owner that fits is the first choice, marked with where they said it; it never answers by itself. One question is asked at a time, and one asked during another wait follows it. In a run the owner drives, the run records their answer. `done` refuses while one is open.
+A question in the Clarify file that the run cannot go on without: a fork that changes meaning and that no source settles. In a run Autopilot started it is an owner wait, with a hub too: `status --json` shows its text and choices as `blocking_question`, the field that also shows the choice about a Forward-port, and only an Owner token or the Owner channel closes it. An earlier answer of the owner that fits is the first choice, marked with where they said it; it never answers by itself. One question is asked at a time, and one asked during another wait follows it. In a run the owner drives, the run records their answer. `done` refuses while one is open.
 _Avoid_: clarification, blocker
 
 ## Building
@@ -136,7 +136,7 @@ A fix whose base is the deployed ref instead of main, because production lags ma
 _Avoid_: patch, urgent fix
 
 **Forward-port**:
-The second change, made by the same run as a second draft PR, that carries a Hotfix onto main with its reproduction proven again there; a Hotfix is not delivered until its Forward-port exists. The one case where a run owns two PRs.
+The second change, made by the same run as a second draft PR, that carries a Hotfix onto main with its reproduction proven again there. A Hotfix is not delivered until its Forward-port is settled: a second pull request, or the owner's recorded choice that there is nothing to port. The owner is asked when the cherry-pick conflicts or main has none of the changed files, and only an Owner token or the Owner channel records the choice. The one case where a run owns two PRs.
 _Avoid_: backport, cherry-pick (as the name of the obligation)
 
 **Stack adapter**:
@@ -218,7 +218,7 @@ A passed Proof the Verifier could not replay on the PR head, so only the run vou
 _Avoid_: unverified, trusted
 
 **Owner token**:
-What an owner verb must carry to be accepted: one verb on one ticket, with everything the owner said, used once within 15 minutes. The owner mints it with `harness owner-token` from a terminal that is not the run's, by a tap in Tower, or by an answer in the Owner channel, which calls `autopilot answer`; the run may then apply the verb, but only as the token says. A tap and the Owner channel apply theirs at once, and no other command can use that token. It covers go, redirect, stop, another-round, fix, a device result, a Waiver, an accepted retry-pass, ending an owner wait, answering a Blocking question, lowering a Lane, dismissing a Verifier's finding and keeping App notes. One that ends a wait, answers a question or allows another Review round answers only the question it was made for: when the run asks something else first, the answer is too late, and the token is spent.
+What an owner verb must carry to be accepted: one verb on one ticket, with everything the owner said, used once within 15 minutes. The owner mints it with `harness owner-token` from a terminal that is not the run's, by a tap in Tower, or by an answer in the Owner channel, which calls `autopilot answer`; the run may then apply the verb, but only as the token says. A tap and the Owner channel apply theirs at once, and no other command can use that token. It covers go, redirect, stop, another-round, fix, a device result, a Waiver, an accepted retry-pass, ending an owner wait, answering a Blocking question, choosing what becomes of a Forward-port, lowering a Lane, dismissing a Verifier's finding and keeping App notes. One that ends a wait, answers a question or allows another Review round answers only the question it was made for: when the run asks something else first, the answer is too late, and the token is spent.
 _Avoid_: approval code, permission
 
 **Unattended**:

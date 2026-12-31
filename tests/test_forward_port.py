@@ -284,6 +284,11 @@ class Asks(Choice):
         self.assertIn('harness owner-token ABC-1 forward-port nothing|bring "<their words>"', out)
         self.assertEqual(self.port_git("status", "--porcelain"), "")
 
+    def test_a_conflict_is_named_also_when_main_has_none_of_the_files(self):
+        self.asked("greet.py", "README.md")
+        self.assertIn("forward-port conflict in", self.waits()[1])
+        self.assertIn("by hand", self.shown()["choices"][1]["means"])  # so they know what the choice asks of them
+
     def test_it_asks_too_when_main_has_none_of_the_files_and_nothing_conflicts(self):
         self.release_branch()
         self.to_gate()

@@ -419,7 +419,7 @@ def wait_ended(state: State) -> dict:
     return {"waiting": "", "waiting_reason": "", "waiting_since": ""}
 
 
-def release_wait(r: "Run", about: str = "") -> None:
+def release_wait(r: "Run", about: str | tuple[str, ...] = "") -> None:
     """End the wait that was just answered: see `wait_ended`.
 
     `about` is how the reason of that wait starts: a wait for something else stays open.

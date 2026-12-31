@@ -1,4 +1,5 @@
-"""The Forward-port: a Hotfix carried onto main by the same run, as a second draft PR.
+"""The Forward-port: a Hotfix carried onto main by the same run, as a second draft PR. When main may never have had the
+code, the owner chooses: there is nothing to port, or it is brought there all the same.
 
 The Reproduction proofs made here live in `verify/forward-port.jsonl`, apart from the run's own proofs,
 which belong to the Hotfix's build.
@@ -16,11 +17,61 @@ import hotfix
 import probes
 
 CONFLICT = "forward-port conflict"
+NOT_THERE = "forward-port: "  # and then that the base has none of the changed files
+NOTHING, BRING = CHOICES = ("nothing", "bring")
+SAYS_NOTHING = re.compile(r"(?im)^.*\bforward[- ]port\b.*\bnothing to port\b")
 
 
 def owed(state: core.State) -> bool:
     """A Hotfix that builds owes a Forward-port."""
     return diagnosis.investigates(state) and hotfix.is_hotfix(state)
+
+
+def settled(state: core.State) -> bool:
+    """Whether the owner said that there is nothing to port."""
+    return state.forward_port_choice == NOTHING
+
+
+def _waits(state: core.State) -> bool:
+    """Whether the run waits on the owner about its Forward-port, to choose or to resolve."""
+    return (state.waiting == "owner" and bool(state.forward_port_conflict)
+            and state.waiting_reason.startswith((CONFLICT, NOT_THERE)))
+
+
+def _undecided(state: core.State) -> bool:
+    """Nothing is carried yet and the owner has not chosen. Once some of it is on the Forward-port, there was something."""
+    return not (state.forward_port_choice or state.forward_port_picked or state.forward_port_pr)
+
+
+def asks(state: core.State) -> bool:
+    """Whether the run waits for the owner's choice. The wait an older version left for a conflict is the same question."""
+    return _waits(state) and _undecided(state)
+
+
+def _question(r) -> str:
+    return f": nothing to port, or bring it to {r.config['repo']['base']}?"
+
+
+def choices(r) -> list[dict]:
+    """The two choices as the owner is shown them, in the order of CHOICES."""
+    base = r.config["repo"]["base"]
+    by_hand = "You resolve the conflict by hand, and a" if r.state().waiting_reason.startswith(CONFLICT) else "A"
+    return [{"text": "Nothing to port", "means": f"No second pull request. The Hotfix's own says that {base} does not need it."},
+            {"text": f"Bring it to {base}", "means": f"{by_hand} second pull request carries the Hotfix to {base}."}]
+
+
+def choice_problem(state: core.State, choice: str) -> str:
+    """Why the owner cannot choose this now, or ''. A choice they made can be changed until something is carried."""
+    if not (asks(state) or state.forward_port_choice):
+        return "its Forward-port asks nothing"
+    if choice == NOTHING and (state.forward_port_picked or state.forward_port_pr):
+        return "its Forward-port carries the Hotfix already"
+    return ""
+
+
+def _by_hand(state: core.State, port: Path) -> str:
+    since = state.forward_port_picked or state.must(core.State.base_sha)
+    return f"`git -C \"{port}\" cherry-pick {since}..{state.forward_port_conflict}`, resolve and commit"
 
 
 def root(r) -> Path | None:
@@ -43,6 +94,8 @@ def _commits(where: Path, span: str) -> int:
 def current_problems(r) -> list[str]:
     """Whether the Forward-port worktree holds the Hotfix as it is now, committed."""
     s, port = r.state(), root(r)
+    if settled(s):
+        return ["the owner chose that there is nothing to port, so there is no Forward-port"]
     if not port or not port.exists():
         return [f"no Forward-port: `harness forward-port {r.key}`"]
     if s.forward_port_picked != r.head():
@@ -74,14 +127,88 @@ def _make_worktree(r) -> Path:
     return port
 
 
-def _wait(r, port: Path, span: str, files: list[str]) -> int:
-    reason = f"{CONFLICT} in {', '.join(files)}"
-    r.set(waiting="owner", waiting_reason=reason, waiting_since=core.now())
-    r.journal("blocked", f"waiting on owner: {reason}")
-    print(f"WAITING-OWNER {r.key} {reason}\n"
-          f"Nothing was resolved. The owner runs `git -C \"{port}\" cherry-pick {span}`, resolves and commits, "
-          f"then `harness forward-port {r.key}`.")
+def _wait(r, port: Path, head: str, what: str) -> int:
+    """Wait on the owner: to choose, or to resolve a conflict once it is known that there is something to port."""
+    import owner_token  # it reads this module
+    with r.hold():
+        r.set(forward_port_conflict=head, forward_port_conflict_at=_head(port))
+        s = r.state()
+        if settled(s):  # chosen while git worked
+            return _say_settled(r)
+        choose = _undecided(s)
+        reason = what + (_question(r) if choose else f". By hand: {_by_hand(s, port)}")
+        if (s.waiting, s.waiting_reason) != ("owner", reason):  # the same question keeps its mark
+            r.set(waiting="owner", waiting_reason=reason, waiting_since=core.now())
+            r.journal("blocked", f"waiting on owner: {reason}")
+    print(f"WAITING-OWNER {r.key} {reason}")
+    if choose:
+        print(f"Nothing was applied. End the turn. The owner chooses through the program that carries their answers, or with "
+              f"`{owner_token.command(r.key, owner_token.PORT)}` from their own terminal and then `harness owner {r.key} "
+              f"{owner_token.PORT}`. Then run `harness forward-port {r.key}` again.")
+    else:
+        print(f"Nothing was resolved. The owner does that, then `harness forward-port {r.key}`.")
     return 3
+
+
+def _say_settled(r) -> int:
+    print(f"FORWARD-PORT {r.key} settled: the owner chose that there is nothing to port. Say it on one line of the Hotfix's "
+          "PR body, under `## Notes`, and of the handoff: `Forward-port: nothing to port, <why>`")
+    return 0
+
+
+def _files_on_base(r, since: str, head: str, base_sha: str) -> tuple[list[str], bool]:
+    """(the files the Hotfix changed, whether the base has any of them)."""
+    files = [name for name in core.git(r.root, "diff", "--name-only", "--no-renames", "-z", since, head).split("\0") if name]
+    return files, not files or bool(core.git(r.root, "ls-tree", "--name-only", "-z", base_sha, "--", *files))
+
+
+def cmd_choice(a) -> int:
+    """`owner <T> forward-port nothing|bring`: record what the owner's token says about the Forward-port."""
+    import owner_token  # it reads this module
+    r = core.Run(a.key).require()
+    at_once = a.question is not None
+    given = owner_token.said(a.kind, a.text, a.note)
+    mark = a.question if at_once else owner_token.question(r.state(), a.kind)
+    proofs = diagnosis.reproductions(r)[1]  # before the state is held: it hashes the tree
+    with owner_token.use(r, a.kind, given, {"question": mark}, at_once) as said:
+        with owner_token.still_asked(r, a.kind, mark, at_once):
+            _record(r, said["choice"], said["words"], said.get("via") or "owner-token", proofs)
+    if settled(r.state()):
+        return _say_settled(r)
+    s = r.state()
+    print(f"FORWARD-PORT {r.key} the owner chose to bring it to {r.config['repo']['base']}. "
+          + (f"It waits on them again: {s.waiting_reason}" if _waits(s) else f"Run `harness forward-port {r.key}`"))
+    return 0
+
+
+def _record(r, choice: str, words: str, via: str, proofs: list[dict]) -> None:
+    """Write the choice and end the wait it answers. The caller holds the state."""
+    s = r.state()
+    if why := choice_problem(s, choice):
+        raise core.Fail(f"{r.key}: {why}")
+    values = {"forward_port_choice": choice}
+    if choice == BRING and asks(s) and s.waiting_reason.startswith(CONFLICT):  # the conflict is still theirs to resolve
+        what = s.waiting_reason.removesuffix(_question(r))
+        values.update(waiting_reason=f"{what}. By hand: {_by_hand(s, root(r))}", waiting_since=core.now())
+    elif _waits(s):
+        values.update(core.wait_ended(s))
+    if choice == NOTHING:
+        _not_applicable(r, words, proofs)
+    r.set(**values)
+    core.ask_next(r)
+    what = "nothing to port" if choice == NOTHING else f"bring it to {r.config['repo']['base']}"
+    r.journal("decided", f"Forward-port: the owner chose {what} ({via}): {words}")
+
+
+def _not_applicable(r, words: str, proofs: list[dict]) -> None:
+    """Record each Reproduction of the Hotfix as not applicable to the base, with the owner's reason."""
+    path = r.dir / "verify" / "forward-port.jsonl"
+    path.parent.mkdir(exist_ok=True)
+    with path.open("a") as f:
+        for proof in proofs:
+            f.write(json.dumps({
+                "item": proof["item"], "method": proof["method"], "result": "not-applicable", "tree": "", "cmd": "",
+                "evidence": "", "note": f"nothing to port to {r.config['repo']['base']}: {words}", "at": core.now()}) + "\n")
 
 
 def cmd_forward_port(a) -> int:
@@ -97,6 +224,8 @@ def cmd_forward_port(a) -> int:
         refused.append("the Hotfix has no commit to carry yet")
     if refused:
         raise core.Fail("; ".join(refused))
+    if settled(s):
+        return _say_settled(r)
     port = _make_worktree(r)
     s = r.state()
     if _dirty(port):
@@ -113,17 +242,22 @@ def cmd_forward_port(a) -> int:
         # New commits since this same pick conflicted are the owner's own resolution.
         resolved = s.forward_port_conflict == head and s.forward_port_conflict_at != _head(port)
         if not resolved:
+            before = _head(port)
             p = core.git_run(port, "cherry-pick", "--allow-empty", "--keep-redundant-commits", span)
             if p.returncode:
                 files = core.git(port, "diff", "--name-only", "--diff-filter=U").split()
                 core.git(port, "cherry-pick", "--abort", check=False)
                 if not files:
                     raise core.Usage(f"git cherry-pick failed: {p.stderr.strip()}")
-                r.set(forward_port_conflict=head, forward_port_conflict_at=_head(port))
-                return _wait(r, port, span, files)
+                return _wait(r, port, head, f"{CONFLICT} in {', '.join(files)}")
+            files, there = _files_on_base(r, since, head, before)
+            if _undecided(s) and not there:  # it applies, but to a main that may never have had the code
+                core.git(port, "reset", "--quiet", "--hard", before)
+                names = ", ".join(files[:5]) + (f" and {len(files) - 5} more" if files[5:] else "")
+                return _wait(r, port, head, f"{NOT_THERE}{r.config['repo']['base']} has none of the changed files ({names})")
         r.set(forward_port_picked=head, forward_port_conflict="")
         r.journal("decided", f"Forward-port carries {span[:12]}..{head[:12]} in {port}")
-    core.release_wait(r, CONFLICT)
+    core.release_wait(r, (CONFLICT, NOT_THERE))
     print(f"FORWARD-PORT {r.key}\nFORWARD_PORT_ROOT={port}")
     return 0
 
@@ -270,7 +404,16 @@ def open_pr(a, r, body_file: Path) -> int:
     return 0
 
 
+def body_problems(r, body: str) -> list[str]:
+    """What the Hotfix's own PR body must say when no Forward-port follows."""
+    if not settled(r.state()) or SAYS_NOTHING.search(body):
+        return []
+    return ["the PR body must say it, on one line: Forward-port: nothing to port, <why>"]
+
+
 def done_problems(r) -> list[str]:
+    if settled(r.state()):
+        return []
     problems = current_problems(r)
     if problems:
         return problems
@@ -290,6 +433,9 @@ def done_problems(r) -> list[str]:
 def disclosure_problems(r, handoff: str) -> list[str]:
     if not owed(r.state()):
         return []
+    if settled(r.state()):
+        return [] if SAYS_NOTHING.search(handoff) else [
+            "the handoff must say it, on one line: Forward-port: nothing to port, <why>"]
     found = latest(r).values()
     out = []
     if any(row.get("never_on_main") for row in found):
@@ -312,7 +458,9 @@ def cleanup_problems(r, closed: bool) -> list[str]:
         if state != "MERGED" and not (closed and state == "CLOSED"):
             out.append(f"Forward-port PR state is {state}: cleanup runs after both are merged")
     elif port.exists() and not closed and _commits(port, f"{s.must(core.State.forward_port_base_sha)}..HEAD"):
-        out.append(f"{port} has commits and no PR: `harness pr {r.key} --forward-port`, or pass --closed")
+        out.append(f"{port} has commits and no PR: " + (
+            "the owner chose that there is nothing to port, so look, then pass --closed" if settled(s) else
+            f"`harness pr {r.key} --forward-port`, or pass --closed"))
     if port.exists() and _dirty(port):
         out.append(f"worktree {port} has uncommitted changes: look before removing")
     return out
