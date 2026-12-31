@@ -104,7 +104,7 @@ The search for the first bad commit between the Control ref and the deployed ref
 _Avoid_: git bisect (the harness chooses the commits itself)
 
 **Control ref**:
-A commit believed not to have the Incident's bug, such as the last good release, where the Reproduction has to pass in phase 0. A check that fails there too is "also present", not a failure. Its log is evidence of that commit, never of the run's build.
+A commit believed not to have the Incident's bug, such as the last good release, where the Reproduction has to pass in phase 0. A check that fails there too is "also present", not a failure. Its log is evidence of that commit, never of the run's build. When that commit does not have the feature the bug is in, the control is not applicable: nothing was compared, and the result says so with the reason instead of "passed".
 _Avoid_: good ref, baseline, base
 
 **Culprit**:
@@ -270,6 +270,10 @@ _Avoid_: flaky, pre-existing failure
 
 **Failure class**:
 The category a failed check is recorded under (BUILD_FAIL, TEST_FAIL, RUNTIME_BROKEN, LINT, ENV_FLAKY, ENV_BLOCKED, UNVERIFIABLE).
+
+**Did not run**:
+What a check is when its command never got to judge the code: the shell refused it, or no test was executed. It is not a failure of any Failure class, never counts towards a Retry cap, and is tried once more before anyone is told.
+_Avoid_: test failure, error (for this case)
 
 **Retry cap**:
 How many times a run may retry one failure class before it waits on the owner. Until the owner answers, nothing of that class runs again.
