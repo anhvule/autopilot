@@ -307,7 +307,7 @@ A learned, repo-local rule triggered by a diff shape. Any finding that cites one
 _Avoid_: lesson, lint rule
 
 **Handoff**:
-The single file that ends every run, holding the Needs-you list and the decided-for-you statements.
+The single file that ends every run, holding the Needs-you list and the decided-for-you statements. With nothing on that list it says "Nothing needs you from this run. It is claimed done, not yet verified.": the run's claim. Only a Verification decides delivery, and no message quotes that sentence.
 _Avoid_: summary, report
 
 **Needs you**:

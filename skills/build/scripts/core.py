@@ -39,7 +39,9 @@ METHODS = set(REPLAYS)
 RISK_AREAS = ("transactions", "auth", "persistence", "money", "security")
 RISK_AREA_LINE = re.compile(r"(?m)^Risk areas:\s*(.*)$")
 CMD_METHODS = {"unit", "e2e", "api"}          # a pass is recorded only by running the command
-NOTHING_LINE = "Nothing needs you. Good to ship."
+# With no open item: the run's claim. Only a Verification decides delivery.
+NOTHING_LINE = "Nothing needs you from this run. It is claimed done, not yet verified."
+NOTHING_LINES = (NOTHING_LINE, "Nothing needs you. Good to ship.")  # the second: runs claimed before 0.7.109
 ACTIVE_STATUSES = {"intake", "work"}
 CLAIMED = "claimed-done"              # `done` exited 0: the run's own claim, which only a Verification makes delivered
 FINISHED_STATUSES = {CLAIMED, "delivered"}
@@ -513,7 +515,7 @@ def insert_needs(text: str, entry: str, klass: str) -> str:
     kept = []
     for line in lines[start + 1:end]:
         stripped = line.strip()
-        if stripped == NOTHING_LINE:
+        if stripped in NOTHING_LINES:
             continue
         if stripped.startswith("- [risk]") and f"{klass} " in stripped and "in a row" in stripped:
             continue

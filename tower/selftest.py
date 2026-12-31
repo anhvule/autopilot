@@ -120,7 +120,7 @@ class Tower(unittest.TestCase):
                           "fee line. · https://x/3"])
 
     def test_delivered_never_quotes_the_runs_closing_sentence(self):
-        """The Verification is the verdict. The run's own "nothing needs you" is its claim, from before that."""
+        """Only a Verification decides delivery. The run's own "nothing needs you" is its claim, from before that."""
         repo = Path(os.environ["HARNESS_HOME"]) / "repos" / "ios"
         self.write_autopilot_repo("ios", repo)
         for tid, sentence in (("A-3", "Nothing needs you. Good to ship."),

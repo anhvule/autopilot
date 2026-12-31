@@ -387,7 +387,7 @@ OLD_HANDOFF = HANDOFF.replace(NEW_NOTHING, OLD_NOTHING)
 
 
 class ClosingSentence(LifecycleBase):
-    """With no open item the handoff says what the run may say: a claim, not a verdict."""
+    """With no open item the handoff says what the run may say: a claim, not yet a Verification."""
 
     def hand_off(self, text):
         (self.r.run_dir / "handoff.md").write_text(text)

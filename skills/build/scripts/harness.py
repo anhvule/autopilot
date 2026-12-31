@@ -1606,15 +1606,19 @@ def handoff_problems(r: core.Run) -> list[str]:
     if "decided for you" not in sec:
         problems.append("missing `## Decided for you`")
     needs = [l.strip() for l in sec.get("needs you", "").splitlines() if l.strip()]
-    if needs == [core.NOTHING_LINE]:
+    state = r.state()
+    # A run that claimed before the sentence changed keeps the one it was asked for.
+    nothing = core.NOTHING_LINES if state.claimed or state.delivered else (core.NOTHING_LINE,)
+    if len(needs) == 1 and needs[0] in nothing:
         pass
     elif not needs:
         problems.append(f"`## Needs you` is empty: write the items, or exactly '{core.NOTHING_LINE}'")
     else:
         for l in needs:
             body = l.lstrip("-*0123456789. ").strip()
-            if l == core.NOTHING_LINE:
-                problems.append("'Nothing needs you' cannot sit beside items")
+            if l in core.NOTHING_LINES:
+                problems.append("'Nothing needs you' cannot sit beside items" if len(needs) > 1 else
+                                f"with no items, `## Needs you` is exactly '{core.NOTHING_LINE}'")
             elif not body.startswith(NEEDS_TAGS):
                 problems.append(f"Needs-you item without a {'/'.join(NEEDS_TAGS)} tag: {l[:60]}")
             elif re.search(r"confirm (my|the|this) recommendation|do you agree|let me know", body, re.I):
