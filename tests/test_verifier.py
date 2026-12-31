@@ -450,7 +450,9 @@ class TeamRepo(Claimed):
         self.r.env["CLAUDECODE"] = "1"
         refused("$CLAUDECODE is set")
         del self.r.env["CLAUDECODE"]
+        self.approve()  # no run starts without one
         self.start()  # this test's own process now holds ABC-1
+        verification.config_path(self.r.main).unlink()
         refused("which holds ABC-1")
         self.held_elsewhere()
         self.assertIn("+[commands]", self.approve())

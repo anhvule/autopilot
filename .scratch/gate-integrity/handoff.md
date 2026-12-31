@@ -116,7 +116,7 @@ Added by 24:
 
 Added by 23:
 
-- **`approval.py`** is `harness approve-config`, and what the Verifier, `bootstrap` and `doctor` ask about the approval: `approved(main)`, `missing(main)`, `differs(main)`, `warning(main, cfg)`. `changes()` prints a diff safely for the owner; `approve-contract` uses it too.
+- **`approval.py`** is `harness approve-config`, and what the Verifier, `bootstrap` and `doctor` ask about the approval: `approved(main)`, `missing(main)`, `differs(main)`, `warning(main, cfg)`, and since live-trial-1-fixes 03 `refusal(main, cfg)`, why no run starts in this repo (`init` and Autopilot ask it). `changes()` prints a diff safely for the owner; `approve-contract` uses it too.
 - **`verification.approve_config()`** and `approved_config()` keep the signed copy at `_config.json` in the repo's folder of the store.
 - **`base_config()`** returns a `Trusted` tuple. Its `differs` goes into the Verification as `config_differs`.
 - **`session.inside_any_run(main)`** is `inside_run` for a command about the whole repo. The owner decided in 11 that `approve-config` and `approve-contract` need no Owner token.
@@ -341,7 +341,7 @@ Choices made in 23 that the ticket left open:
 - **Nothing approved** stops the Verifier before it checks anything: no Verification is stored, no round is counted, and the claim stays `claimed-done`. The message is one line, because Autopilot shows only the last one. Autopilot does not try again by itself: the owner approves, then runs `harness verify <T>`.
 - **Only the default branch counts without an approval.** A base that only the main checkout's config names is no longer looked at, because a run can push a branch with an easy config and name it. So a repo that commits its config on another branch, and has none on the default one, needs one approval. After that, the approved copy names the base and the remote, and a config committed there wins.
 - **A changed main checkout config** does not fail Verification. It is printed as `DIFFERS` and kept as `config_differs`.
-- **`doctor` warns and does not fail**, because the agent that runs `harness-init` cannot approve. It stays silent for the solo policy and for a config git tracks.
+- **`doctor` warns and does not fail**, because the agent that runs `harness-init` cannot approve. It stays silent for a config that is on the remote's base. (Until live-trial-1-fixes 03 it was silent for the solo policy and for any config git tracks.)
 - **Any edit counts as a difference**, a comment included: the text is compared, not the values.
 - **Known limits.** A run that hides its environment and its parent process can still approve, as with `approve-contract`. The remote's URL is in `.git/config`, which a run can edit, and it decides what "the base" is, for Solo repos too. The files a config names in the main checkout (`[worktree] copy`, iOS mock packs, learned review checks) are not part of the approved copy.
 

@@ -350,6 +350,8 @@ def cmd_init(a) -> int:
         hotfix.check_name(r, a.release_branch)
     if a.deployed and not a.investigate and not diagnosis.investigates(r.state()):
         raise core.Usage("--deployed names the broken release: it belongs to an --investigate run")
+    if not r.exists() and (refusal := approval.refusal(r.main, r.config)):
+        raise core.Fail(f"no run starts here: {refusal}")
     given = Path(a.evidence or "").expanduser()
     # A run that goes on has its evidence already.
     handed = diagnosis.evidence_files(given, r.config["secrets"]["patterns"]) if a.evidence and not r.exists() else []

@@ -29,7 +29,7 @@ The copy of a ticket contract the Verifier reads removed tests and declared brea
 _Avoid_: signed ticket, contract snapshot
 
 **Approved config**:
-The copy of a Team repo's harness config the Verifier checks with: signed into the Verification store by the owner with `harness approve-config`, outside any run. A config committed on the base wins over it, so a Solo repo needs none. The main checkout's own file is only compared with it, never used.
+The copy of a Team repo's harness config the Verifier checks with: signed into the Verification store by the owner with `harness approve-config`, outside any run. A config committed on the base wins over it. A Team repo with neither starts no run. A Solo repo needs none, and one does not stand in for its commit. The main checkout's own file is only compared with it, never used.
 _Avoid_: config backup, config snapshot
 
 **Gate file**:
@@ -226,7 +226,7 @@ A repo others also commit to: its harness files stay git-excluded on the owner's
 _Avoid_: shared repo, org repo
 
 **Solo repo**:
-A repo only the owner commits to: its harness files are committed, and git history is their backup.
+A repo only the owner commits to: its harness files are committed, and git history is their backup. While its config is not on the remote's base, no run starts there.
 
 **Bootstrap**:
 The one-time skill that inspects a repo and generates its harness config and stack-specific files.
