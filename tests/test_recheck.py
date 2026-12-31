@@ -1,4 +1,6 @@
 """The Verifier decides the test count, `[done] extra` and the adapter's gates again (gate-integrity 24)."""
+import contextlib
+import io
 import json
 import os
 import sys
@@ -10,7 +12,9 @@ from support import CONFIG, CONTRACT, HARNESS, remembered
 from test_verifier import Claimed
 
 sys.path.insert(0, str(HARNESS.parent))
+import ci  # noqa: E402
 import core  # noqa: E402
+import recheck  # noqa: E402
 import verification  # noqa: E402
 from adapters import api, ios  # noqa: E402
 
@@ -134,6 +138,7 @@ class TestCount(Base):
         config.write_text(text.replace('"Ran (', '"Counted ('))
         self.base_commit("another regex")
         self.fails("0 tests ran")
+        self.assertEqual(self.overstated(), [])  # a check that did not run shows nothing false
         config.write_text("\n".join(line for line in text.splitlines() if not line.startswith("tests_ran_regex")) + "\n")
         self.base_commit("no regex")
         self.fails("the tests cannot be counted: the base's config needs")
@@ -157,6 +162,48 @@ class UncountedBase(Base):
         self.fails("the tests cannot be counted on the base (")
         self.assertEqual(self.overstated(), [])
         self.assertEqual(self.record()["test_count"], {"head": 3, "base": None})
+
+
+class BaseThatNeverRuns(UncountedBase):
+    test_a_base_that_cannot_be_counted_is_not_zero = None
+
+    def test_a_base_that_twice_ran_no_test_is_said_in_plain_words(self):
+        self.fails("the command did not run on the base, tried twice: 0 tests ran")
+        [said] = [line for line in self.record()["problems"] if "did not run on the base" in line]
+        log = Path(said.rsplit(" → ", 1)[1])
+        self.assertEqual(log.read_text().strip(), "nothing ran")
+        self.assertEqual(len(list(log.parent.glob("test-base*.log"))), 2)  # what each try printed is kept
+
+
+class BaseCountInCI(unittest.TestCase):
+    def test_ci_does_not_show_what_the_base_printed(self):
+        ev = recheck.Evidence("ABC-1", "", "f" * 40, "", [])
+        config = {"commands": {"test": "x", "tests_ran_regex": "y"}}
+        row, problems = recheck.count(config, ev, {"tests_ran": 3}, {
+            "exit": 1, "base_count": None, "did_not_run": "error: token hunter2", "log": "/x/test-base.log"})
+        self.assertIn("hunter2", problems[0])
+        shown = io.StringIO()
+        with contextlib.redirect_stdout(shown):
+            ci.show({"checks": [], "proofs": [], "test_count": row, "extra": [], "gates": []}, problems)
+        self.assertIn("the command did not run on the base", shown.getvalue())
+        self.assertNotIn("hunter2", shown.getvalue())
+
+
+class BaseThatRunsOnTheSecondTry(UncountedBase):
+    """The first run of the base's tests in a worktree prints nothing: what live trial 1 saw once (row 29)."""
+    files = {"suite.txt": "later\n", "count.py": (
+        "import pathlib\n"
+        "said, ran = pathlib.Path('suite.txt').read_text(), pathlib.Path('ran.txt')\n"
+        "print('Ran 3 tests' if ran.exists() else 'nothing ran') if said == 'later\\n' else print(said)\n"
+        "ran.write_text('x')\n")}
+    test_cmd = "python3 count.py"
+
+    test_a_base_that_cannot_be_counted_is_not_zero = None
+
+    def test_the_base_is_counted_again(self):
+        _, out = self.verify()
+        self.assertEqual(self.record()["test_count"], {"head": 3, "base": 3}, out)
+        self.assertNotIn("cannot be counted", out)
 
 
 class DoneExtra(Base):

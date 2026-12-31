@@ -179,7 +179,8 @@ class WithinTheCaps(Ladder):
         self.ready()
         for cmd, method, words in (
                 ("python3 -c \"print('Ran 1 tests'); raise ImportError('greet')\"", "unit", "could not load"),
-                ("python3 -c 'pass'", "unit", "0 tests ran"), ("no-such-command-here", "api", "exit 127")):
+                ("python3 -c 'pass'", "unit", "0 tests ran"), ("no-such-command-here", "api", "exit 127"),
+                ("curl http://127.0.0.1:1/items(1)", "api", "could not run on")):
             with self.subTest(cmd=cmd):
                 code, out = self.attempt("steps", "open the greeting", "--method", method, cmd=cmd)
                 self.assertEqual(code, 1, out)
