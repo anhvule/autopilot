@@ -87,6 +87,7 @@ class Fake:
         self.waits, self.refuses_wait = [], ""  # owner waits recorded through the harness, and why it refuses one
         self.asks_meanwhile = {}  # what the run writes into its own state while its tokens are counted
         self.tracker_fails, self.no_folder = None, set()  # what reading the tracker raises; repo paths that are not there
+        self.config_problems, self.config_reads = {}, []  # why the Verifier would refuse a repo's config; what was asked
         self.finished, self.card_reads = [], []  # tokens in the Scorecards of finished runs, or why they cannot be read
 
     def candidates(self):
@@ -102,6 +103,10 @@ class Fake:
         return next((found for found in self.tickets + self.others if found["id"] == t), None)
 
     def has_folder(self, path): return path not in self.no_folder
+
+    def config_problem(self, path):
+        self.config_reads.append(path)
+        return self.config_problems.get(path, "")
 
     def harness_state(self, path, t):
         if path in self.no_folder:  # as a command does whose working folder is not there
@@ -1478,6 +1483,72 @@ class Loop(unittest.TestCase):
         real = ap.Runs()
         self.assertTrue(real.has_folder(str(ap.home().parent)))
         self.assertFalse(real.has_folder(str(ap.home().parent / "gone")))
+
+    # a repo whose config the Verifier would refuse (live trial 1, rows 18 and 19)
+    def test_a_ticket_of_a_repo_the_verifier_would_refuse_is_told_once_and_not_started(self):
+        why = "this Solo repo has no committed config"
+        self.d.config_problems["/r/ios"] = why
+        self.d.tickets = [ticket(1), ticket(2), ticket(2, id="API-2", team="API")]
+        self.go()
+        self.assertEqual(self.d.config_reads, ["/r/ios", "/r/api"])  # once a pass for each repo, however many tickets
+        self.go()
+        self.assertEqual(self.d.notes, [f"not picked up IOS-1 [{why}]", f"not picked up IOS-2 [{why}]"])
+        self.assertEqual((self.d.terminal.started, list(self.d.approved)), (["API-2"], ["API-2"]))
+        led = ap.Ledger(self.path)
+        self.assertEqual(ap.status_json(led, self.cfg["repos"], {})["refusals"],
+                         [{"id": "IOS-1", "reasons": [why]}, {"id": "IOS-2", "reasons": [why]}])
+        self.d.config_problems.clear()
+        self.assertEqual(self.go().data["refusals"], {"IOS-2": [why, "repo-cap-ios"]})
+        self.assertEqual(self.d.terminal.started, ["API-2", "IOS-1"])
+
+    def test_a_run_somebody_started_there_is_adopted_all_the_same(self):
+        self.d.config_problems["/r/ios"] = "no config"
+        self.d.tickets, self.d.existing_map["IOS-1"] = [ticket(1)], "run folder"
+        self.go()
+        self.assertEqual(self.status("IOS-1"), "adopted")
+
+    def test_the_real_config_check_and_what_check_and_start_say(self):
+        r = Repo()
+        self.addCleanup(r.close)
+        for name in AGENT_ENVS:
+            r.env.pop(name, None)
+        config = r.main / ".harness" / "config.toml"
+        plain, real = config.read_text(), ap.Runs()
+
+        def policy(name):
+            config.write_text(plain.replace("[repo]\n", f'[repo]\npolicy = "{name}"\n'))
+
+        def check():
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                return ap.main(["check"], self.d), out.getvalue()
+
+        with mock.patch.dict(os.environ, {"HARNESS_HOME": r.env["HARNESS_HOME"], "PATH": r.env["PATH"]}):
+            ap.home().mkdir(parents=True)
+            (ap.home() / "config.toml").write_text(f'owner = "me"\n[repos.ios]\npath = "{r.main}"\nteam = "IOS"\n{self.JIRA}')
+            self.d.config_problem, self.d.others = real.config_problem, [ticket(1)]
+            policy("solo")
+            self.assertEqual((real.config_problem(str(r.main)), check()[0]), ("", 0))
+            r.sh("git", "rm", "-rq", "--cached", ".harness")
+            r.sh("git", "commit", "-q", "-m", "no harness files")
+            r.sh("git", "push", "-q", "origin", "main")
+            for name, words in (("solo", ("Solo repo", "commit")), ("team", ("is approved", "harness approve-config"))):
+                with self.subTest(name):
+                    policy(name)
+                    code, said = check()
+                    self.assertEqual(code, 1, said)
+                    [line] = [line for line in said.splitlines() if line.startswith("[repos.ios] ") and "_cap " not in line]
+                    err = io.StringIO()
+                    with contextlib.redirect_stderr(err):
+                        self.assertEqual(ap.main(["start", "IOS-1"], self.d), 1)
+                    for word in words:
+                        self.assertIn(word, line)
+                        self.assertIn(word, err.getvalue())
+                    self.assertEqual(ap.requests(), {})
+            self.assertEqual(r.h("approve-config")[0], 0)
+            self.assertEqual((real.config_problem(str(r.main)), check()[0]), ("", 0))
+            config.write_text("[repo\n")
+            self.assertIn("not valid TOML", real.config_problem(str(r.main)))  # and it does not end the loop
 
     def test_a_jira_that_cannot_be_read_is_told_once_and_the_runs_are_watched(self):
         for error in (urllib.error.URLError("network is unreachable"), TimeoutError("timed out"),
