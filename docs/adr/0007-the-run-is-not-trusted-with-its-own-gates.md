@@ -27,6 +27,14 @@ A CI pass stands in for the Verifier's checks and replay only when nothing the r
 
 The PR's own code still runs in the CI job, under the same user as the harness, and could tamper with the result. That is the same exposure as on the owner's machine, where a Verification already runs the PR's code. `pull_request_target` would not change it, and would give that code a more trusted context, so it is not used.
 
+## A Hotfix's base (2027-01-01)
+
+The Verifier measured every PR from the base. A Hotfix leaves its release branch, so its reviews and its test count covered the whole release (live trial 1, row 26). It is measured from the branch its PR targets now: the reviews, the known-red comparison, the test count, the adapter gates and the docs pass. The config, the contract and the learned review checks still come from the base.
+
+The run chooses that target, and with it what the reviews leave out. So the target counts only when `[release] branch_template` of the trusted config can give its name. Without the key, or with another name, the claim is refused, and that is the owner's to settle.
+
+The name is all that is checked. A run that can push could make a branch whose name fits and measure from that, as one that can push to the base could already. The Verification keeps the branch and the commit, and `harness verify` prints them.
+
 ## Considered options
 
 - **Sign gate files with a key the model cannot read.** Rejected as the boundary: the run's shell runs as the owner, so it can read any key the harness scripts can, Keychain included. Kept only as tamper evidence inside the Verification store.

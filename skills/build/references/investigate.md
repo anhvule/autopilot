@@ -64,7 +64,7 @@ A redirect, or another deployed ref, asks for it again.
 **The base.** Propose `Base: main` when main still has the bug and the next release is soon enough, and `Base: hotfix` (the **Hotfix**, built on the deployed ref) otherwise. The contract's `## Repo reality` must be true on that base.
 - **main** is an ordinary run: nothing moves.
 - **hotfix**: go moves ROOT to `hotfix/<T>` at the deployed sha, and `pr` opens the draft against the release branch from `[release] branch_template`. It refuses to move a branch that already has commits.
-- No template, a slot it cannot fill, or no such branch on the remote (or one without the deployed commit): exit 3 with a blocking question. Ask the owner, record the answer with `harness clarify`, then `harness init <T> --release-branch <name>`, or let them create the branch. **Never create or push a release branch.**
+- No template, a slot it cannot fill, or no such branch on the remote (or one without the deployed commit): exit 3 with a blocking question. Ask the owner, record the answer with `harness clarify`, then `harness init <T> --release-branch <name>`, or let them create the branch. The Verifier refuses a Hotfix onto a branch that `[release] branch_template` of the base's config (or the approved one) cannot give, so a name that does not fit also needs the owner to change that key: say so when you ask. **Never create or push a release branch.**
 - A Hotfix also owes a **Forward-port**, below. `done` refuses without it.
 
 ## The Forward-port

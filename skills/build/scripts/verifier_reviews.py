@@ -203,12 +203,14 @@ def review(kind: str, n: int, before: dict, claimed: core.Run, c: core.Run, root
 
 # ---------------------------------------------------------------- every required reviewer
 
-def review_head(claimed: core.Run, c: core.Run, head: str, base_sha: str) -> tuple[list[dict], list[str], list[str]]:
+def review_head(claimed: core.Run, c: core.Run, head: str, base_sha: str,
+                fork: str) -> tuple[list[dict], list[str], list[str]]:
     """(a row for each required reviewer, what the run has to fix, reviewers that failed).
+
+    The diff starts at `fork`, where the PR left the branch it targets. The learned checks are the base's.
 
     A reviewer that already covered this very head is not sent again: its findings stand.
     """
-    fork = core.git(c.main, "merge-base", head, base_sha)
     why = triggers(claimed, c, head, fork)
     try:
         kinds = review_rounds.required(claimed.state(), security=bool(why))

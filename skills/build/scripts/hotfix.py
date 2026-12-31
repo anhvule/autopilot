@@ -63,6 +63,31 @@ def fill(template: str, ref: str) -> str:
     return "" if missing else re.sub(r"\{(\w*)\}", lambda m: values[m.group(1)], template)
 
 
+SLOTS = {"ref": r"\S+", "version": r"\d+(?:\.\d+)*", "major": r"\d+", "minor": r"\d+"}  # what `fill` puts in each
+
+
+def fits(template: str, name: str) -> bool:
+    """Whether `fill` can give this branch name, for some deployed ref. A bare `{ref}` would fit every name: it fits none."""
+    parts = re.split(r"\{(\w*)\}", template)  # fixed text, slot, fixed text, …
+    fixed, slots = parts[::2], parts[1::2]
+    if not template or not set(slots) <= set(SLOTS) or ("ref" in slots and not "".join(fixed)):
+        return False
+    wanted = re.escape(fixed[0]) + "".join(SLOTS[slot] + re.escape(text) for slot, text in zip(slots, fixed[1:]))
+    return re.fullmatch(wanted, name) is not None
+
+
+def target_problem(config: dict, name: str, where: str) -> str:
+    """Why a PR may not be measured from `name`, a branch that is not the base, or ''. `config` is the trusted one,
+    from `where`: a run chooses the PR's target, and with it what its reviews would leave out (ADR 0007).
+    """
+    template = config["release"].get("branch_template", "").strip()
+    if fits(template, name):
+        return ""
+    said = f"is `{template}` in {where}, which does not give that name" if template else f"is not set in {where}"
+    return (f"the PR targets {name}, and `[release] branch_template` {said}. A Hotfix is measured only from a branch that key "
+            "names: the owner sets it there, or retargets the PR")
+
+
 def target(r) -> tuple[str, str]:
     """(release branch, why it cannot be targeted or ''). Reads the remote; never writes to it."""
     s = r.state()

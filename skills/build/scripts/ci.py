@@ -17,6 +17,7 @@ from pathlib import Path
 import ci_pass
 import ci_proofs
 import core
+import hotfix
 import recheck
 import replay
 import verifier
@@ -90,21 +91,26 @@ def cmd_ci(_a) -> int:
     key = run_key(branch, config["repo"]["branch_prefix"])
     if not key:
         raise core.Fail("nothing was checked: this is not a harness run's branch")
-    if target != base and not branch.startswith("hotfix/"):
-        raise core.Fail(f"nothing was checked: the PR targets {target}, not {base}")
+    if target != base:
+        refused = (hotfix.target_problem(config, target, trusted.where) if branch.startswith("hotfix/")
+                   else f"the PR targets {target}, not {base}")
+        if refused:
+            raise core.Fail(f"nothing was checked: {refused}")
     if core.git_run(main, "cat-file", "-e", f"{head}^{{commit}}").returncode:
         raise core.Fail("nothing was checked: the PR head is not on a branch of this repo")
     listed = ci_proofs.read(body)
     if listed is None:
         raise core.Fail(f"nothing was checked: the PR lists no Proofs. Run `harness pr {key}` again")
     claims, settled = ci_proofs.claims(listed)
+    fork = core.git(main, "merge-base", head, base_sha if target == base else tip(main, target))
     print(f"VERIFY {key} at {head[:12]} · checks from {trusted.where} at {base_sha[:12]}")
     with tempfile.TemporaryDirectory(dir=os.environ.get("RUNNER_TEMP") or None) as store:
         (Path(store) / "logs").mkdir()
         c = verifier.Candidate(core.Run(key), config, Path(store))
         try:
             with contextlib.redirect_stdout(io.StringIO()):  # an adapter may print what a server said
-                found, problems = verifier.check_head(None, c, head, base_sha, ci_proofs.strip(body), claims, settled)
+                found, problems = verifier.check_head(None, c, head, base_sha, fork, ci_proofs.strip(body), claims,
+                                                      settled)
         except Exception as e:  # its text may quote a command or what it printed
             raise core.Fail(f"the checks could not run ({type(e).__name__}). `harness verify {key}` on the owner's machine "
                             "says why")
@@ -116,7 +122,7 @@ def cmd_ci(_a) -> int:
     print(f"CI PASSED {key} {head[:12]}. The Verifier still has the reviews to do")
     print(ci_pass.line({
         "harness": json.loads((core.PLUGIN_ROOT / ".claude-plugin" / "plugin.json").read_text())["version"],
-        "head": head, "base": base, "fork": core.git(main, "merge-base", head, base_sha),
+        "head": head, "base": target, "fork": fork,
         "config": ci_pass.config_digest(main, base_sha),
         "checks": [[res["name"], res["result"], res.get("tests_ran")] for res in found["checks"]],
         "tests": found["test_count"], "extra": [row["result"] for row in found["extra"]],

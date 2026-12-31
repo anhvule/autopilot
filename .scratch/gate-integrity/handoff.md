@@ -278,7 +278,7 @@ Choices made in 08 that the ticket left open:
 
 - **Who may verify**: any agent session is refused, not only the run's own (`CLAUDECODE` and the two session ids), then the recorded session, then any process above the caller that holds the run. So Autopilot must not be started from an agent session; the ticket would show as blocked with that reason.
 - **Team repo**: the base has no committed config, so the main checkout's file is used and the record's `config` says so. The run can edit that file. That was a real gap for team repos, and 23 closed it.
-- **Which PR**: it must come from this ticket's branch (`<prefix><t>` or `hotfix/<T>`), target the base (a Hotfix may target any release branch), and have the head that the remote branch has.
+- **Which PR**: it must come from this ticket's branch (`<prefix><t>` or `hotfix/<T>`), target the base (a Hotfix targets a release branch; since 0.7.103 one that `[release] branch_template` can give), and have the head that the remote branch has.
 - **Known-red**: the Verifier decides it again, by running the failed command where the PR head left the base. The run's own claim is not read.
 - **Not checked yet**: a Hotfix's Forward-port PR is not verified, and no ticket has that.
 - **`{sim}`** in a check command uses the simulator the run claimed. 24 gave `{port}`, `{inspector}` and `{mock_port}` servers of the Verifier's own.
@@ -329,7 +329,7 @@ Choices made in 24 that the ticket left open:
 - **`## Breaking changes`** is read from the same two copies.
 - **Two contracts never add up**: one of them has to cover the whole drop.
 - **Every Verification runs the tests twice**, on the PR head and where it left the base, so it takes longer than before.
-- **A Hotfix** is counted and diffed from where it left the default base, not from its release branch, because a run could push that branch.
+- **A Hotfix** is counted and diffed from where it left the default base, not from its release branch, because a run could push that branch. Changed in 0.7.103: it is measured from the release branch, when `[release] branch_template` can give its name (ADR 0007).
 - **The contract diff** compares two servers, not documents in git. With `[api] contract_base`, only a break that also breaks the released API counts, whether or not the run passed `--attribute`. When that document cannot be read, every break counts.
 - **`[ios] check_mock`** is a new config key: the scenario a `{mock_port}` check command means. Without it, the base's only pack is used.
 - **A design review** is Run-attested only when the run's record says MATCH for the PR head. Otherwise the gate fails.
