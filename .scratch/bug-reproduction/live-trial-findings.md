@@ -29,6 +29,7 @@ Rule since this trial: nothing new is built until one bug has gone through live;
 | 22 | The empty forward-port pull request (Spendly #5, 0 files) carries the hotfix's line "Size: +157 −2, 3 files". | The body of PR #5, as the watching agent read it | Open, Autopilot harness. See row 13 |
 | 23 | The loop repeats the KAN-6 line on every pass, which buries the lines of the run that moves. | The loop's window | Open, Autopilot. Goes away with the cleanup of KAN-6 |
 | 24 | The flaky test of row 16 is understated in PR #4's body ("failed in 2 of 3 full runs and passed in the last"): in the third full run it failed first and passed on retry, so it failed at least once in all three. | `journal.md` 16:45:04, 16:57:58, 17:21:58 | Open: the PR body is the run's to correct |
+| 25 | Roci told the owner of the Verifier's refusal at 17:47 in one Telegram notice ("KAN-7 needs you ... No button can answer this"), but `roci now` says "Nothing waits on you" while goal G-51 is open on a ticket that is blocked on the owner. The notice names `harness approve-config` and "verify again", not `harness verify KAN-7`. | Roci events #10014 and #10016 (effect E-64, sent); `roci now` and `roci goal G-51` at 18:33 | Open, Roci's harness pack |
 
 After the owner's tap (17:33:20) the agent moved about 3.5 minutes later, and the refusal came 2.5 to 4 minutes after the claim: both fit row 14.
 
