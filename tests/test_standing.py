@@ -75,7 +75,7 @@ class Watched:
         ap.home().mkdir(parents=True, exist_ok=True)
         (ap.home() / "config.toml").write_text(
             f'owner = "me"\n[repos.ios]\npath = "{self.r.main}"\nprefix = "ABC"\ntoken_cap = 0\nhours_cap = 0\n')
-        self.d = Deps(self)
+        self._d = Deps(self)
         self.keep(status="running", detail="ABC-1 running", claimed_at=0, **rec)
 
     def keep(self, **rec):
@@ -84,7 +84,7 @@ class Watched:
     def once(self):
         """One pass, and what `status --json` then has on the ticket."""
         with contextlib.redirect_stdout(io.StringIO()):
-            ap.Pass(ap.load_config(), ap.Ledger(ap.home() / "ledger.json"), self.d).run()
+            ap.Pass(ap.load_config(), ap.Ledger(ap.home() / "ledger.json"), self._d).run()
         return self.ticket()
 
     def ticket(self):
@@ -118,10 +118,8 @@ class RetryCap(Watched, unittest.TestCase):
         self.assertEqual((found["question"]["verb"], found["question"]["label"]), ("clear", "Allow one more try"))
         self.assertIn("one more", found["question"]["means"])
         self.assertNotIn("command", found)  # a tap answers it
-        self.assertIn(found["happened"], found["detail"])
-        self.assertNotIn(self.LINE, found["detail"])
-        self.assertNotIn(self.LINE, self.d.notes[0])
-        self.assertIn(self.LINE, (self.r.run_dir / "handoff.md").read_text())
+        self.assertNotIn(self.LINE, found["happened"])
+        self.assertEqual(found["detail"], self._d.notes[0])  # the notice as it was sent
 
     def test_the_next_question_has_none_of_the_last_line(self):
         self.capped()
@@ -132,7 +130,7 @@ class RetryCap(Watched, unittest.TestCase):
         self.assertNotIn("evidence", found)
         self.assertIn("goes on", found["question"]["means"])
 
-    def test_a_wait_an_older_version_wrote_reads_the_same(self):
+    def test_a_wait_that_is_on_record_already_reads_the_same(self):
         reason = f"TEST_FAIL 4 in a row. Last evidence: {self.LINE}"
         self.r.force_state(waiting="owner", waiting_reason=reason, waiting_cap="TEST_FAIL")
         self.keep(status="blocked", detail=f"ABC-1 needs you: {reason}")
@@ -158,6 +156,19 @@ class RetryCap(Watched, unittest.TestCase):
         for name, word in (("run cap", "cap"), ("round", "one more review round"), ("costly", "yes"), ("base", "conflict"),
                            ("finding", "finding")):
             self.assertIn(word, means[name])
+
+    def test_a_wait_whose_reason_is_a_code_word_is_a_sentence_too(self):
+        for reason, more, says in (
+                ("diagnosis", {"kind": "investigate"}, "The Diagnosis is ready, and the run waits for your go, redirect or stop"),
+                ("Retry cap: TEST_FAIL", {"waiting_cap": "TEST_FAIL"}, "The run is still stopped at its Retry cap for TEST_FAIL")):
+            self.r.force_state(waiting="owner", waiting_reason=reason, **more)
+            self.keep(status="blocked", detail=f"ABC-1 needs you: {reason}")
+            self.assertEqual(self.ticket()["happened"], says)
+
+    def test_a_wait_on_the_hub_is_not_the_owners(self):
+        self.r.force_state(waiting="hub", waiting_reason="Q1 /clarify/ABC-1.md")
+        self.keep(status="blocked", detail="ABC-1 needs you: Q1 /clarify/ABC-1.md")
+        self.assertNotIn("happened", self.ticket())
 
     def test_a_run_that_does_not_wait_has_none_of_it(self):
         found = self.once()
@@ -191,6 +202,11 @@ class PortConflict(Watched, ports.Port):
         self.assertEqual(found["command"], f'git -C "{self.port_root()}" cherry-pick '
                                            f'{self.state("base_sha")}..{self.head}')
         self.assertIn("conflict", found["question"]["means"])
+        path = self.r.run_dir / "state.yaml"  # a state file somebody spoiled costs only these
+        path.write_text("".join(line for line in path.read_text().splitlines(True) if not line.startswith("base_sha:")))
+        found = self.ticket()
+        self.assertNotIn("command", found)
+        self.assertIn("question", found)
 
     def test_a_main_without_the_files_says_so(self):
         self.hotfix()
@@ -214,6 +230,13 @@ class Unapproved(Watched, reviews.Claimed):
             self.assertIn("no copy of .harness/config.toml is approved", found["happened"])
             self.assertNotIn("question", found)
         self.approve()
+        self.says(fresh={"exit": 1})
+        self.assertEqual(self.verify()[0], 1)  # they ran the command, and now something else is wrong
+        self._d.notes.clear()
+        found = self.once()
+        self.assertEqual((found["status"], found["command"], self._d.notes), ("blocked", VERIFY, []))
+        self.assertNotIn("approved", found["happened"])
+        self.says()
         self.assertEqual(self.verify()[0], 0)
         found = self.once()
         self.assertEqual(found["status"], "delivered")
@@ -239,7 +262,7 @@ class TheVerifierSaid(Watched, reviews.Claimed):
         self.assertEqual((found["status"], found["command"]), ("running", DISMISS))
         self.assertIn("sent it back to the run", found["happened"])
         self.assertIn("V1-F1", found["happened"])
-        self.assertEqual(self.d.terminal.sent, ["/harness:build ABC-1 --unattended --returned"])
+        self.assertEqual(self._d.terminal.sent, ["/harness:build ABC-1 --unattended --returned"])
 
     def test_the_same_when_the_owner_ran_the_verifier_by_hand(self):
         self.says(fresh={"findings": [reviews.P1]})
@@ -317,6 +340,23 @@ class Verifying(Watched, reviews.Claimed):
         self.assertEqual(found["status"], "blocked")  # as the last pass left it
         self.assertNotIn("command", found)  # somebody runs it right now
         self.assertNotIn("verifying", self.ticket())
+
+    def test_a_pass_meanwhile_calls_nothing_unverified(self):
+        """The loop cannot start a second one, and that is no refusal."""
+        def pass_meanwhile():
+            worker = threading.Thread(target=self.verify)
+            worker.start()
+            while "verifying" not in self.ticket() and worker.is_alive():
+                time.sleep(0.05)
+            self._d.found = self.once()
+            go.touch()
+            worker.join()
+        go = Path(self.r.tmp.name) / "go"
+        self.wait_for(go)
+        pass_meanwhile()
+        self.assertEqual((self._d.found["status"], self._d.notes), ("running", []))
+        self.assertIn("verifying", self._d.found)
+        self.assertEqual(self.once()["status"], "delivered")
 
     def test_one_a_pass_started(self):
         found = self.held(self.once)

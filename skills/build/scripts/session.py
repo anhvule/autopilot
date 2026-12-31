@@ -47,6 +47,21 @@ def process_started(pid: int) -> str:
     return proc.stdout.strip()
 
 
+def note_process(path: Path) -> None:
+    """Say in this file that the current process is at work."""
+    path.write_text(f"{os.getpid()} {process_started(os.getpid())}")
+
+
+def noted_process(path: Path) -> bool:
+    """Whether the process that left this note still runs. One that was killed leaves its note, and its pid may be another
+    process by now, so the start time counts."""
+    try:
+        pid, _, started = path.read_text().partition(" ")
+        return bool(started) and process_started(int(pid)) == started
+    except (OSError, ValueError):
+        return False
+
+
 def ps_field(pid: int, field: str) -> str:
     if pid <= 0:
         return ""

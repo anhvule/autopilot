@@ -32,7 +32,7 @@ def settled(state: core.State) -> bool:
     return state.forward_port_choice == NOTHING
 
 
-def _waits(state: core.State) -> bool:
+def waits(state: core.State) -> bool:
     """Whether the run waits on the owner about its Forward-port, to choose or to resolve."""
     return (state.waiting == "owner" and bool(state.forward_port_conflict)
             and state.waiting_reason.startswith((CONFLICT, NOT_THERE)))
@@ -45,7 +45,7 @@ def _undecided(state: core.State) -> bool:
 
 def asks(state: core.State) -> bool:
     """Whether the run waits for the owner's choice. The wait an older version left for a conflict is the same question."""
-    return _waits(state) and _undecided(state)
+    return waits(state) and _undecided(state)
 
 
 def _question(r) -> str:
@@ -69,9 +69,27 @@ def choice_problem(state: core.State, choice: str) -> str:
     return ""
 
 
-def _by_hand(state: core.State, port: Path) -> str:
+def _pick(state: core.State, port: Path) -> str:
     since = state.forward_port_picked or state.must(core.State.base_sha)
-    return f"`git -C \"{port}\" cherry-pick {since}..{state.forward_port_conflict}`, resolve and commit"
+    return f"git -C \"{port}\" cherry-pick {since}..{state.forward_port_conflict}"
+
+
+def _by_hand(state: core.State, port: Path) -> str:
+    return f"`{_pick(state, port)}`, resolve and commit"
+
+
+def happened(r) -> str:
+    """What a wait about the Forward-port says happened, without the question or the command that follows it."""
+    what = r.state().waiting_reason.removesuffix(_question(r)).split(". By hand: ")[0]
+    if what.startswith(CONFLICT):
+        return f"The Hotfix conflicts with {r.config['repo']['base']}{what.removeprefix(CONFLICT)}"
+    return what.removeprefix(NOT_THERE)
+
+
+def by_hand(r) -> str:
+    """The command that starts the owner's resolution, once they chose to bring it. '' before that."""
+    s, port = r.state(), root(r)
+    return _pick(s, port) if port and s.waiting_reason.startswith(CONFLICT) and not asks(s) else ""
 
 
 def root(r) -> Path | None:
@@ -177,7 +195,7 @@ def cmd_choice(a) -> int:
         return _say_settled(r)
     s = r.state()
     print(f"FORWARD-PORT {r.key} the owner chose to bring it to {r.config['repo']['base']}. "
-          + (f"It waits on them again: {s.waiting_reason}" if _waits(s) else f"Run `harness forward-port {r.key}`"))
+          + (f"It waits on them again: {s.waiting_reason}" if waits(s) else f"Run `harness forward-port {r.key}`"))
     return 0
 
 
@@ -190,7 +208,7 @@ def _record(r, choice: str, words: str, via: str, proofs: list[dict]) -> None:
     if choice == BRING and asks(s) and s.waiting_reason.startswith(CONFLICT):  # the conflict is still theirs to resolve
         what = s.waiting_reason.removesuffix(_question(r))
         values.update(waiting_reason=f"{what}. By hand: {_by_hand(s, root(r))}", waiting_since=core.now())
-    elif _waits(s):
+    elif waits(s):
         values.update(core.wait_ended(s))
     if choice == NOTHING:
         _not_applicable(r, words, proofs)
