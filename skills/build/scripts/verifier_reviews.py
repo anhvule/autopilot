@@ -259,8 +259,8 @@ def cost(main: Path, ticket: str) -> dict:
             "unpriced": len(rows) - len(priced)}
 
 
-def open_finding(main: Path, ticket: str, finding: str) -> tuple[dict, dict]:
-    """(Verification, finding) for one that still blocks or may block."""
+def open_findings(main: Path, ticket: str):
+    """(Verification, finding) for each one that still blocks or may block."""
     history = verification.history(main, ticket)
     for kind in AGENTS:
         for record in reversed(history):
@@ -268,9 +268,19 @@ def open_finding(main: Path, ticket: str, finding: str) -> tuple[dict, dict]:
             if not row:
                 continue
             for f in row["findings"]:
-                if f["id"] == finding and f["status"] == "open":
-                    return record, f
+                if f["status"] == "open":
+                    yield record, f
             break  # only a reviewer's last row counts
+
+
+def open_ids(main: Path, ticket: str) -> set[str]:
+    return {f["id"] for _record, f in open_findings(main, ticket)}
+
+
+def open_finding(main: Path, ticket: str, finding: str) -> tuple[dict, dict]:
+    for record, f in open_findings(main, ticket):
+        if f["id"] == finding:
+            return record, f
     raise core.Usage(f"no open finding {finding} in the last Verification of {ticket}")
 
 

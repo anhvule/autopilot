@@ -346,6 +346,124 @@ class OwnerAnswer(Claimed):
         self.fails("has not claimed done again")
 
 
+class EndsItsWait(Claimed):
+    """A Verification that passes ends the owner wait it answers, and no other (live-trial-1-fixes 04)."""
+    WRONG = "V1-F1 is wrong: greet() is right"
+
+    def setUp(self):
+        super().setUp()
+        self.claim()
+
+    def sent_back(self, *findings):
+        self.says(fresh={"findings": list(findings or [P1])})
+        self.fails("SENT BACK")
+
+    def waits(self, reason):
+        self.assertEqual(self.r.h("wait", "ABC-1", "owner", reason)[0], 3)
+
+    def dismiss(self, finding="V1-F1"):
+        self.assertEqual(self.r.token("dismiss", finding, "--note", "it is right")[0], 0)
+        return self.verify("--dismiss", finding)
+
+    def waiting(self):
+        return self.state("waiting"), self.state("waiting_reason")
+
+    def shown(self):
+        found = json.loads(self.r.h("state", "ABC-1", "--json")[1])
+        return found["status"], found["done"], found["waiting"], found["waiting_reason"]
+
+    def journal(self):
+        return (self.r.run_dir / "journal.md").read_text()
+
+    def test_a_dismissal_and_the_pass_that_follows_leave_no_wait(self):
+        self.sent_back()
+        self.waits(self.WRONG)
+        code, out = self.dismiss()
+        self.assertEqual(code, 0, out)
+        self.assertEqual((self.shown(), self.state("waiting_since")), (("delivered", True, "", ""), ""))
+        self.assertIn(f"ended the wait on the owner: {self.WRONG}", self.journal())
+        self.assertIn("WAIT ENDED ABC-1", out)
+
+    def test_the_dismissal_ends_it_also_when_something_else_still_fails(self):
+        """The second verify of the trial: the finding was answered, and the PR failed for another reason."""
+        self.sent_back()
+        self.waits(self.WRONG)
+        self.gh(base="other")
+        code, out = self.dismiss()
+        self.assertEqual(code, 1, out)
+        self.assertEqual((self.state("status"), self.waiting()), ("work", ("", "")))
+        self.assertIn("the owner's dismissal of V1-F1 ended the wait", self.journal())
+
+    def test_the_dismissal_ends_it_also_when_the_check_cannot_run(self):
+        self.sent_back()
+        self.waits(self.WRONG)
+        self.r.gh_state.unlink()
+        self.assertNotEqual(self.dismiss()[0], 0)
+        self.assertEqual(self.waiting(), ("", ""))
+
+    def test_a_wait_about_two_findings_ends_with_the_second_answer(self):
+        self.sent_back(P1, {**P1, "line": 1, "summary": "greet() has no docstring"})
+        self.waits("V1-F1 and V1-F2 are wrong: greet() is right")
+        self.assertEqual(self.dismiss()[0], 1)
+        self.assertEqual(self.waiting()[0], "owner")
+        code, out = self.dismiss("V1-F2")
+        self.assertEqual((code, self.waiting()), (0, ("", "")), out)
+
+    def test_a_dismissal_leaves_a_wait_about_another_finding(self):
+        self.sent_back(P1, {**P1, "line": 1, "summary": "greet() has no docstring"})
+        self.waits("V1-F2 is wrong: it needs none")
+        self.assertEqual(self.dismiss()[0], 1)
+        self.assertEqual(self.waiting(), ("owner", "V1-F2 is wrong: it needs none"))
+
+    def test_a_pass_with_no_dismissal_ends_what_the_verifier_was_asked_about(self):
+        for reason in ("The Verifier refuses the PR's base: is it right?", "Verifier: approve the contract",
+                       "base conflict in README.md"):
+            with self.subTest(reason):
+                self.gh(base="other")
+                self.r.force_state(status="work", review_returned=self.head(), waiting="", waiting_reason="")
+                self.waits(reason)
+                self.fails("the PR targets other")
+                self.assertEqual(self.waiting(), ("owner", reason))  # a failure answers nothing
+                self.gh(base="main")
+                self.passes()
+                self.assertEqual(self.shown(), ("delivered", True, "", ""))
+
+    def test_a_wait_about_something_else_survives_the_pass(self):
+        self.sent_back()
+        for reason in ("may I drop the table?", "run cap: hours", "may I drop the table V1-F1 names?",
+                       "forward-port conflict in greet.py"):
+            with self.subTest(reason):
+                self.r.force_state(status="work", review_returned=self.head(), waiting="", waiting_reason="")
+                self.waits(reason)
+                if verification.load(self.r.main, "ABC-1", self.head())["result"] == "fail":
+                    self.assertEqual(self.dismiss()[0], 0)
+                else:
+                    self.passes()
+                self.assertEqual(self.shown(), ("delivered", True, "owner", reason))
+
+    def test_a_retry_cap_is_asked_again_when_the_wait_over_it_ends(self):
+        self.sent_back()
+        self.waits(self.WRONG)
+        self.r.force_state(waiting_cap="TEST_FAIL")
+        self.assertEqual(self.dismiss()[0], 0)
+        self.assertEqual(self.waiting(), ("owner", "Retry cap: TEST_FAIL"))
+
+    def test_a_run_that_never_waited_is_as_before(self):
+        self.passes()
+        self.assertEqual(self.shown(), ("delivered", True, "", ""))
+        self.assertNotIn("ended the wait", self.journal())
+
+    def test_a_run_delivered_before_this_shows_no_such_wait(self):
+        """A state an older version left: delivered, with the wait still in it."""
+        self.passes()
+        self.r.force_state(waiting="owner", waiting_reason=self.WRONG)
+        self.assertEqual(self.shown(), ("delivered", True, "", ""))
+        self.r.force_state(waiting_reason="may I drop the table?")
+        self.assertEqual(self.shown(), ("delivered", True, "owner", "may I drop the table?"))
+        self.r.force_state(status="claimed-done", waiting_reason=self.WRONG)
+        self.assertEqual(self.shown(), ("claimed-done", True, "owner", self.WRONG))
+
+
 class Cost(Claimed):
     def test_every_review_is_on_the_scorecard_and_an_unknown_cost_is_not_zero(self):
         self.claim()

@@ -21,6 +21,7 @@ import verification  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
 import fake_jira as fj  # noqa: E402
+import test_verifier_reviews as reviews  # noqa: E402
 from support import AGENT_ENVS, Repo, asks_again, racing  # noqa: E402
 from test_investigate import BUG, CONTRACT, DIAGNOSIS, ENDINGS  # noqa: E402
 
@@ -4182,6 +4183,53 @@ class Marked(unittest.TestCase):
         self.assertIn("`- kind: investigate`", glossary.split("**Investigate marker**")[1].split("\n\n")[0])
         self.assertIn("- kind: investigate", (ap.PLUGIN / "docs" / "REPO_OVERVIEW.md").read_text())
         self.assertIn("kind: investigate", ap.__doc__)
+
+
+class AnsweredFinding(reviews.Claimed):
+    """Live trial 1, row 30, in its order: sent back, a wait over the finding, the owner's dismissal, a pass of the
+    Verifier in their terminal, and then the loop."""
+
+    def setUp(self):
+        super().setUp()
+        self.claim()
+        self.d, self.path = Runs(), ap.home() / "ledger.json"
+        self.d.verification = lambda path, t, head: verification.load(Path(path), t, head)
+        self.d.heads[self.state("pr")] = self.head()
+        self.d.terminal.start("ABC-1", "", str(self.r.main), "claude")
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.path.write_text(json.dumps({"tickets": {"ABC-1": {
+            "repo": "ios", "status": "running", "detail": "ABC-1 running", "claimed_at": 0}}}))
+
+    def once(self):
+        """One pass. Gives the notices it sent."""
+        self.d.notes.clear()
+        cfg = {"owner": "me", "global_cap": 3, "ai": {"claude": {"cmd": "claude"}},
+               "repos": {"ios": {"path": str(self.r.main), "prefix": "ABC", "cap": 1, "ai": "claude",
+                                 "token_cap": 0, "hours_cap": 0}}}
+        with contextlib.redirect_stdout(io.StringIO()):
+            ap.Pass(cfg, ap.Ledger(self.path), self.d, False).run()
+        return list(self.d.notes)
+
+    def rec(self): return ap.Ledger(self.path).tickets["ABC-1"]
+
+    def asked(self, reason):
+        self.says(fresh={"findings": [reviews.P1]})
+        self.fails("SENT BACK")
+        self.assertEqual(self.r.h("wait", "ABC-1", "owner", reason)[0], 3)
+        self.assertEqual(self.once(), [f"ABC-1 needs you: {reason}"])
+        self.assertEqual(self.r.token("dismiss", "V1-F1", "--note", "greet is right")[0], 0)
+        self.passes("--dismiss", "V1-F1")
+
+    def test_the_next_pass_reports_it_delivered(self):
+        self.asked("V1-F1 is wrong: greet() is right")
+        self.assertEqual(self.once(), [f"ABC-1 delivered {self.state('pr')}"])
+        self.assertEqual((self.rec()["status"], self.d.verified, self.d.terminal.sent), ("delivered", [], []))
+        self.assertEqual(self.once(), [])
+
+    def test_a_question_about_something_else_still_blocks_it(self):
+        self.asked("may I drop the table?")
+        self.once()
+        self.assertEqual((self.rec()["status"], self.rec()["asks"]), ("blocked", "may I drop the table?"))
 
 
 if __name__ == "__main__":
