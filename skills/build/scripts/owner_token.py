@@ -17,6 +17,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import app_notes
 import approval
 import core
 import diagnosis
@@ -28,8 +29,8 @@ import verification
 import verifier_reviews
 
 GATE = diagnosis.ANSWERS
-WAIVE, ACCEPT, CLEAR, LANE, DISMISS = "waive", "accept-retry-pass", "clear", "lane", "dismiss"
-VERBS = (*GATE, "another-round", "fix", "device-result", WAIVE, ACCEPT, CLEAR, LANE, DISMISS)
+WAIVE, ACCEPT, CLEAR, LANE, DISMISS, NOTES = "waive", "accept-retry-pass", "clear", "lane", "dismiss", "app-notes"
+VERBS = (*GATE, "another-round", "fix", "device-result", WAIVE, ACCEPT, CLEAR, LANE, DISMISS, NOTES)
 # How each verb is applied once its token exists.
 APPLY = {CLEAR: "harness wait {key} clear", LANE: "harness lane {key} --touches <categories>",
          DISMISS: "harness verify {key} --dismiss {finding}"}
@@ -293,6 +294,8 @@ def _bound(r: core.Run, verb: str, d: dict) -> dict:
         verifier_reviews.open_finding(r.main, r.key, d.get("finding", ""))
     if verb == WAIVE:
         return {"what": waivable(r, d.get("item", ""))}
+    if verb == NOTES:
+        return {"notes": app_notes.mark(app_notes.proposal(r))}
     if verb == ACCEPT:
         return {"row": str(flaky.nameless_row(r.dir, d.get("cmd", ""), d.get("build", "")))}
     return {}
@@ -361,8 +364,10 @@ def cmd_owner_token(a) -> int:
         print(f"ASKED {approval.shown(r.state().waiting_reason)}")
     print(f"OWNER TOKEN {r.key} {a.verb}, once, for 15 minutes:")
     for name, value in details.items():
-        if name not in ("read", "question", "row"):
+        if name not in ("read", "question", "row", "notes"):
             print(f"  {name}: {approval.shown(value)}")
+    if a.verb == NOTES:
+        print(f"  it adds to {core.APP_NOTES}:\n" + "\n".join(app_notes.shown(app_notes.proposed(r))))
     apply = APPLY.get(a.verb, "harness owner {key} {verb} {subject}").format(
         key=r.key, verb=a.verb, finding=details.get("finding", ""), subject=_subject(a.verb, details)).strip()
     print(f"Tell the run to go on, or apply it yourself: {approval.shown(apply)}" if a.verb != DISMISS else

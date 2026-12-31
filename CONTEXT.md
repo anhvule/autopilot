@@ -111,6 +111,10 @@ _Avoid_: report, summary
 Where an investigate run waits for the owner: go, redirect or stop. Go is refused until the Diagnosis passes its checker and a cold read of that exact Diagnosis is recorded. A go or redirect ends the gate's own wait, or the one that was open when its token was made. Any newer question, a run cap, a Retry cap and a round cap stay open. In the Owner channel it is answered with `autopilot answer --gate`, for the one Diagnosis that was shown. A stop there ends a run that Autopilot started as delivered with its Verdict.
 _Avoid_: approval step, checkpoint
 
+**App notes**:
+What runs learnt about moving through the app, kept in the main checkout's `.harness/app-notes.md` for later runs, which read it first. A run proposes additions under `## Notes` of its Diagnosis, and the Diagnosis gate shows them. Only an Owner token adds them, apart from the answer to the gate. Git does not see the file.
+_Avoid_: learnings, memory, tips
+
 **Hotfix**:
 A fix whose base is the deployed ref instead of main, because production lags main. It names where a fix lands, never the Incident itself.
 _Avoid_: patch, urgent fix
@@ -198,7 +202,7 @@ A passed Proof the Verifier could not replay on the PR head, so only the run vou
 _Avoid_: unverified, trusted
 
 **Owner token**:
-What an owner verb must carry to be accepted: one verb on one ticket, with everything the owner said, used once within 15 minutes. The owner mints it with `harness owner-token` from a terminal that is not the run's, by a tap in Tower, or by an answer in the Owner channel, which calls `autopilot answer`; the run may then apply the verb, but only as the token says. A tap and the Owner channel apply theirs at once, and no other command can use that token. It covers go, redirect, stop, another-round, fix, a device result, a Waiver, an accepted retry-pass, ending an owner wait, lowering a Lane and dismissing a Verifier's finding. One that ends a wait or allows another Review round answers only the question it was made for: when the run asks something else first, the answer is too late, and the token is spent.
+What an owner verb must carry to be accepted: one verb on one ticket, with everything the owner said, used once within 15 minutes. The owner mints it with `harness owner-token` from a terminal that is not the run's, by a tap in Tower, or by an answer in the Owner channel, which calls `autopilot answer`; the run may then apply the verb, but only as the token says. A tap and the Owner channel apply theirs at once, and no other command can use that token. It covers go, redirect, stop, another-round, fix, a device result, a Waiver, an accepted retry-pass, ending an owner wait, lowering a Lane, dismissing a Verifier's finding and keeping App notes. One that ends a wait or allows another Review round answers only the question it was made for: when the run asks something else first, the answer is too late, and the token is spent.
 _Avoid_: approval code, permission
 
 **Unattended**:

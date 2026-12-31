@@ -34,7 +34,7 @@
 - `tests/test_control_ref.py`, 20 tests on a real git repo with three refs. They were committed first and failed because there was no `--good`.
 - Each safety was taken out once in a copy, 16 in all, and a test failed for each.
 - The full suite on macOS: 1932 tests, all green but one in `test_api`, `test_a_health_that_is_no_path_fails_the_start_and_leaves_no_server`. It failed again when run by itself on the default ports. That is the test bead ap-a48 names, and another worker's suite was using the shared port range. All 167 tests of `test_api` then passed with port ranges of their own (`HARNESS_API_BASE_PORT`). So no single full run was green. This ticket changes nothing in the API adapter.
-- Version 0.7.96.
+- Version 0.7.97, after the merge with ticket 05, which took 0.7.96.
 
 ## Known limits
 
