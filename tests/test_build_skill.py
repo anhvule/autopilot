@@ -36,7 +36,7 @@ class BuildSkill(unittest.TestCase):
 
     def test_a_moved_rule_is_where_its_pointer_says(self):
         for name, rules in {
-            "investigate.md": ("harness diagnosis <T> check", "harness forward-port <T>", "--reproduction", "max_probes"),
+            "investigate.md": ("harness diagnosis <T> check", "harness forward-port <T>", "--reproduction", "--good <ref>", "## Culprit", "max_probes"),
             "start.md": ("--take-over", "--no-reality-check", "autopilot ticket", "no Lane decided"),
             "reviews.md": ("harness:security-reviewer", "another-round", "Cold start", "leaves a gap"),
             "proving.md": ("BUILD_FAIL", "FLAKY", "--companion", "harness owner <T> waive", "RUN-ATTESTED"),
