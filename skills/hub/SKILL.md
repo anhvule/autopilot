@@ -60,4 +60,4 @@ Needs you: 1. <context> · <recommendation> · <one concrete question>
 5. Questions that are approval gates (plan approval, device test, ship, external writes) belong to the owner. Mark them NEEDS-OWNER.
 6. A question on a ticket that already merged is answered from the merged code.
 
-The build run picks up the answers by itself. `harness clarify <T> status` reads ANSWERED blocks.
+The build run picks up the answers by itself. `harness clarify <T> status` reads ANSWERED blocks. A run Autopilot started waits on the owner with its blocking question: after your answer it goes on once the owner has cleared that wait.

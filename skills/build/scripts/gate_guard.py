@@ -349,7 +349,7 @@ def _autopilot_problem(args: list[str]) -> str:
         return ("a run does not start other runs: `autopilot start` is for the owner and the program that carries their word. "
                 "When this ticket needs another one, put that under Needs you in the handoff.")
     import owner_token
-    key = (_positional(args[1:], "--question", "--via", "--gate", "--words") or ["<T>"])[0]
+    key = (_positional(args[1:], "--question", "--via", "--gate", "--words", "--choice") or ["<T>"])[0]
     return ("a run cannot answer for the owner, and `autopilot answer` is for the program that carries their answer. Give them "
             f"this line to type in their own terminal: `{owner_token.command(key, '<verb>')}`")
 

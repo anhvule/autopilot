@@ -35,6 +35,14 @@ The run chooses that target, and with it what the reviews leave out. So the targ
 
 The name is all that is checked. A run that can push could make a branch whose name fits and measure from that, as one that can push to the base could already. The Verification keeps the branch and the commit, and `harness verify` prints them.
 
+## A question is a gate like the others (2027-01-01)
+
+A blocking question was the one gate a run could close by itself: `clarify answer --by owner` took whatever name was typed. In live trial 1 (row 10) a go opened the question of the release branch. It set no wait and showed nowhere, and the run closed it as the owner, on a sentence from another run three weeks earlier.
+
+In a run Autopilot started, a blocking question is now an owner wait, whoever the run would name as the one who answers. Only an Owner token closes it, and the answer is what the token says: `harness owner-token <T> answer <Qn> "<words>"` from the owner's terminal, or their choice or words through `autopilot answer`. An earlier answer of theirs is no answer to this question. It is offered as the first choice, with where they said it, and they decide.
+
+Whether Autopilot started the run is read from its Ledger, not from the run's own state. A run the owner started by hand or adopted has them in its session, so nothing changes there. As with the other verbs this stops a fallible run: the clarify file can still be edited by hand, and the Verifier stays the boundary.
+
 ## Considered options
 
 - **Sign gate files with a key the model cannot read.** Rejected as the boundary: the run's shell runs as the owner, so it can read any key the harness scripts can, Keychain included. Kept only as tamper evidence inside the Verification store.

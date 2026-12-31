@@ -4185,6 +4185,113 @@ class Marked(unittest.TestCase):
         self.assertIn("kind: investigate", ap.__doc__)
 
 
+class BlockingQuestion(unittest.TestCase):
+    """Live trial 1, row 10: a go opens a question, and it reaches the owner (live-trial-1-fixes 05)."""
+    DONE, REFUSED, USAGE, LATE, ISSUE, CRASH = 0, 1, 2, 3, Investigate.ISSUE, Investigate.CRASH
+    call, setUp, start, once, rec, sent = (Start.call, Investigate.setUp, Investigate.start, Investigate.once,
+                                           Investigate.rec, Investigate.sent)
+    shown, answer, state, tokens, runs, diagnose = (Investigate.shown, Investigate.answer, Investigate.state,
+                                                    Investigate.tokens, Investigate.runs, Investigate.diagnose)
+    SAID = "The hotfix goes to the branch release/1.4, always."
+
+    def go(self):
+        """The owner says go on a Hotfix through Roci, and the next pass runs. Gives the question, as a program sees it."""
+        self.r.sh("git", "push", "-q", "origin", f"{self.sha}:refs/heads/release/1.4")
+        (self.r.main / "task" / "adhoc-old").mkdir(parents=True)
+        (self.r.main / "task" / "adhoc-old" / "inputs.md").write_text(f"# adhoc-old inputs\n\n{self.SAID}\n")
+        self.runs()
+        with mock.patch.dict(globals(), DIAGNOSIS=DIAGNOSIS.replace("Verdict: fix\n", "Verdict: fix\nBase: hotfix\n")):
+            self.diagnose()
+        self.once()
+        self.d.terminal.windows["ABC-1"]["status"] = "idle"
+        self.d.notes.clear()
+        code, said = self.answer(self.shown()["gate_mark"], "--gate", "go", "--words", "go")
+        self.assertEqual(code, self.DONE, said)
+        self.assertEqual(said.count("Which release branch"), 1, said)
+        self.assertNotIn("blocking_question", self.shown())  # no pass has told it yet
+        self.once()
+        return self.shown()["blocking_question"]
+
+    def question(self): return (self.r.run_dir / "clarify.md").read_text()
+
+    def test_the_owner_is_told_and_the_choice_closes_it_and_the_run_goes_on(self):
+        asked, shown = self.go(), self.shown()
+        self.assertEqual([note.split(".")[0] for note in self.d.notes],
+                         ["ABC-1 needs you: Q1: Which release branch should the Hotfix PR target? [release] branch_template is not set"])
+        self.once()
+        self.assertEqual((len(self.d.notes), self.sent()), (1, []))
+        self.assertEqual((shown["status"], shown["gate"], "question" in shown), ("blocked", "answered", False))
+        self.assertEqual((asked["id"], asked["choices"]), ("Q1", [
+            {"text": "release/1.4", "owner_said": f'task/adhoc-old/inputs.md:3: "{self.SAID}"'}]))
+        self.assertEqual(self.answer(asked["mark"], "--choice", "1"), (self.DONE, "ABC-1: Q1 answered: release/1.4"))
+        for line in ("status: ANSWERED", "answer: release/1.4", "answered_by: owner", "source: roci"):
+            self.assertIn(line, self.question())
+        self.assertEqual((self.state("waiting"), self.tokens()), ("", []))
+        self.assertEqual(self.answer(asked["mark"], "--choice", "1")[0], self.LATE)
+        self.once()
+        self.assertEqual((self.sent(), self.rec()["status"]), (["/harness:build ABC-1 --investigate --answered"], "running"))
+        self.assertNotIn("blocking_question", self.shown())
+
+    def test_their_own_words_close_it_too(self):
+        mark = self.go()["mark"]
+        self.assertEqual(self.answer(mark, "--words", " release/2.0,  please ")[0], self.DONE)
+        self.assertIn("answer: release/2.0, please\n", self.question())
+
+    def test_a_tap_that_carries_no_answer_changes_nothing(self):
+        mark, before = self.go()["mark"], self.question()
+        for more, code in (((), self.REFUSED), (("--choice", "2"), self.REFUSED), (("--choice", "0"), self.REFUSED),
+                           (("--gate", "go"), self.REFUSED), (("--choice", "1", "--words", "x"), self.USAGE),
+                           (("--choice", "one"), self.USAGE), (("--choice", "1", "--gate", "go"), self.USAGE)):
+            with self.subTest(more):
+                self.assertEqual(self.answer(mark, *more)[0], code)
+                self.assertEqual((self.question(), self.state("waiting"), self.tokens()), (before, "owner", []))
+
+    def test_a_plain_wait_takes_no_choice(self):
+        self.once()
+        self.r.h("init", "ABC-1", "--unattended")
+        self.r.h("wait", "ABC-1", "owner", "pick a colour")
+        self.once()
+        mark = self.shown()["question"]["mark"]
+        self.assertEqual(self.answer(mark, "--choice", "1")[0], self.USAGE)
+        self.assertEqual(self.answer(mark)[0], self.DONE)
+
+    def test_an_answer_from_the_terminal_makes_the_tap_too_late(self):
+        mark = self.go()["mark"]
+        self.assertEqual(self.r.token("answer", "Q1", "release/9.9")[0], 0)
+        self.assertEqual(self.r.h("clarify", "ABC-1", "answer", "Q1")[0], 0)
+        self.assertEqual(self.answer(mark, "--choice", "1")[0], self.LATE)
+        self.assertIn("answer: release/9.9", self.question())
+
+    def test_a_refused_answer_leaves_no_token_and_the_question_open(self):
+        mark = self.go()["mark"]
+        with mock.patch.object(ap, "HARNESS", Path("/nowhere/harness.py")):
+            self.assertEqual(self.answer(mark, "--choice", "1")[0], self.REFUSED)
+        self.assertEqual((self.state("waiting"), self.tokens()), ("owner", []))
+        self.assertEqual(self.answer(mark, "--choice", "1")[0], self.DONE)
+
+    def test_a_run_cannot_answer_it(self):
+        mark = self.go()["mark"]
+        with mock.patch.dict(os.environ, CLAUDECODE="1"):
+            self.assertEqual(self.answer(mark, "--choice", "1")[0], self.REFUSED)
+
+    def test_an_unattended_run_asks_in_the_same_way(self):
+        self.once()
+        self.assertIn("--unattended", self.sent()[0])
+        self.assertEqual(self.r.h("init", "ABC-1", "--unattended")[0], 0)
+        self.r.h("clarify", "ABC-1", "ask", "--blocking", "--context", "which unit?", "--options", "A cents / B dollars")
+        self.once()
+        self.assertEqual(self.shown()["detail"], "ABC-1 needs you: Q1: which unit?")
+        self.assertEqual(self.answer(self.shown()["blocking_question"]["mark"], "--choice", "2")[0], self.DONE)
+        self.d.terminal.windows["ABC-1"]["status"] = "idle"
+        self.once()
+        self.assertEqual(self.sent(), ["/harness:build ABC-1 --unattended --answered"])
+
+    def test_the_skill_describes_it(self):
+        doc = (ap.PLUGIN / "skills" / "autopilot" / "SKILL.md").read_text()
+        for text in ("`blocking_question`", "`choices`", "`owner_said`", "--choice <n>"):
+            self.assertIn(text, doc)
+
+
 class AnsweredFinding(reviews.Claimed):
     """Live trial 1, row 30, in its order: sent back, a wait over the finding, the owner's dismissal, a pass of the
     Verifier in their terminal, and then the loop."""

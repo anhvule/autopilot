@@ -18,6 +18,7 @@ import diagnosis
 import flaky
 import owner_fix
 import owner_token
+import questions
 import review_rounds
 import risk
 import stale_base
@@ -279,7 +280,8 @@ def record_event(key: str, kind: str, said: dict, blocked: str = "") -> int:
         review_rounds.reset_cap(r, count)
     card = write_scorecard(r, d)
     print(f"RECORDED owner {kind} · grade now {card['grade']}")
-    if kind in ("go", "redirect") and (waits := stale_base.wait_problems(r.state())):
+    if kind in ("go", "redirect") and (waits := stale_base.wait_problems(r.state())) and not (
+            blocked.startswith(f"{questions.asked(r).get('id')}:")):  # the line below says that one
         print(f"STILL OPEN, and the {kind} does not answer it, so stop here until it is answered: {'; '.join(waits)}")
     if blocked:
         print(f"BLOCKED by {blocked}")

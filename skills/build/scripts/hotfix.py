@@ -4,6 +4,7 @@ from __future__ import annotations
 import re
 
 import core
+import questions
 
 BASES = ("main", "hotfix")
 QUESTION = "Which release branch should the Hotfix PR target?"
@@ -99,21 +100,41 @@ def target(r) -> tuple[str, str]:
         name = fill(template, s.deployed_ref)
         if not name:
             return "", f"`{template}` cannot be filled from the deployed ref `{s.deployed_ref or '-'}`"
-    remote = r.config["repo"]["remote"]
+    return name, problem(r, name)
+
+
+def problem(r, name: str) -> str:
+    """Why this branch cannot be targeted, or ''."""
+    s, remote = r.state(), r.config["repo"]["remote"]
     if name == s.must(core.State.branch):
-        return name, f"`{name}` is the run's own branch"
+        return f"`{name}` is the run's own branch"
     if core.git_run(r.main, "check-ref-format", f"refs/heads/{name}").returncode != 0:
-        return name, f"`{name}` is not a branch name"
+        return f"`{name}` is not a branch name"
     found = core.git_run(r.main, "ls-remote", "--exit-code", remote, f"refs/heads/{name}").returncode
     if found == 2:
-        return name, f"`{name}` does not exist on {remote}"
+        return f"`{name}` does not exist on {remote}"
     if found or core.git_run(r.main, "fetch", "--quiet", "--no-tags", remote,
                              f"+refs/heads/{name}:refs/remotes/{remote}/{name}").returncode:
-        return name, f"`{name}` could not be read from {remote}"
+        return f"`{name}` could not be read from {remote}"
     if core.git_run(r.main, "merge-base", "--is-ancestor", s.must(core.State.deployed_sha),
                     f"refs/remotes/{remote}/{name}").returncode:
-        return name, f"`{name}` does not contain the deployed commit {s.must(core.State.deployed_sha)[:12]}"
-    return name, ""
+        return f"`{name}` does not contain the deployed commit {s.must(core.State.deployed_sha)[:12]}"
+    return ""
+
+
+def said_before(r) -> tuple[str, str]:
+    """(a release branch the owner named in another run, where they said so), or ('', ''). Only one that can be targeted
+    now, and that `[release] branch_template` can give when it is set: the Verifier refuses any other."""
+    template, repo = r.config["release"].get("branch_template", "").strip(), r.config["repo"]
+    listed = core.git_run(r.main, "ls-remote", "--heads", repo["remote"]).stdout
+    heads = [head for head in re.findall(r"(?m)\srefs/heads/(\S+)$", listed)
+             if head != repo["base"] and (not template or fits(template, head))]
+    for where, text, question in questions.owner_lines(r):
+        about = question.startswith(QUESTION) or re.search(r"(?i)\bbranch\b|\bhotfix", text)
+        for head in heads if about and not where.startswith(f"task/{r.key}/") else ():
+            if questions.names(text, head) and not problem(r, head):
+                return head, questions.quoted(where, text)
+    return "", ""
 
 
 def settle(r) -> str:
@@ -127,7 +148,12 @@ def settle(r) -> str:
     asked = [q for q in core.parse_clarify(core.clarify_path(r))
              if q.get("context") == context and q.get("status") != "ANSWERED"]
     qid = asked[-1]["id"] if asked else core.add_question(
-        r, context, "name an existing branch / create it yourself", blocking=True, stage="diagnosis")
+        r, context, "the name of an existing branch, or of one you create", blocking=True, stage="diagnosis",
+        earlier=said_before(r) if core.by_autopilot(r) else ("", ""))
+    core.ask_next(r)  # one that was asked before Autopilot drove this run
+    if core.by_autopilot(r):
+        return (f"{qid}: {context} It waits on the owner: end the turn. Once they have answered, `harness clarify {r.key} status` "
+                f"has their answer. Then `harness init {r.key} --release-branch <name>`")
     return (f"{qid} ({core.clarify_path(r)}): {why}. Ask the owner, record the answer with `harness clarify`, "
             f"then `harness init {r.key} --release-branch <name>` (not needed if they created that branch)")
 
