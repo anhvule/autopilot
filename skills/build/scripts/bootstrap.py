@@ -553,6 +553,8 @@ def run_on_base(c: Checkup, ad, root: Path, log: Path, test_cmd: str, typecheck:
     text = log.read_text() if log.exists() else ""
     n = res.get("tests_ran")
     failed = f"test command failed on base ({res.get('why', 'exit ' + str(res['exit']))}) → {log}"
+    if res.get("did_not_run"):
+        failed = f"test command failed on base (it did not run: {res['did_not_run']}) → {log}"
     if res.get("raw_exit"):
         bad.append(failed)
     elif n is not None and n < 0:

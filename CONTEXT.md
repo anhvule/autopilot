@@ -272,7 +272,7 @@ _Avoid_: flaky, pre-existing failure
 The category a failed check is recorded under (BUILD_FAIL, TEST_FAIL, RUNTIME_BROKEN, LINT, ENV_FLAKY, ENV_BLOCKED, UNVERIFIABLE).
 
 **Did not run**:
-What a check is when its command never got to judge the code: the shell refused it, or no test was executed. It is not a failure of any Failure class, never counts towards a Retry cap, and is tried once more before anyone is told.
+What a check is when its command never got to judge the code: the shell refused it, or no test was executed. It is not a pass, and not a failure of any Failure class: it never counts towards a Retry cap, and is tried once more before anyone is told. A command that fails and prints no count is a failure all the same, because a test file that does not compile looks like that.
 _Avoid_: test failure, error (for this case)
 
 **Retry cap**:

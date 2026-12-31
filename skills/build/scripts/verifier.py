@@ -146,7 +146,7 @@ def settle_check(c: Candidate, name: str, ran: dict, base: dict, log: Path) -> d
     """What the Verification keeps about one check. A failure that is the same on the base is known-red."""
     raw, scrub = c.config["commands"][name].strip().replace("{files}", ""), core.adapter_redact(core.adapter(c), c)
     res = {"name": name, "cmd": scrub(raw) if scrub else raw, "result": "FAIL", "why": ran.get("why", ""),
-           "log": str(log) if "exit" in ran else "", **{k: ran[k] for k in ("exit", "tests_ran") if k in ran}}
+           "log": str(log) if "exit" in ran else "", **{k: ran[k] for k in ("exit", "tests_ran", "did_not_run") if k in ran}}
     if ran.get("exit") == 0:
         return {**res, "result": "PASS"}
     if res["why"]:  # it could not run, or 0 tests ran: nothing to compare
@@ -172,8 +172,8 @@ def overstated(r: core.Run, c: Candidate, found: dict, head: str) -> list[dict]:
         out.append({"kind": kind, "what": what, "why": " ".join(why.split())})
 
     for res in found.get("checks", []):
-        # Without `exit` it never ran. The log of one that ran may say the machine failed.
-        if res["result"] == "FAIL" and "exit" in res and not replay.environment(
+        # Without `exit` it was never started. The log of one that ran may say the machine failed.
+        if res["result"] == "FAIL" and "exit" in res and "did_not_run" not in res and not replay.environment(
                 ad, {"typecheck": "build", "lint": "lint"}.get(res["name"], "test"), Path(res["log"]).read_text(), c):
             false("check", res["name"], res["why"])
     for row in found.get("proofs", []):

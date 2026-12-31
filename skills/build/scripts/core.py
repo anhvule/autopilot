@@ -730,9 +730,36 @@ def adapter_redact(ad: Adapter, r: Run) -> Callable[[str], str] | None:
     return (lambda text: redact(text, r)) if redact else None
 
 
+# How a test runner says that it found nothing to run, where it prints no count.
+NO_TESTS = re.compile(r"(?im)^\W*no tests? (?:ran|found|files? found)\b")
+ERROR_LINE = re.compile(r"(?i)\berror\b|\bfatal\b|not found|no such|denied|cannot|unexpected")
+
+
+def first_error_line(output: str, otherwise: str) -> str:
+    lines = (" ".join(line.split()) for line in output.splitlines())
+    return next((line[:240] for line in lines if ERROR_LINE.search(line)), otherwise)
+
+
+def _judged_nothing(res: dict, regex: str, out: str) -> bool:
+    """Whether the shell refused the command, or it executed no test.
+
+    A command that fails and prints no count did judge the code: a test file that does not compile looks like that.
+    """
+    if res["raw_exit"] in (126, 127):  # not a program, or not there
+        return True
+    if res.get("tests_ran") == 0 and (res["raw_exit"] == 0 or re.search(regex, out) or NO_TESTS.search(out)):
+        return True
+    # Only read, never run: from its input, because an older dash runs what `-n -c` gives it.
+    return res["raw_exit"] > 0 and bool(
+        subprocess.run(["/bin/sh", "-n"], input=res["cmd"], capture_output=True, text=True).returncode)
+
+
 def run_command(cmd: str, cwd: Path, log: Path, regex: str = "", count_tests=None, redact=None,
                 env: dict | None = None) -> dict:
-    """Run one shell command; a test command whose regex counts 0 tests is a failure.
+    """Run one shell command. A test command whose regex counts 0 tests does not pass.
+
+    `res["did_not_run"]` is there only when the command never got to judge the code (glossary: Did not run), and is
+    the first error line. This is the one place that decides it.
 
     When `redact` is set (API adapter), scrub auth in the log file only. `res["cmd"]`
     stays the real command so `--baseline` can re-run it; callers scrub cmd when
@@ -742,13 +769,27 @@ def run_command(cmd: str, cwd: Path, log: Path, regex: str = "", count_tests=Non
     full = {name: value for name, value in full.items() if value is not None}
     p = subprocess.run(cmd, shell=True, cwd=cwd, capture_output=True, text=True, env=full)
     out = p.stdout + p.stderr
-    log.write_text(redact(out) if redact else out)
+    shown = redact(out) if redact else out
+    log.write_text(shown)
     res = {"cmd": cmd, "exit": p.returncode, "raw_exit": p.returncode, "log": str(log)}
     if regex and count_tests:
         res["tests_ran"] = count_tests(regex, out)
         if res["tests_ran"] == 0:
             res["exit"] = res["exit"] or 1
             res["why"] = "0 tests ran"
+    if _judged_nothing(res, regex, out):
+        res["did_not_run"] = first_error_line(shown, res.get("why") or f"exit {p.returncode}")
+    return res
+
+
+def run_check(ad: Adapter, step: str, r: Run, run: Callable[[], dict]) -> dict:
+    """What `run` returns, tried once more when its command did not run. A class the adapter names wins over that."""
+    for _ in range(2):
+        res = run()
+        if res.get("did_not_run") and named_failure(ad, step, Path(res["log"]).read_text(), r):
+            del res["did_not_run"]
+        if not res.get("did_not_run"):
+            break
     return res
 
 
@@ -762,14 +803,19 @@ STEP_CLASS = {"build": "BUILD_FAIL", "lint": "LINT", "test": "TEST_FAIL", "serve
 METHOD_STEP = {"unit": "test", "e2e": "test", "api": "server"}
 
 
-def classify_failure(ad: Adapter, step: str, output: str, r: Run) -> str:
-    """Step default, refined by the adapter's `failure_class`."""
+def named_failure(ad: Adapter, step: str, output: str, r: Run) -> str:
+    """The class the adapter's `failure_class` gives this output, or ''."""
     try:
         got = ad.failure_class(step, output, r)
     except Exception as e:
         print(f"WARN failure_class hook failed: {e}")
         got = None
-    return got if got in FAILURE_CLASSES else STEP_CLASS[step]
+    return got if got in FAILURE_CLASSES else ""
+
+
+def classify_failure(ad: Adapter, step: str, output: str, r: Run) -> str:
+    """Step default, refined by the adapter's `failure_class`."""
+    return named_failure(ad, step, output, r) or STEP_CLASS[step]
 
 
 # ---------------------------------------------------------------- proof and verify index
