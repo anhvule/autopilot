@@ -35,6 +35,7 @@ try:
     import approval
     import ci
     import ci_fix
+    import control_ref
     import diagnosis
     import docs_pass
     import flaky
@@ -68,7 +69,8 @@ except Exception as e:  # an adapter that cannot load is an environment error, n
 TICKET_RE = re.compile(r"^[A-Za-z][A-Za-z0-9]*-[0-9]+$")
 SLUG_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+){0,3}$")
 # Files the harness itself writes in `verify/`: never evidence for an item.
-HARNESS_RECORDS = {"proofs.jsonl", "INDEX.md", "checks.json", "flaky.jsonl", "forward-port.jsonl", "owner-fix.jsonl"}
+HARNESS_RECORDS = {"proofs.jsonl", "INDEX.md", "checks.json", "flaky.jsonl", "forward-port.jsonl", "owner-fix.jsonl",
+                   "control.jsonl"}
 EVIDENCE_METHODS = {"sim", "mock", "tx", "device"}  # a pass needs an evidence file
 NEEDS_TAGS = ("[device]", "[product]", "[approval]", "[risk]")
 
@@ -1112,6 +1114,8 @@ def cmd_prove(a) -> int:
     if refused:
         print(refused)
         return 3
+    if a.good is not None:
+        return control_ref.prove(r, a)
     if a.forward_port:
         return forward_port.prove(a)
     items = {i["id"]: i for i in core.parse_intent(r.dir / "intent.md")}
@@ -2025,6 +2029,9 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--reproduction", action="store_true",
                    help="--cmd must fail on the deployed ref (an Incident) or on the PR head before an owner fix, "
                         "and pass on this tree")
+    s.add_argument("--good", metavar="REF",
+                   help="with --reproduction, before the diagnosis gate: --cmd must fail on the deployed ref and pass "
+                        "on this ref, which is believed good")
     s.add_argument("--owner-fix", type=int, metavar="N",
                    help="with --reproduction: which open owner fix (default: the oldest with no Reproduction)")
     s.add_argument("--retry-blocked", action="store_true",
