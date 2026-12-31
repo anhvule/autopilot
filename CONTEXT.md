@@ -348,12 +348,16 @@ The `## Repo reality` table in a ticket contract: each type, screen or module th
 The line in a ticket description that tells the autopilot the ticket may run.
 _Avoid_: flag, label
 
+**Investigate marker**:
+The line `- kind: investigate` in a ticket's Owner's notes, beside the Ready marker, that keeps a ready ticket for an investigation. Whoever creates the ticket for an Incident writes it then. Autopilot never starts such a ticket as an ordinary build: it waits, with no notice, for a Request made with `--investigate --evidence`. It is the owner's word under the same Owner's edit.
+_Avoid_: bug label, investigate flag
+
 **Ledger**:
 The autopilot's own record of every ticket it knows about, claimed before any terminal opens, so a ticket never has two runs. A run the owner started by hand is adopted into it, never started again.
 _Avoid_: queue, state file
 
 **Request**:
-One ticket the owner asked for with `autopilot start`, kept in a file of its own until a pass takes it. It skips the wait for the next look at Jira and none of the ready checks: the Owner's edit still decides. A full cap, a pause or an outage keeps it waiting. A failed check ends it with the reason. One made with `--investigate --evidence` starts an investigation: its evidence is kept beside the requests, and the ticket stays an investigation after a refusal.
+One ticket the owner asked for with `autopilot start`, kept in a file of its own until a pass takes it. It skips the wait for the next look at Jira and none of the ready checks: the Owner's edit still decides. A full cap, a pause or an outage keeps it waiting. A failed check ends it with the reason. One made with `--investigate --evidence` starts an investigation: its evidence is kept beside the requests, and the ticket stays an investigation after a refusal. Until one is made, a plain one for a ticket with the Investigate marker ends with the reason.
 _Avoid_: order, job, trigger (that is the Owner's edit)
 
 **Port ledger**:
