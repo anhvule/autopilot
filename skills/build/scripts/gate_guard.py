@@ -70,6 +70,8 @@ def file_problem(main: Path, path: Path) -> str:
     if target.is_relative_to(main / "task"):
         key, _, rel = target.relative_to(main / "task").as_posix().partition("/")
         return _gate_file(target, key, GATE_FILES[rel]) if rel in GATE_FILES else ""
+    if target == _resolved(main / core.APP_NOTES):
+        return _app_notes(target) if any(_runs(main)) else ""
     if target.name != Path(core.CONFIG_PATH).name:
         return ""
     runs = list(_runs(main))
@@ -84,6 +86,13 @@ def file_problem(main: Path, path: Path) -> str:
 
 def _gate_file(target: Path | str, key: str, how: str) -> str:
     return f"{target} is a gate file: only the harness writes it. Use {how.format(key=key)}."
+
+
+def _app_notes(target: Path) -> str:
+    import owner_token
+    return (f"{target} holds what the owner let earlier runs keep, so a run does not write it. Propose additions under "
+            "`## Notes` of diagnosis.md: the gate shows them, and the owner keeps them with "
+            f"`{owner_token.command('<T>', owner_token.NOTES)}`.")
 
 
 def _tracked(root: Path) -> bool:
@@ -466,7 +475,7 @@ def shell_problem(main: Path, cwd: str, cmd: str, simple_commands: Parse, substi
                 if found := problem(main, path):
                     return found
         if "$" in raw or "`" in raw:
-            name = next((n for n in (*GATE_FILES, core.CONFIG_PATH) if raw.endswith(f"/{n}")), "")
+            name = next((n for n in (*GATE_FILES, core.CONFIG_PATH, core.APP_NOTES) if raw.endswith(f"/{n}")), "")
             if name:
                 return (f"`{raw}` ends like a gate file, and the guard cannot read where it is. Only the harness writes "
                         f"`{name}`. For another file of that name, write its path out.")
