@@ -72,6 +72,11 @@ class Hotfix(OntoRelease, Base):
 
 
 class Measured(Hotfix):
+    def test_a_forward_port_the_owner_settled_with_nothing_holds_nothing_up(self):
+        self.r.force_state(kind="investigate", base_kind="hotfix", gate="go", verdict="fix", forward_port_choice="nothing")
+        code, out = self.verify()
+        self.assertEqual((code, self.r.h("state", "ABC-1", "--get", "status")[1].strip()), (0, "delivered"), out)
+
     def test_it_is_reviewed_and_counted_from_the_release_branch(self):
         tip = self.release_moves()
         out = self.passes()

@@ -4292,6 +4292,83 @@ class BlockingQuestion(unittest.TestCase):
             self.assertIn(text, doc)
 
 
+class PortChoice(unittest.TestCase):
+    """Live trial 1, row 13: main never had the code of a Hotfix, and the owner says so through Roci (live-trial-1-fixes 06)."""
+    DONE, REFUSED, USAGE, LATE, ISSUE, CRASH = 0, 1, 2, 3, Investigate.ISSUE, Investigate.CRASH
+    call, setUp, start, once, rec, sent = (Start.call, Investigate.setUp, Investigate.start, Investigate.once,
+                                           Investigate.rec, Investigate.sent)
+    shown, answer, state, tokens, runs, diagnose = (Investigate.shown, Investigate.answer, Investigate.state,
+                                                    Investigate.tokens, Investigate.runs, Investigate.diagnose)
+    SAID, go = BlockingQuestion.SAID, BlockingQuestion.go
+
+    def asked(self):
+        """The Hotfix is committed, main has no such file, and a pass has seen the wait. Gives the question."""
+        self.assertEqual(self.answer(self.go()["mark"], "--choice", "1")[0], self.DONE)
+        self.once()
+        self.r.sh("git", "rm", "-q", "greet.py")
+        self.r.sh("git", "commit", "-q", "-m", "main never had it")
+        self.r.sh("git", "push", "-q", "origin", "main")
+        self.r.write("greet.py", BUG.replace("HI", "hi"))
+        self.r.commit("greet.py")
+        code, out = self.r.h("forward-port", "ABC-1")
+        self.assertEqual(code, 3, out)
+        self.d.terminal.windows["ABC-1"]["status"] = "idle"
+        self.sent()
+        self.d.notes.clear()
+        self.once()
+        return self.shown()["blocking_question"]
+
+    def journal(self): return (self.r.run_dir / "journal.md").read_text()
+
+    def test_the_owner_is_told_and_the_choice_settles_it_and_the_run_goes_on(self):
+        asked = self.asked()
+        self.assertEqual(len(self.d.notes), 1)
+        self.assertIn("nothing to port, or bring it to main?", self.d.notes[0])
+        self.assertEqual((self.shown()["status"], "question" in self.shown()), ("blocked", False))
+        self.assertEqual([c["text"] for c in asked["choices"]], ["Nothing to port", "Bring it to main"])
+        code, said = self.answer(asked["mark"], "--choice", "1", "--words", "main has no summary screen")
+        self.assertEqual(code, self.DONE, said)
+        self.assertIn("nothing to port", said)
+        self.assertRegex(self.journal(), r"nothing to port.*roci.*main has no summary screen")
+        self.assertEqual((self.state("forward_port_choice"), self.state("waiting"), self.tokens()), ("nothing", "", []))
+        self.assertEqual(self.answer(asked["mark"], "--choice", "1")[0], self.LATE)
+        self.once()
+        self.assertEqual((self.sent(), self.rec()["status"]), (["/harness:build ABC-1 --investigate --answered"], "running"))
+        self.assertNotIn("blocking_question", self.shown())
+
+    def test_a_tap_with_no_words_is_the_choice_in_its_own_words(self):
+        self.assertEqual(self.answer(self.asked()["mark"], "--choice", "1")[0], self.DONE)
+        self.assertIn("Nothing to port", self.journal())
+
+    def test_bring_it_tells_the_owner_what_to_resolve(self):
+        mark = self.asked()["mark"]
+        self.assertEqual(self.answer(mark, "--choice", "2")[0], self.DONE)
+        self.assertEqual((self.state("forward_port_choice"), self.state("waiting")), ("bring", "owner"))
+        self.once()
+        self.assertEqual(self.sent(), [])
+        self.assertIn("cherry-pick", self.shown()["detail"])
+        self.assertEqual(self.shown()["question"]["verb"], "clear")
+
+    def test_an_answer_that_carries_no_choice_changes_nothing(self):
+        mark = self.asked()["mark"]
+        for more, code in (((), self.REFUSED), (("--words", "whatever you think"), self.REFUSED), (("--choice", "3"), self.REFUSED),
+                           (("--choice", "0"), self.REFUSED), (("--gate", "go"), self.REFUSED)):
+            with self.subTest(more):
+                self.assertEqual(self.answer(mark, *more)[0], code)
+                self.assertEqual((self.state("forward_port_choice"), self.state("waiting"), self.tokens()), ("", "owner", []))
+
+    def test_a_run_cannot_answer_it(self):
+        mark = self.asked()["mark"]
+        with mock.patch.dict(os.environ, CLAUDECODE="1"):
+            self.assertEqual(self.answer(mark, "--choice", "1")[0], self.REFUSED)
+        self.assertEqual(self.state("forward_port_choice"), "")
+
+    def test_the_skill_describes_it(self):
+        doc = (ap.PLUGIN / "skills" / "autopilot" / "SKILL.md").read_text()
+        for text in ("`forward-port`", "`means`"):
+            self.assertIn(text, doc)
+
+
 class AnsweredFinding(reviews.Claimed):
     """Live trial 1, row 30, in its order: sent back, a wait over the finding, the owner's dismissal, a pass of the
     Verifier in their terminal, and then the loop."""
