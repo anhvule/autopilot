@@ -109,7 +109,7 @@ When a project uses a planning hub: `init`, `repo` (registry), `find` / `new` / 
 
 ### 4.3 Owner's edit gate (`trigger.py`)
 
-Autopilot and tests use `skills/build/scripts/trigger.py check`: exit 0 only when the ticket is assigned to the owner, carries the ready marker (`- agent: ready` in the Owner's notes block), and the owner made the last description edit. Fixtures under `tests/fixtures/tickets/` exercise this without live Jira.
+Autopilot and tests use `skills/build/scripts/trigger.py check`: exit 0 only when the ticket is assigned to the owner, carries the ready marker (`- agent: ready` in the Owner's notes block), and the owner made the last description edit. The same block may carry `- kind: investigate`: the Autopilot then starts no ordinary build on the ticket, and waits for `autopilot start <T> --investigate --evidence <dir>`. Fixtures under `tests/fixtures/tickets/` exercise this without live Jira.
 
 ## 5. Key concepts
 

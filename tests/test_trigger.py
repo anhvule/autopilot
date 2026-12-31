@@ -96,6 +96,7 @@ class InvestigateMarker(unittest.TestCase):
         mate = [*self.BODY["description_history"], {"at": "2026-11-11T09:00:00Z", "editor": "u-mate"}]
         self.assertEqual(self.check("- kind: investigate", description_history=mate)[:2], (False, "last-edit-not-owner"))
         self.assertEqual(self.check(description_history=mate)[:2], (False, "last-edit-not-owner"))
+        self.assertEqual(self.check("- kind: bug", description_history=mate)[:2], (False, "last-edit-not-owner"))
 
     def test_the_command_prints_it_with_the_routing(self):
         import tempfile

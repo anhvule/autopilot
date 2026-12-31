@@ -7,6 +7,10 @@ last description edit, and the description's `## Repo reality` table holds. Each
 row must exist at `--repo`'s base. Each MISSING row must name a prerequisite ticket.
 Anything else exits 1 with `REFUSE [reason]`.
 
+The same block may mark the ticket for an investigation: `- kind: investigate`. Whoever creates the
+ticket for an Incident writes that line. The Autopilot then starts no ordinary build on it, and waits for
+`autopilot start <T> --investigate --evidence <dir>`. `kind` has no other value: any other is refused.
+
 The ticket JSON is read from a file, never fetched here, so tests run on recorded history:
   {"id": "ABC-1", "assignee": "<id>", "state_type": "started",
    "description": "...", "description_history": [{"at": "<iso>", "editor": "<id>"}, ...]}
@@ -30,6 +34,7 @@ TICKET_RE = re.compile(r"^[A-Za-z][A-Za-z0-9]*-[0-9]+$")
 CLOSED = {"completed", "canceled"}
 NOTES_HEADING = re.compile(r"^\W*owner['\u2019]?s notes\W*$", re.I)  # Jira's editor turns ' into \u2019
 NOTE_LINE = re.compile(r"^\s*[-*]\s*(\w+)\s*:\s*([^#\n]*?)\s*(#.*)?$")
+INVESTIGATE = "investigate"  # the one value of `kind`
 
 
 def parse_notes(description: str) -> dict:
@@ -46,6 +51,11 @@ def parse_notes(description: str) -> dict:
         elif line.strip():
             break
     return notes
+
+
+def investigates(notes: dict) -> bool:
+    """The notes mark the ticket for an investigation. They are the owner's word only when `check` passed on them."""
+    return notes.get("kind") == INVESTIGATE
 
 
 def check(ticket: dict, owner: str, repo: Path | None = None, *, files: bool = True) -> tuple[bool, str, dict]:
@@ -69,6 +79,8 @@ def check(ticket: dict, owner: str, repo: Path | None = None, *, files: bool = T
         return False, "no-edit-history", notes
     if history[-1].get("editor") != owner:
         return False, "last-edit-not-owner", notes
+    if notes.get("kind") and not investigates(notes):  # the owner's word by now. A misspelt marker must not end as an ordinary build
+        return False, f"kind-is-{notes['kind']}", notes
     text = ticket.get("description", "")
     if not files:
         problems = reality.reality_problems(text, files=False)
@@ -107,7 +119,7 @@ def main(argv: list[str] | None = None) -> int:
     if not ok:
         print(f"REFUSE {a.ticket.upper()} [{reason}]")
         return 1
-    extras = "".join(f" {k}={notes[k]}" for k in ("repo", "mc", "ai") if notes.get(k))
+    extras = "".join(f" {k}={notes[k]}" for k in ("repo", "mc", "ai", "kind") if notes.get(k))
     print(f"OK {a.ticket.upper()}{extras}")
     return 0
 

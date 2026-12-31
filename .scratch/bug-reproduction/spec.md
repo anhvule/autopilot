@@ -54,7 +54,7 @@ Phase 0 gains a control ref (`--good <ref>`), on which the Reproduction must pas
 
 ## Open decisions (from ticket 01)
 
-- **A ready bug ticket may start as an ordinary build first.** The loop picks up any ticket with the Ready marker. A marker in the ticket that says "investigate" would close this. The owner decides.
+- **A ready bug ticket may start as an ordinary build first.** The loop picks up any ticket with the Ready marker. A marker in the ticket that says "investigate" would close this. Decided by the owner: `- kind: investigate` in the Owner's notes ([ticket 06](issues/06-investigate-marker.md)).
 - **A bug ticket still needs its `## Repo reality` table.** Whoever writes the bug ticket, the home's Roci workflow included, has to give one.
 
 ## Out of Scope

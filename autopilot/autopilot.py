@@ -17,6 +17,7 @@ one computed from its Scorecards; `check` shows the caps in force. `extend` is t
 `answer` is the owner's too: a program that carries their answer calls it (ADR 0008), never a run. `start` asks for one
 ticket: it leaves a request, and the next pass takes it. It skips the wait for the next look at Jira, and no check.
 With --investigate the run starts from the evidence and stops at the Diagnosis gate, which `answer --gate` settles.
+A ready ticket whose notes say `- kind: investigate` is never started as an ordinary build: it waits for that `start`.
 """
 from __future__ import annotations
 
@@ -69,6 +70,7 @@ UNASKED = ("not-assigned-to-owner", "ticket-closed", "no-ready-marker")  # said 
 JIRA_DOWN = "jira-cannot-be-read"  # what a request waits for then
 TOO_LATE = 3  # what `answer` exits with when the question is not open any more; argparse has 2
 CI_TURNS = 2  # how often a red or conflicted PR goes back to its run without being green in between
+MARKED = f"kind-is-{trigger.INVESTIGATE}"  # why a plain request for a ticket marked for an investigation ends
 
 
 def home() -> Path:
@@ -286,6 +288,12 @@ def kept_evidence(ticket: str) -> Path | None:
     ticket is an investigation, whoever asks for it: an Incident must not go to an unattended build after a refusal."""
     copies = [path for path in (home() / "evidence" / ticket).glob("*") if path.name.isdigit()]
     return max(copies, key=lambda path: int(path.name), default=None)
+
+
+def held(ticket: str, notes: dict) -> bool:
+    """The ticket is marked for an investigation, and nobody has asked for one with evidence. Until then no pass starts
+    it and no plain `start` asks for it: an Incident must not go to an unattended build."""
+    return trigger.investigates(notes) and not kept_evidence(ticket)
 
 
 def keep_evidence(ticket: str, source: Path, files: list[str]) -> Path:
@@ -670,6 +678,12 @@ class Pass:
                 continue
             if why:
                 self.refuse(tid, why)
+                continue
+            if held(tid, notes):
+                if tid in self.asked:  # asked for before it was marked, and every request gets its answer
+                    self.refuse(tid, MARKED)
+                else:  # expected, so it is no refusal and nobody is told. Before the caps: a full one would be told
+                    print(f"{tid} is marked `kind: {trigger.INVESTIGATE}` and waits for `autopilot start {tid} --investigate --evidence <dir>`")
                 continue
             if full := self.full(repo):
                 (self.wait if tid in self.asked else self.refuse)(tid, full)
@@ -1448,13 +1462,15 @@ def cmd_start(cfg: dict, ledger: Ledger, deps, tid: str, evidence: str = "") -> 
         t, why = look.read(tid)
     except Exception as e:  # noqa: BLE001  as in `Pass.candidates`
         return refused(f"not asked for, Jira cannot be read: {e!r}")
-    repo = ""
+    repo, how = "", ""
     if t:
-        why, repo, _ = look.ready(t)
+        why, repo, notes = look.ready(t)
+        if not why and not evidence and held(tid, notes):
+            why, how = MARKED, f": its Owner's notes say `kind: {trigger.INVESTIGATE}`, so ask with `autopilot start {tid} --investigate --evidence <dir>`"
     try:
         if why:  # the pass answers an older request, in the Ledger, where whoever made it looks
             older = "" if tid not in requests() else ". The next pass ends the earlier request, and `status --json` then says why"
-            return refused(f"will not start [{why}]{older}")
+            return refused(f"will not start [{why}]{how}{older}")
         if evidence:
             if ordinary({"repo": repo}):
                 return refused(f"not investigated, {repo} has a run folder of an ordinary run on it: clean that up first")
