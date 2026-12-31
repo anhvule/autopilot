@@ -95,6 +95,7 @@ All build checkers live on one CLI (`skills/build/scripts/harness.py`). Exit cod
 | `owner-token` | Outside the run: let one owner verb be applied once |
 | `approve-config` / `approve-contract` | Outside the run: sign the config or contract the Verifier reads |
 | `diagnosis` / `probe` / `forward-port` | An investigate run's Diagnosis, production reads and second PR |
+| `try` / `bisect` | An investigate run's further ways to reproduce the Incident, and the first bad commit (`ladder.py`) |
 | `cleanup` | Post-merge worktree/branch removal |
 | `inspect` / `bootstrap` / `doctor` / `backup` / `restore` | Per-repo harness setup (`harness-init`) |
 | `owner` / `task-status` / `scorecard` / `scoreboard` / `retro` / `rc` | The owner's answers and feedback, and the learning loop (`learn.py`) |

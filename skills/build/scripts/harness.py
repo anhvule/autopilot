@@ -43,6 +43,7 @@ try:
     import forward_port
     import hotfix
     import known_red
+    import ladder
     import owner_fix
     import owner_token
     import probes
@@ -71,7 +72,7 @@ TICKET_RE = re.compile(r"^[A-Za-z][A-Za-z0-9]*-[0-9]+$")
 SLUG_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+){0,3}$")
 # Files the harness itself writes in `verify/`: never evidence for an item.
 HARNESS_RECORDS = {"proofs.jsonl", "INDEX.md", "checks.json", "flaky.jsonl", "forward-port.jsonl", "owner-fix.jsonl",
-                   "recording.json", "control.jsonl"}
+                   "recording.json", "control.jsonl", "tries.jsonl"}
 EVIDENCE_METHODS = {"sim", "mock", "tx", "device"}  # a pass needs an evidence file
 NEEDS_TAGS = ("[device]", "[product]", "[approval]", "[risk]")
 
@@ -526,8 +527,10 @@ def cmd_wait(a) -> int:
         given = (owner_token.use(r, owner_token.CLEAR, {"words": a.reason}, {"question": asked}, at_once)
                  if asked or at_once else contextlib.nullcontext({}))
         with given as said, owner_token.still_asked(r, owner_token.CLEAR, asked, at_once):
-            words, caps = said.get("words", ""), r.state().waiting_cap
+            was = r.state()
+            words, caps = said.get("words", ""), was.waiting_cap
             r.set(waiting="", waiting_reason="", waiting_since="", waiting_cap=[])
+            ladder.allow(r, was, words)  # a costly step the owner was asked for is allowed once
             r.journal("resumed", "waiting cleared" + (f"; {', '.join(caps)} may run again" if caps else "")
                       + (f". Owner: {words}" if words else ""))
             _drop_cap_needs(r, caps)  # here, so that it never drops the line of a cap that opens next
@@ -2076,6 +2079,7 @@ def parser() -> argparse.ArgumentParser:
     diagnosis.register(sub)
     forward_port.register(sub)
     probes.register(sub)
+    ladder.register(sub)
     verifier.register(sub)
     stale_base.register(sub)
     approval.register(sub)

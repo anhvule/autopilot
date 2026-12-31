@@ -5,6 +5,7 @@ scrubbed in memory before any of it is written or shown, saved under `evidence/`
 """
 from __future__ import annotations
 
+import contextlib
 import fcntl
 import os
 import re
@@ -158,18 +159,7 @@ def call(r, name: str, query: str) -> int:
     max_probes, budget = limits(r)
     calls, tokens = s.probe_calls, s.probe_tokens
     shown = scrub(r, query)
-    reason = s.probe_cap
-    if not reason and calls >= max_probes:
-        reason = f"{calls} of {max_probes} probe calls used"
-    elif not reason and tokens >= budget:
-        reason = f"{tokens} of {budget} probe tokens used"
-    if reason:
-        if not s.probe_cap:
-            end_phase0(r, reason)
-        r.journal("decided", f"probe {name} {shown!r} refused: probe cap")
-        print(f"STOP probe cap hit: {reason}. Phase 0 ends with Verdict cannot-reproduce; "
-              f"{r.dir / 'diagnosis.md'} keeps the Diagnosis so far.\n"
-              "Tell the owner the cap was hit: finish the cold read, then the gate.")
+    if over_cap(r, f"probe {name} {shown!r}"):
         return 3
     r.set(probe_calls=calls + 1)  # counted before it runs, so an interrupted call is not free
     try:
@@ -197,11 +187,49 @@ def call(r, name: str, query: str) -> int:
     return 0 if code == 0 else 1
 
 
-def cmd_probe(a) -> int:
-    r = core.Run(a.key).require()
-    # One call at a time, so parallel calls cannot pass the cap together.
+def over_cap(r, what: str) -> bool:
+    """Whether phase 0 has used up its calls or its tokens. The first call past either ends it. `what` is that call:
+    a Probe, or a try of the ladder (ladder.py), which counts against the same cap."""
+    s = r.state()
+    max_probes, budget = limits(r)
+    reason = s.probe_cap
+    if not reason and s.probe_calls >= max_probes:
+        reason = f"{s.probe_calls} of {max_probes} probe calls used"
+    elif not reason and s.probe_tokens >= budget:
+        reason = f"{s.probe_tokens} of {budget} probe tokens used"
+    if not reason:
+        return False
+    if not s.probe_cap:
+        end_phase0(r, reason)
+    r.journal("decided", f"{what} refused: probe cap")
+    print(f"STOP probe cap hit: {reason}. Phase 0 ends with Verdict cannot-reproduce; "
+          f"{r.dir / 'diagnosis.md'} keeps the Diagnosis so far.\n"
+          "Tell the owner the cap was hit: finish the cold read, then the gate.")
+    return True
+
+
+def spend(r, output: str, what: str) -> str:
+    """Count a call's output against the token budget. Gives the line that says how much of the cap is used."""
+    s = r.state()
+    max_probes, budget = limits(r)
+    used = s.probe_tokens + -(-len(output) // CHARS_PER_TOKEN)
+    r.set(probe_tokens=used)
+    last = s.probe_calls >= max_probes or used >= budget
+    return (f"{s.probe_calls}/{max_probes} {what} · {used}/{budget} tokens"
+            + ("\nThat was the last one: another call ends phase 0 as cannot-reproduce." if last else ""))
+
+
+@contextlib.contextmanager
+def one_at_a_time(r):
+    """One call at a time, so parallel calls cannot pass the cap together."""
     with (r.dir / ".probe.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def cmd_probe(a) -> int:
+    r = core.Run(a.key).require()
+    with one_at_a_time(r):
         return call(r, a.name, a.query)
 
 

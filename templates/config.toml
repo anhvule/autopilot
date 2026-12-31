@@ -53,8 +53,9 @@ branch_template = ""
 # logs = "scripts/probe-logs.sh {query}"
 
 [investigate]
-max_probes = 15               # probe calls in phase 0
-token_budget = 150000         # estimated tokens of probe output in phase 0
+max_probes = 15               # probe calls in phase 0, and tries of the first three rungs (`harness try`)
+token_budget = 150000         # estimated tokens of their output in phase 0
+bisect_builds = 8             # commits one bisect may build before it reports the range left; 0 allows none
 
 [secrets]
 # Extra glob patterns the secret guard refuses to read, on top of the built-in list.
