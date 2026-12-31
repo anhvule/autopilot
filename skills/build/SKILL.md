@@ -70,7 +70,7 @@ Pick your own depth inside this route. The done checker is the bar.
    - Record each with `harness review <T> record --file <json>`. Fix P1/P2 findings, then `review resolve <id> --how fixed` or `--how rejected --reason wrong|intentional|not-worth-it --note "<why>"`. Repeat from `review status` until it says `CLEAR`.
    - A pre-existing finding does not block. Name a P1 or P2 under Needs you as a `[risk]` item, and a P3 in the PR `## Notes`.
 8. **Verify once on the final candidate.**
-   - Run `harness checks <T>` on the clean tree. Fix what fails. If it looks like it already fails on base, add `--baseline`. The third failure in a row of one class is a retry cap: the run waits on the owner.
+   - Run `harness checks <T>` on the clean tree. Fix what fails. If it looks like it already fails on base, add `--baseline`. The third failure in a row of one class is a retry cap: the run waits on the owner. `the command did not run` is no failure and counts towards no cap: fix the command, not the code.
    - Prove each item by its method, each with a command of its own:
      - `unit`, `e2e`, `api`: `harness prove <T> A<n> --method <m> --cmd "<the test or call>"`. An `api` command must call the local server, at `http://127.0.0.1:{port}/…`. The Verifier runs it again elsewhere, so write `{port}`, `{mock_port}` and `{root}`, name a secret by its variable, and commit what the command needs.
      - `sim`, `mock`, `tx`, `device`: `--result pass --evidence <file>`, saved under `task/<T>/verify/` after the last change to the tree.
@@ -88,7 +88,7 @@ Pick your own depth inside this route. The done checker is the bar.
 
 ## Lessons that cost the most
 
-- **0 tests ran is a failure.** A green run with no tests proves nothing.
+- **0 tests ran is never a pass.** A green run with no tests proves nothing.
 - **A meaning-changing question answered by assumption costs a full fix round.** Make it blocking.
 - **Review before verify.** Reviews find far more than verification does, and verifying twice is the expensive path.
 - **A device or simulator named in a spec is a preference, not a gate.** Use what you have and say so.

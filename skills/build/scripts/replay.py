@@ -113,7 +113,7 @@ def run_command(c: core.Run, root: Path, row: dict, log: Path, servers: Servers,
     if res["exit"] == 0:
         return ""
     unset, why = _unset(cmd), res.get("why") or f"exit {res['raw_exit']}"
-    if unset or environment(ad, core.METHOD_STEP.get(base, "test"), log.read_text(), c):
+    if unset or res.get("did_not_run") or environment(ad, core.METHOD_STEP.get(base, "test"), log.read_text(), c):
         raise NotShown(why + unset)
     return why
 

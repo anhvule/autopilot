@@ -17,6 +17,7 @@ from pathlib import Path
 import ci_pass
 import ci_proofs
 import core
+import recheck
 import replay
 import verifier
 
@@ -68,7 +69,8 @@ def show(found: dict, problems: list[str]) -> None:
         told.append(f"{row['gate']}: ")
     for problem in problems:
         if not problem.startswith(tuple(told)):  # the test count, a missing row, two items on one command
-            print(f"     - {problem}")
+            before, said, _ = problem.partition(recheck.NOT_ON_BASE)
+            print(f"     - {before}{said}")
 
 
 def cmd_ci(_a) -> int:

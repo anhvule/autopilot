@@ -537,7 +537,7 @@ def run_on_ref(r, cmd: str, log, regex: str, ad, step: str, redact, *, sha: str,
         why = f"0 tests ran on {where} {short}"
     elif res["raw_exit"] == 0:
         why, passed = f"the command passes on {where} {short}: no failure was seen", True
-    elif res["raw_exit"] in (126, 127) or res["raw_exit"] < 0:
+    elif res.get("did_not_run") or res["raw_exit"] < 0:
         why = f"the command could not run on {where} {short} (exit {res['raw_exit']})"
     elif klass in ("BUILD_FAIL", "ENV_BLOCKED", "ENV_FLAKY", "UNVERIFIABLE"):
         why = f"the run on {where} {short} is {klass}, not a failure of the check"

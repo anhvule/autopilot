@@ -760,6 +760,13 @@ def failure_evidence(output: str, why: str = "") -> str:
     return lines[-1][:240]
 
 
+def not_run(r: core.Run, what: str, res: dict) -> str:
+    """Journal a check that did not run, and say so. It is no failure: no class, no count (glossary: Did not run)."""
+    said = f"the command did not run, tried twice: {res['did_not_run']}"
+    r.journal("found", f"{what}: {said}")
+    return said
+
+
 def apply_failure(r: core.Run, klass: str, step: str, evidence: str, blocked_name: str = "") -> tuple[int, str]:
     """Record one failure. Returns `(count, kind)` with kind free, blocked, unverifiable, capped, or record.
 
@@ -894,6 +901,8 @@ def failure_history_problems(r: core.Run, text: str) -> list[str]:
 
 def observe_flaky(r: core.Run, ad, where: str, cmd: str, res: dict, built: core.Run, covers=None) -> None:
     """Feed one test run to the flaky record. `built` holds the build and tree the command ran on."""
+    if res.get("did_not_run"):  # no test result
+        return
     output, passed = Path(res["log"]).read_text(), res["exit"] == 0
     env = not passed and core.classify_failure(ad, "test", output, r) in ("ENV_FLAKY", "ENV_BLOCKED", "UNVERIFIABLE")
     flaky.observe(r, where, cmd, passed, output, built.build_fingerprint(), built.tree_id(), core.now(),
@@ -942,9 +951,9 @@ def cmd_checks(a) -> int:
         built = core.Run(r.key)
         if name == "test":
             built.build_fingerprint()
-        res = core.run_command(core.expand(cmd, r), root, r.dir / "logs" / f"check-{name}.log",
-                               cmds.get("tests_ran_regex", "") if name == "test" else "", ad.count_tests,
-                               redact=scrub)
+        res = core.run_check(ad, CHECK_STEP[name], r, lambda: core.run_command(
+            core.expand(cmd, r), root, r.dir / "logs" / f"check-{name}.log",
+            cmds.get("tests_ran_regex", "") if name == "test" else "", ad.count_tests, redact=scrub))
         res = {"name": name, **res}
         if name == "test":
             # A run with no --files covers every earlier `checks` test run, focused ones included.
@@ -960,7 +969,7 @@ def cmd_checks(a) -> int:
     if a.baseline and not a.files:
         baseline_known_red(r, results)
 
-    capped = []
+    capped, unrun = [], {}
     for res in results:
         if res["exit"] == 0 or res.get("skipped"):
             continue
@@ -976,6 +985,9 @@ def cmd_checks(a) -> int:
             continue
         if output and r.state().known_red(res["name"]) == known_red.failure_signature(
                 output, r.root, known_red.test_namer(ad)):
+            continue
+        if res.get("did_not_run"):
+            unrun[res["name"]] = not_run(r, res["name"], res)
             continue
         evidence = failure_evidence(output, res.get("why", ""))
         klass = core.classify_failure(ad, step, output, r)
@@ -998,13 +1010,16 @@ def cmd_checks(a) -> int:
             klass = f" {res['class']} {res['count']}"
             if res.get("kind") == "free":
                 klass += " free"
+        elif label == "FAIL" and res["name"] in unrun:
+            klass = f": {unrun[res['name']]}"
         tail = f"  → tail -50 {res['log']}" if label == "FAIL" and res.get("log") else ""
         print(f"{label} {res['name']}{why}{klass}{tail}")
         if res["name"] == "test":
             for note in ad.test_notes(Path(res["log"]).read_text()):
                 print(f"  {note}")
     if not ok and not a.baseline and any(
-            res["exit"] and "why" not in res and res.get("kind") not in ("blocked",) and not res.get("skipped")
+            res["exit"] and "why" not in res and "did_not_run" not in res
+            and res.get("kind") not in ("blocked",) and not res.get("skipped")
             for res in results):
         print("If these failures also happen on base, re-run with --baseline to prove them known-red.")
     for klass, count, evidence in capped:
@@ -1154,7 +1169,7 @@ def cmd_prove(a) -> int:
     redact = core.adapter_redact(ad, r)
     scrub = redact or (lambda text: text)
     stored_cmd = a.cmd or ""
-    class_note, capped = "", None
+    class_note, capped, unrun = "", None, ""
     cites, calls = [], None
     deployed, unseen = None, ""
     if a.reproduction and diagnosis.by_recording(a, base_method):
@@ -1183,22 +1198,30 @@ def cmd_prove(a) -> int:
             before = r.dir / "verify" / f"{a.item}-deployed-on-{build[:12]}.log"
             deployed, unseen = diagnosis.run_on_deployed(
                 r, a, before, regex, ad, core.METHOD_STEP[base_method], redact)
+        step = core.METHOD_STEP.get(base_method, "test")
         if base_method == "api":
-            res, calls = api_calls.run(r, a.cmd, r.root, log, ad, redact)
+            def call() -> dict:
+                nonlocal calls
+                ran, calls = api_calls.run(r, a.cmd, r.root, log, ad, redact)
+                return ran
+            res = core.run_check(ad, step, r, call)
             why = api_calls.problem(calls)
             if why and res["exit"] == 0:
                 raise core.Fail(f"{a.item}: {why} (output: {log})")
         else:
-            res = core.run_command(expanded, r.root, log, regex, ad.count_tests, redact=redact)
+            res = core.run_check(ad, step, r, lambda: core.run_command(
+                expanded, r.root, log, regex, ad.count_tests, redact=redact))
         evidence = str(log)
         stored_cmd = scrub(res["cmd"])
         if base_method in ("unit", "e2e"):
             where = f"{a.item} companion" if companion else a.item
             observe_flaky(r, ad, where, scrub(a.cmd), res, r)
-        step = core.METHOD_STEP.get(base_method, "test")
         if res["exit"] == 0:
             result = "pass"
             reset_failure(r, step)
+        elif res.get("did_not_run"):
+            result, unrun = "fail", res["did_not_run"]  # the item is still not proven
+            a.note = (f"{res['why']}: " if res.get("why", unrun) != unrun else "") + not_run(r, a.item, res)
         else:
             output = log.read_text()
             line = failure_evidence(output, res.get("why", ""))
@@ -1231,6 +1254,8 @@ def cmd_prove(a) -> int:
            "evidence": evidence, "note": note, "cmd": stored_cmd, "at": core.now()}
     if a.cmd:
         row["replay"] = scrub(replay.template(r, a.cmd))
+    if unrun:
+        row["did_not_run"] = unrun
     if companion:
         row["companion"] = True
     if a.reproduction:

@@ -15,6 +15,7 @@ import suite_count
 import verification
 
 PASS, FAIL, ATTESTED = replay.PASS, replay.FAIL, replay.ATTESTED
+NOT_ON_BASE = "the command did not run on the base, tried twice"  # what follows it quotes the command's output
 
 
 @dataclass
@@ -89,14 +90,23 @@ def run(c: core.Run, ad, name: str, root: Path, servers: replay.Servers, log: Pa
 
 
 def base_checks(c: core.Run, ad, names: list[str], root: Path, servers: replay.Servers) -> dict[str, dict]:
-    """The named checks where the PR head left the base.
+    """The named checks where the PR head left the base. The tests run once more when the first try gave no count.
 
     A typecheck comes before the tests, because an Xcode test command runs what the typecheck built.
     """
+    def log(name: str) -> Path:
+        return c.dir / "logs" / f"{name}.log"
+
     commands = c.config["commands"]
     order = [name for name in ("typecheck", "lint", "test") if (commands.get(name) or "").strip()
              and (name in names or (name == "typecheck" and "test" in names))]
-    return {name: run(c, ad, name, root, servers, c.dir / "logs" / f"{name}-base.log") for name in order}
+    ran = {name: run(c, ad, name, root, servers, log(f"{name}-base")) for name in order}
+    if countable(c.config) and "exit" in ran.get("test", {}) and ran["test"]["base_count"] is None:
+        ran["test"] = again = run(c, ad, "test", root, servers, log("test-base-again"))
+        if again.get("base_count") is None and "exit" in again:
+            again.setdefault("did_not_run", core.first_error_line(log("test-base-again").read_text(),
+                                                                  again.get("why") or f"exit {again['raw_exit']}"))
+    return ran
 
 
 def countable(config: dict) -> bool:
@@ -111,8 +121,8 @@ def count(config: dict, ev: Evidence, head: dict, base: dict) -> tuple[dict, lis
     if row["head"] is None:  # the check itself failed, and says why
         return row, []
     if row["base"] is None:
-        return row, [f"the tests cannot be counted on the base ({ev.fork[:12]}): "
-                     f"{base.get('why') or 'its command printed no count'}"]
+        said = f"{NOT_ON_BASE}: {base['did_not_run']} → {base['log']}" if base.get("did_not_run") else base.get("why")
+        return row, [f"the tests cannot be counted on the base ({ev.fork[:12]}): {said or 'its command printed no count'}"]
     found = [suite_count.drop_problem(row["head"], row["base"], suite_count.declared(text)[0])
              for text in ev.contracts or [""]]
     if "" in found:  # one contract covers the whole drop; two of them never add up
