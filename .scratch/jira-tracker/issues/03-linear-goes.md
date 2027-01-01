@@ -40,5 +40,5 @@
 
 ## Known limits
 
-- The names of the Atlassian tools are from memory. A tool that writes but is named like `findAndReplace`, with a reading word first, passes the guard now. Before this, such a name was refused on a Slack or Linear server.
+- The names of the Atlassian tools are from memory. They were checked against Atlassian's published list on 2026-12-30: ticket 05 has what passed and what did not. A tool that writes but is named like `findAndReplace`, with a reading word first, passes the guard now. Before this, such a name was refused on a Slack or Linear server.
 - On live Jira only the login, the search and two refusals were tried (ticket 04, 2026-12-30).

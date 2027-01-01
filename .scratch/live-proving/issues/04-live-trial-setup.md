@@ -22,11 +22,15 @@ Then, by an agent or the owner:
 
 **Progress (2026-12-29):** steps 1 and 2 are done, and `autopilot check` exits 0.
 
-**Blocked by:** 01 (the selftest is green on macOS) and roci-owner-channel 04. Steps 4 to 8 do not have to wait for the second.
+**Jira, since 2026-12-30:** the tracker is Jira ([jira-tracker](../../jira-tracker/spec.md)), so where steps 1, 2 and 8 say Linear, read Jira. The token is in the Keychain entry `harness-jira`, and the config has `owner` (the Jira account id) and a `[jira]` table with `site` and `email`. `autopilot check` printed OK on 2026-12-30, and the login and the search ran on live Jira (jira-tracker 04). The scratch tickets are Jira subtasks.
+
+**One sitting (owner, 2026-12-30):** the last box here, the last box of roci-owner-channel 04 and the two run boxes of [jira-tracker 04](../../jira-tracker/issues/04-first-run-from-a-jira-subtask.md) are ticked by the same run: one scratch Jira subtask, asked for in Telegram, with its ready marker written through Roci, ends in a draft PR. A marker written by another account is tried in the same sitting and must start nothing. [jira-tracker 05](../../jira-tracker/issues/05-guard-denies-atlassian-dispatch-tools.md) comes before it.
+
+**Blocked by:** 01 (the selftest is green on macOS), roci-owner-channel 04 and jira-tracker 05. Steps 4 to 8 do not have to wait for the second.
 
 **Status:** ready-for-human
 
-- [ ] `autopilot check` exits 0, and `autopilot.py run --once --dry-run` lists a scratch ticket made ready in Linear
+- [ ] `autopilot check` exits 0, and `autopilot.py run --once --dry-run` lists a scratch ticket made ready in Jira
 - [ ] `doctor` passes on both repos, and `doctor --full` on Spendly
-- [ ] roci-owner-channel 04 is done: one scratch ticket went from a Telegram message to a draft PR
+- [ ] roci-owner-channel 04 is done: one scratch Jira subtask went from a Telegram message to a draft PR, with its marker written through Roci (the sitting above)
 - [ ] Whatever needed a manual rescue here is already a row in `live-run-findings.md`

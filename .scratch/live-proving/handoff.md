@@ -30,6 +30,17 @@ Eight older tickets are open, and coding alone finishes none of them now:
 
 review-quality 05 closes with the PR that adds this file (#140): the owner kept the stricter rule for a review with no starting commit.
 
+## Decided on 2026-12-30, after a review of all tickets
+
+The table above says Linear where the tracker is Jira now ([jira-tracker](../jira-tracker/spec.md), built on 2026-12-30).
+
+- **ADR 0009 is accepted.** A change by the owner's Jira account is the Owner's edit, whoever typed it. jira-tracker 02 is `done`.
+- **A ticket is done when its boxes are ticked on live services,** not when it is merged. `docs/agents/triage-labels.md` has `done`, `resolved` and `in-progress` now.
+- **One sitting** ticks the last boxes of roci-owner-channel 04, jira-tracker 04 and live-proving 04: one scratch Jira subtask, asked for in Telegram, with its marker written through Roci.
+- **[jira-tracker 05](../jira-tracker/issues/05-guard-denies-atlassian-dispatch-tools.md) comes before that sitting.** Under a server named with an id, the guard lets a run call Atlassian's `executeWrite`, which can edit a Jira issue as the owner.
+- The line in `run-files.md` (jira-tracker 03) waits for the next scoring. Tower (tower-m3-m4 05) stays on hold until after Live trial 1.
+- Old stashes, worktrees and branches: the owner decides on each. Nothing was deleted.
+
 ## How far ticket 04 is
 
 Checked on the owner's Mac on 2026-12-29, reading only:
@@ -59,6 +70,6 @@ Gas Town is set up on the owner's Mac in `~/gt`, with an `autopilot` rig. It bui
 
 ## Loose ends
 
-- `.scratch/deferred-capabilities/spec.md` is uncommitted in the dev checkout. `main` never had it, and the owner has not decided what happens to it.
+- `.scratch/deferred-capabilities/spec.md` is committed since 2026-12-30, as `done`.
 - Two boxes are open on tickets that are `done`: the macOS suite in gap-closure 01 and harness-completion 01. live-proving 01 has since shown it. A third, in pr-lifecycle 11, differs from what was built, and its ticket says why.
 - Older branches, stashes and worktrees wait for the owner: see "Owner actions" in the plan.

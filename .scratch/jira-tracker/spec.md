@@ -17,7 +17,8 @@ Autopilot reads and writes Jira where it read and wrote Linear, and Linear goes.
 | 01 | [A Jira ticket reads as a ticket](issues/01-jira-ticket-reads-as-a-ticket.md) | autopilot | none |
 | 02 | [The pass and `start` pick up from Jira](issues/02-pass-and-start-pick-up-from-jira.md) | autopilot | 01 |
 | 03 | [Linear goes](issues/03-linear-goes.md) | autopilot | 02 |
-| 04 | [First run from a Jira subtask](issues/04-first-run-from-a-jira-subtask.md) | autopilot and the Roci home | 02 |
+| 04 | [First run from a Jira subtask](issues/04-first-run-from-a-jira-subtask.md) | autopilot and the Roci home | 02, 05 |
+| 05 | [The guard denies Atlassian's dispatch tools](issues/05-guard-denies-atlassian-dispatch-tools.md) (added 2026-12-30, from the review) | autopilot | none |
 
 ## User stories
 

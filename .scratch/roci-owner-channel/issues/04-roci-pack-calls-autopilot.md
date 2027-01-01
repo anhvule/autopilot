@@ -26,7 +26,7 @@
 - [x] No worker in the pack starts `/harness:build`, apart from `build-cairn`, which is unchanged
 - [x] Nothing in the pack reads Autopilot's ledger or a run folder
 - [x] `roci test` passes for the pack
-- [ ] Owner: the old builds are dropped, the pack is resumed, and one scratch ticket went from a Telegram message to a draft PR
+- [ ] Owner: the old builds are dropped, the pack is resumed, and one scratch ticket went from a Telegram message to a draft PR (a Jira subtask, in the one sitting of live-proving 04)
 
 ## Where it is
 

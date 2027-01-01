@@ -17,7 +17,7 @@ Every failure, stall or manual rescue becomes a row in `.scratch/harness-complet
 **Progress (2026-12-05):** The iOS half ran as JAC-6 on Spendly ([anhvule/Spendly#1](https://github.com/anhvule/Spendly/pull/1), draft): an attended run from a Linear ticket to a draft PR and a passing `done`. Its findings are in [`live-run-findings.md`](../live-run-findings.md) and are planned in [jac-6-gap-closure](../../../docs/plans/2026-12-jac-6-gap-closure.md). Still owed: the API repo and its tickets, Autopilot dispatching from Linear, and Tower in shadow mode.
 
 - [ ] Both repos bootstrapped; `doctor` passes on each
-- [ ] At least four scratch tickets dispatched by Autopilot from Linear
+- [ ] At least four scratch tickets dispatched by Autopilot from Jira (reworded 2026-12-30, was: from Linear)
 - [ ] Roci carried every wait, failure and delivery to the owner for the whole session (reworded 2026-12-29, was: Tower ran in shadow mode)
 - [x] `live-run-findings.md` exists, and every row maps to a plan row (iOS half; the API half adds its rows)
 - [ ] The plan's M3–M11 rows are updated with any reorder or new item the findings call for
