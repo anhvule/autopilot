@@ -72,7 +72,12 @@ class Scorecard(LifecycleBase):
         (folder / "s1" / "subagents" / "a.jsonl").write_text(msg("m3", 20))
         (folder / "other.jsonl").write_text(msg("m9", 999))
         card = json.loads(r.h("scorecard", "ABC-1")[1])
-        self.assertEqual(card["tokens"], {"input": 30, "output": 32, "cache_read": 300, "cache_write": 0, "sessions": 1})
+        all_of_it = {"input": 30, "output": 32, "cache_read": 300, "cache_write": 0}
+        session = {"input": 20, "output": 12, "cache_read": 200, "cache_write": 0}
+        aside = {"input": 10, "output": 20, "cache_read": 100, "cache_write": 0}
+        self.assertEqual(card["tokens"], {**all_of_it, "sessions": 1,  # these messages say no time and no model
+                                          "by_stretch": {"other": all_of_it}, "by_day": {"unknown": all_of_it},
+                                          "by_model": {"unknown": {"session": session, "subagents": aside}}})
 
 
 class Scoreboard(unittest.TestCase):

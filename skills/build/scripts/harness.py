@@ -56,6 +56,7 @@ try:
     import session
     import stale_base
     import suite_count
+    import token_use
     import reality
     import recheck
     import review_eval
@@ -137,6 +138,8 @@ def cmd_intent(a) -> int:
     if problems:
         print("INTENT INVALID:\n" + "\n".join(f"  - {p}" for p in problems))
         return 1
+    if f"** {token_use.INTENT}" not in (r.dir / "journal.md").read_text():
+        r.journal("decided", token_use.INTENT)  # the first time: the Scorecard reads where the planning ended
     print("INTENT OK")
     return 0
 

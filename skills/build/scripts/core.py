@@ -721,21 +721,30 @@ def add_question(r: Run, context: str, options: str, blocking: bool, assumed: st
     return qid
 
 
-def autopilot_status(main: Path, key: str) -> str:
-    """What Autopilot's Ledger says of this run, '' when it has none. `unknown` when it cannot be read."""
+def autopilot_record(main: Path, key: str) -> dict:
+    """What Autopilot's Ledger has on this run, {} when it has nothing. ValueError when it cannot be read."""
     home = Path(os.environ.get("HARNESS_HOME") or Path.home() / ".harness") / "autopilot"
     try:
         if not (home / "ledger.json").exists():
-            return ""
+            return {}
         rec = (json.loads((home / "ledger.json").read_text()).get("tickets") or {}).get(key)
         if not rec:
-            return ""
+            return {}
         path = tomllib.loads((home / "config.toml").read_text())["repos"][rec["repo"]]["path"]
-        return rec["status"] if Path(path).expanduser().resolve() == Path(main).resolve() else ""
+        return rec if Path(path).expanduser().resolve() == Path(main).resolve() else {}
     except KeyError:  # the repo was taken out of the config, or an adopted ticket never had one
-        return rec.get("status", "unknown")
-    except (OSError, ValueError, AttributeError, TypeError):
+        return rec
+    except (OSError, ValueError, AttributeError, TypeError) as e:
+        raise ValueError(f"Autopilot's Ledger cannot be read: {e!r}") from e
+
+
+def autopilot_status(main: Path, key: str) -> str:
+    """What Autopilot's Ledger says of this run, '' when it has none. `unknown` when it cannot be read."""
+    try:
+        rec = autopilot_record(main, key)
+    except ValueError:
         return "unknown"
+    return rec.get("status", "unknown") if rec else ""
 
 
 def by_autopilot(r: Run) -> bool:

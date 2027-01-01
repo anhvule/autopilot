@@ -386,7 +386,7 @@ A run against real repos and live services (Jira, Telegram, a simulator), as opp
 ## Learning
 
 **Scorecard**:
-Per-run metrics record used to grade runs and compare them within one harness version. Once a Verification has passed, the items, Proofs, known-reds and test counts come from it (`evidence: verification`). Before that, or without one, they are the run's own word (`evidence: run`), and the scoreboard counts such a run as unverified.
+Per-run metrics record used to grade runs and compare them within one harness version. Once a Verification has passed, the items, Proofs, known-reds and test counts come from it (`evidence: verification`). Before that, or without one, they are the run's own word (`evidence: run`), and the scoreboard counts such a run as unverified. Its tokens also say where they went: by stretch of the run (before the Lane, planning, building, each Review round, each fix round, proving, after the claim, and `other` for what the run's record cannot place), by model, and by local day. The scoreboard reads them beside how good the runs were. They decide nothing.
 
 **Escape**:
 A defect the owner caught that the harness should have caught. An Overstatement is the one Escape the Verifier catches.
