@@ -1,4 +1,5 @@
 """A review counts because the Verifier ran it: the run's own review files decide nothing (ADR 0007)."""
+import datetime as dt
 import json
 import os
 import sys
@@ -469,9 +470,10 @@ class Cost(Claimed):
         self.claim()
         self.assertEqual(self.card()["verifier_reviews"]["reviews"], 0)
         self.passes()
+        used = {"input": 10, "output": 20, "cache_read": 30, "cache_write": 40}
         self.assertEqual(self.card()["verifier_reviews"], {
-            "reviews": 1, "usd": 0.25, "unpriced": 0,
-            "tokens": {"input": 10, "output": 20, "cache_read": 30, "cache_write": 40}})
+            "reviews": 1, "usd": 0.25, "unpriced": 0, "tokens": used,
+            "by_day": {dt.date.today().isoformat(): {**used, "reviews": 1, "uncounted": 0}}})
         self.passes()  # reviewed before: nothing more to pay, and the first bill is kept
         self.assertEqual(self.card()["verifier_reviews"]["usd"], 0.25)
         self.push("next.py")

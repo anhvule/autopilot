@@ -35,7 +35,7 @@ Plugin metadata: [`.claude-plugin/plugin.json`](../.claude-plugin/plugin.json) (
 |---|---|
 | `.claude-plugin/plugin.json` | Plugin manifest and skill list |
 | `skills/build/` | Goal-first build skill + `scripts/harness.py` checkers |
-| `skills/build/scripts/` | `harness.py` (the CLI), `core.py` (the library every other module imports), `verify_index.py`, `pull_request.py`, `bootstrap.py`, `learn.py`, `trigger.py`, `tracker.py` (the Jira client), `keychain.py` (shared by Autopilot and Tower), adapters |
+| `skills/build/scripts/` | `harness.py` (the CLI), `core.py` (the library every other module imports), `verify_index.py`, `pull_request.py`, `bootstrap.py`, `learn.py`, `token_use.py`, `trigger.py`, `tracker.py` (the Jira client), `keychain.py` (shared by Autopilot and Tower), adapters |
 | `skills/build/scripts/adapters/` | The registry (`__init__.py`), the hooks an adapter may give (`protocol.py`), and `generic.py`, `api.py`, `ios.py`, `ios_guard.py`, `ios_mock.py` |
 | `skills/build/references/` | What only some runs need: investigate, starting, reviews, proving, delivering, the owner's answers, after the PR; plus the ticket contract, run files, and the iOS and API rules |
 | `skills/build-cleanup/` | Post-merge cleanup |
@@ -98,7 +98,7 @@ All build checkers live on one CLI (`skills/build/scripts/harness.py`). Exit cod
 | `try` / `bisect` | An investigate run's further ways to reproduce the Incident, and the first bad commit (`ladder.py`) |
 | `cleanup` | Post-merge worktree/branch removal |
 | `inspect` / `bootstrap` / `doctor` / `backup` / `restore` | Per-repo harness setup (`harness-init`) |
-| `owner` / `task-status` / `scorecard` / `scoreboard` / `retro` / `rc` | The owner's answers and feedback, and the learning loop (`learn.py`) |
+| `owner` / `task-status` / `scorecard` / `scoreboard` / `retro` / `rc` | The owner's answers and feedback, and the learning loop (`learn.py`; where a run's tokens went, and the scoreboard's blocks about it: `token_use.py`) |
 | `eval` | Score a reviewer on planted bugs; `eval check` needs no model |
 | `api …` | Per-run port-ledgered dev server (server+inspector pair; optional local migrate; optional e2e seed; coverage-map select/generate; vitest e2e runner; live `probe` calls with optional `--schema` / `--negatives`; secrets-cmp warn; health wait (`[api] health`, else the OpenAPI path); `.harness-dev.log` cleared on stop/shutdown/cleanup; SessionEnd shutdown / gc) + OpenAPI contract-diff, required by `done` when OpenAPI is configured (`adapters/api.py`) |
 | `ios …` | Simulator, mock backend, tx arming, design/media gates (`adapters/ios.py`) |

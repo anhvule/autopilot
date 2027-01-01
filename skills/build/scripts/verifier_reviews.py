@@ -21,6 +21,7 @@ import core
 import review_eval
 import review_rounds
 import risk
+import token_use
 import verification
 
 AGENTS = {"code": "code-reviewer", "fresh": "fresh-eyes-reviewer", "security": "security-reviewer"}
@@ -244,19 +245,33 @@ def review_head(claimed: core.Run, c: core.Run, head: str, base_sha: str,
 def bill(history: list[dict], head: str, rows: list[dict]) -> list[dict]:
     """What the reviews of this head cost so far. A second Verification of a head replaces the first record."""
     old = next((record.get("spent") or [] for record in reversed(history) if record["head"] == head), [])
-    return [*old, *({"kind": row["kind"], "n": row["n"], **row["cost"]} for row in rows if not row.get("reused"))]
+    return [*old, *({"kind": row["kind"], "n": row["n"], **row["cost"], "at": core.now()}
+                    for row in rows if not row.get("reused"))]
+
+
+def by_day(history: list[dict]) -> dict:
+    """What the Verifier's reviews used on each local day. `uncounted` are those whose tokens are not known."""
+    out: dict = {}
+    for record in history:
+        for row in record.get("spent") or []:
+            day, known = token_use.local_day(row.get("at") or record["at"]), row["tokens"] != "unknown"
+            token_use.plus(out, day, row["tokens"] if known else dict.fromkeys(token_use.COUNTS, 0))
+            out[day]["reviews"] = out[day].get("reviews", 0) + 1
+            out[day]["uncounted"] = out[day].get("uncounted", 0) + (not known)
+    return dict(sorted(out.items()))
 
 
 def cost(main: Path, ticket: str) -> dict:
     """Every Verifier review of this ticket, for the Scorecard. `unpriced` counts those whose cost is not known."""
-    rows = [row for record in verification.history(main, ticket) for row in record.get("spent") or []]
+    history = verification.history(main, ticket)
+    rows = [row for record in history for row in record.get("spent") or []]
     if not rows:
         return {"reviews": 0, "usd": 0, "tokens": 0, "unpriced": 0}
     priced = [row["usd"] for row in rows if row["usd"] != "unknown"]
     counted = [row["tokens"] for row in rows if row["tokens"] != "unknown"]
     return {"reviews": len(rows), "usd": round(sum(priced), 4) if priced else "unknown",
             "tokens": {k: sum(t[k] for t in counted) for k in counted[0]} if counted else "unknown",
-            "unpriced": len(rows) - len(priced)}
+            "unpriced": len(rows) - len(priced), "by_day": by_day(history)}
 
 
 def open_findings(main: Path, ticket: str):

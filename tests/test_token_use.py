@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 
 from support import HARNESS
-from test_harness import LifecycleBase
+from test_harness import NONE_INTENT, LifecycleBase
 from test_learn import fake_run
 from test_verifier_reviews import Claimed
 
@@ -155,6 +155,7 @@ class Parts(LifecycleBase):
 
     def test_intent_says_once_when_the_planning_ended(self):
         self.start()
+        (self.r.run_dir / "intent.md").write_text(NONE_INTENT)
         for _ in range(2):
             self.assertEqual(self.r.h("intent", "ABC-1")[0], 0)
         self.assertEqual((self.r.run_dir / "journal.md").read_text().count("**decided** intent accepted"), 1)
@@ -275,10 +276,11 @@ class Board(LifecycleBase):
     def test_an_older_scorecard_reads_and_is_named(self):
         fake_run(self.r.main, "OLD-1", tokens={**counts(70), "sessions": 1})
         fake_run(self.r.main, "OLD-2")  # tokens unknown
+        fake_run(self.r.main, "OLD-3", lane="deep", tokens={**counts(70), "sessions": 1})  # a Lane nobody knows today
         state = self.r.main / "task" / "_archive" / "OLD-2" / "state.yaml"
         state.write_text(state.read_text() + "kind: investigate\n")
         found = json.loads(self.board("--json", "--totals"))["kinds"]
-        self.assertEqual((found["unknown"]["median"], found["unknown"]["parts_unknown"]), (70, 1))
+        self.assertEqual((found["unknown"]["median"], found["unknown"]["parts_unknown"]), (70, 2))
         self.assertEqual((found["investigation"]["tokens_unknown"], found["investigation"]["median"]), (1, "unknown"))
         self.assertIn("investigation · 1 run · median unknown", self.board())
 
@@ -298,6 +300,7 @@ class Board(LifecycleBase):
     def test_json_alone_is_still_the_list_of_scorecards(self):
         self.six()
         self.assertEqual(len(json.loads(self.board("--json"))), 6)
+        self.assertEqual(self.r.h("scoreboard", "--totals")[0], 2)
 
     def test_the_last_fourteen_days(self):
         today = dt.date(2026, 12, 20)

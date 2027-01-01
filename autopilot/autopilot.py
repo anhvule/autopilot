@@ -55,6 +55,7 @@ import owner_token  # noqa: E402
 import pr_health  # noqa: E402
 import session  # noqa: E402
 import standing  # noqa: E402
+import token_use  # noqa: E402
 import trigger  # noqa: E402
 import verification  # noqa: E402
 import verifier  # noqa: E402
@@ -385,11 +386,6 @@ def contract_text(ticket: dict) -> str:
     return head + "## Goal\n" + (body or title) + "\n"
 
 
-def counted(tokens) -> int | None:
-    """What a run cap counts of a token record, a run's or a Scorecard's. None when it is unknown."""
-    return tokens["input"] + tokens["output"] + tokens["cache_write"] if isinstance(tokens, dict) else None
-
-
 class Runs:
     """What a repo's own files tell about its runs. It needs no tmux, no GitHub and no Jira token."""
 
@@ -420,12 +416,12 @@ class Runs:
             found = learn.transcript_tokens(run, run.state())
         except Exception:  # noqa: BLE001  a transcript that is gone or odd is unknown, and must not end the loop
             return None
-        return counted(found)
+        return token_use.counted(found)
 
     def finished_tokens(self, repo_path: str) -> list[int]:
         """Tokens of each finished run, from its Scorecard. One that is unknown, or counted nothing, is left out."""
         cards = learn.cards(core.main_root(Path(repo_path)))
-        return [n for card in cards if learn.finished_at(card) and (n := counted(card.get("tokens")))]
+        return [n for card in cards if learn.finished_at(card) and (n := token_use.counted(card.get("tokens")))]
 
 
 class Real(Runs):

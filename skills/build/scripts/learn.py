@@ -23,6 +23,7 @@ import questions
 import review_rounds
 import risk
 import stale_base
+import token_use
 import verification
 import verifier_reviews
 import verify_index
@@ -521,7 +522,7 @@ def write_scorecard(r, d: Path) -> dict:
     card = {
         "ticket": s.saved(core.State.ticket, None), "version": s.saved(core.State.harness_version, "unknown"),
         "adapter": core.load_config(r.main)["adapter"].get("name", "generic"), "lane": s.lane or "unknown",
-        "escalated": s.lane_reason.startswith("escalated"),
+        "kind": token_use.kind_of(s), "escalated": s.lane_reason.startswith("escalated"),
         "review_depth": risk.depth(s, risk.areas(d / "intent.md"), risk.snapshot(r)),
         "sensitive_paths": risk.snapshot(r),
         "size": risk.size_line(s) or "unknown",
@@ -551,9 +552,11 @@ def write_scorecard(r, d: Path) -> dict:
                       if any(e["kind"] == name for e in ev)])},
         "escapes": [e for e in ev if e["kind"] in ("fix", "correction")],
         "overstated": overstated(history),
+        "claims": token_use.claims(history),
+        **token_use.cap_notes(r.main, s.ticket or r.key),
         "ci_fix": ci_fixes(ev),
         "grade": grade(ev),
-        "tokens": transcript_tokens(r, s),
+        "tokens": transcript_tokens(r, s, token_use.Parts(token_use.starts(r, d, s, reviews))),
         # The numbers above are the run's own word until a Verification has decided them.
         "evidence": "no PR" if s.closed_verdict and not s.pr else "run",
         **(decided(record) if record else {}),
@@ -570,13 +573,16 @@ def transcript_dirs(main: Path) -> list[Path]:
     return [p for p in base.glob(f"{escaped}*") if p.is_dir()] if base.exists() else []
 
 
-def transcript_tokens(r, s: core.State) -> dict | str:
-    """Tokens of the sessions that ran this ticket (a user message names `/harness:build <T>`), deduped by message id."""
+def transcript_tokens(r, s: core.State, parts: token_use.Parts | None = None) -> dict | str:
+    """Tokens of the sessions that ran this ticket (a user message names `/harness:build <T>`), deduped by message id.
+
+    With `parts` also where they went. Autopilot asks for the total alone, on each pass.
+    """
     key = s.ticket
     if not key:
         return "unknown"
     pattern = re.compile(rf"/(?:harness:)?build\s+(?:--investigate\s+)?{re.escape(key)}\b|harness\.py\"?\s+\w[\w-]*\s+{re.escape(key)}\b")
-    totals, seen, sessions = {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, set(), 0
+    totals, seen, sessions = dict.fromkeys(token_use.COUNTS, 0), set(), 0
     for folder in transcript_dirs(r.main):
         for f in sorted(folder.glob("*.jsonl")):
             text = f.read_text(errors="ignore")
@@ -587,18 +593,22 @@ def transcript_tokens(r, s: core.State) -> dict | str:
             for tf in files:
                 for line in (text if tf == f else tf.read_text(errors="ignore")).splitlines():
                     try:
-                        msg = json.loads(line).get("message") or {}
+                        row = json.loads(line)
+                        msg = row.get("message") or {}
                     except json.JSONDecodeError:
                         continue
                     usage, mid = msg.get("usage"), msg.get("id")
                     if not usage or not mid or mid in seen:
                         continue
                     seen.add(mid)
-                    totals["input"] += usage.get("input_tokens", 0)
-                    totals["output"] += usage.get("output_tokens", 0)
-                    totals["cache_read"] += usage.get("cache_read_input_tokens", 0)
-                    totals["cache_write"] += usage.get("cache_creation_input_tokens", 0)
-    return {**totals, "sessions": sessions} if sessions else "unknown"
+                    used = {"input": usage.get("input_tokens", 0), "output": usage.get("output_tokens", 0),
+                            "cache_read": usage.get("cache_read_input_tokens", 0),
+                            "cache_write": usage.get("cache_creation_input_tokens", 0)}
+                    for name in totals:
+                        totals[name] += used[name]
+                    if parts:
+                        parts.add(row, used, aside=tf != f or bool(row.get("isSidechain")))
+    return {**totals, "sessions": sessions, **(parts.found() if parts else {})} if sessions else "unknown"
 
 
 # ---------------------------------------------------------------- scoreboard and retro due
@@ -613,8 +623,12 @@ RENAMED_KEYS = {"lesson_floor_raises": "review_check_raises"}
 
 
 def read_card(path: Path) -> dict:
-    """A saved Scorecard, with the keys of an older one under their names of today."""
-    return {RENAMED_KEYS.get(key, key): value for key, value in json.loads(path.read_text()).items()}
+    """A saved Scorecard, with the keys of an older one under their names of today. Its kind is then the run's."""
+    card = {RENAMED_KEYS.get(key, key): value for key, value in json.loads(path.read_text()).items()}
+    if "kind" not in card:
+        kind = token_use.kind_of(core.read_state(path.parent / "state.yaml"))
+        card["kind"] = kind if kind != token_use.UNKNOWN else card.get("lane", kind)
+    return card
 
 
 def cards(main: Path) -> list[dict]:
@@ -672,8 +686,14 @@ def cmd_scorecard(a) -> int:
 def cmd_scoreboard(a) -> int:
     main = core.main_root()
     cs = since_last_retro(main) if a.since_retro else [c for c in cards(main) if finished_at(c)]
-    if a.json:
+    if a.totals and not a.json:
+        raise core.Usage("--totals goes with --json: without it the scoreboard prints them anyway")
+    if a.json and not a.totals:
         print(json.dumps(cs, indent=2))
+        return 0
+    found = token_use.totals(cs, cards(main))
+    if a.json:
+        print(json.dumps(found, indent=2))
         return 0
     by_version: dict[str, list[dict]] = {}
     for c in cs:
@@ -681,7 +701,7 @@ def cmd_scoreboard(a) -> int:
     for version, group in sorted(by_version.items()):
         grades = "".join(sorted(c["grade"] for c in group))
         hrs = [c["hours_to_pr"] for c in group if isinstance(c["hours_to_pr"], (int, float))]
-        touches = sum(sum(c["owner"].values()) + sum(c.get("needs_you", {}).values()) for c in group)
+        touches = sum(map(token_use.touches, group))
         tokens = [c["tokens"] for c in group if isinstance(c["tokens"], dict)]
         print(f"## version {version} · {len(group)} runs · grades {grades}")
         print(f"   escapes {sum(len(c['escapes']) for c in group)} · owner touches {touches} · "
@@ -728,6 +748,7 @@ def cmd_scoreboard(a) -> int:
         for ticket, e in sent:
             print(f"   CI-RESTART {ticket} {e['text']} at {e['head'][:12]}: {'; '.join(e['log'])}" if e.get("rerun")
                   else f"   CI-FIX {ticket} {e['text']} at {e['head'][:12]}")
+    print("\n".join(token_use.lines(found)))
     fires = check_fires(main)
     known = sorted(core.known_checks(main), key=lambda x: int(x.split("-")[1]))
     runs = len([c for c in cards(main) if finished_at(c)])
@@ -887,9 +908,11 @@ def register(sub) -> None:
     s.add_argument("key")
     s.set_defaults(fn=cmd_scorecard)
 
-    s = sub.add_parser("scoreboard", help="aggregate scorecards per harness version; review-check fires")
+    s = sub.add_parser("scoreboard", help="aggregate scorecards per harness version; where the tokens went; review-check fires")
     s.add_argument("--since-retro", action="store_true")
-    s.add_argument("--json", action="store_true")
+    s.add_argument("--json", action="store_true", help="the Scorecards themselves, as a list")
+    s.add_argument("--totals", action="store_true",
+                   help="with --json: the numbers per kind of run, at a Run cap and per day instead of the list")
     s.set_defaults(fn=cmd_scoreboard)
 
     s = sub.add_parser("retro", help="retro: size (prose bytes), status, or record a retro (validated)")
