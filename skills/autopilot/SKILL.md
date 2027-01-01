@@ -13,7 +13,7 @@ argument-hint: start | status | pause | resume | check | ticket
 - **One ticket**: `autopilot ticket <ID> --contract <file>` reads one Jira issue and writes a contract file. Pass the file to `harness init --contract`. A fence or backticks wrapping the whole title or description is removed. A description that already has headings is kept; otherwise it becomes `## Goal`.
 - **start**: `autopilot run --dry-run` first and show the owner what it would pick up. Then `autopilot run` in its own terminal tab (`--once` for a single pass). Never start it inside a run or any other agent session: the Verifier refuses there.
 - **status**: `autopilot status` prints the board (ticket · repo · AI · status). A ticket blocked by the PR watch shows why, as in `blocked (CI red: unit)`, and then how many `--ci` turns its run had, or that it is the owner's now. Report it as is. Where a run cap applies it also shows what each run has used.
-- **status for a program**: `autopilot status --json` prints one JSON object. It only reads, takes no lock and works while `autopilot run` goes on. When the Ledger cannot be read it prints nothing on stdout, says why on stderr and exits non-zero.
+- **status for a program**: `autopilot status --json` prints one JSON object. It only reads, takes no lock and works while `autopilot run` goes on. When the Ledger cannot be read it prints nothing on stdout, says why on stderr and exits non-zero. Whoever writes such a program reads `docs/status-for-programs.md` in this plugin for what was added since it was written.
 
   ```json
   {"version": 1, "looping": true,

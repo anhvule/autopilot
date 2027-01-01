@@ -1344,6 +1344,7 @@ def status_json(ledger: Ledger, repos: dict, asked: dict) -> dict:
     """Where every ticket stands, for another program (ADR 0008). `skills/autopilot/SKILL.md` describes the fields.
 
     A field with no value is left out. A change that breaks a reader needs a new STATUS_VERSION.
+    A new field also goes into `docs/status-for-programs.md` and the fake state of `tests/test_status_for_programs.py`.
     """
     tickets = []
     for tid, rec in sorted(ledger.tickets.items()):

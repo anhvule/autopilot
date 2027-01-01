@@ -1,0 +1,198 @@
+{
+  "version": 1,
+  "looping": false,
+  "tickets": [
+    {
+      "id": "IOS-10",
+      "repo": "ios",
+      "status": "claimed"
+    },
+    {
+      "id": "IOS-11",
+      "repo": "ios",
+      "status": "dispatched"
+    },
+    {
+      "id": "IOS-12",
+      "repo": "ios",
+      "status": "running",
+      "detail": "IOS-12 not verified https://x/12: sent back to the run",
+      "pr": "https://x/12",
+      "happened": "The Verifier did not pass the pull request and sent it back to the run: V1-F1 P1 open",
+      "command": "harness owner-token IOS-12 dismiss V1-F1 --note \"<why>\" && harness verify IOS-12 --dismiss V1-F1"
+    },
+    {
+      "id": "IOS-13",
+      "repo": "ios",
+      "status": "running",
+      "detail": "IOS-13 running",
+      "verifying": {
+        "since": "2026-12-29T10:00:00+08:00"
+      }
+    },
+    {
+      "id": "IOS-14",
+      "repo": "ios",
+      "title": "Add a greeting",
+      "status": "blocked",
+      "detail": "IOS-14 needs you: pick a colour",
+      "pr": "https://x/14",
+      "usage": {
+        "tokens": 1200000,
+        "seconds": 5400
+      },
+      "happened": "pick a colour",
+      "question": {
+        "mark": "0190eb83c199",
+        "verb": "clear",
+        "label": "Clear the wait",
+        "means": "The run goes on. The tap tells it no more than that."
+      }
+    },
+    {
+      "id": "IOS-15",
+      "repo": "ios",
+      "status": "blocked",
+      "detail": "IOS-15 needs you: TEST_FAIL 3 in a row. Last evidence: boom",
+      "happened": "The tests failed 3 times in a row (TEST_FAIL), so the run stopped",
+      "evidence": "boom",
+      "question": {
+        "mark": "135f08147306",
+        "verb": "clear",
+        "label": "Allow one more try",
+        "means": "The run goes on and may try one more time. If that fails too, it stops and asks again."
+      }
+    },
+    {
+      "id": "IOS-16",
+      "repo": "ios",
+      "status": "blocked",
+      "detail": "IOS-16 needs you: Q1: Which release branch does the fix go to?",
+      "happened": "Q1: Which release branch does the fix go to?",
+      "blocking_question": {
+        "mark": "4d48ead21257",
+        "id": "Q1",
+        "text": "Which release branch does the fix go to?",
+        "choices": [
+          {
+            "text": "release/1.4",
+            "owner_said": "task/IOS-19/clarify.md Q1: \"release/1.4\""
+          },
+          {
+            "text": "release/1.5"
+          }
+        ]
+      }
+    },
+    {
+      "id": "IOS-17",
+      "repo": "ios",
+      "status": "blocked",
+      "detail": "IOS-17 needs you: forward-port conflict in greet.py: nothing to port, or bring it to main?",
+      "happened": "The Hotfix conflicts with main in greet.py",
+      "blocking_question": {
+        "mark": "b115107ca132",
+        "id": "forward-port",
+        "text": "forward-port conflict in greet.py: nothing to port, or bring it to main?",
+        "choices": [
+          {
+            "text": "Nothing to port",
+            "means": "No second pull request. The Hotfix's own says that main does not need it."
+          },
+          {
+            "text": "Bring it to main",
+            "means": "You resolve the conflict by hand, and a second pull request carries the Hotfix to main."
+          }
+        ]
+      }
+    },
+    {
+      "id": "IOS-18",
+      "repo": "ios",
+      "status": "blocked",
+      "detail": "IOS-18 needs you: diagnosis",
+      "verdict": "fix",
+      "happened": "The Diagnosis is ready, and the run waits for your go, redirect or stop",
+      "gate": "waiting",
+      "gate_mark": "dd40b284a1e3",
+      "result": "/repos/ios/task/IOS-18/result.json"
+    },
+    {
+      "id": "IOS-19",
+      "repo": "ios",
+      "status": "running",
+      "detail": "IOS-19 running",
+      "verdict": "fix",
+      "gate": "answered",
+      "result": "/repos/ios/task/IOS-19/result.json"
+    },
+    {
+      "id": "IOS-20",
+      "repo": "ios",
+      "status": "delivered",
+      "detail": "IOS-20 delivered https://x/20",
+      "pr": "https://x/20"
+    },
+    {
+      "id": "IOS-21",
+      "repo": "ios",
+      "status": "delivered",
+      "detail": "IOS-21 delivered · Verdict not-code",
+      "verdict": "not-code"
+    },
+    {
+      "id": "IOS-22",
+      "repo": "ios",
+      "status": "cleaning",
+      "detail": "IOS-22 merged: cleaning up",
+      "pr": "https://x/22"
+    },
+    {
+      "id": "IOS-23",
+      "repo": "ios",
+      "status": "cleaned",
+      "detail": "IOS-23 cleaned",
+      "pr": "https://x/23"
+    },
+    {
+      "id": "IOS-24",
+      "repo": "ios",
+      "status": "failed",
+      "detail": "IOS-24 failed at dispatch: tmux down",
+      "command": "autopilot reset IOS-24"
+    },
+    {
+      "id": "IOS-25",
+      "repo": "ios",
+      "status": "lost",
+      "detail": "IOS-25 lost: agent gone before a PR",
+      "command": "autopilot reset IOS-25"
+    },
+    {
+      "id": "IOS-26",
+      "repo": "ios",
+      "status": "adopted"
+    }
+  ],
+  "refusals": [
+    {
+      "id": "IOS-30",
+      "reasons": [
+        "no-repo"
+      ]
+    }
+  ],
+  "requests": [
+    {
+      "id": "IOS-31",
+      "asked_at": "2026-12-29T23:40:00+08:00",
+      "waits_for": "repo-cap-ios",
+      "waits_for_loop": true
+    },
+    {
+      "id": "IOS-32",
+      "asked_at": "2026-12-29T23:40:00+08:00",
+      "waits_for_loop": true
+    }
+  ]
+}
