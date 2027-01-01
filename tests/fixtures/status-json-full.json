@@ -41,6 +41,11 @@
         "tokens": 1200000,
         "seconds": 5400
       },
+      "cap": {
+        "tokens": 3000000,
+        "hours": 6,
+        "from": "extended"
+      },
       "happened": "pick a colour",
       "question": {
         "mark": "0190eb83c199",

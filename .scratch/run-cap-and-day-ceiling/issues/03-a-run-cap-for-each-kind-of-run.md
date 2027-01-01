@@ -1,6 +1,6 @@
 # 03: The computed Run cap is tighter, and is computed from runs of the same kind
 
-Status: ready-for-agent
+Status: done
 Blocked by: 01
 
 **What to build:** Spec decision 3. Today `default_caps` gives every run of a repo 3 times the median of all its finished runs.
@@ -22,10 +22,53 @@ Blocked by: 01
 
 **Done when**
 
-- [ ] With 5 quick runs of 100k and 5 full runs of 600k: a quick run is capped at 200k, a full one at 1.2M.
-- [ ] With 3 runs of 662k, 803k and 1,285k and no kind at 5: every run is capped at 1,606k. With 2 runs: no computed cap.
-- [ ] An investigation is capped from investigations only, once there are 5.
-- [ ] A run stopped at the old cap before the update is neither stopped again at a lower one nor released by a higher one.
-- [ ] `token_cap = 0` still switches the cap off for every kind.
-- [ ] The new status keys are in the full fixture and in `docs/status-for-programs.md`; the version stays 1.
-- [ ] The test of "The bar" passes, and `python3 selftest.py --jobs 4` passes.
+- [x] With 5 quick runs of 100k and 5 full runs of 600k: a quick run is capped at 200k, a full one at 1.2M.
+- [x] With 3 runs of 662k, 803k and 1,285k and no kind at 5: every run is capped at 1,606k. With 2 runs: no computed cap.
+- [x] An investigation is capped from investigations only, once there are 5.
+- [x] A run stopped at the old cap before the update is neither stopped again at a lower one nor released by a higher one.
+- [x] `token_cap = 0` still switches the cap off for every kind.
+- [x] The new status keys are in the full fixture and in `docs/status-for-programs.md`; the version stays 1.
+- [x] The test of "The bar" passes, and `python3 selftest.py --jobs 4` passes.
+
+## Decided
+
+**Where a run's kind comes from:**
+
+- `harness state <T> --json` has one new key, `kind`: `quick`, `full` or `investigation`, as the Scorecard has it. Without a Lane it is left
+  out. Each pass keeps it on the ticket in the Ledger, as `kind`. A ticket started with evidence is an investigation before it has a run folder.
+- An older Scorecard has the kind that ticket 01 reads from its state file. One whose kind is unknown counts for the repo only.
+
+**Which cap a run has:**
+
+- The order is: the owner's for the kind, `token_cap`, `extend`, the number it was stopped at, the computed one. `extend` can still only
+  raise a cap the owner set, and 0 still wins over it.
+- **A run that was stopped at a computed cap keeps that number, also when it escalates to full afterwards.** The ticket says both "has the
+  cap of full from then on" and "keeps that number". The owner has let that run go on past its cap for good, and only a higher number of
+  theirs (`token_cap_full`, `token_cap` or `extend`) stops it again. A run that was not stopped gets the cap of full at once.
+- **The hours default is as it was: 4, once the repo has one finished run with a token count.** So a repo with one or two such runs has an
+  hours cap and no computed token cap.
+
+**What the Ledger and the status say:**
+
+- The stop was already noted in a way the Scorecard reads: `capped` on the ticket gives `cap_stopped`. A test now holds the two together.
+  New beside it is `capped_from`, whose number that was, so that `cap.from` stays true later. For a stop from before this it is `repo`.
+- `cap.from` is whose number `tokens` is. Without a token cap it is whose `hours` is, and the default of 4 counts as `repo`.
+- `cap` is worked out when the status is asked for, so a new config or an `extend` shows at once. The kind is the one of the last pass.
+  A ticket that is adopted, lost, failed, cleaning, cleaned or ended on a Verdict has none.
+
+**`autopilot check`** prints one line for each kind and one for a run before its Lane. One line is left when one answer holds for every run:
+`token_cap` alone is set, or the repo has no finished run to go by.
+
+**The bar** is `tests/test_run_cap_bar.py`: a real harness under a real pass, at 10% and at 99%. What `done` and `review status` say is the same to
+the letter in both Lanes, and a claim gets the same reviewers from the Verifier. Ticket 04 can run it again after a warning.
+
+Tests that held the old rule (3 times the median, from one run) hold the new one. One exact expectation, of `state --json`, has the new key.
+
+**The full suite**: 2259 tests, all passed, on macOS with 4 jobs. No test had to be run again by itself.
+
+## Known limits
+
+- A run that is under way at the update and has used more than the new cap is stopped at the next pass, once.
+- A cap from `extend` is the owner's number for that ticket. It stays when the run escalates, also when the cap of full is higher.
+- When the owner lowers a Lane to quick, the run has the cap of quick from the next pass on, and what it used counts.
+- `status --json` reads the Scorecards of each repo that has an open ticket and a cap its owner did not set.

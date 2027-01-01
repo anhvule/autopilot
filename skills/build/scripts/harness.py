@@ -478,7 +478,10 @@ def watcher_state(s: core.State) -> dict:
     stopped = {"stopped": s.verdict} if s.status == "stopped" and s.gate == "stop" and s.verdict else {}
     # Before 0.7.105 a pass left the wait it answered in the file. It asks nothing, and would hide the delivery.
     moot = s.status == "delivered" and verifier.asks_about_it(s) and not s.waiting_cap
+    # Autopilot's Run cap goes by the kind of run. No gate here reads a cap.
+    kind = token_use.kind_of(s)
     return {
+        **({"kind": kind} if kind != token_use.UNKNOWN else {}),
         **ended,
         **back,
         **stopped,

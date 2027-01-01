@@ -11,6 +11,10 @@ A change that adds a key adds its line here and the key to the full fixture. `te
 
 ## Added since version 1
 
+- `tickets[].cap` (0.7.114): show it beside `usage`, as the most this run may use before it waits on the owner; without it the run has no Run cap.
+- `tickets[].cap.from` (0.7.114): say whose number it is: `owner` (the config), `extended` (the owner's, for this ticket), `kind` or `repo` (computed from finished runs of the same kind, or of the whole repo).
+- `tickets[].cap.hours` (0.7.114): compare `usage.seconds` with it; it is left out when there is no hours cap.
+- `tickets[].cap.tokens` (0.7.114): compare `usage.tokens` with it; it is left out when there is no token cap.
 - `day` (0.7.113): show the day's use; it is there only when the owner set a Day ceiling and a pass has counted since.
 - `day.ends_at` (0.7.113): show it as when the day ends and the count begins again at 0.
 - `day.uncounted_runs` (0.7.113): when it is not 0, say that this many runs of the day could not be counted, so `used` is too low.
