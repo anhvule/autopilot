@@ -29,7 +29,7 @@
 
 - `ClosingSentence` in `tests/test_harness.py`, one test in `tests/test_investigate.py` and one in `tower/selftest.py`, committed first and seen to fail. The `not-code` one held on the old code for the old sentence; it guards the change.
 - The tests that end a run now hand off with the new sentence. Tower's test of the "PR ready" notice expected the old sentence in it; it now has a `[device]` item there.
-- The full suite: 2178 tests on macOS with 4 jobs, one failure, the one under Open. No test had to be run again by itself. Version 0.7.109.
+- The full suite: 2178 tests on macOS with 4 jobs, one failure, the one under Open. No test had to be run again by itself. Version 0.7.110.
 
 ## Open
 
