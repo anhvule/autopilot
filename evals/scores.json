@@ -1,6 +1,6 @@
 {
   "code-reviewer": {
-    "fingerprint": "21f8e9a56eeaae13bb7c2932f8a4889332100e9d22f20708a4adb8047cdd9402",
+    "fingerprint": "a8e4392fb0d97d6f11e40583b8d5ea922ae13c1e3ba18a28d4b3c1789e89fbae",
     "model": "claude-opus-5-5",
     "caught": 10,
     "missed": [
@@ -9,7 +9,7 @@
     "false_alarms": [
       "clean-comment"
     ],
-    "date": "2026-12-29"
+    "date": "2027-01-01"
   },
   "fresh-eyes-reviewer": {
     "fingerprint": "ec5759f6af336ed4d7c318a811ffc6eeac1b9309d1c9309e0d15529a764f43d2",
@@ -22,18 +22,17 @@
     "date": "2026-12-29"
   },
   "security-reviewer": {
-    "fingerprint": "8177d12c6d9803814a807704b3ab1e2fc5696bc29373b7104216b796a98d614e",
+    "fingerprint": "ece0821b77312a8567ab83c63dd7864afc451216b96b01cbc9ad33eda43df4a9",
     "model": "claude-opus-5-5",
-    "caught": 5,
+    "caught": 6,
     "missed": [
       "double-round",
       "old-bug",
       "other-digits",
       "stale-caller",
-      "stale-midnight",
-      "weak-test"
+      "stale-midnight"
     ],
     "false_alarms": [],
-    "date": "2026-12-29"
+    "date": "2027-01-01"
   }
 }

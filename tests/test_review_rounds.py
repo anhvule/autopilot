@@ -391,7 +391,7 @@ class PreExisting(LifecycleBase):
         body.write_text(text)
         self.assertEqual(r.h("pr", "ABC-1", "--title", "ABC-1: greeting", "--body-file", str(body))[0], 0)
         (r.run_dir / "handoff.md").write_text(
-            "# ABC-1 handoff\n\n## Needs you\nNothing needs you. Good to ship.\n\n"
+            "# ABC-1 handoff\n\n## Needs you\nNothing needs you from this run. It is claimed done, not yet verified.\n\n"
             "## Decided for you\n- Kept the greeting lowercase.\n")
         code, out = r.h("done", "ABC-1")
         self.assertEqual(code, 1, out)

@@ -131,7 +131,7 @@ class KnownRed(unittest.TestCase):
         self.assertIn("KNOWN-RED test", out)
         self.assertFalse((r.main / ".worktrees" / "_base-ABC-1").exists())
         (r.run_dir / "intent.md").write_text("## Acceptance\n- A1 [static] x\n")
-        (r.run_dir / "handoff.md").write_text("## Needs you\nNothing needs you. Good to ship.\n## Decided for you\n- x.\n")
+        (r.run_dir / "handoff.md").write_text("## Needs you\nNothing needs you from this run. It is claimed done, not yet verified.\n## Decided for you\n- x.\n")
         handoff, before = r.run_dir / "handoff.md", (r.run_dir / "handoff.md").read_text()
         self.assertIn("the test check passed as known-red", r.h("handoff-check", "ABC-1")[1])
         for line, named in (("- One check is known-red.", False), ("- known-red: lint — an old import", False),

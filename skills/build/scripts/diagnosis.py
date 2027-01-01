@@ -431,7 +431,7 @@ def ending_handoff_problems(r, verdict: str) -> list[str]:
     text = path.read_text()
     sections = core.sections(text)
     if verdict == "not-code":
-        if sections.get("needs you", "").strip() == core.NOTHING_LINE:
+        if sections.get("needs you", "").strip() in core.NOTHING_LINES:
             return ["a not-code handoff lists the owner's steps under `## Needs you`"]
     elif verdict == "cannot-reproduce":
         if not sections.get("evidence so far", "").strip():

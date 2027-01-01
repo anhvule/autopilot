@@ -93,7 +93,7 @@ HANDOFF = """\
 # ABC-1 handoff
 
 ## Needs you
-Nothing needs you. Good to ship.
+Nothing needs you from this run. It is claimed done, not yet verified.
 
 ## Decided for you
 - Kept the greeting lowercase.
@@ -415,7 +415,7 @@ class AfterGo(Investigation):
         self.assertIn("PASS Reproduction", out)
 
 
-def handoff(needs="Nothing needs you. Good to ship.", extra=""):
+def handoff(needs="Nothing needs you from this run. It is claimed done, not yet verified.", extra=""):
     return f"# ABC-1 handoff\n\n## Needs you\n{needs}\n\n## Decided for you\n- Changed nothing here.\n{extra}"
 
 
@@ -497,6 +497,15 @@ class EndWithoutPR(NonFix):
                 self.answered(verdict)
                 self.write("handoff.md", handoff())
                 self.assert_not_done(words)
+
+    def test_an_old_not_code_handoff_owes_the_steps_too(self):
+        self.answered("not-code")
+        self.finish("not-code")
+        self.assertEqual(self.done()[0], 0)
+        self.write("handoff.md", handoff("Nothing needs you. Good to ship."))
+        code, out = self.done()
+        self.assertEqual(code, 1, out)
+        self.assertIn("lists the owner's steps", out)
 
     def test_elsewhere_needs_a_draft_contract_naming_a_repo(self):
         self.answered("elsewhere")

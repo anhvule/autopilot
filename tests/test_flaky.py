@@ -144,7 +144,7 @@ class Flaky(unittest.TestCase):
         for command, name in ((("handoff-check", "ABC-1"), "handoff.md"),
                               (("pr", "ABC-1", "--title", "t", "--body-file", str(r.run_dir / "body.md")), "body.md")):
             path = r.run_dir / name
-            path.write_text("## Needs you\nNothing needs you. Good to ship.\n\n## Decided for you\n- x\n\n## Proof\n")
+            path.write_text("## Needs you\nNothing needs you from this run. It is claimed done, not yet verified.\n\n## Decided for you\n- x\n\n## Proof\n")
             self.assertIn("the retry-pass the owner accepted", " ".join(r.h(*command)[1].split()))
             path.write_text(path.read_text() + f"\n`{self.CMD}` failed once, and the owner accepted it.\n")
             self.assertNotIn("the retry-pass the owner accepted", " ".join(r.h(*command)[1].split()))
@@ -211,7 +211,7 @@ class Flaky(unittest.TestCase):
         self.fail_then_pass(r)
         handoff = r.run_dir / "handoff.md"
         body = r.run_dir / "pr-body.md"
-        handoff.write_text("## Needs you\nNothing needs you. Good to ship.\n\n## Decided for you\n- Done.\n"
+        handoff.write_text("## Needs you\nNothing needs you from this run. It is claimed done, not yet verified.\n\n## Decided for you\n- Done.\n"
                            "- ENV_FLAKY 0 TEST_FAIL 0\n")
         body.write_text("## What\nx\n## Proof\n- A1 ok\n- A2 ok\n## Notes\n-\n")
         self.assertIn(f"flaky test missing from handoff: {NAME}", r.h("handoff-check", "ABC-1")[1])

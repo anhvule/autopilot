@@ -110,13 +110,28 @@ class Tower(unittest.TestCase):
 
     def test_delivered_pr_ready_includes_title_needs_you_and_link(self):
         repo = Path(os.environ["HARNESS_HOME"]) / "repos" / "ios"
-        self.write_handoff(repo, "A-3", "Nothing needs you. Good to ship.")
+        self.write_handoff(repo, "A-3", "- [device] A3: on a real phone, open Buy and read the fee line.")
         self.write_autopilot_repo("ios", repo)
         self.set_ledger(**{"A-3": {"status": "delivered", "repo": "ios", "title": "Add a greeting screen",
                                    "detail": "A-3 delivered https://x/3"}})
         self.passed()
         self.assertEqual([t for _, t, *_ in self.s.sent],
-                         ["PR ready · Add a greeting screen · Nothing needs you. Good to ship. · https://x/3"])
+                         ["PR ready · Add a greeting screen · - [device] A3: on a real phone, open Buy and read the "
+                          "fee line. · https://x/3"])
+
+    def test_delivered_never_quotes_the_runs_closing_sentence(self):
+        """Only a Verification decides delivery. The run's own "nothing needs you" is its claim, from before that."""
+        repo = Path(os.environ["HARNESS_HOME"]) / "repos" / "ios"
+        self.write_autopilot_repo("ios", repo)
+        for tid, sentence in (("A-3", "Nothing needs you. Good to ship."),
+                              ("A-4", "Nothing needs you from this run. It is claimed done, not yet verified.")):
+            with self.subTest(sentence=sentence):
+                self.s.sent.clear()
+                self.write_handoff(repo, tid, sentence)
+                self.set_ledger(**{tid: {"status": "delivered", "repo": "ios", "title": "Add a greeting screen",
+                                         "detail": f"{tid} delivered https://x/3"}})
+                self.passed()
+                self.assertEqual([t for _, t, *_ in self.s.sent], ["PR ready · Add a greeting screen · https://x/3"])
 
     def test_delivered_without_handoff_omits_needs_you_without_inventing(self):
         repo = Path(os.environ["HARNESS_HOME"]) / "repos" / "ios"

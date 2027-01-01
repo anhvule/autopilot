@@ -143,18 +143,21 @@ def autopilot_repos() -> dict:
 
 
 def handoff_needs(repo_path: Path, tid: str) -> str:
-    """The Needs-you text from task/<T>/handoff.md. Empty when missing — never invents one."""
+    """The Needs-you items from task/<T>/handoff.md. Empty when missing — never invents one.
+
+    The sentence of a handoff with no items is left out: it is the run's claim, from before the Verification.
+    """
     path = Path(repo_path) / "task" / tid / "handoff.md"
     if not path.exists():
         return ""
     needs = core.sections(path.read_text()).get("needs you", "").strip()
-    if not needs:
+    if needs in core.NOTHING_LINES:
         return ""
     return " ".join(line.strip() for line in needs.splitlines() if line.strip())
 
 
 def delivered_text(tid: str, rec: dict, repos: dict | None = None) -> str:
-    """PR-ready notice: title, Needs-you text, and link — omitting any piece that is missing."""
+    """PR-ready notice: title, Needs-you items, and link — omitting any piece that is missing."""
     detail = rec.get("detail", "")
     title = (rec.get("title") or "").strip()
     link = (m.group(0) if (m := URL_RE.search(detail)) else "")

@@ -82,7 +82,7 @@ tower/selftest.py   rule filter, dedupe and routing on fakes
 2. **Sources and the check-once pass:** the Autopilot's ledger (read-only), clarify files, `gh`, Linear and Slack. Each event goes through the Tower rules (script) → a check against the real state → send or drop. No inbox.
 3. **Messages:**
    - questions as buttons, with replies written back through `harness clarify ... answer`
-   - PR ready (title, verdict from the handoff, link)
+   - PR ready (title, the Needs-you items from the handoff, link)
    - new work
    - free text
    - proposed rules
