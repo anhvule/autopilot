@@ -1,5 +1,6 @@
 """support.remembered: a set-up step runs once for the same files, and after that its result is copied."""
 import os
+import subprocess
 import unittest
 from pathlib import Path
 
@@ -149,6 +150,36 @@ class Steps(unittest.TestCase):
         one.close()  # closing twice gives the folder back once
         three, four = self.repo(), self.repo()
         self.assertEqual(len({two.main, three.main, four.main}), 3)
+
+    def test_git_starts_no_work_of_its_own_behind_a_command(self):
+        """After a commit, a fetch or a push, git tidies the repo in a process that outlives the command. Its lock file
+        (`objects/maintenance.lock`) came and went while a repo was copied, and the copy failed."""
+        r = self.repo()
+        other = r.main.parent / "other"
+
+        def traced(*cmd, cwd=None):
+            p = subprocess.run(cmd, cwd=cwd or r.main, env={**r.env, "GIT_TRACE": "1"}, capture_output=True, text=True)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            return p.stderr
+
+        (r.main / "README.md").write_text("more\n")
+        said = traced("git", "commit", "-q", "-a", "-m", "more")
+        said += traced("git", "push", "-q", "origin", "main")  # the repo that receives it tidies too
+        said += traced("git", "clone", "-q", str(r.origin), str(other))
+        (other / "README.md").write_text("still more\n")
+        said += traced("git", "commit", "-q", "-a", "-m", "still more", cwd=other)
+        said += traced("git", "push", "-q", "origin", "main", cwd=other)
+        said += traced("git", "pull", "-q", "origin", "main")
+        self.assertIn("built-in: git commit", said)  # the trace is on
+        self.assertNotIn("maintenance", said)
+        self.assertNotIn("git gc", said)
+
+    def test_a_remembered_copy_has_it_switched_off_too(self):
+        for _ in range(2):  # made, then copied
+            r = self.repo(contract="# eight\n")
+            for repo in (r.origin, r.main):
+                self.assertEqual(r.sh("git", "-C", str(repo), "config", "maintenance.auto"), "false")
+            r.close()
 
 
 if __name__ == "__main__":

@@ -31,9 +31,17 @@ AS_OLD_PYTHON = ("-I", "-c", "import runpy, sys; sys.version_info = (3, 9, 6, 'f
 AGENT_ENVS = ("CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CLAUDE_SESSION_ID", "HARNESS_SESSION", "HARNESS_API_SESSION",
               "CLAUDE_PID")
 
+# After a commit, a fetch or a push, git tidies the repo in a process that outlives the command. Its lock file
+# (`objects/maintenance.lock`) came and went while `remembered` copied a repo, and the copy failed. So it is off.
+NO_MAINTENANCE = {"maintenance.auto": "false", "gc.auto": "0"}
+
 GIT_ENV = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com",
            "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com",
-           "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"}
+           "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1",
+           # For every repo a command is run in. The repo that receives a push does not get these: see `Repo._make`.
+           "GIT_CONFIG_COUNT": str(len(NO_MAINTENANCE)),
+           **{f"GIT_CONFIG_{part}_{n}": text for n, pair in enumerate(NO_MAINTENANCE.items())
+              for part, text in zip(("KEY", "VALUE"), pair)}}
 
 CONFIG = """
 [repo]
@@ -182,6 +190,9 @@ class Repo:
         base = self.origin.parent
         self.sh("git", "init", "-q", "--bare", "-b", "main", str(self.origin), cwd=base)
         self.sh("git", "clone", "-q", str(self.origin), str(self.main), cwd=base)
+        for repo in (self.origin, self.main):  # in their own config: git hands the origin none of GIT_CONFIG_COUNT
+            for name, value in NO_MAINTENANCE.items():
+                self.sh("git", "-C", str(repo), "config", name, value)
         (self.main / "README.md").write_text("demo\n")
         (self.main / ".harness").mkdir()
         (self.main / ".harness" / "config.toml").write_text(CONFIG.replace("{test}", json.dumps(test_cmd)))
