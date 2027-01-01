@@ -3,6 +3,7 @@
 
   autopilot.py run [--once] [--dry-run] | status [--json] | check | reset <T> | adopt <T> | ticket <T> --contract <file>
   autopilot.py extend <T> --tokens <n> | --hours <n>
+  autopilot.py extend --today <n>
   autopilot.py start <T> [--investigate --evidence <dir>]
   autopilot.py answer <T> --question <mark> --via <name> [--gate go|redirect|stop [--words "<theirs>"]]
   autopilot.py answer <T> --question <mark> --via <name> --choice <n> | --words "<theirs>"
@@ -17,6 +18,8 @@ its repo's token or hours cap is told to stop and waits on the owner; it is neve
 one computed from its Scorecards, for each kind of run; `check` shows the caps in force. `extend` is the owner's: it
 raises one ticket's cap.
 With `[day] token_ceiling` set, what all runs and the Verifier's reviews use is kept per local day, and `status` shows it.
+At that Day ceiling a pass picks up nothing more by itself until the day ends. It stops nothing that is under way, and a
+`start` goes through (ADR 0010). `extend --today` is the owner's: a higher ceiling for this day only.
 `answer` is the owner's too: a program that carries their answer calls it (ADR 0008), never a run. `start` asks for one
 ticket: it leaves a request, and the next pass takes it. It skips the wait for the next look at Jira, and no check.
 With --investigate the run starts from the evidence and stops at the Diagnosis gate, which `answer --gate` settles.
@@ -73,6 +76,7 @@ RUN_CAPS = {"tokens": "token_cap", "hours": "hours_cap"}  # each one's key in [r
 # The owner's own token cap for a kind of run, which wins over `token_cap`.
 KIND_CAPS = {"quick": "token_cap_quick", "full": "token_cap_full", token_use.INVESTIGATION: "token_cap_investigate"}
 DEFAULT_TIMES, DEFAULT_HOURS = 2, 4  # a cap nobody set: this many times the median tokens per run, and these hours
+DAY_NEAR = 0.8  # the share of the Day ceiling at which the log says so
 WARN_AT = 0.7  # the share of its token cap at which a run is told once; `warn_at` in [repos.<name>] moves it, 0 is never
 KIND_RUNS, REPO_RUNS = 5, 3  # so many finished runs of the kind, or else of the repo, make a median to go by
 OVER = RETRYABLE | {"cleaning", "cleaned"}  # no run is left to work on
@@ -228,6 +232,23 @@ def day_problems(cfg: dict) -> list[str]:
     except ValueError as e:
         problems.append(f"[day] timezone {e}")
     return problems
+
+
+def day_ceiling_line(cfg: dict, deps) -> str:
+    """For `check`: the Day ceiling, or without one what the last days used, for the owner to choose one from."""
+    if ceiling := day_ceiling(cfg):
+        return f"[day] token_ceiling {shown(ceiling)} (configured)"
+    cards, unread = [], []
+    for name, repo in cfg["repos"].items():
+        try:
+            cards += deps.cards(repo["path"])
+        except Exception:  # noqa: BLE001  as in `finished_runs`
+            unread.append(name)
+    found = token_use.days(cards, datetime.now().astimezone().date())
+    used = (f"median {found['median']:,}, highest {found['highest']:,} on {found['highest_day']}, of the days that used any"
+            if found["highest_day"] else "no tokens are known")
+    return (f"[day] token_ceiling none. The last {token_use.DAYS} days: {used}"
+            + f" (without {', '.join(unread)}: its Scorecards cannot be read)" * bool(unread))
 
 
 def cap_lines(cfg: dict, deps) -> list[str]:
@@ -528,10 +549,12 @@ class Runs:
         except Exception:  # noqa: BLE001  as in `run_tokens`
             return None
 
+    def cards(self, repo_path: str) -> list[dict]:
+        return learn.cards(core.main_root(Path(repo_path)))
+
     def finished_tokens(self, repo_path: str) -> list[tuple[str, int]]:
         """(kind, tokens) of each finished run, from its Scorecard. Tokens that are unknown or 0 are left out."""
-        cards = learn.cards(core.main_root(Path(repo_path)))
-        return [(card["kind"], n) for card in cards if learn.finished_at(card) and (n := token_use.counted(card.get("tokens")))]
+        return [(card["kind"], n) for card in self.cards(repo_path) if learn.finished_at(card) and (n := token_use.counted(card.get("tokens")))]
 
 
 class Real(Runs):
@@ -787,6 +810,7 @@ class Pass:
         yield from found.values()
 
     def pick_up(self) -> None:
+        over, waiting = self.day().get("reached"), []
         for t in self.wanted():
             tid = t["id"].upper()
             if tid in self.ledger.tickets:
@@ -810,6 +834,10 @@ class Pass:
                     self.refuse(tid, MARKED)
                 else:  # expected, so it is no refusal and nobody is told. Before the caps: a full one would be told
                     print(f"{tid} is marked `kind: {trigger.INVESTIGATE}` and waits for `autopilot start {tid} --investigate --evidence <dir>`")
+                continue
+            if over and tid not in self.asked:  # no refusal. Before the caps: a full one would be told
+                waiting.append(tid)
+                print(f"{tid} is ready and waits: the day is at its ceiling")
                 continue
             if full := self.full(repo):
                 (self.wait if tid in self.asked else self.refuse)(tid, full)
@@ -835,10 +863,39 @@ class Pass:
                                         **({"resume": True} if resume else {}),
                                         **({"evidence": str(evidence)} if evidence else {})}
             self.save()
-            self.dispatch(tid, close="terminal window" in skip)
+            self.dispatch(tid, close="terminal window" in skip, over=bool(over))
         for tid in self.asked:  # not at the claim: a pass that dies there may release the ticket again
             if tid in self.ledger.tickets:
                 self.drop(tid)
+        self.tell_day(None if self.ledger.data.get("jira_down") else waiting)
+
+    def day(self) -> dict:
+        """The day as `status --json` says it. Empty without a Day ceiling."""
+        return day_json(self.ledger, self.cfg, self.d.now()) if self.days else {}
+
+    def tell_day(self, waiting: list[str] | None) -> None:
+        """Keep which ready tickets the Day ceiling holds back, and say once that it is reached, or near in the log only.
+
+        `waiting` is None when this pass could not look. `told` in the day's record has the ceiling that was said, so only
+        a higher one of the owner's is new. It is saved first: a crash can cost the notice and never repeats it.
+        """
+        day = self.day()
+        if not day or day["used"] < DAY_NEAR * day["token_ceiling"]:
+            return
+        row, mark = self.days.row(self.today()), "reached" if day["reached"] else "near"
+        if day["reached"] and waiting is not None:
+            row["waiting"] = waiting
+        told = row.setdefault("told", {})
+        if told.get(mark, 0) >= day["token_ceiling"]:
+            return
+        told[mark] = day["token_ceiling"]
+        self.save()
+        amounts, until = f"{day['used']:,} of {shown(day['token_ceiling'])} tokens", clock_text(day["ends_at"])
+        if mark == "near":
+            return self.event(f"{DAY_NEAR:.0%} of the Day ceiling or more is used: {amounts}, until {until}")
+        self.event(f"the Day ceiling is reached: {amounts}. Nothing more is picked up by itself until {until}, and what is under "
+                   f"way goes on{'' if waiting is None else f'. {ready_text(waiting)}'}. For more today: "
+                   "`autopilot extend --today <n>`", notify=True)
 
     def leftovers(self, tid: str, path: str) -> frozenset:
         """What the last try left that this pickup may take over. Anything else means the ticket is adopted.
@@ -871,7 +928,8 @@ class Pass:
         if not self.dry:
             self.ledger.save()
 
-    def dispatch(self, tid: str, close: bool = False) -> None:
+    def dispatch(self, tid: str, close: bool = False, over: bool = False) -> None:
+        """`over`: the day is over its ceiling, and the owner asked for this one. They are told that it is."""
         rec = self.ledger.tickets[tid]
         path = self.cfg["repos"][rec["repo"]]["path"]
         words = " ".join(rec["title"].split()[:4])
@@ -892,7 +950,7 @@ class Pass:
             return self.set_status(tid, rec, "failed", f"{tid} failed at dispatch: {e}")
         rec["status"] = "dispatched"
         self.save()
-        self.event(f"dispatched {tid} → {rec['repo']}")
+        self.event(f"dispatched {tid} → {rec['repo']}{f', as you asked. {over_text(self.day())}' if over else ''}", notify=over)
         self.mark_started(tid)
 
     def mark_started(self, tid: str) -> None:
@@ -973,8 +1031,8 @@ class Pass:
         return day_use.day_of(self.d.now(), self.tz)
 
     def begin_days(self) -> None:
-        """Count the day from here on. What the tickets used before a ceiling was set is in no day: no pass saw when."""
-        begins, self.tz = "day_use" not in self.ledger.data, day_use.zone(self.cfg["day"].get("timezone"))
+        """Count the day from here on. What the tickets used while no ceiling was set is in no day: no pass saw when."""
+        begins, self.tz = not counts_days(self.ledger), day_use.zone(self.cfg["day"].get("timezone"))
         self.days = day_use.DayUse(self.ledger.data.setdefault("day_use", {}))
         for tid, rec in self.ledger.tickets.items() if begins else ():  # also one that is over: after `reset` it goes on
             if not self.no_repo(rec.get("repo")):
@@ -1000,6 +1058,8 @@ class Pass:
     def watch(self) -> None:
         if day_ceiling(self.cfg):
             self.begin_days()
+        elif counts_days(self.ledger):  # the owner took the ceiling away: one they set later counts from then on
+            del self.ledger.data["day_use"]["counted"]
         for tid, rec in list(self.ledger.tickets.items()):
             if rec["status"] not in LIVE | {"delivered", "adopted"}:
                 continue
@@ -1457,6 +1517,7 @@ class Pass:
             for tid in self.asked:
                 if tid not in self.ledger.tickets:
                     self.wait(tid, "paused")
+            self.tell_day(None)
         self.ledger.data.pop("requests", None)
         if self.waits:
             self.ledger.data["requests"] = self.waits
@@ -1489,24 +1550,46 @@ def board(ledger: Ledger) -> str:
     return "\n".join(fmt.format(*r) for r in rows)
 
 
+def counts_days(ledger: Ledger) -> bool:
+    """A pass has begun to count the days, and the ceiling was not taken away since."""
+    return "counted" in ledger.data.get("day_use", {})
+
+
+def clock_text(at: str) -> str:
+    return f"{datetime.fromisoformat(at):%Y-%m-%d %H:%M}"
+
+
+def ready_text(waiting: list[str]) -> str:
+    return f"{len(waiting) or 'no'} ready ticket{'s wait' if len(waiting) > 1 else ' waits'}"
+
+
+def over_text(day: dict) -> str:
+    return f"The day is over its ceiling ({day['used']:,} of {shown(day['token_ceiling'])} tokens), and this is counted too"
+
+
 def day_json(ledger: Ledger, cfg: dict, at: float) -> dict:
     """What `status --json` says of the day at this time. Empty without a Day ceiling, and until a pass has counted."""
-    if not day_ceiling(cfg) or day_problems(cfg) or "day_use" not in ledger.data:
+    if not day_ceiling(cfg) or day_problems(cfg) or not counts_days(ledger):
         return {}
     tz = day_use.zone(cfg["day"].get("timezone"))
     day = day_use.day_of(at, tz)
-    row = ledger.data["day_use"]["days"].get(day) or {day_use.RUNS: 0, day_use.REVIEWS: 0, "uncounted": []}
-    return {"used": row[day_use.RUNS] + row[day_use.REVIEWS], "used_by_reviews": row[day_use.REVIEWS],
-            "uncounted_runs": len(row["uncounted"]), "ends_at": day_use.ends_at(day, tz)}
+    row = ledger.data["day_use"]["days"].get(day) or day_use.new_row()
+    used, ceiling = day_use.used(row), max(day_ceiling(cfg), row.get("ceiling", 0))
+    return {"used": used, "used_by_reviews": row[day_use.REVIEWS],
+            "uncounted_runs": len(row["uncounted"]), "ends_at": day_use.ends_at(day, tz),
+            "token_ceiling": int(ceiling) if float(ceiling).is_integer() else ceiling, "reached": used >= ceiling,
+            "waiting": [tid for tid in row.get("waiting", []) if used >= ceiling and tid not in ledger.tickets]}
 
 
 def day_line(day: dict) -> str:
     if not day:
         return "today: nothing is counted yet, the next pass of an `autopilot run` started with this config begins"
-    missed = day["uncounted_runs"]
+    missed, waiting = day["uncounted_runs"], day["waiting"]
     return (f"today: {day['used']:,} tokens, {day['used_by_reviews']:,} of them by the Verifier's reviews"
             + f" · {missed} run{'s' * (missed != 1)} could not be counted" * bool(missed)
-            + f" · until {datetime.fromisoformat(day['ends_at']):%Y-%m-%d %H:%M}")
+            + f" · the Day ceiling of {shown(day['token_ceiling'])} is "
+            + (f"reached, {ready_text(waiting)}" + f" ({', '.join(waiting)})" * bool(waiting) if day["reached"] else "not reached")
+            + f" · until {clock_text(day['ends_at'])}")
 
 
 def investigation(tid: str, rec: dict, repos: dict) -> dict:
@@ -1660,6 +1743,40 @@ def cmd_extend(cfg: dict, ledger: Ledger, deps, tid: str, asked: dict) -> int:
     return 0
 
 
+def cmd_extend_today(cfg: dict, ledger: Ledger, at: float, text: str) -> int:
+    """A higher Day ceiling for the day it is now, in the Ledger only. The config's holds again after midnight."""
+    def refused(why: str) -> int:
+        print(why, file=sys.stderr)
+        return 1
+
+    if inside := next(filter(None, (session.by_agent(), *(session.inside_any_run(Path(repo["path"])) for repo in cfg["repos"].values()))), ""):
+        return refused(f"only the owner raises the Day ceiling, from their own terminal: {inside}")
+    if problems := day_problems(cfg):
+        return refused("\n".join(problems))
+    if not day_ceiling(cfg):
+        return refused("there is no Day ceiling to raise: [day] token_ceiling is not set, or 0")
+    try:
+        value = float(text)
+    except ValueError:
+        value = 0.0
+    if not positive(value):
+        return refused(f"--today must be a positive number, not {text!r}")
+    tz = day_use.zone(cfg["day"].get("timezone"))
+    day = day_use.day_of(at, tz)
+    # Not through `DayUse`: without its `counted` the next pass still knows that no pass has counted yet.
+    days = ledger.data.setdefault("day_use", {}).setdefault("days", {})
+    row = days.get(day) or day_use.new_row()
+    used, before = day_use.used(row), max(day_ceiling(cfg), row.get("ceiling", 0))
+    for name, so_far in (("the day has used", used), ("the ceiling in force is", before)):
+        if value <= so_far:
+            return refused(f"--today is the new total for the day, and {name} {shown(so_far)} already")
+    days[day] = {**row, "ceiling": int(value) if value.is_integer() else value}
+    ledger.save()
+    print(f"[day] token_ceiling {shown(value)} until {clock_text(day_use.ends_at(day, tz))}, was {shown(before)}. "
+          f"{used:,} were used at the last pass. The next `autopilot run` uses it.")
+    return 0
+
+
 def marked(mark: str) -> str:
     if not mark.strip():
         raise argparse.ArgumentTypeError("an empty mark names no question")
@@ -1799,12 +1916,14 @@ def cmd_start(cfg: dict, ledger: Ledger, deps, tid: str, evidence: str = "") -> 
             raise
     except OSError as e:
         return refused(f"not asked for, {home() / 'requests'} cannot be used: {e}")
+    day = day_json(ledger, cfg, deps.now() if deps else time.time())
+    over = f". {over_text(day)}" if day.get("reached") else ""
     paused, full, left = (home() / "PAUSE").exists(), look.full(repo), ledger.data.get("requests", {}).get(tid)
     waits = [text for text, so in (("the Autopilot is paused", paused),
                                    ("no `autopilot run` is looping", not looping()),
                                    (f"there is no room now [{full}]", full),
                                    (f"the last pass left it [{left}], and the next one looks again", left and not paused and not full)) if so]
-    print(f"{tid}: asked for{', as an investigation' if kept_evidence(tid) else ''}" + (f", and it waits: {', and '.join(waits)}" if waits else ". A pass takes it within seconds"))
+    print(f"{tid}: asked for{', as an investigation' if kept_evidence(tid) else ''}" + (f", and it waits: {', and '.join(waits)}" if waits else ". A pass takes it within seconds") + over)
     return 0
 
 
@@ -1838,8 +1957,9 @@ def main(argv: list[str] | None = None, deps=None) -> int:
     sub.add_parser("check")
     for name in ("reset", "adopt"):
         sub.add_parser(name).add_argument("ticket")
-    s = sub.add_parser("extend", help="raise one ticket's run cap (the owner's call)")
-    s.add_argument("ticket")
+    s = sub.add_parser("extend", help="raise one ticket's run cap, or the Day ceiling for today (the owner's call)")
+    s.add_argument("ticket", nargs="?")
+    s.add_argument("--today", metavar="<n>", help="without a ticket: the new total of tokens for this day, before nothing more is picked up")
     for cap in RUN_CAPS:
         s.add_argument(f"--{cap}", metavar="<n>", help=f"the new total of {cap} this run may use, not an addition")
     s = sub.add_parser("answer", help="give the owner's answer to the question `status --json` shows (never a run's call)")
@@ -1859,8 +1979,8 @@ def main(argv: list[str] | None = None, deps=None) -> int:
     s.add_argument("--contract", required=True, help="file to write")
     a = p.parse_args(argv)
     asked = {cap: getattr(a, cap) for cap in RUN_CAPS if getattr(a, cap, None) is not None}
-    if a.cmd == "extend" and not asked:
-        p.error("extend needs --tokens <n>, --hours <n> or both")
+    if a.cmd == "extend" and ((a.ticket or asked) if a.today is not None else not (a.ticket and asked)):
+        p.error("extend needs a ticket with --tokens <n>, --hours <n> or both, or --today <n> alone")
     if a.cmd == "start" and a.investigate != bool(a.evidence):
         p.error("--investigate and --evidence <dir> go together")
     if a.cmd == "answer" and a.gate == "redirect" and not a.words.strip():
@@ -1903,7 +2023,10 @@ def main(argv: list[str] | None = None, deps=None) -> int:
         bad = cap_problems(cfg)
         if not bad:
             print("".join(f"{line}\n" for line in cap_lines(cfg, deps or Runs())), end="")
-        problems += bad + day_problems(cfg)
+        bad_day = day_problems(cfg)
+        if not bad_day:
+            print(day_ceiling_line(cfg, deps or Runs()))
+        problems += bad + bad_day
         problems += [f"[repos.{n}] no run starts here: {why}" for n, r in cfg["repos"].items()
                      if (why := (deps or Runs()).config_problem(r["path"]))]
         problems += [] if cfg["owner"] else ["config: owner (Jira account id) is empty"]
@@ -1913,7 +2036,7 @@ def main(argv: list[str] | None = None, deps=None) -> int:
         problems += [] if cfg["repos"] else ["config: no [repos.*] defined"]
         print("\n".join(problems) or "OK")
         return 1 if problems else 0
-    if a.cmd == "extend" and (problems := cap_problems(cfg)):
+    if a.cmd == "extend" and a.ticket and (problems := cap_problems(cfg)):
         print("\n".join(problems), file=sys.stderr)
         return 1
     if a.cmd in ("reset", "adopt", "extend"):
@@ -1926,6 +2049,8 @@ def main(argv: list[str] | None = None, deps=None) -> int:
                       file=sys.stderr)
                 return 1
             ledger = Ledger(ledger_path)
+            if a.cmd == "extend" and a.today is not None:
+                return cmd_extend_today(cfg, ledger, deps.now() if deps else time.time(), a.today)
             t = a.ticket.upper()
             if a.cmd == "extend":
                 return cmd_extend(cfg, ledger, deps or Runs(), t, asked)

@@ -2773,7 +2773,7 @@ class Loop(unittest.TestCase):
         self.assertEqual(self.asked_day(), {"used": 1_100_000, "used_by_reviews": 0, "uncounted_runs": 0, "token_ceiling": self.M,
                                             "reached": True, "waiting": ["IOS-3", "IOS-2"], "ends_at": "2027-01-02T00:00:00+00:00"})
         [line] = [line for line in self.configured(self.ROOM + self.DAY, "status")[1].splitlines() if line.startswith("today")]
-        for text in ("1,100,000 of 1,000,000 tokens", "ceiling", "2 ready tickets wait (IOS-3, IOS-2)", "2027-01-02 00:00"):
+        for text in ("1,100,000 tokens", "Day ceiling of 1,000,000 is reached", "2 ready tickets wait (IOS-3, IOS-2)", "2027-01-02 00:00"):
             self.assertIn(text, line)
         self.d.t += 3600  # after midnight, and no pass has looked yet
         found = self.asked_day()
@@ -2809,7 +2809,7 @@ class Loop(unittest.TestCase):
     def test_extend_today_is_refused_in_an_agent_session(self):
         self.day_at(1_100_000)
         before = self.path.read_bytes()
-        for name in AGENT_ENVS:
+        for name in ap.session.AGENT_ENVS:
             code, said = self.today("1500000", **{name: "1"})
             self.assertEqual(code, 1, name)
             self.assertIn(name, said)
@@ -2818,7 +2818,7 @@ class Loop(unittest.TestCase):
     def test_extend_today_takes_only_a_number_above_the_use_and_the_ceiling(self):
         self.day_at(1_100_000)
         before = self.path.read_bytes()
-        for value, want in (("1100000", "1,100,000 already"), ("900000", "1,000,000 already"), ("0", "positive number"),
+        for value, want in (("1100000", "1,100,000 already"), ("900000", "1,100,000 already"), ("0", "positive number"),
                             ("-5", "positive number"), ("nan", "positive number"), ("many", "positive number")):
             with self.subTest(value):
                 code, said = self.today(value) if value != "-5" else self.configured(self.ROOM + self.DAY, "extend", "--today=-5")
@@ -2830,6 +2830,12 @@ class Loop(unittest.TestCase):
             self.assertEqual(code, 1)
             self.assertIn("token_ceiling", said)
         self.assertEqual(self.path.read_bytes(), before)
+        self.setUp()
+        self.day_at(500_000)
+        before = self.path.read_bytes()
+        code, said = self.today("900000")  # above the use, and no raise
+        self.assertEqual((code, self.path.read_bytes()), (1, before))
+        self.assertIn("1,000,000 already", said)
 
     def test_extend_takes_a_ticket_or_today(self):
         self.day_at(1_100_000)
@@ -3663,7 +3669,9 @@ class Answer(unittest.TestCase):
                       {"tickets": {}, "refusals": {"ABC-1": "no-repo"}}, *({"tickets": {"ABC-1": rec}} for rec in ticket),
                       *({"tickets": {"ABC-1": good}, "day_use": use} for use in (
                           [], {}, {"days": []}, {"days": {"2027-01-01": 5}}, {"days": {"2027-01-01": {"runs": "many"}}},
-                          {"days": {"2027-01-01": {"runs": 1, "reviews": 1, "uncounted": 2}}}))):
+                          {"days": {"2027-01-01": {"runs": 1, "reviews": 1, "uncounted": 2}}},
+                          *({"days": {"2027-01-01": {"runs": 1, "reviews": 1, "uncounted": [], **more}}}
+                            for more in ({"waiting": 5}, {"ceiling": "5M"}))))):
             with self.subTest(wrong=wrong):
                 path.write_text(json.dumps(wrong))
                 self.changes_nothing(self.FAILED, mark, "cannot read", "ledger.json")

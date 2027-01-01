@@ -11,6 +11,9 @@ A change that adds a key adds its line here and the key to the full fixture. `te
 
 ## Added since version 1
 
+- `day.reached` (0.7.117): when it is `true`, say that Autopilot picks up nothing more by itself until `day.ends_at`; what is under way goes on, and `autopilot start` still starts a ticket.
+- `day.token_ceiling` (0.7.117): show it beside `day.used`, as the Day ceiling in force today, which the owner may have raised for this day only.
+- `day.waiting` (0.7.117): show these as the ready tickets that wait for the day to end, in the order they will be taken; it is empty when none does.
 - `tickets[].questions` (0.7.116): offer one button for each, in this order, instead of the one of `question`, which is the first of them; without it there is only `question`.
 - `tickets[].questions[].label` (0.7.116): show it on the button.
 - `tickets[].questions[].mark` (0.7.116): give the one of the button that was tapped to `autopilot answer --question`, together with the ticket.

@@ -1,7 +1,8 @@
 """What was used on each local day: by the runs, and by the Verifier's own reviews. The Ledger keeps it as `day_use`.
 
 It is there only once a Day ceiling was set. `counted` has what is in some day already of each ticket, so a pass adds only
-what is new since the last one, also after a restart or a `reset`. It counts, and holds nothing back.
+what is new since the last one, also after a restart or a `reset`. A day can also have `ceiling`, the owner's higher one for
+that day, `waiting`, the ready tickets it holds back, and `told`, the ceilings the owner was told of.
 """
 from __future__ import annotations
 
@@ -32,11 +33,20 @@ def ends_at(day: str, tz: zoneinfo.ZoneInfo | None) -> str:
     return (midnight if tz else midnight.astimezone()).isoformat()
 
 
+def new_row() -> dict:
+    return {RUNS: 0, REVIEWS: 0, "uncounted": []}
+
+
+def used(row: dict) -> int:
+    return row[RUNS] + row[REVIEWS]
+
+
 def right(kept) -> bool:
     """It has the shape that the Autopilot writes."""
     days = kept.get("days") if isinstance(kept, dict) else None
     return isinstance(days, dict) and all(
         isinstance(row, dict) and type(row.get(RUNS)) is type(row.get(REVIEWS)) is int and isinstance(row.get("uncounted"), list)
+        and isinstance(row.get("waiting", []), list) and type(row.get("ceiling", 0)) in (int, float)
         for row in days.values())
 
 
@@ -46,7 +56,7 @@ class DayUse:
         self.counted: dict = kept.setdefault("counted", {})
 
     def row(self, day: str) -> dict:
-        return self.days.setdefault(day, {RUNS: 0, REVIEWS: 0, "uncounted": []})
+        return self.days.setdefault(day, new_row())
 
     def note(self, ticket: str, part: str, total: int | None, day: str) -> int:
         """Keep that this much of the ticket is counted, and give what of it is new. An unknown total changes nothing."""
