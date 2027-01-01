@@ -297,7 +297,7 @@ class OwnerVerbs(GuardCase):
     def test_a_verb_waits_for_its_token(self):
         self.r.h("wait", "ABC-1", "owner", "pick a colour")
         for verb in ("go", "redirect", "stop", "another-round", "fix", "device-result A1 pass", "waive A1",
-                     "accept-retry-pass 'make t' --build abcdef0", "forward-port nothing"):
+                     "accept-retry-pass 'make t' --build abcdef0", "forward-port nothing", "raise"):
             self.no(f"{H} owner ABC-1 {verb}", f"harness owner-token ABC-1 {verb.split()[0]}")
         self.no(f"{H} owner --layer review ABC-1 fix", "harness owner-token ABC-1 fix")
         self.no(f"{H} wait ABC-1 clear", "harness owner-token ABC-1 clear")
