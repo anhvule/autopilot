@@ -83,6 +83,7 @@ class Fake:
         self.heads, self.found, self.verified = {}, {}, []  # PR heads, stored Verifications, Verifier runs
         self.verdict = {"result": "pass", "problems": []}   # what the next Verifier run stores; None stores nothing
         self.approved = {}  # contracts signed at pickup: (repo, text, what terminals had been sent by then)
+        self.new_runs = []  # (repo, ticket) of each claim for a run that starts new, with what was sent by then
         self.used = {}  # when a session last held the run
         self.sends_back = {}  # what a failing Verifier run writes into the run's own state
         self.health, self.health_reads = {}, []  # what differs from a green PR; None: GitHub cannot be read
@@ -162,6 +163,7 @@ class Fake:
         return self.refuses_wait
 
     def approve_contract(self, path, t, text): self.approved[t] = (path, text, list(self.terminal.sent))
+    def new_run(self, path, t): self.new_runs.append((path, t, list(self.terminal.sent)))
 
     def verifying(self, path, t): return False
 
@@ -229,6 +231,8 @@ class Loop(unittest.TestCase):
                          "# IOS-1 \u2014 Add a greeting screen now\n\n" + READY_BODY)
         # The same text is approved for the Verifier before anything is typed to the run.
         self.assertEqual(self.d.approved, {"IOS-1": ("/r/ios", contract.read_text(), [])})
+        # It is a new run of the ticket: what the owner gave an earlier one, half as much again, ends here.
+        self.assertEqual(self.d.new_runs, [("/r/ios", "IOS-1", [])])
         self.go()
         self.assertEqual(self.d.tracker.started, ["IOS-1"])
         self.assertEqual(len(self.d.terminal.sent), 1)
@@ -242,7 +246,7 @@ class Loop(unittest.TestCase):
         self.d.tickets = [ticket(1)]
         self.go(dry=True)
         self.assertFalse(self.path.exists())
-        self.assertEqual((self.d.terminal.windows, self.d.approved), ({}, {}))
+        self.assertEqual((self.d.terminal.windows, self.d.approved, self.d.new_runs), ({}, {}, []))
 
     def test_dispatch_failure_marks_failed_and_notifies(self):
         self.d.terminal.fail_start = True
@@ -3082,6 +3086,7 @@ class Loop(unittest.TestCase):
     def test_reset_lets_a_lost_run_go_on_from_its_folder_with_its_own_contract(self):
         self.lose()
         self.d.approved.clear()
+        self.d.new_runs.clear()
         contract = ap.home() / "contracts" / "IOS-1.md"
         before = contract.read_text()
         self.d.tickets = [ticket(1, title="Another title")]
@@ -3089,6 +3094,7 @@ class Loop(unittest.TestCase):
         self.go()
         self.assertEqual((self.status("IOS-1"), len(self.builds())), ("dispatched", 2))
         self.assertEqual((self.d.approved, contract.read_text()), ({}, before))
+        self.assertEqual(self.d.new_runs, [])  # the same run goes on, so it has no second raise
         self.go()
         self.assertEqual((self.status("IOS-1"), len(self.builds())), ("running", 2))
         self.assertEqual(ap.Ledger(self.path).restarts, {})
