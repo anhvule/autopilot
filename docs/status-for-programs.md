@@ -11,6 +11,11 @@ A change that adds a key adds its line here and the key to the full fixture. `te
 
 ## Added since version 1
 
+- `tickets[].questions` (0.7.116): offer one button for each, in this order, instead of the one of `question`, which is the first of them; without it there is only `question`.
+- `tickets[].questions[].label` (0.7.116): show it on the button.
+- `tickets[].questions[].mark` (0.7.116): give the one of the button that was tapped to `autopilot answer --question`, together with the ticket.
+- `tickets[].questions[].means` (0.7.116): show it beside the button, as what the tap does and does not do.
+- `tickets[].questions[].verb` (0.7.116): what the answer does, `clear` or `raise`; you need not pass it on.
 - `tickets[].warned` (0.7.115): when it is `true`, the run was told in its window that most of `cap.tokens` is used; it asks nothing of the owner, so show it beside `cap` or not at all.
 - `tickets[].cap` (0.7.114): show it beside `usage`, as the most this run may use before it waits on the owner; without it the run has no Run cap.
 - `tickets[].cap.from` (0.7.114): say whose number it is: `owner` (the config), `extended` (the owner's, for this ticket), `kind` or `repo` (computed from finished runs of the same kind, or of the whole repo).

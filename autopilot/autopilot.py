@@ -187,6 +187,13 @@ def keep_kind(rec: dict, s: dict | None) -> None:
         rec["kind"] = s["kind"]
 
 
+def keep_raise(rec: dict, s: dict | None) -> None:
+    """Half as much again, which the owner gave this run at a token cap: kept as `extend` keeps one. It lowers none."""
+    own = rec.get("extended", {})
+    if s and s.get("raised", 0) > own.get("tokens", 0):
+        rec["extended"] = {**own, "tokens": s["raised"]}
+
+
 def cap_problems(cfg: dict) -> list[str]:
     def off(value) -> bool:
         return type(value) in (int, float) and value == 0
@@ -1046,6 +1053,7 @@ class Pass:
         s = self.d.harness_state(path, tid)
         self.keep_pr(rec, s)
         keep_kind(rec, s)
+        keep_raise(rec, s)
         if s is None:
             if rec.get("verdict"):  # it ended without a PR, so no merge starts its cleanup: the owner did
                 return self.set_status(tid, rec, "cleaned", f"{tid} cleaned")
@@ -1520,14 +1528,14 @@ def investigation(tid: str, rec: dict, repos: dict) -> dict:
 
 def stands(tid: str, rec: dict, repos: dict) -> dict:
     """What `status --json` tells the owner about a ticket beside its `detail`: `happened`, `evidence`, `command`, the
-    `question` with what its tap means, and `verifying`."""
+    `question` with what its tap means, at a token cap all the `questions`, and `verifying`."""
     r, state = owner_token.waiting_run(tid, rec, repos)
     since = verifier.at_work(r.main, tid) if r else ""
     says = rec.get("says") or {}
     told, asked, _ = owner_token.told(tid, rec, repos)
     if told:
         try:
-            says = standing.waits(told, asked)
+            says = standing.waits(told, asked, rec)
         except (core.Fail, core.Usage, OSError, ValueError, KeyError):  # a file that is spoiled costs only what it says
             pass
     if rec["status"] in RETRYABLE:
@@ -1535,6 +1543,8 @@ def stands(tid: str, rec: dict, repos: dict) -> dict:
     question = owner_token.open_question(tid, rec, repos)
     return {**says, **({"command": ""} if since else {}),  # somebody checks it right now, so there is nothing to run
             "question": question and {**question, "means": standing.tap(state, question["verb"])},
+            "questions": [{**{name: one[name] for name in ("mark", "verb", "label")}, "means": standing.tap(state, one["verb"], one)}
+                          for one in owner_token.cap_questions(tid, rec, repos)],
             "verifying": since and {"since": since}}
 
 
@@ -1612,7 +1622,8 @@ def cmd_extend(cfg: dict, ledger: Ledger, deps, tid: str, asked: dict) -> int:
         if rec["status"] in OVER or (state["done"] if state else rec["status"] == "delivered" or rec.get("pr_health")):
             problems = [f"the run of {tid} is over ({state['status'] if state else rec['status']})"]
     if not problems:
-        keep_kind(rec, state)  # the Lane may be newer than the last pass
+        keep_kind(rec, state)  # the Lane may be newer than the last pass, and so may a raise
+        keep_raise(rec, state)
         before = run_caps(cfg, rec, lambda repo: finished_runs(deps, path)[0])
         use = rec.get("usage", {})
         # Counted again: a run that was told to stop may have gone on, and the next pass would stop it at once.
@@ -1666,7 +1677,7 @@ def channel(name: str) -> str:
 
 def cmd_answer(ledger: Ledger, repos: dict, tid: str, mark: str, via: str, gate: str = "", words: str = "",
                choice: int | None = None) -> int:
-    """The owner's answer to the question `status --json` shows with this mark. It writes no Ledger: the next pass sees
+    """The owner's answer to a question `status --json` shows with this mark. It writes no Ledger: the next pass sees
     that the run goes on. With `gate` it is their go, redirect or stop, and the mark is the `gate_mark`. To a
     `blocking_question` it is the number of one of its choices, or their words. The one about a Forward-port needs the
     choice, and may have their words beside it."""
@@ -1680,7 +1691,8 @@ def cmd_answer(ledger: Ledger, repos: dict, tid: str, mark: str, via: str, gate:
     r, state = owner_token.waiting_run(tid, rec, repos)
     if inside := session.inside_run(r) if r else session.by_agent():
         return refused(f"a run cannot answer for the owner: {inside}")
-    asked = owner_token.open_question(tid, rec, repos)
+    asked = next((one for one in owner_token.cap_questions(tid, rec, repos) if one["mark"] == mark),
+                 owner_token.open_question(tid, rec, repos))
     at_gate = investigation(tid, rec, repos).get("gate_mark")
     blocking = owner_token.blocking_question(tid, rec, repos)
     if blocking.get("mark") == mark:

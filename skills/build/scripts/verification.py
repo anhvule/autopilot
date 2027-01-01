@@ -254,6 +254,32 @@ def close_fixes(main: Path, ticket: str, numbers: list[int], head: str) -> None:
     _save_fixes(main, ticket, [{**fix, "closed": head} if fix["n"] in numbers else fix for fix in fixes(main, ticket)])
 
 
+# ---------------------------------------------------------------- the token cap the owner raised by half
+
+CAP_RAISE = "cap-raise"
+
+
+def _raise_path(main: Path, ticket: str) -> Path:
+    store = folder(main, ticket)
+    return store.parent / "_raises" / f"{store.name}.json"
+
+
+def raise_cap(main: Path, ticket: str, run: str, cap: int) -> None:
+    """Keep the token cap the owner raised this run's to. `run` is when it started: a later run of the ticket has its own."""
+    _write(main, _raise_path(main, ticket), {"kind": CAP_RAISE, "ticket": ticket, "run": run, "cap": cap})
+
+
+def raised_cap(main: Path, ticket: str, run: str) -> int:
+    """The token cap the owner raised this run's to, or 0. Also 0 when the file cannot be trusted."""
+    try:
+        path = _raise_path(main, ticket)
+    except ValueError:  # not a run key, so nothing was raised
+        return 0
+    record = _read(path) if path.exists() else None
+    about = (repo_id(main), ticket, CAP_RAISE, run)
+    return record["cap"] if record and tuple(record.get(k) for k in ("repo", "ticket", "kind", "run")) == about else 0
+
+
 # ---------------------------------------------------------------- Owner tokens
 
 TOKEN = "owner-token"

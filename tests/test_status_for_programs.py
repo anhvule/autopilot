@@ -116,6 +116,9 @@ class EveryKey(unittest.TestCase):
             "IOS-24": {"status": "failed", "detail": "IOS-24 failed at dispatch: tmux down"},
             "IOS-25": {"status": "lost", "detail": "IOS-25 lost: agent gone before a PR"},
             "IOS-26": {"status": "adopted"},
+            "IOS-27": {"status": "blocked", "detail": "IOS-27 needs you: run cap: tokens · 1,010,000 of 1,000,000 tokens",
+                       "usage": {"tokens": 1010000, "seconds": 7200}, "capped": {"tokens": 1000000},
+                       "capped_from": {"tokens": "kind"}},
         }
         self.run_of("IOS-13")
         note = ap.verifier.verification.folder(self.repo, "IOS-13") / ap.verifier.AT_WORK
@@ -127,6 +130,7 @@ class EveryKey(unittest.TestCase):
         (self.run_of("IOS-16", waiting="owner", waiting_reason="Q1: Which release branch does the fix go to?")
          / "clarify.md").write_text(QUESTION)
         self.run_of("IOS-17", waiting="owner", waiting_reason=PORT, forward_port_conflict="2" * 40)
+        self.run_of("IOS-27", waiting="owner", waiting_reason="run cap: tokens")
         self.investigation("IOS-18", waiting="owner", waiting_reason="diagnosis")
         self.investigation("IOS-19", gate="go")
         for tid in ("IOS-31", "IOS-32"):

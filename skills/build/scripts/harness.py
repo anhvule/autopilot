@@ -513,7 +513,8 @@ def cmd_state(a) -> int:
             core.write_state(r.state_path, r.state().put(pairs))
     s = r.state()
     if a.json:
-        print(json.dumps(watcher_state(s), sort_keys=True))
+        raised = verification.raised_cap(r.main, r.key, s.started)  # the owner's, so it is not in the run's own state
+        print(json.dumps({**watcher_state(s), **({"raised": raised} if raised else {})}, sort_keys=True))
     elif a.get:
         print(s.saved(a.get))
     elif not a.set:

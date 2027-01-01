@@ -1,6 +1,6 @@
 # 05: At a Run cap the owner can give the run half as much again, once
 
-Status: ready-for-agent
+Status: done
 Blocked by: 03
 
 **What to build:** Spec decision 5. At a Run cap the only tap today is "Clear the wait", after which the run goes on past that cap for good. With a tighter cap there are more stops, and each is all or nothing.
@@ -17,9 +17,44 @@ Blocked by: 03
 
 **Done when**
 
-- [ ] A run stopped at 1,000k is raised to 1,500k by the new entry, goes on, is warned at 70% of the new cap when ticket 04 is in, and is stopped again at 1,500k with one entry only.
-- [ ] A second `raise` is refused with a sentence that names `autopilot extend`.
-- [ ] A reader that reads only `question` sees exactly what it saw before, and its tap still clears the wait.
-- [ ] `raise` from a run, or at an hours cap, is refused.
-- [ ] The new status keys are in the full fixture and in `docs/status-for-programs.md`; the version stays 1.
-- [ ] `python3 selftest.py --jobs 4` passes.
+- [x] A run stopped at 1,000k is raised to 1,500k by the new entry, goes on, is warned at 70% of the new cap when ticket 04 is in, and is stopped again at 1,500k with one entry only.
+- [x] A second `raise` is refused with a sentence that names `autopilot extend`.
+- [x] A reader that reads only `question` sees exactly what it saw before, and its tap still clears the wait.
+- [x] `raise` from a run, or at an hours cap, is refused.
+- [x] The new status keys are in the full fixture and in `docs/status-for-programs.md`; the version stays 1.
+- [x] `python3 selftest.py --jobs 4` passes.
+
+## Decided
+
+**Where the raise is kept:**
+
+- The raised cap is first written to the signed store of the Verifier (`_raises/<T>.json` beside the Waivers), before the wait ends. A loop holds
+  the Ledger's lock, so neither the verb nor `autopilot answer` can write there. `harness state <T> --json` has it as `raised`, and the next pass
+  puts it in the Ledger's `extended`, as `extend` does. `extend` itself looks for it too, so it never takes a lower number for a raise.
+- It is not in the run's own state, where a run could write it. The store says which run it was for, by when that run started. So "once per run"
+  holds over a restart and a lost Ledger, and a new run of the same ticket has its own.
+- It belongs to the run. An `autopilot reset` after which the same run goes on neither takes it back nor allows a second.
+
+**When it is offered:**
+
+- At a token cap `questions` is always there, with one entry or two. At any other wait, an hours cap too, it is left out.
+- Two cases more than the ticket names have the one entry, because the tap would do nothing for the owner, and `raise` is refused there with the reason:
+  the run has already used one and a half times the cap (a pass would stop it again at once), and the owner has already raised the cap with
+  `extend`. `happened` says which, and the first names `extend`.
+- Both entries answer the same wait, so one answer makes the other too late. Their marks differ, and the one of "Clear the wait" is as it was.
+- When both caps are reached at once the wait is about the tokens, and a raise ends it for both, as "Clear the wait" does.
+
+**Smaller things:**
+
+- The owner's words are optional, as for `clear`. The journal of the run has the two numbers, and the words.
+- It is no owner event in the Scorecard, as `clear` is none.
+- Tower keeps its one button. The ticket asks for the status and the terminal only.
+- `cap.from` is `extended` after a raise.
+
+**The full suite**: 2290 tests, all passed, on macOS with 4 jobs. No test had to be run again by itself.
+
+## Known limits
+
+- The new numbers are seen in `cap` after the next pass, as the run is told to go on then.
+- When the owner sets a higher cap for the repo while the run waits, the entry still names one and a half times the old one. The repo's wins.
+- As with `extend`: a run with a computed cap that was raised, and that escalates to full, keeps the raised number also when the one of full is higher.
