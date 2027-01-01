@@ -123,7 +123,7 @@ def half_again(r: core.Run, state: core.State, rec: dict) -> dict:
     to, problem = round(cap * 1.5), ""
     used, own = (rec.get("usage") or {}).get("tokens", 0), (rec.get("extended") or {}).get("tokens", 0)
     extend = f"`autopilot extend {r.key} --tokens <n>` gives it a number of your own"
-    if verification.raised_cap(r.main, r.key, state.started):
+    if verification.raised_cap(r.main, r.key):
         problem = f"Its token cap was raised by half already, which works once for a run: {extend}"
     elif own > cap:
         problem = f"You raised its token cap to {own:,} already: clear the wait, and it goes on"

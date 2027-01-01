@@ -600,6 +600,10 @@ class Real(Runs):
         """The owner made the last edit to this text and marked it ready: that is the approval."""
         verification.approve_contract(Path(repo_path), ticket, text, "autopilot")
 
+    def new_run(self, repo_path: str, ticket: str) -> None:
+        """A run of this ticket starts new. Half as much again, which the owner gave an earlier one, is not this one's."""
+        verification.end_raise(Path(repo_path), ticket)
+
     def verify(self, repo_path: str, ticket: str) -> str:
         """Run the Verifier. The result is the Verification it stores; this returns its last line, for an error."""
         try:
@@ -848,6 +852,8 @@ class Pass:
                 print(f"would pick up {tid} → {repo}{', to investigate' if evidence else ''}")
                 continue
             resume = "run folder" in skip
+            if not resume:  # only here does a run start new, so a run cannot give itself a second raise
+                self.d.new_run(rcfg["path"], tid)
             contract = home() / "contracts" / f"{tid}.md"
             if evidence:  # the Diagnosis writes this run's contract, so the ticket's text is evidence and approves none
                 (evidence / contract.name).write_text(contract_text(t))

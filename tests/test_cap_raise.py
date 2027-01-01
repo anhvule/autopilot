@@ -223,11 +223,53 @@ class CapRaise(standing.Watched, unittest.TestCase):
         found = self.at(CAP + 1)
         self.assertEqual((found["status"], found["cap"]["tokens"]), ("running", RAISED))
 
-    def test_the_raise_of_an_earlier_run_of_the_ticket_is_not_this_ones(self):
+    def test_a_run_that_rewrites_when_it_started_keeps_its_raise_and_gets_no_second(self):
         self.at(CAP)
         self.assertEqual(self.r.owner("raise")[0], 0)
+        self.r.force_state(started="2030-01-01T00:00:00+00:00")  # a run can write its own state file
+        found = self.at(CAP)
+        self.assertEqual((found["status"], found["cap"]["tokens"]), ("running", RAISED))  # no way past the cap for good
+        found = self.at(RAISED)
+        self.assertEqual(found["status"], "blocked")
+        self.assertEqual([q["verb"] for q in found["questions"]], ["clear"])
+        self.assertIn("autopilot extend ABC-1 --tokens <n>", found["happened"])
+        for result in (self.r.token("raise"), self.r.h("owner", "ABC-1", "raise")):
+            self.refused(result, "once", "autopilot extend ABC-1 --tokens <n>")
+        self.assertEqual(self.waits(), "owner")
+
+    def test_when_it_started_is_rewritten_after_the_ledger_has_the_raise(self):
+        self.at(CAP)
+        self.assertEqual(self.r.owner("raise")[0], 0)
+        self.at(CAP)
         self.r.force_state(started="2030-01-01T00:00:00+00:00")
-        self.assertEqual(self.at(CAP)["cap"]["tokens"], CAP)
+        found = self.at(RAISED)
+        self.assertEqual([q["verb"] for q in found["questions"]], ["clear"])
+        self.refused(self.r.token("raise"), "once")
+
+    def test_a_raise_kept_by_an_older_version_still_reads(self):
+        self.at(CAP)
+        verification._write(self.r.main, verification._raise_path(self.r.main, "ABC-1"), {  # as 0.7.116 wrote it
+            "kind": "cap-raise", "ticket": "ABC-1", "run": "2026-12-31T08:00:00+00:00", "cap": RAISED})
+        self.assertEqual(verification.raised_cap(self.r.main, "ABC-1"), RAISED)
+        self.assertEqual(self.at(CAP)["cap"]["tokens"], RAISED)
+
+    def test_a_later_run_of_the_ticket_has_its_own_and_only_autopilot_starts_one(self):
+        self.at(CAP)
+        self.assertEqual(self.r.owner("raise")[0], 0)
+        self.at(CAP)
+        self._d.new_run(str(self.r.main), "ABC-1")  # what a pass does when it claims the ticket for a new run
+        self.assertEqual(verification.raised_cap(self.r.main, "ABC-1"), 0)
+        self._d.new_run(str(self.r.main), "ABC-1")  # and with none kept
+        self.keep(status="running", detail="ABC-1 running", claimed_at=0)
+        found = self.at(CAP)
+        self.assertEqual((found["cap"]["tokens"], [q["verb"] for q in found["questions"]]), (CAP, ["clear", "raise"]))
+
+    def test_a_raise_that_was_changed_by_hand_is_none(self):
+        self.at(CAP)
+        self.assertEqual(self.r.owner("raise")[0], 0)
+        path = verification._raise_path(self.r.main, "ABC-1")
+        path.write_text(path.read_text().replace(str(RAISED), str(9 * RAISED)))
+        self.assertEqual(verification.raised_cap(self.r.main, "ABC-1"), 0)
 
     def test_a_question_asked_while_the_raise_is_applied_stays_open(self):
         mark = self.raise_of(self.at(CAP))["mark"]

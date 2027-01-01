@@ -53,8 +53,23 @@ Blocked by: 03
 
 **The full suite**: 2290 tests, all passed, on macOS with 4 jobs. No test had to be run again by itself.
 
+## Changed after the review (2027-01-01, 0.7.118)
+
+The store said which run a raise was for by when that run started, which is a line of the run's own state file. A run that
+rewrote it was offered a second raise. Worse, one that rewrote it before the next pass lost the raised cap and went on past
+the old one for good, as after "Clear the wait".
+
+- The raise is now the ticket's, whatever the run's state says: `raised_cap` no longer compares `started`. The record still
+  has `run`, for a reader, and one written by 0.7.116 reads as before.
+- A later run of the ticket has its own because Autopilot removes the record when it claims the ticket for a run that
+  starts new (`new_run`, beside the contract it signs there). A claim that goes on from a run folder, after a restart or
+  a `reset`, removes nothing. Only a run under Autopilot's claim is ever capped, so no other run needs one.
+- A restart or a lost Ledger still loses nothing: the record is in the Verifier's store, and the next pass reads it.
+
 ## Known limits
 
 - The new numbers are seen in `cap` after the next pass, as the run is told to go on then.
 - When the owner sets a higher cap for the repo while the run waits, the entry still names one and a half times the old one. The repo's wins.
 - As with `extend`: a run with a computed cap that was raised, and that escalates to full, keeps the raised number also when the one of full is higher.
+- A record left by a run of 0.7.116 or 0.7.117 whose ticket was claimed again before 0.7.118 would be read as the new run's.
+  The verb was one day old at the change, so none is known. `rm` of the file under `_raises/` in the Verifier's store ends it.
