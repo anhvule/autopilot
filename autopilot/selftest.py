@@ -1191,6 +1191,7 @@ class Loop(unittest.TestCase):
         self.work(token_cap=1_000_000)
         self.d.tokens["IOS-1"] = 999_999
         self.assertEqual(self.later(5), [])
+        self.d.terminal.sent.clear()  # the warning before the cap
         self.d.tokens["IOS-1"] = 1_200_000
         told = self.later(30)  # five more passes say and type nothing more
         self.assert_stopped(told, "IOS-1 needs you: run cap: tokens", "1,200,000 of 1,000,000 tokens")
@@ -1735,6 +1736,7 @@ class Loop(unittest.TestCase):
                 self.work()
                 self.d.tokens["IOS-1"] = cap - 1
                 self.assertEqual(self.later(10), [])
+                self.d.terminal.sent.clear()  # the warning before the cap
                 self.d.tokens["IOS-1"] = cap
                 self.assert_stopped(self.later(10), "run cap: tokens", f"{cap:,} of {cap:,} tokens")
 
@@ -1776,6 +1778,7 @@ class Loop(unittest.TestCase):
         self.d.states["IOS-1"]["kind"] = "full"
         self.assertEqual(self.later(10), [])
         self.assertEqual(self.record()["kind"], "full")
+        self.d.terminal.sent.clear()  # the warning before the cap
         self.d.tokens["IOS-1"] = 1_200_000
         self.assert_stopped(self.later(5), "1,200,000 of 1,200,000 tokens")
 
@@ -1863,6 +1866,168 @@ class Loop(unittest.TestCase):
         self.d.states["IOS-1"]["kind"], self.d.tokens["IOS-1"] = "quick", 200_000
         self.later(5)
         self.assertEqual((self.record()["capped"], self.record()["capped_from"]), ({"tokens": 200_000}, {"tokens": "kind"}))
+
+    # the warning before a token cap: one message in the window, and nothing else
+    def warned(self, tokens, minutes=5):
+        """The messages typed into the window when the run has used this much. The owner is told nothing."""
+        self.d.terminal.sent.clear()
+        self.d.tokens["IOS-1"] = tokens
+        self.assertEqual(self.later(minutes), [])
+        self.assertEqual((self.status("IOS-1"), self.record()["detail"]), ("running", "IOS-1 running"))
+        return [text for _, text in self.d.terminal.sent]
+
+    def test_at_70_percent_of_the_token_cap_the_run_is_told_once_and_goes_on(self):
+        self.work(token_cap=1_000_000)
+        self.assertEqual(self.warned(699_999), [])
+        [message] = self.warned(700_000)
+        for text in ("IOS-1", "700,000", "1,000,000", "300,000"):  # what it has used, of what, and what is left
+            self.assertIn(text, message)
+        self.assertNotIn("\n", message)  # a line break would send half of it
+        self.assertEqual(self.warned(900_000, minutes=15), [])
+        self.assertEqual(self.d.waits, [])
+        self.d.tokens["IOS-1"] = 1_000_000
+        self.assert_stopped(self.later(5), "1,000,000 of 1,000,000 tokens")
+        self.assertIn("Stop now", self.d.terminal.sent[0][1])
+
+    def test_the_warning_is_no_leave_to_cut_corners(self):
+        self.work(token_cap=1000)
+        [message] = self.warned(700)
+        for text in ("Finish what the contract asks", "start nothing it does not ask for",
+                     "do not read again what you already know",
+                     "The Proofs, the reviews and the Verification are the same as ever"):
+            self.assertIn(text, message)
+        for text in ("skip", "without review", "good enough"):
+            self.assertNotIn(text, message.lower())
+
+    def test_a_cap_the_owner_raises_is_warned_about_once_more(self):
+        def extend():
+            self.assertEqual(self.extend("--tokens", "3000", config="token_cap = 1000\nhours_cap = 0")[0], 0)
+
+        for raised in (extend, lambda: self.cfg["repos"]["ios"].update(token_cap=3000)):
+            for stopped in (False, True):
+                with self.subTest(stopped=stopped):
+                    self.setUp()
+                    self.work(token_cap=1000, hours_cap=0)
+                    self.assertEqual(len(self.warned(700)), 1)
+                    if stopped:
+                        self.d.terminal.sent.clear()
+                        self.d.tokens["IOS-1"] = 1000
+                        self.assert_stopped(self.later(5), "run cap: tokens")
+                        self.clear()
+                        self.later(5)
+                    raised()
+                    self.assertEqual(self.warned(2099, minutes=10), [])
+                    [message] = self.warned(2100, minutes=15)
+                    self.assertIn("2,100 of the 3,000 tokens", message)
+
+    def test_a_median_that_moves_is_no_new_cap_and_another_lane_is(self):
+        self.d.finished = self.QUICK + self.FULL
+        self.work()
+        self.d.states["IOS-1"]["kind"] = "quick"
+        self.assertEqual(len(self.warned(140_000)), 1)
+        self.d.finished = [("quick", 110_000)] * 5 + self.FULL
+        self.assertEqual(self.warned(160_000), [])
+        self.d.states["IOS-1"]["kind"] = "full"
+        self.assertEqual(self.warned(839_999), [])
+        self.assertEqual(len(self.warned(840_000, minutes=15)), 1)
+
+    def test_a_window_that_cannot_be_written_to_costs_only_the_warning(self):
+        self.work(token_cap=1000)
+        with mock.patch.object(self.d.terminal, "send", side_effect=RuntimeError("no window")):
+            self.assertEqual(self.warned(700, minutes=10), [])
+            self.assertNotIn("warned", self.record())
+            self.d.tokens["IOS-1"] = 1000
+            [told] = self.later(10)
+        self.assertIn("run cap: tokens", told)
+        self.assertEqual((self.status("IOS-1"), self.d.waits), ("blocked", [("IOS-1", "run cap: tokens")]))
+
+    def test_a_run_without_a_window_is_not_warned(self):
+        for window in ("dead", "missing", "goes"):
+            with self.subTest(window):
+                self.setUp()
+                self.work(token_cap=1000)
+                self.d.states["IOS-1"]["pr"] = "https://x/7"
+                if window == "goes":  # after the pass has seen it
+                    self.d.terminal.goes_at_send = True
+                elif window == "dead":
+                    self.d.terminal.windows["IOS-1"]["status"] = window
+                else:
+                    self.d.terminal.windows.clear()
+                self.assertEqual(self.warned(700, minutes=15), [])
+                self.assertNotIn("warned", self.record())
+
+    def test_a_run_that_waits_or_was_just_told_to_go_on_is_warned_later(self):
+        self.work(token_cap=1000)
+        self.d.asks_meanwhile = {"waiting": "owner", "waiting_reason": "pick a colour"}  # after the pass read its state
+        self.assertEqual(self.warned(700), [])
+        self.assertEqual(self.later(10), ["IOS-1 needs you: pick a colour"])
+        self.assertEqual(self.d.terminal.sent, [])
+        self.d.asks_meanwhile = {}
+        self.clear()
+        self.later(5)
+        self.assertEqual(self.d.terminal.sent, [self.ANSWERED])  # one message in a pass
+        self.assertEqual(len(self.warned(700, minutes=15)), 1)
+
+    def test_a_pass_that_dies_around_the_warning_never_says_it_twice(self):
+        self.work(token_cap=1000)
+        self.d.terminal.die_at, self.d.tokens["IOS-1"] = "after send", 700
+        with self.assertRaises(Killed):
+            self.later(5)
+        self.assertEqual(len(self.d.terminal.sent), 1)
+        self.d.terminal.die_at = None
+        self.assertEqual(self.warned(700, minutes=15), [])
+
+    def test_warn_at_moves_the_warning_and_0_switches_it_off(self):
+        for at, before, then in ((0.5, 499, 500), (0.995, 994, 995), (0, 999, None)):
+            with self.subTest(at):
+                self.setUp()
+                self.work(token_cap=1000, warn_at=at)
+                self.assertEqual(self.warned(before), [])
+                if then:
+                    self.assertEqual(len(self.warned(then, minutes=10)), 1)
+
+    def test_without_a_token_cap_or_a_count_there_is_no_warning(self):
+        for caps, tokens in (({"token_cap": 0}, 10 ** 9), ({"hours_cap": 9}, 10 ** 9), ({"token_cap": 1}, None)):
+            with self.subTest(caps):
+                self.setUp()
+                self.work(**caps)
+                self.assertEqual(self.warned(tokens, minutes=15), [])
+
+    def test_a_warn_at_that_is_no_share_below_1_is_named_and_nothing_starts(self):
+        for value in ("1", "1.0", "70", "-0.1", '"0.7"', "true", "nan", "inf", "[0.7]"):
+            for command in (["check"], ["run", "--once"]):
+                with self.subTest(value=value, command=command):
+                    code, said = self.configured(f"warn_at = {value}", *command)
+                    self.assertEqual(code, 1)
+                    self.assertIn("[repos.ios] warn_at", said)
+        for value in ("0", "0.0", "0.7", "0.99"):
+            self.assertEqual(self.configured(f"warn_at = {value}", "check")[0], 0, value)
+
+    def test_the_ledger_notes_the_warning_for_the_scorecard_and_the_status(self):
+        config = "token_cap = 1000\nhours_cap = 0"
+
+        def said(config=config):
+            code, out = self.configured(config, "status", "--json")
+            self.assertEqual(code, 0, out)
+            [found] = json.loads(out)["tickets"]
+            return found.get("warned"), ap.token_use.cap_notes(ap.home().parent / "repo", "IOS-1")
+
+        self.work(token_cap=1000, hours_cap=0)
+        self.warned(699)
+        self.assertEqual(said(), (None, {}))
+        self.warned(700)
+        self.assertEqual(said(), (True, {"cap_warned": True}))
+        # A raised cap was not warned about yet. The Scorecard still says that the run was warned once.
+        self.assertEqual(said("token_cap = 3000\nhours_cap = 0"), (None, {"cap_warned": True}))
+        self.assertEqual(said("token_cap = 0\nhours_cap = 2"), (None, {"cap_warned": True}))
+
+    def test_a_dry_run_says_that_it_would_warn_and_changes_nothing(self):
+        self.work(token_cap=1000)
+        self.d.tokens["IOS-1"], before, out = 700, self.path.read_bytes(), io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.go(dry=True)
+        self.assertIn("would warn IOS-1", out.getvalue())
+        self.assertEqual((self.path.read_bytes(), self.d.terminal.sent), (before, []))
 
     def test_with_no_cap_set_a_run_stops_after_four_hours(self):
         self.d.finished = [100]

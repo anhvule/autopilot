@@ -73,6 +73,7 @@ RUN_CAPS = {"tokens": "token_cap", "hours": "hours_cap"}  # each one's key in [r
 # The owner's own token cap for a kind of run, which wins over `token_cap`.
 KIND_CAPS = {"quick": "token_cap_quick", "full": "token_cap_full", token_use.INVESTIGATION: "token_cap_investigate"}
 DEFAULT_TIMES, DEFAULT_HOURS = 2, 4  # a cap nobody set: this many times the median tokens per run, and these hours
+WARN_AT = 0.7  # the share of its token cap at which a run is told once; `warn_at` in [repos.<name>] moves it, 0 is never
 KIND_RUNS, REPO_RUNS = 5, 3  # so many finished runs of the kind, or else of the repo, make a median to go by
 OVER = RETRYABLE | {"cleaning", "cleaned"}  # no run is left to work on
 STATUS_VERSION = 1  # of `status --json`
@@ -141,6 +142,10 @@ def cap_key(repo: dict, cap: str, kind: str) -> str:
     return own if own in repo else RUN_CAPS[cap]
 
 
+def kind_of(rec: dict) -> str:
+    return token_use.INVESTIGATION if rec.get("evidence") else rec.get("kind", "")
+
+
 def caps_from(cfg: dict, rec: dict, finished) -> dict:
     """The caps this ticket's run has, each with whose it is: {"tokens": (n, source), "hours": (n, source)}, without the
     ones that do not apply. The source is `owner`, `kind`, `repo` or `extended`.
@@ -149,7 +154,7 @@ def caps_from(cfg: dict, rec: dict, finished) -> dict:
     did not set is the ticket's own from `extend`, or else computed: `finished(repo)` is asked only then. Once a run was
     stopped at a cap, a median that moves is no higher cap of the owner's, so that value stays.
     """
-    repo, kind = cfg["repos"][rec["repo"]], token_use.INVESTIGATION if rec.get("evidence") else rec.get("kind", "")
+    repo, kind = cfg["repos"][rec["repo"]], kind_of(rec)
     caps = {}
     for cap in RUN_CAPS:
         key, own, told = cap_key(repo, cap, kind), rec.get("extended", {}).get(cap, 0), rec.get("capped", {}).get(cap)
@@ -169,6 +174,13 @@ def run_caps(cfg: dict, rec: dict, finished) -> dict:
     return {cap: value for cap, (value, _) in caps_from(cfg, rec, finished).items()}
 
 
+def was_warned(rec: dict, cap: float, source: str) -> bool:
+    """Whether the run was told of this token cap already. A higher one is new to it, except when only the median moved."""
+    last = rec.get("warned")
+    return bool(last) and (cap <= last["tokens"] or
+                           {source, last["from"]} <= {"kind", "repo"} and last["kind"] == kind_of(rec))
+
+
 def keep_kind(rec: dict, s: dict | None) -> None:
     """The kind of run, for its caps: quick, full or investigation. None is known until the run has a Lane."""
     if s and s.get("kind"):
@@ -176,9 +188,19 @@ def keep_kind(rec: dict, s: dict | None) -> None:
 
 
 def cap_problems(cfg: dict) -> list[str]:
-    return [f"[repos.{name}] {key} must be a positive number, or 0 for no cap, not {repo[key]!r}"
-            for name, repo in cfg["repos"].items() for key in (*RUN_CAPS.values(), *KIND_CAPS.values()) if key in repo
-            and not (positive(repo[key]) or (type(repo[key]) in (int, float) and repo[key] == 0))]
+    def off(value) -> bool:
+        return type(value) in (int, float) and value == 0
+
+    problems = []
+    for name, repo in cfg["repos"].items():
+        problems += [f"[repos.{name}] {key} must be a positive number, or 0 for no cap, not {repo[key]!r}"
+                     for key in (*RUN_CAPS.values(), *KIND_CAPS.values())
+                     if key in repo and not (positive(repo[key]) or off(repo[key]))]
+        at = repo.get("warn_at", WARN_AT)
+        if not (positive(at) and at < 1 or off(at)):
+            problems.append(f"[repos.{name}] warn_at must be a share of the token cap below 1, as {WARN_AT}, or 0 for no "
+                            f"warning, not {at!r}")
+    return problems
 
 
 def day_ceiling(cfg: dict) -> float:
@@ -1114,6 +1136,8 @@ class Pass:
                 if not self.tell(tid, go_on(tid, rec, "--answered")):
                     return
             self.set_status(tid, rec, "running", f"{tid} running")
+        elif working:  # last, so a pass types one message at most
+            self.warn_before_cap(tid, rec)
 
     def goes_on_elsewhere(self, tid: str, rec: dict, flag: str) -> bool:
         """A blocked run may go on, but its window is gone. True when it was used since: the owner took it up elsewhere.
@@ -1191,6 +1215,35 @@ class Pass:
         else:
             self.set_status(tid, rec, "blocked", f"{tid} needs you: {reason} · {amounts}", notify=True, run_cap=reason)
         return True
+
+    def warn_before_cap(self, tid: str, rec: dict) -> None:
+        """Tell the run once that most of its token cap is used. It is no wait, and the owner is told nothing.
+
+        `warned` keeps the cap it was told of, whose that was and the kind of run. The Scorecard reads it too. It is saved
+        before the message is typed, so a crash can cost the warning and never repeats it.
+        """
+        cap, source = caps_from(self.cfg, rec, self.finished_in).get("tokens", (0, ""))
+        used, at = rec.get("usage", {}).get("tokens", 0), self.cfg["repos"][rec["repo"]].get("warn_at", WARN_AT)
+        if not (at and cap * at <= used < cap) or was_warned(rec, cap, source):
+            return
+        amounts = f"{used:,} of the {shown(cap)} tokens"
+        if self.dry:
+            return print(f"would warn {tid} before its run cap: {amounts}")
+        now = self.d.harness_state(self.cfg["repos"][rec["repo"]]["path"], tid)
+        if not now or now["done"] or now["waiting"]:
+            return  # it ended or asked something meanwhile, and this must not read as the answer
+        last = rec.get("warned")
+        rec["warned"] = {"tokens": cap, "from": source, "kind": kind_of(rec)}
+        self.save()
+        if self.tell(tid, f"Autopilot: {tid} has used {amounts} of its Run cap, so {shown(cap - used)} are left. At the cap it is "
+                          "stopped and waits for the owner. Finish what the contract asks, start nothing it does not ask for, "
+                          "and do not read again what you already know. The Proofs, the reviews and the Verification are the "
+                          "same as ever, and every one of them is still asked for. This is not a stop: go on."):
+            return self.event(f"{tid} warned before its run cap: {amounts}")
+        rec.pop("warned")  # nothing was typed
+        if last:
+            rec["warned"] = last
+        self.save()
 
     def hand_back(self, tid: str, rec: dict, s: dict, term: str) -> None:
         """Tell the run, once, that its claim failed. The findings are in its run folder."""
@@ -1515,13 +1568,13 @@ def status_json(ledger: Ledger, repos: dict, asked: dict, day: dict | None = Non
     tickets = []
     for tid, rec in sorted(ledger.tickets.items()):
         use = rec.get("usage") or {}
-        repo = rec.get("repo")
+        repo, cap = rec.get("repo"), (caps or {}).get(tid) or {}
         fields = {"id": tid, "repo": None if repo == "-" else repo,  # "-": the owner adopted it by hand
                   "title": rec.get("title"),
                   "status": "delivered" if rec.get("verdict") else rec["status"],  # as on the board
                   "detail": rec.get("detail"), "pr": rec.get("pr"), "verdict": rec.get("verdict"),
                   "usage": {name: round(use[name]) for name in ("tokens", "seconds") if name in use},
-                  "cap": (caps or {}).get(tid),
+                  "cap": cap, "warned": "tokens" in cap and was_warned(rec, cap["tokens"], cap["from"]),
                   **stands(tid, rec, repos),
                   "blocking_question": owner_token.blocking_question(tid, rec, repos),
                   **investigation(tid, rec, repos)}

@@ -1,5 +1,5 @@
-"""A Run cap never lowers the bar: a run near its cap is asked for the same Proofs and reviews as one that has just begun
-(run-cap-and-day-ceiling, "What must not change")."""
+"""A Run cap never lowers the bar: a run near its cap is asked for the same Proofs and reviews as one that has just begun,
+also after it was warned (run-cap-and-day-ceiling, "What must not change")."""
 import contextlib
 import io
 import json
@@ -41,12 +41,14 @@ class SameBar(reviews.Claimed):
         self._deps = Deps(self)
 
     def at(self, share):
-        """A pass finds that the run has used this much of its cap, and stops nothing."""
+        """A pass finds that the run has used this much of its cap, and stops nothing. Near the cap it has warned it."""
         self._deps.used = CAP * share // 100
         with contextlib.redirect_stdout(io.StringIO()):
             ap.Pass(ap.load_config(), ap.Ledger(ap.home() / "ledger.json"), self._deps).run()
         [found] = standing.shown()["tickets"]
         self.assertEqual((found["status"], found["usage"]["tokens"], found["cap"]["tokens"]), ("running", self._deps.used, CAP))
+        if share >= 70:
+            self.assertEqual((found.get("warned"), len(self._deps.terminal.sent)), (True, 1))
 
     def same(self, *command):
         """What the harness answers is the same, to the letter, at each share of the cap. Gives (exit, output)."""
