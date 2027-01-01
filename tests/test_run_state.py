@@ -194,7 +194,7 @@ class Watchers(unittest.TestCase):
         code, out = r.h("state", "ABC-1", "--json")
         self.assertEqual((code, json.loads(out)), (0, {
             "status": "work", "waiting": "owner", "waiting_reason": "TEST_FAIL 3 in a row. Last evidence: a: b: c",
-            "pr": "", "done": False}))
+            "pr": "", "done": False, "kind": "full"}))
         self.assertEqual(r.h("state", "ABC-1"), (0, OLD_FILE))
 
 
