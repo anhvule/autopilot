@@ -11,6 +11,11 @@ A change that adds a key adds its line here and the key to the full fixture. `te
 
 ## Added since version 1
 
+- `day` (0.7.113): show the day's use; it is there only when the owner set a Day ceiling and a pass has counted since.
+- `day.ends_at` (0.7.113): show it as when the day ends and the count begins again at 0.
+- `day.uncounted_runs` (0.7.113): when it is not 0, say that this many runs of the day could not be counted, so `used` is too low.
+- `day.used` (0.7.113): show it as the tokens of the day, those of the runs and of the Verifier's reviews together.
+- `day.used_by_reviews` (0.7.113): show it as the part of `used` that the Verifier's own reviews took.
 - `looping` (0.7.109): when it is `false`, tell the owner once that nothing moves until they start `autopilot run`.
 - `requests[].waits_for_loop` (0.7.109): when it is `true`, say that this request waits for the owner to start a loop.
 - `tickets[].command` (0.7.109): show it as the line the owner runs in their own terminal, in the ticket's repo, and never run it yourself.

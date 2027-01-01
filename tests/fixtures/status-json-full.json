@@ -194,5 +194,11 @@
       "asked_at": "2026-12-29T23:40:00+08:00",
       "waits_for_loop": true
     }
-  ]
+  ],
+  "day": {
+    "used": 1500000,
+    "used_by_reviews": 300000,
+    "uncounted_runs": 1,
+    "ends_at": "2026-12-30T00:00:00+08:00"
+  }
 }

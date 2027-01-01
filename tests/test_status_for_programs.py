@@ -3,6 +3,7 @@
 A program outside this repo copies `status-json-full.json` and reads `docs/status-for-programs.md` for what is new.
 """
 import contextlib
+import datetime as dt
 import io
 import json
 import os
@@ -72,7 +73,8 @@ class EveryKey(unittest.TestCase):
         self.repo = root / "ios"
         subprocess.run(["git", "init", "-q", str(self.repo)], check=True)
         (ap.home() / "requests").mkdir(parents=True)
-        (ap.home() / "config.toml").write_text(f'owner = "me"\n[repos.ios]\npath = "{self.repo}"\n')
+        (ap.home() / "config.toml").write_text(f'owner = "me"\n[repos.ios]\npath = "{self.repo}"\n'
+                                                  "[day]\ntoken_ceiling = 5_000_000\n")
 
     def run_of(self, tid: str, **state) -> Path:
         """A run folder with this state."""
@@ -129,7 +131,9 @@ class EveryKey(unittest.TestCase):
             (ap.home() / "requests" / tid).write_text("2026-12-29T23:40:00+08:00")
         (ap.home() / "ledger.json").write_text(json.dumps({
             "tickets": {tid: {"repo": "ios", **rec} for tid, rec in tickets.items()},
-            "refusals": {"IOS-30": ["no-repo"]}, "requests": {"IOS-31": "repo-cap-ios"}}))
+            "refusals": {"IOS-30": ["no-repo"]}, "requests": {"IOS-31": "repo-cap-ios"},
+            "day_use": {"counted": {}, "days": {dt.date.today().isoformat(): {
+                "runs": 1200000, "reviews": 300000, "uncounted": ["IOS-13"]}}}}))
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             self.assertEqual(ap.main(["status", "--json"]), 0)

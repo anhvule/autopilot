@@ -9,8 +9,10 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import time
 import urllib.error
 import warnings
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -85,6 +87,7 @@ class Fake:
         self.sends_back = {}  # what a failing Verifier run writes into the run's own state
         self.health, self.health_reads = {}, []  # what differs from a green PR; None: GitHub cannot be read
         self.tokens, self.token_reads = {}, []  # what each run has used; none here is "unknown"
+        self.reviewed, self.verify_costs = {}, 0  # what the Verifier's reviews of each ticket used; what its next run adds
         self.waits, self.refuses_wait = [], ""  # owner waits recorded through the harness, and why it refuses one
         self.asks_meanwhile = {}  # what the run writes into its own state while its tokens are counted
         self.tracker_fails, self.no_folder = None, set()  # what reading the tracker raises; repo paths that are not there
@@ -132,8 +135,11 @@ class Fake:
 
     def run_tokens(self, path, t):
         self.token_reads.append(t)
-        self.states[t] = {**self.states[t], **self.asks_meanwhile}
+        if self.asks_meanwhile:
+            self.states[t] = {**self.states[t], **self.asks_meanwhile}
         return self.tokens.get(t)
+
+    def review_tokens(self, path, t): return self.reviewed.get(t, 0)
 
     def finished_tokens(self, path):
         self.card_reads.append(path)
@@ -154,6 +160,7 @@ class Fake:
     def verify(self, path, t):
         head = self.pr_head(path, self.states[t]["pr"])
         self.verified.append((t, head))
+        self.reviewed[t] = self.reviewed.get(t, 0) + self.verify_costs
         if self.verdict:
             self.found[t, head] = self.verdict
         self.states[t] = {**self.states[t], **self.sends_back}
@@ -2045,6 +2052,253 @@ class Loop(unittest.TestCase):
                 mock.patch.object(ap.learn, "transcript_tokens", side_effect=FileNotFoundError):  # deleted meanwhile
             self.assertIsNone(real.run_tokens("/r/ios", "IOS-1"))
 
+    def test_the_real_token_count_reads_a_run_whose_folder_is_archived(self):
+        """A cleanup uses tokens too, and the pass that sees its end finds no run folder any more."""
+        real, asked = ap.Real.__new__(ap.Real), []
+        with tempfile.TemporaryDirectory() as repo:
+            subprocess.run(["git", "init", "-q", repo], check=True)
+            with mock.patch.object(ap.learn, "transcript_tokens", side_effect=lambda run, state: asked.append(state.ticket)):
+                real.run_tokens(repo, "IOS-1")
+        self.assertEqual(asked, ["IOS-1"])
+
+    def test_the_real_count_of_the_verifiers_reviews_leaves_out_cache_reads_and_unknown_ones(self):
+        real, used = ap.Real.__new__(ap.Real), {"input": 1, "output": 20, "cache_write": 300, "cache_read": 4000}
+        row = {"kind": "code", "n": 1, "usd": 1, "at": "2027-01-01T10:00:00+00:00"}
+        for spent, want in (([], 0), ([{**row, "tokens": "unknown"}], 0),
+                            ([{**row, "tokens": used}, {**row, "tokens": "unknown"}, {**row, "tokens": used}], 642)):
+            with mock.patch.object(ap.verification, "history", return_value=[{"head": "a", "at": row["at"], "spent": spent}]):
+                self.assertEqual(real.review_tokens("/r/ios", "IOS-1"), want)
+        with mock.patch.object(ap.verification, "history", side_effect=OSError("gone")):
+            self.assertIsNone(real.review_tokens("/r/ios", "IOS-1"))
+
+    # the day: with a Day ceiling set, what every run and the Verifier's reviews use is kept per local day
+    NIGHT = datetime(2027, 1, 1, 23, 0, tzinfo=timezone.utc).timestamp()
+    FREE = {"token_cap": 0, "hours_cap": 0}
+
+    def day_work(self, **day):
+        """A run in a repo without caps, seen working at 23:05 on 1 January in UTC, with a ceiling that nothing acts on yet."""
+        self.cfg["day"] = {"token_ceiling": 1, "timezone": "UTC", **day}
+        self.d.t = self.NIGHT
+        self.work(**self.FREE)
+
+    def days(self):
+        """{day: (runs, reviews, runs that could not be counted)} as the Ledger on disk has it."""
+        return {day: (row["runs"], row["reviews"], len(row["uncounted"]))
+                for day, row in ap.Ledger(self.path).data["day_use"]["days"].items()}
+
+    def test_with_a_ceiling_a_run_without_caps_is_counted_and_never_capped(self):
+        self.day_work()
+        self.d.tokens["IOS-1"] = 10 ** 12
+        self.assertEqual(self.later(50), [])
+        self.assertEqual((self.status("IOS-1"), self.d.waits, self.d.terminal.sent), ("running", [], []))
+        self.assertEqual((self.record()["usage"]["tokens"], self.days()), (10 ** 12, {"2027-01-01": (10 ** 12, 0, 0)}))
+
+    def test_a_run_over_midnight_counts_in_each_day_what_it_used_there(self):
+        self.day_work()
+        self.d.tokens["IOS-1"] = 100_000
+        self.later(5)
+        self.d.tokens["IOS-1"] = 300_000
+        self.later(45)  # 23:55
+        self.assertEqual(self.days(), {"2027-01-01": (300_000, 0, 0)})
+        self.d.tokens["IOS-1"] = 500_000
+        self.later(10)  # every pass reads the Ledger from disk again, as after a restart
+        self.assertEqual(self.days(), {"2027-01-01": (300_000, 0, 0), "2027-01-02": (200_000, 0, 0)})
+
+    def test_what_was_used_while_the_loop_was_off_counts_in_the_day_of_the_pass_that_finds_it(self):
+        self.day_work()
+        self.d.tokens["IOS-1"] = 300_000
+        self.later(5)
+        self.d.t += 2 * 24 * 3600
+        self.d.tokens["IOS-1"] = 900_000
+        self.later(5)
+        self.assertEqual(self.days(), {"2027-01-01": (300_000, 0, 0), "2027-01-03": (600_000, 0, 0)})
+
+    def test_the_day_is_the_machines_unless_a_timezone_is_named(self):
+        """23:10 in UTC is already the next morning in Singapore."""
+        self.addCleanup(time.tzset)
+        with mock.patch.dict(os.environ, {"TZ": "Asia/Singapore"}):
+            time.tzset()
+            for day, want in (({}, "2027-01-02"), ({"timezone": "UTC"}, "2027-01-01"), ({"timezone": "America/New_York"}, "2027-01-01")):
+                with self.subTest(day):
+                    self.setUp()
+                    self.cfg["day"], self.d.t = {"token_ceiling": 1, **day}, self.NIGHT
+                    self.work(**self.FREE)
+                    self.d.tokens["IOS-1"] = 7
+                    self.later(5)
+                    self.assertEqual(self.days(), {want: (7, 0, 0)})
+
+    def test_without_a_ceiling_the_ledger_is_to_the_letter_as_before(self):
+        kept = []
+        for day in (None, {}, {"timezone": "UTC"}, {"token_ceiling": 0}):
+            for caps in (self.FREE, {"token_cap": 10 ** 9, "hours_cap": 0}):
+                self.setUp()
+                if day is not None:
+                    self.cfg["day"] = day
+                self.work(**caps)
+                self.d.tokens["IOS-1"] = self.d.verify_costs = 5000
+                self.later(10)
+                self.d.states["IOS-1"].update(status="claimed-done", pr="https://x/7", done=True)
+                self.later(10)
+                data = json.loads(self.path.read_text())
+                self.assertEqual(sorted(data), ["refusals", "restarts", "tickets"])
+                data["tickets"]["IOS-1"].pop("contract")  # in a new folder each time
+                kept.append((data, len(self.d.token_reads)))
+        self.assertEqual(kept[2:], kept[:2] * 3)
+        self.assertEqual(("usage" in kept[0][0]["tickets"]["IOS-1"], kept[0][1]), (False, 0))
+
+    def test_the_verifiers_own_reviews_are_kept_apart_and_counted_once(self):
+        self.day_work()
+        self.d.tokens["IOS-1"], self.d.verify_costs = 300_000, 120_000
+        self.d.states["IOS-1"].update(status="claimed-done", pr="https://x/7", done=True)
+        self.later(5)  # the run ended between two passes, and the pass that sees it verifies the claim
+        self.assertEqual((self.status("IOS-1"), self.days()), ("delivered", {"2027-01-01": (300_000, 120_000, 0)}))
+        self.later(60)
+        self.assertEqual(self.days(), {"2027-01-01": (300_000, 120_000, 0)})
+        self.d.tokens["IOS-1"] += 50_000  # the owner asked the delivered run something
+        self.later(5)
+        self.assertEqual(self.days()["2027-01-02"], (50_000, 0, 0))
+
+    def test_an_adopted_run_and_one_that_waits_are_counted_too(self):
+        self.cfg["day"], self.d.t = {"token_ceiling": 1, "timezone": "UTC"}, self.NIGHT
+        self.go()
+        self.d.existing_map["IOS-1"] = "run folder"
+        self.d.tickets, self.d.states["IOS-1"] = [ticket(1)], self.state(waiting="owner", waiting_reason="pick a colour")
+        self.d.tokens["IOS-1"] = 5000
+        self.later(10)
+        self.assertEqual((self.status("IOS-1"), self.days()), ("adopted", {"2027-01-01": (5000, 0, 0)}))
+
+    def test_a_run_whose_tokens_cannot_be_counted_adds_nothing_and_is_named_in_its_day(self):
+        self.day_work()
+        self.d.used["IOS-1"] = self.d.t
+        self.later(10)
+        self.assertEqual(self.days(), {"2027-01-01": (0, 0, 1)})  # once, however many passes
+        self.later(60)
+        self.assertEqual(self.days(), {"2027-01-01": (0, 0, 1)})  # nobody worked on it since midnight
+        self.d.used["IOS-1"] = self.d.t
+        self.later(5)
+        self.assertEqual(self.days()["2027-01-02"], (0, 0, 1))
+        self.d.tokens["IOS-1"] = 400
+        self.later(5)
+        self.assertEqual(self.days()["2027-01-02"], (400, 0, 0))
+
+    def test_days_older_than_30_are_dropped(self):
+        self.day_work()
+        self.d.tokens["IOS-1"] = 100
+        self.later(5)
+        self.d.t += 30 * 24 * 3600
+        self.d.tokens["IOS-1"] = 300
+        self.later(5)
+        self.assertEqual(self.days(), {"2027-01-01": (100, 0, 0), "2027-01-31": (200, 0, 0)})
+        self.d.t += 24 * 3600
+        self.later(5)
+        self.assertEqual(self.days(), {"2027-01-31": (200, 0, 0)})
+
+    def test_what_was_used_before_the_ceiling_was_set_is_in_no_day(self):
+        self.d.t = self.NIGHT
+        self.work(**self.FREE)
+        self.d.tokens["IOS-1"], self.d.reviewed["IOS-1"] = 2_000_000, 400_000
+        self.later(5)
+        self.cfg["day"] = {"token_ceiling": 1, "timezone": "UTC"}
+        self.later(5)
+        self.assertEqual(self.days(), {})
+        self.d.tokens["IOS-1"] += 1000
+        self.later(5)
+        self.assertEqual(self.days(), {"2027-01-01": (1000, 0, 0)})
+
+    def test_a_ticket_that_is_reset_and_goes_on_is_not_counted_twice(self):
+        for when in ("counted before", "lost before the ceiling was set"):
+            with self.subTest(when):
+                self.setUp()
+                self.day_work(**({} if when == "counted before" else {"token_ceiling": 0}))
+                self.d.tokens["IOS-1"] = 300_000
+                self.later(5)
+                self.d.terminal.windows.clear()
+                self.later(5)
+                self.assertEqual(self.status("IOS-1"), "lost")
+                self.cfg["day"]["token_ceiling"] = 1
+                self.later(5)
+                led = ap.Ledger(self.path)
+                led.forget("IOS-1")
+                led.save()
+                self.d.tokens["IOS-1"] = 310_000
+                self.later(10)
+                self.assertEqual(self.status("IOS-1"), "running")
+                self.assertEqual(self.days(), {"2027-01-01": (310_000 if when == "counted before" else 10_000, 0, 0)})
+
+    def test_tokens_are_read_once_a_pass_for_the_caps_and_the_day(self):
+        self.day_work()
+        self.cfg["repos"]["ios"].update(token_cap=10 ** 9, hours_cap=9)
+        self.d.token_reads.clear()
+        self.later(5)
+        self.assertEqual(self.d.token_reads, ["IOS-1"])
+
+    def test_a_dry_run_counts_nothing_in_the_ledger(self):
+        self.day_work()
+        self.d.tokens["IOS-1"], before = 5000, self.path.read_bytes()
+        self.go(dry=True)
+        self.assertEqual(self.path.read_bytes(), before)
+
+    def test_a_day_that_cannot_be_used_is_named_and_nothing_starts(self):
+        self.d.tickets = [ticket(1)]
+        cases = [("timezone", f'token_ceiling = 5\ntimezone = {value}')
+                 for value in ('"Asia/Nowhere"', '""', '"../x"', "8", '"/etc"')]
+        cases += [("timezone", 'timezone = "Asia/Nowhere"')]
+        cases += [("token_ceiling", f"token_ceiling = {value}") for value in ("-1", '"5M"', "true", "nan", "[4]")]
+        for name, lines in cases:
+            for command in (["check"], ["run", "--once"]):
+                with self.subTest(lines=lines, command=command):
+                    code, said = self.configured(f"[day]\n{lines}", *command)
+                    self.assertEqual(code, 1)
+                    self.assertIn(f"[day] {name}", said)
+        with mock.patch.object(self, "JIRA", ""):
+            repo = ap.home().parent / "repo"
+            self.configured("", "check")
+            (ap.home() / "config.toml").write_text(f'owner = "me"\nday = 5\n[repos.ios]\npath = "{repo}"\n{Loop.JIRA}')
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(ap.main(["check"], self.d), 1)
+            self.assertIn("[day]", out.getvalue())
+        self.assertEqual((self.path.exists(), self.d.terminal.started), (False, []))
+        for lines in ("token_ceiling = 5_000_000", 'token_ceiling = 0\ntimezone = "Asia/Singapore"', ""):
+            self.assertEqual(self.configured(f"[day]\n{lines}", "check")[0], 0, lines)
+
+    def test_status_says_the_days_use_when_a_ceiling_is_set(self):
+        day = '[day]\ntoken_ceiling = 5_000_000\ntimezone = "Asia/Singapore"'
+
+        def status(config):
+            code, board = self.configured(config, "status")
+            self.assertEqual(code, 0)
+            code, found = self.configured(config, "status", "--json")
+            self.assertEqual(code, 0, found)
+            return [line for line in board.splitlines() if line.startswith("today")], json.loads(found)
+
+        self.day_work(timezone="Asia/Singapore")  # 07:05 on 2 January there
+        self.d.tokens["IOS-1"], self.d.reviewed["IOS-1"] = 380_000, 120_000
+        self.later(5)
+        [line], found = status(day)
+        self.assertEqual(found["day"], {"used": 500_000, "used_by_reviews": 120_000, "uncounted_runs": 0,
+                                        "ends_at": "2027-01-03T00:00:00+08:00"})
+        self.assertEqual(found["version"], 1)
+        for text in ("500,000 tokens", "120,000", "2027-01-03 00:00"):
+            self.assertIn(text, line)
+        self.assertNotIn("not counted", line)
+        self.d.t += 24 * 3600  # no pass has looked at the new day yet
+        self.assertEqual(status(day)[1]["day"]["used"], 0)
+        self.d.tokens["IOS-1"], self.d.used["IOS-1"] = None, self.d.t
+        self.later(5)
+        [line], found = status(day)
+        self.assertEqual(found["day"]["uncounted_runs"], 1)
+        self.assertIn("1 run could not be counted", line)
+        for config in ("", "[day]\ntoken_ceiling = 0"):
+            lines, found = status(config)
+            self.assertEqual((lines, "day" in found), ([], False))
+        led = ap.Ledger(self.path)
+        del led.data["day_use"]
+        led.save()
+        [line], found = status(day)
+        self.assertIn("nothing is counted yet", line)
+        self.assertNotIn("day", found)
+
     def test_cleanup_that_returns_without_archiving_is_blocked_and_nothing_is_closed(self):
         self.d.tickets = [ticket(1)]
         self.go()
@@ -2815,7 +3069,10 @@ class Answer(unittest.TestCase):
                   {**good, "detail": 5}, {**good, "usage": [1]}, {**good, "usage": {"tokens": "many"}},
                   {**good, "usage": {"seconds": float("nan")}}]
         for wrong in ([], None, 3, "x", {"tickets": []}, {"tickets": None}, {"tickets": {}, "refusals": []},
-                      {"tickets": {}, "refusals": {"ABC-1": "no-repo"}}, *({"tickets": {"ABC-1": rec}} for rec in ticket)):
+                      {"tickets": {}, "refusals": {"ABC-1": "no-repo"}}, *({"tickets": {"ABC-1": rec}} for rec in ticket),
+                      *({"tickets": {"ABC-1": good}, "day_use": use} for use in (
+                          [], {}, {"days": []}, {"days": {"2027-01-01": 5}}, {"days": {"2027-01-01": {"runs": "many"}}},
+                          {"days": {"2027-01-01": {"runs": 1, "reviews": 1, "uncounted": 2}}}))):
             with self.subTest(wrong=wrong):
                 path.write_text(json.dumps(wrong))
                 self.changes_nothing(self.FAILED, mark, "cannot read", "ledger.json")
