@@ -1,6 +1,6 @@
 # 01: The Scorecard and the scoreboard say where the tokens went, beside how good the run was
 
-Status: ready-for-agent
+Status: done
 
 **What to build:** Spec decisions 1, 2, 8 and 9. Today a Scorecard has one `tokens` total and the scoreboard prints output tokens per version.
 
@@ -20,8 +20,52 @@ Status: ready-for-agent
 
 **Done when**
 
-- [ ] On a run folder built by a test, with two Review rounds and one fix round, the stretches are right and add up, and the models are told apart.
-- [ ] A Scorecard written before this ticket is read without an error, and the scoreboard says how many have no parts.
-- [ ] The scoreboard of a fixture of six Scorecards of two kinds prints the blocks, and the cost of a verified delivery is right by hand.
-- [ ] The 14 days are right for a fixture whose runs span two midnights.
-- [ ] `python3 selftest.py --jobs 4` passes.
+- [x] On a run folder built by a test, with two Review rounds and one fix round, the stretches are right and add up, and the models are told apart.
+- [x] A Scorecard written before this ticket is read without an error, and the scoreboard says how many have no parts.
+- [x] The scoreboard of a fixture of six Scorecards of two kinds prints the blocks, and the cost of a verified delivery is right by hand.
+- [x] The 14 days are right for a fixture whose runs span two midnights.
+- [x] `python3 selftest.py --jobs 4` passes.
+
+## Decided
+
+**What a Scorecard has now** (`skills/build/scripts/token_use.py`; every key is new, none is renamed or gone):
+
+- `tokens.by_stretch`: `before_lane`, `planning`, `building`, `review_<n>`, `fix_<n>`, `proving`, `after_claim`, `other`. A
+  stretch with no tokens is left out. `tokens.by_model`: each model, with `session` and `subagents` apart. `tokens.by_day`:
+  each local day. Each of the three adds up to the total. Autopilot's count on each pass asks for the total alone.
+- `kind`: `quick`, `full`, `investigation` or `unknown`. For an older Scorecard the scoreboard takes it from the run's state file.
+- `claims`: `checked` and `verified_first`. `verifier_reviews.by_day`, with `reviews` and `uncounted` in each day.
+- `cap_warned` and `cap_stopped`, only ever `true`, else absent. They come from `warned` and `capped` on the ticket in
+  Autopilot's Ledger. `capped` is there today, so a run that was stopped shows it already. **Ticket 04 writes `warned`.**
+
+**Where a stretch begins:**
+
+- The Lane is its first journal line. An investigation has its Lane from `init`, so its Diagnosis is `planning`.
+- Planning ends when `harness intent` first passes, or with the plan review when that is later. Nothing recorded that, so `intent`
+  now writes one journal line, `intent accepted`. In a run from before, planning and building cannot be told apart: both are `other`.
+- A Review round begins with the time of the commit it reads, and ends with its last recorded review. When that commit is gone from
+  the repo, the time before its first record is `other`.
+- `proving` is one stretch more than the ticket lists: from the last Review round to the claim. It can be told apart, and as `other`
+  it would have hidden the checks, the Proofs and the PR.
+- After the first claim everything is `after_claim`, later Review rounds too. "Median per Review round" is of the rounds before it.
+
+**The scoreboard:**
+
+- **`scoreboard --json` is still the list of Scorecards, and the blocks are in `scoreboard --json --totals`.** This differs from the
+  ticket. The list has no place for a key, and turning it into an object would break who reads it, which this round's rules forbid.
+  Each Scorecard in the list has its own new parts.
+- "Verified the first time" counts the heads the Verifier judged, from its signed records, which a run cannot write. A Stale base and a
+  reviewer that crashed do not count. A head that passed after the owner dismissed a finding counts as right the first time.
+- The cost of a verified delivery leaves runs with unknown tokens out on both sides of the division.
+- The median day is of the days that used any tokens, runs and Verifier reviews together. Days without any would pull it to 0.
+- Two exact expectations in `test_learn.py` and `test_verifier_reviews.py` were extended by the new keys. Nothing was taken out.
+- **The full suite**: 2228 tests in 71 files, all passed, on macOS with 4 jobs. No test had to be run again by itself.
+
+## Known limits
+
+- The days and the blocks come from Scorecards. A run that has none yet, or that was given up before a claim, is in neither.
+  The days name the finished runs whose older Scorecard does not say when. `harness scorecard <T>` writes one again, with its
+  parts, while its transcripts exist. Once they are gone it would write `unknown` over the old total.
+- A full `checks` run between a commit and its review counts to the Review round.
+- A session that worked on two tickets counts for both, as before.
+- The day is the machine's local day when the Scorecard was written. `[day] timezone` comes with ticket 02.
