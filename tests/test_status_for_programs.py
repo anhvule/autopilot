@@ -139,7 +139,7 @@ class EveryKey(unittest.TestCase):
             "tickets": {tid: {"repo": "ios", **rec} for tid, rec in tickets.items()},
             "refusals": {"IOS-30": ["no-repo"]}, "requests": {"IOS-31": "repo-cap-ios"},
             "day_use": {"counted": {}, "days": {dt.date.today().isoformat(): {
-                "runs": 1200000, "reviews": 300000, "uncounted": ["IOS-13"]}}}}))
+                "runs": 4800000, "reviews": 300000, "uncounted": ["IOS-13"], "waiting": ["IOS-33"]}}}}))
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             self.assertEqual(ap.main(["status", "--json"]), 0)
