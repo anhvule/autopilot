@@ -12,7 +12,7 @@ import unittest
 import time
 import urllib.error
 import warnings
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -94,6 +94,7 @@ class Fake:
         self.config_problems, self.config_reads = {}, []  # why the Verifier would refuse a repo's config; what was asked
         # The finished runs with a Scorecard, as (kind, tokens) or as tokens of no known kind, or why they cannot be read.
         self.finished, self.card_reads = [], []
+        self.scorecards = {}  # every Scorecard of a repo, by the name of its folder, or why they cannot be read
 
     def candidates(self):
         self.tracker_reads.append("all")
@@ -147,6 +148,12 @@ class Fake:
         if isinstance(self.finished, Exception):
             raise self.finished
         return [run if isinstance(run, tuple) else ("unknown", run) for run in self.finished]
+
+    def cards(self, path):
+        found = self.scorecards.get(Path(path).name, [])
+        if isinstance(found, Exception):
+            raise found
+        return found
 
     def wait_on_owner(self, path, t, reason):
         self.waits.append((t, reason))
@@ -2106,7 +2113,7 @@ class Loop(unittest.TestCase):
         def lines(config):
             code, said = self.configured(config, "check")
             self.assertEqual((code, said.splitlines()[-1]), (0, "OK"))
-            *tokens, hours = said.splitlines()[:-1]
+            *tokens, hours = [line for line in said.splitlines()[:-1] if not line.startswith("[day] ")]
             self.assertTrue(all(line.startswith("[repos.ios] token_cap") for line in tokens), said)
             self.assertTrue(hours.startswith("[repos.ios] hours_cap "), said)
             self.assertIn(len(tokens), (1, 4))  # one that holds for every run, or one for each kind and before the Lane
@@ -2393,10 +2400,11 @@ class Loop(unittest.TestCase):
     # the day: with a Day ceiling set, what every run and the Verifier's reviews use is kept per local day
     NIGHT = datetime(2027, 1, 1, 23, 0, tzinfo=timezone.utc).timestamp()
     FREE = {"token_cap": 0, "hours_cap": 0}
+    FAR = 10 ** 15
 
     def day_work(self, **day):
-        """A run in a repo without caps, seen working at 23:05 on 1 January in UTC, with a ceiling that nothing acts on yet."""
-        self.cfg["day"] = {"token_ceiling": 1, "timezone": "UTC", **day}
+        """A run in a repo without caps, seen working at 23:05 on 1 January in UTC, with a ceiling that is never reached."""
+        self.cfg["day"] = {"token_ceiling": self.FAR, "timezone": "UTC", **day}
         self.d.t = self.NIGHT
         self.work(**self.FREE)
 
@@ -2440,7 +2448,7 @@ class Loop(unittest.TestCase):
             for day, want in (({}, "2027-01-02"), ({"timezone": "UTC"}, "2027-01-01"), ({"timezone": "America/New_York"}, "2027-01-01")):
                 with self.subTest(day):
                     self.setUp()
-                    self.cfg["day"], self.d.t = {"token_ceiling": 1, **day}, self.NIGHT
+                    self.cfg["day"], self.d.t = {"token_ceiling": self.FAR, **day}, self.NIGHT
                     self.work(**self.FREE)
                     self.d.tokens["IOS-1"] = 7
                     self.later(5)
@@ -2478,7 +2486,7 @@ class Loop(unittest.TestCase):
         self.assertEqual(self.days()["2027-01-02"], (50_000, 0, 0))
 
     def test_an_adopted_run_and_one_that_waits_are_counted_too(self):
-        self.cfg["day"], self.d.t = {"token_ceiling": 1, "timezone": "UTC"}, self.NIGHT
+        self.cfg["day"], self.d.t = {"token_ceiling": self.FAR, "timezone": "UTC"}, self.NIGHT
         self.go()
         self.d.existing_map["IOS-1"] = "run folder"
         self.d.tickets, self.d.states["IOS-1"] = [ticket(1)], self.state(waiting="owner", waiting_reason="pick a colour")
@@ -2517,7 +2525,7 @@ class Loop(unittest.TestCase):
         self.work(**self.FREE)
         self.d.tokens["IOS-1"], self.d.reviewed["IOS-1"] = 2_000_000, 400_000
         self.later(5)
-        self.cfg["day"] = {"token_ceiling": 1, "timezone": "UTC"}
+        self.cfg["day"] = {"token_ceiling": self.FAR, "timezone": "UTC"}
         self.later(5)
         self.assertEqual(self.days(), {})
         self.d.tokens["IOS-1"] += 1000
@@ -2534,7 +2542,7 @@ class Loop(unittest.TestCase):
                 self.d.terminal.windows.clear()
                 self.later(5)
                 self.assertEqual(self.status("IOS-1"), "lost")
-                self.cfg["day"]["token_ceiling"] = 1
+                self.cfg["day"]["token_ceiling"] = self.FAR
                 self.later(5)
                 led = ap.Ledger(self.path)
                 led.forget("IOS-1")
@@ -2596,7 +2604,8 @@ class Loop(unittest.TestCase):
         self.later(5)
         [line], found = status(day)
         self.assertEqual(found["day"], {"used": 500_000, "used_by_reviews": 120_000, "uncounted_runs": 0,
-                                        "ends_at": "2027-01-03T00:00:00+08:00"})
+                                        "ends_at": "2027-01-03T00:00:00+08:00", "token_ceiling": 5_000_000,
+                                        "reached": False, "waiting": []})
         self.assertEqual(found["version"], 1)
         for text in ("500,000 tokens", "120,000", "2027-01-03 00:00"):
             self.assertIn(text, line)
@@ -2617,6 +2626,269 @@ class Loop(unittest.TestCase):
         [line], found = status(day)
         self.assertIn("nothing is counted yet", line)
         self.assertNotIn("day", found)
+
+    # the Day ceiling: at it a pass picks up nothing by itself, and nothing under way is touched (ADR 0010)
+    M = 1_000_000
+    DAY = '[day]\ntoken_ceiling = 1_000_000\ntimezone = "UTC"'
+    ROOM = "cap = 5\ntoken_cap = 0\nhours_cap = 0\n"
+
+    def day_at(self, used, *ready, **caps):
+        """IOS-1 works and the day's use is this, at a ceiling of 1M. These tickets are ready, with room for all of them.
+        Gives what the owner was told."""
+        self.day_work(token_ceiling=self.M)
+        self.cfg["repos"]["ios"].update(cap=5, **caps)
+        self.cfg["global_cap"] = 9
+        self.d.tickets = [ticket(1), *(ticket(n) for n in ready)]
+        self.d.tokens["IOS-1"] = used
+        return self.later(5)
+
+    def logged(self): return (ap.home() / "events.log").read_text().splitlines()
+
+    def asked_day(self, config=DAY):
+        """The `day` of `status --json`."""
+        code, found = self.configured(self.ROOM + config, "status", "--json")
+        self.assertEqual(code, 0, found)
+        return json.loads(found)["day"]
+
+    def test_at_the_day_ceiling_a_ready_ticket_stays_where_it_is_and_is_no_refusal(self):
+        for used, started in ((self.M - 1, ["IOS-1", "IOS-3", "IOS-2"]), (self.M, ["IOS-1"]), (1_100_000, ["IOS-1"])):
+            with self.subTest(used):
+                self.setUp()
+                self.day_at(used, 3, 2)
+                led = ap.Ledger(self.path)
+                self.assertEqual((self.d.terminal.started, sorted(led.tickets), led.data["refusals"]), (started, sorted(started), {}))
+
+    def test_the_verifiers_reviews_count_toward_the_ceiling(self):
+        self.d.reviewed["IOS-1"] = 400_000
+        self.day_at(600_000, 2)
+        self.assertEqual(self.d.terminal.started, ["IOS-1"])
+
+    def test_at_the_day_ceiling_a_ticket_that_fails_a_check_is_refused_as_ever(self):
+        self.day_at(1_100_000)
+        self.d.tickets.append(ticket(3, blocked_by=[{"id": "IOS-9", "state_type": "started"}]))
+        self.assertEqual(self.later(10), ["not picked up IOS-3 [blocked-by-IOS-9]"])
+
+    def test_at_the_day_ceiling_a_run_goes_on_to_its_own_cap_and_the_answer_reaches_it(self):
+        self.day_at(1_100_000, 2, token_cap=2 * self.M)
+        self.assertEqual((self.later(30), self.status("IOS-1"), self.d.terminal.sent, self.d.waits), ([], "running", [], []))
+        self.d.tokens["IOS-1"] = 2 * self.M
+        self.assert_stopped(self.later(5), "run cap: tokens")
+        self.d.terminal.sent.clear()
+        self.clear()
+        self.later(5)
+        self.assertEqual((self.status("IOS-1"), self.d.terminal.sent), ("running", [self.ANSWERED]))
+        self.assertEqual(self.d.terminal.started, ["IOS-1"])
+
+    def test_at_the_day_ceiling_a_claim_is_verified_and_a_red_pr_gets_its_turn(self):
+        self.day_at(1_100_000, 2)
+        self.d.states["IOS-1"].update(status="claimed-done", pr="https://x/7", done=True)
+        self.later(5)
+        self.assertEqual((self.status("IOS-1"), self.d.verified), ("delivered", [("IOS-1", "a" * 40)]))
+        self.d.health = {"health": "red", "failing": ["unit"]}
+        self.later(5)
+        self.assertEqual((self.d.terminal.sent, self.d.terminal.started), ([self.CI], ["IOS-1"]))
+
+    def test_after_midnight_what_waited_is_taken_in_the_order_it_would_have_had(self):
+        self.day_at(1_100_000, 3, 2)
+        self.later(45)  # 23:55
+        self.assertEqual(self.d.terminal.started, ["IOS-1"])
+        self.later(5)
+        self.assertEqual(self.d.terminal.started, ["IOS-1", "IOS-3", "IOS-2"])
+        self.assertEqual(self.asked_day()["waiting"], [])
+
+    def test_the_owner_is_told_once_a_day_at_the_ceiling_and_quietly_at_80_percent(self):
+        self.assertEqual(self.day_at(799_999), [])
+        self.assertFalse([line for line in self.logged() if "80%" in line])
+        self.d.tokens["IOS-1"] = 800_000
+        self.assertEqual(self.later(15), [])
+        [line] = [line for line in self.logged() if "80%" in line]
+        self.assertIn("800,000 of 1,000,000 tokens", line)
+        self.d.tokens["IOS-1"] = 1_100_000
+        self.d.tickets += [ticket(3), ticket(4)]
+        [told] = self.later(20)  # every pass reads the Ledger from disk again, as after a restart
+        for text in ("Day ceiling", "1,100,000 of 1,000,000 tokens", "2 ready tickets wait", "2027-01-02 00:00", "autopilot extend --today"):
+            self.assertIn(text, told)
+        self.assertEqual(len([line for line in self.logged() if "80%" in line]), 1)
+        self.d.tickets, self.d.t = [ticket(1)], self.d.t + 3600
+        self.d.tokens["IOS-1"] += self.M
+        self.assertEqual(len(self.later(10)), 1)  # the next day has its own
+
+    def test_a_day_that_goes_past_both_marks_at_once_is_told_the_ceiling_only(self):
+        [told] = self.day_at(1_100_000)
+        self.assertIn("no ready ticket waits", told)
+        self.assertEqual(self.later(20), [])
+        self.assertFalse([line for line in self.logged() if "80%" in line])
+
+    def test_a_pass_that_could_not_look_does_not_say_how_many_wait(self):
+        for why in ("paused", "Jira is down"):
+            with self.subTest(why):
+                self.setUp()
+                self.day_at(0, 2)
+                if why == "paused":
+                    (ap.home() / "PAUSE").write_text("")
+                else:
+                    self.d.tracker_fails = OSError("no network")
+                self.d.tokens["IOS-1"] = 1_100_000
+                [told] = [note for note in self.later(10) if "Day ceiling" in note]
+                self.assertNotIn("wait", told)
+
+    def test_a_dry_run_at_the_ceiling_names_what_waits_and_keeps_nothing(self):
+        self.day_at(900_000)
+        self.d.tokens["IOS-1"], before, out = self.M, self.path.read_bytes(), io.StringIO()
+        self.d.tickets.append(ticket(2))
+        with contextlib.redirect_stdout(out):
+            self.go(dry=True)
+        self.assertIn("IOS-2 is ready and waits", out.getvalue())
+        self.assertNotIn("would pick up", out.getvalue())
+        self.assertEqual((self.path.read_bytes(), self.d.notes), (before, []))
+
+    def test_a_start_the_owner_asked_for_goes_through_and_says_that_the_day_is_over_its_ceiling(self):
+        self.day_at(1_100_000, 2, 3)
+        self.d.notes.clear()
+        code, said = self.configured(self.ROOM + self.DAY, "start", "IOS-3")
+        self.assertEqual((code, len(said.splitlines())), (0, 1), said)
+        self.assertIn("over its ceiling", said)
+        self.assertIn("1,100,000 of 1,000,000 tokens", said)
+        self.later(5)
+        self.assertEqual(self.d.terminal.started, ["IOS-1", "IOS-3"])
+        [told] = self.d.notes
+        self.assertIn("IOS-3", told)
+        self.assertIn("over its ceiling", told)
+        self.assertEqual(self.asked_day()["waiting"], ["IOS-2"])
+        self.d.states["IOS-3"], self.d.tokens["IOS-3"] = self.state(), 50_000
+        self.later(5)
+        self.assertEqual(self.asked_day()["used"], 1_150_000)
+
+    def test_a_start_under_the_ceiling_says_nothing_of_it(self):
+        self.day_at(900_000)
+        self.d.tickets.append(ticket(3))
+        code, said = self.configured(self.ROOM + self.DAY, "start", "IOS-3")
+        self.assertEqual(code, 0, said)
+        self.assertNotIn("ceiling", said)
+        self.assertEqual(self.later(5), [])
+        self.assertEqual(self.d.terminal.started, ["IOS-1", "IOS-3"])
+
+    def test_the_status_says_what_the_day_ceiling_holds_back(self):
+        self.day_at(1_100_000, 3, 2)
+        self.assertEqual(self.asked_day(), {"used": 1_100_000, "used_by_reviews": 0, "uncounted_runs": 0, "token_ceiling": self.M,
+                                            "reached": True, "waiting": ["IOS-3", "IOS-2"], "ends_at": "2027-01-02T00:00:00+00:00"})
+        [line] = [line for line in self.configured(self.ROOM + self.DAY, "status")[1].splitlines() if line.startswith("today")]
+        for text in ("1,100,000 of 1,000,000 tokens", "ceiling", "2 ready tickets wait (IOS-3, IOS-2)", "2027-01-02 00:00"):
+            self.assertIn(text, line)
+        self.d.t += 3600  # after midnight, and no pass has looked yet
+        found = self.asked_day()
+        self.assertEqual((found["used"], found["reached"], found["waiting"]), (0, False, []))
+
+    # `autopilot extend --today`
+    def today(self, *argv, config=DAY, **env):
+        """`autopilot.py extend --today <argv>` as from the owner's own terminal. Gives (exit, output)."""
+        with mock.patch.dict(os.environ, env):
+            for name in set(AGENT_ENVS) - set(env):
+                os.environ.pop(name, None)
+            return self.configured(self.ROOM + config, "extend", "--today", *argv)
+
+    def test_extend_today_raises_the_ceiling_for_the_day_only(self):
+        self.day_at(1_100_000, 2)
+        code, said = self.today("1500000")
+        self.assertEqual(code, 0, said)
+        for text in ("1,500,000", "1,000,000", "2027-01-02 00:00"):
+            self.assertIn(text, said)
+        found = self.asked_day()
+        self.assertEqual((found["token_ceiling"], found["reached"], found["waiting"]), (1_500_000, False, []))
+        self.later(5)
+        self.assertEqual(self.d.terminal.started, ["IOS-1", "IOS-2"])
+        self.d.states["IOS-2"] = self.state()
+        self.d.tokens["IOS-1"] = 1_500_000
+        self.d.tickets.append(ticket(3))
+        [told] = self.later(20)  # the owner's new number is told once too
+        self.assertIn("1,500,000 of 1,500,000 tokens", told)
+        self.later(30)  # 00:05
+        self.assertEqual(self.d.terminal.started, ["IOS-1", "IOS-2", "IOS-3"])
+        self.assertEqual(self.asked_day()["token_ceiling"], self.M)
+
+    def test_extend_today_is_refused_in_an_agent_session(self):
+        self.day_at(1_100_000)
+        before = self.path.read_bytes()
+        for name in AGENT_ENVS:
+            code, said = self.today("1500000", **{name: "1"})
+            self.assertEqual(code, 1, name)
+            self.assertIn(name, said)
+        self.assertEqual(self.path.read_bytes(), before)
+
+    def test_extend_today_takes_only_a_number_above_the_use_and_the_ceiling(self):
+        self.day_at(1_100_000)
+        before = self.path.read_bytes()
+        for value, want in (("1100000", "1,100,000 already"), ("900000", "1,000,000 already"), ("0", "positive number"),
+                            ("-5", "positive number"), ("nan", "positive number"), ("many", "positive number")):
+            with self.subTest(value):
+                code, said = self.today(value) if value != "-5" else self.configured(self.ROOM + self.DAY, "extend", "--today=-5")
+                self.assertEqual(code, 1, said)
+                if value != "-5":
+                    self.assertIn(want, said)
+        for config in ("", "[day]\ntoken_ceiling = 0", '[day]\ntoken_ceiling = "5M"'):
+            code, said = self.today("1500000", config=config)
+            self.assertEqual(code, 1)
+            self.assertIn("token_ceiling", said)
+        self.assertEqual(self.path.read_bytes(), before)
+
+    def test_extend_takes_a_ticket_or_today(self):
+        self.day_at(1_100_000)
+        for argv in (["--today", "5", "IOS-1"], ["--today", "5", "--tokens", "9"], ["--tokens", "9"], []):
+            with self.subTest(argv), self.assertRaises(SystemExit) as e:
+                self.configured(self.ROOM + self.DAY, "extend", *argv)
+            self.assertEqual(e.exception.code, 2)
+
+    def test_extend_today_before_the_first_count_puts_no_earlier_use_on_the_day(self):
+        self.d.t = self.NIGHT
+        self.work(**self.FREE)
+        self.d.tokens["IOS-1"] = 5 * self.M
+        self.assertEqual(self.today("2000000")[0], 0)
+        self.cfg["day"] = {"token_ceiling": self.M, "timezone": "UTC"}
+        self.later(5)
+        self.d.tokens["IOS-1"] += 7
+        self.later(5)
+        found = self.asked_day()
+        self.assertEqual((found["used"], found["token_ceiling"]), (7, 2 * self.M))
+
+    def test_what_was_used_while_no_ceiling_was_set_is_in_no_day(self):
+        self.day_at(300_000)
+        self.cfg["day"]["token_ceiling"] = 0
+        self.d.tokens["IOS-1"] = 5 * self.M
+        self.later(10)
+        self.cfg["day"]["token_ceiling"] = self.M
+        self.d.tokens["IOS-1"] = 6 * self.M
+        self.d.tickets.append(ticket(2))
+        self.assertEqual(self.later(5), [])
+        self.assertEqual((self.days(), self.d.terminal.started), ({"2027-01-01": (300_000, 0, 0)}, ["IOS-1", "IOS-2"]))
+        self.d.tokens["IOS-1"] += 1000
+        self.later(5)
+        self.assertEqual(self.days(), {"2027-01-01": (301_000, 0, 0)})
+
+    def test_check_shows_the_day_ceiling_or_the_days_to_choose_one_from(self):
+        def line(config):
+            code, said = self.configured(config, "check")
+            self.assertEqual((code, said.splitlines()[-1]), (0, "OK"), said)
+            [found] = [line for line in said.splitlines() if line.startswith("[day] ")]
+            return found
+
+        self.assertIn("token_ceiling 1,000,000 (configured)", line(self.DAY))
+        self.assertIn("no tokens are known", line(""))
+        today, api = datetime.now().astimezone().date(), ap.home().parent / "api"
+        (api / ".git").mkdir(parents=True)
+
+        def cards(**days):
+            return [{"ticket": "A", "kind": "quick", "tokens": {"by_day": {
+                (today - timedelta(days=int(ago[1:]))).isoformat(): {"input": n, "output": 0, "cache_write": 0} for ago, n in days.items()}}}]
+        self.d.scorecards = {"repo": cards(d1=100_000, d2=300_000, d20=9 * self.M), "api": cards(d1=600_000, d3=200_000)}
+        both = f'[repos.api]\npath = "{api}"\n'
+        for config in (both, both + "[day]\ntoken_ceiling = 0"):
+            found = line(config)
+            for text in ("none", "median 300,000", "highest 700,000", (today - timedelta(days=1)).isoformat()):
+                self.assertIn(text, found)
+        self.d.scorecards["api"] = ValueError("half a file")
+        found = line(both)
+        self.assertIn("highest 300,000", found)
+        self.assertIn("without api", found)
 
     def test_cleanup_that_returns_without_archiving_is_blocked_and_nothing_is_closed(self):
         self.d.tickets = [ticket(1)]
@@ -4289,6 +4561,19 @@ class Investigate(unittest.TestCase):
         self.assertEqual(self.r.h("wait", "ABC-1", "owner", "diagnosis")[0], 3)
 
     # the start
+    def test_at_the_day_ceiling_an_investigation_the_owner_asked_for_starts(self):
+        config = ap.home() / "config.toml"
+        config.write_text(config.read_text() + "[day]\ntoken_ceiling = 1000\n")
+        day = datetime.fromtimestamp(self.d.t).date().isoformat()
+        self.path.write_text(json.dumps({"day_use": {"counted": {}, "days": {day: {"runs": 1200, "reviews": 0, "uncounted": []}}}}))
+        self.once()
+        self.assertEqual(self.rec(), {})
+        said = self.start()
+        self.assertIn("as an investigation", said)
+        self.assertIn("over its ceiling", said)
+        self.once()
+        self.assertEqual(self.rec()["status"], "dispatched")
+
     def test_it_starts_an_attended_run_with_the_evidence_verbatim(self):
         said = self.start()
         self.assertIn("as an investigation", said)

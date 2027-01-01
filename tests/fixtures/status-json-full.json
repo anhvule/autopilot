@@ -237,9 +237,12 @@
     }
   ],
   "day": {
-    "used": 1500000,
+    "used": 5100000,
     "used_by_reviews": 300000,
     "uncounted_runs": 1,
-    "ends_at": "2026-12-30T00:00:00+08:00"
+    "ends_at": "2026-12-30T00:00:00+08:00",
+    "token_ceiling": 5000000,
+    "reached": true,
+    "waiting": ["IOS-33"]
   }
 }
