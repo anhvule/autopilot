@@ -236,6 +236,20 @@ class CapRaise(standing.Watched, unittest.TestCase):
         self.assertEqual(self.waits(), "owner")
         self.assertEqual(verification.live_tokens(self.r.main, "ABC-1", "raise"), [])
 
+    def test_a_run_answered_while_the_status_is_read_ends_no_status(self):
+        self.at(CAP)
+        real, reads = ap.owner_token.waiting_run, []
+
+        def moving(*args):
+            """The first read of the run finds it at work again, and the later ones still at its cap."""
+            reads.append(1)
+            r, state = real(*args)
+            return (r, ap.core.State()) if len(reads) == 1 else (r, state)
+
+        with mock.patch.object(ap.owner_token, "waiting_run", moving):
+            [found] = standing.shown()["tickets"]
+        self.assertEqual(found["status"], "blocked")
+
     def test_the_skill_describes_it(self):
         doc = (PLUGIN / "skills" / "autopilot" / "SKILL.md").read_text()
         for text in ("`questions`", "harness owner-token <T> raise", "harness owner <T> raise"):

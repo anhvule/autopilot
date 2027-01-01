@@ -178,6 +178,41 @@
       "id": "IOS-26",
       "repo": "ios",
       "status": "adopted"
+    },
+    {
+      "id": "IOS-27",
+      "repo": "ios",
+      "status": "blocked",
+      "detail": "IOS-27 needs you: run cap: tokens · 1,010,000 of 1,000,000 tokens",
+      "usage": {
+        "tokens": 1010000,
+        "seconds": 7200
+      },
+      "cap": {
+        "tokens": 1000000,
+        "from": "kind"
+      },
+      "happened": "The run reached its run cap for tokens, so it was told to stop",
+      "question": {
+        "mark": "d1ab694b3154",
+        "verb": "clear",
+        "label": "Clear the wait",
+        "means": "The run goes on past this cap. Its other cap still holds."
+      },
+      "questions": [
+        {
+          "mark": "d1ab694b3154",
+          "verb": "clear",
+          "label": "Clear the wait",
+          "means": "The run goes on past this cap. Its other cap still holds."
+        },
+        {
+          "mark": "e8608441f6d6",
+          "verb": "raise",
+          "label": "Give it half as much again",
+          "means": "The run goes on, and its token cap goes from 1,000,000 to 1,500,000. This works once for a run: at the new cap it is stopped again."
+        }
+      ]
     }
   ],
   "refusals": [

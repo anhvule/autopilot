@@ -25,8 +25,9 @@ FAILED = {"BUILD_FAIL": "The build failed", "TEST_FAIL": "The tests failed", "RU
 RETRY_CAP = re.compile(r"([A-Z_]+) (\d+) in a row(?:\. Last evidence: (.*))?")  # as `harness.write_needs_you` writes it
 
 
-def waits(r: core.Run, state: core.State) -> dict:
-    """What a run's owner wait says: `happened`, and `evidence` and `command` when there are any. {} for a wait on the hub."""
+def waits(r: core.Run, state: core.State, rec: dict) -> dict:
+    """What a run's owner wait says: `happened`, and `evidence` and `command` when there are any. {} for a wait on the hub.
+    `rec` is the ticket's record in Autopilot's Ledger."""
     if state.waiting != "owner":
         return {}
     reason, evidence, command = state.waiting_reason, "", ""
@@ -39,6 +40,8 @@ def waits(r: core.Run, state: core.State) -> dict:
         reason = "The Diagnosis is ready, and the run waits for your go, redirect or stop"
     elif reason.startswith(core.RUN_CAP):
         reason = f"The run reached its run cap for {reason.removeprefix(core.RUN_CAP)}, so it was told to stop"
+        if problem := owner_token.half_again(r, state, rec).get("problem"):
+            reason += f". {problem}"
     elif forward_port.waits(state):
         reason, command = forward_port.happened(r), forward_port.by_hand(r)
     elif verifier.asks_about_it(state) and not reason.startswith(stale_base.WAIT):
@@ -72,9 +75,12 @@ def not_verified(key: str, found: dict | None, said: str, sent_back: bool = Fals
                    command=command)
 
 
-def tap(state: core.State, verb: str) -> str:
-    """What the one button does, for the wait it answers."""
+def tap(state: core.State, verb: str, more: dict | None = None) -> str:
+    """What a button does, for the wait it answers. `more` has the `cap` and `to` of a raise."""
     reason = state.waiting_reason
+    if verb == owner_token.RAISE:
+        return (f"The run goes on, and its token cap goes from {more['cap']:,} to {more['to']:,}. This works once for a run: "
+                "at the new cap it is stopped again.")
     if verb == "another-round":
         return "The run gets one more review round. If that one leaves a P1 or P2 open, it asks again."
     if state.waiting_cap:

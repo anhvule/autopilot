@@ -34,14 +34,15 @@ GATE = diagnosis.ANSWERS
 WAIVE, ACCEPT, CLEAR, LANE, DISMISS, NOTES = "waive", "accept-retry-pass", "clear", "lane", "dismiss", "app-notes"
 ANSWER = "answer"  # a question of the clarify file
 PORT = "forward-port"  # nothing to port, or bring it to the base
-VERBS = (*GATE, "another-round", "fix", "device-result", WAIVE, ACCEPT, CLEAR, LANE, DISMISS, NOTES, ANSWER, PORT)
+RAISE = "raise"  # half as much again at a token cap, once per run
+VERBS = (*GATE, "another-round", "fix", "device-result", WAIVE, ACCEPT, CLEAR, LANE, DISMISS, NOTES, ANSWER, PORT, RAISE)
 # How each verb is applied once its token exists.
 APPLY = {CLEAR: "harness wait {key} clear", LANE: "harness lane {key} --touches <categories>",
          DISMISS: "harness verify {key} --dismiss {finding}", ANSWER: "harness clarify {key} answer {subject}"}
 USAGE = {
     "fix": '"<the report>" --layer <layer>', "device-result": '<item> pass|fail --note "<what you saw>"',
     WAIVE: '<item> "<their words>"', ACCEPT: '"<the command>" --build <build> --note "<their words>"',
-    CLEAR: '["<their words>"]', LANE: 'quick "<their words>"', DISMISS: '<finding> --note "<why>"',
+    CLEAR: '["<their words>"]', RAISE: '["<their words>"]', LANE: 'quick "<their words>"', DISMISS: '<finding> --note "<why>"',
     ANSWER: '<Qn> "<their words>"', PORT: '|'.join(forward_port.CHOICES) + ' "<their words>"',
 }
 # A second token for the same ones of these replaces the first. `at_once` is one that `answer` made for its own command.
@@ -93,6 +94,8 @@ def question(state: core.State, verb: str) -> str:
         return hashlib.sha256("\0".join(asked).encode()).hexdigest()[:12] if asked[0] else ""
     if verb == PORT and not forward_port.asks(state):
         return ""
+    if verb == RAISE:  # its own mark: the other answer to the same wait is a clear
+        return hashlib.sha256(f"{wait_mark(state)}\0{RAISE}".encode()).hexdigest()[:12] if at_token_cap(state) else ""
     return wait_mark(state) if owner_asked(state) else ""
 
 
@@ -105,6 +108,41 @@ def wait_mark(state: core.State) -> str:
 def owner_asked(state: core.State) -> bool:
     """Whether clearing this run's wait would answer for the owner."""
     return state.waiting == "owner" or bool(state.waiting_cap)
+
+
+def at_token_cap(state: core.State) -> bool:
+    return state.waiting == "owner" and state.waiting_reason == core.TOKEN_CAP
+
+
+def half_again(r: core.Run, state: core.State, rec: dict) -> dict:
+    """What RAISE does for a run that waits at its token cap: `cap`, where it was stopped, and `to`. With `problem`, why
+    it is refused. {} at any other wait. `rec` is the ticket's record in Autopilot's Ledger."""
+    cap = (rec.get("capped") or {}).get("tokens")
+    if not cap or not at_token_cap(state):
+        return {}
+    to, problem = round(cap * 1.5), ""
+    used, own = (rec.get("usage") or {}).get("tokens", 0), (rec.get("extended") or {}).get("tokens", 0)
+    extend = f"`autopilot extend {r.key} --tokens <n>` gives it a number of your own"
+    if verification.raised_cap(r.main, r.key, state.started):
+        problem = f"Its token cap was raised by half already, which works once for a run: {extend}"
+    elif own > cap:
+        problem = f"You raised its token cap to {own:,} already: clear the wait, and it goes on"
+    elif used >= to:
+        problem = f"It has used {used:,} tokens, so a cap of {to:,} would stop it again at once: {extend}"
+    return {"cap": cap, "to": to, **({"problem": problem} if problem else {})}
+
+
+def can_raise(r: core.Run) -> dict:
+    """`half_again` for this run now. core.Fail with the reason when it is refused."""
+    try:
+        found = half_again(r, r.state(), core.autopilot_record(r.main, r.key))
+    except ValueError as e:
+        raise core.Fail(str(e)) from e
+    if not found:
+        raise core.Fail(f"{r.key} does not wait at a token cap that Autopilot stopped it at")
+    if "problem" in found:
+        raise core.Fail(found["problem"])
+    return found
 
 
 def gate_question(r: core.Run) -> str:
@@ -155,6 +193,19 @@ def open_question(key: str, rec: dict, repos: dict) -> dict:
     _, state, asked = told(key, rec, repos)
     verb, label = tappable(state) if not asked else ("", "")
     return {"mark": question(state, verb), "verb": verb, "label": label} if verb else {}
+
+
+def cap_questions(key: str, rec: dict, repos: dict) -> list[dict]:
+    """At a token cap, each thing one tap can do: the `open_question`, and RAISE while it can be used, with its `cap` and
+    `to`. [] at any other wait."""
+    r, state, _ = told(key, rec, repos)
+    first = open_question(key, rec, repos)
+    if not first or not at_token_cap(state):
+        return []
+    more = half_again(r, state, rec)
+    if not more or "problem" in more:
+        return [first]
+    return [first, {"mark": question(state, RAISE), "verb": RAISE, "label": "Give it half as much again", **more}]
 
 
 def told(key: str, rec: dict, repos: dict) -> tuple[core.Run | None, core.State, dict]:
@@ -239,7 +290,7 @@ def answer(r: core.Run, verb: str, mark: str, words: str, by: str, harness: Path
     """
     def is_open() -> bool:
         state = r.state()
-        return tappable(state)[0] == verb and question(state, verb) == mark
+        return verb in (tappable(state)[0], RAISE) and question(state, verb) == mark
 
     with verification.one_answer(r.main, r.key):
         if not is_open():
@@ -254,7 +305,8 @@ def answer(r: core.Run, verb: str, mark: str, words: str, by: str, harness: Path
             if not is_open():
                 raise Closed(CLOSED)
             raise core.Fail((p.stdout or p.stderr or "").strip())
-    did = "one more round allowed" if verb == "another-round" else "wait cleared"
+    did = {"another-round": "one more round allowed", CLEAR: "wait cleared"}.get(verb) or (
+        f"token cap raised to {token['details']['to']:,}, and the wait cleared")
     if p.returncode:
         did += f", but its command failed after that: {((p.stderr or '').strip() or f'exit {p.returncode}').splitlines()[-1]}"
     return did
@@ -334,7 +386,7 @@ def mint(r: core.Run, verb: str, details: dict, by: str) -> dict:
 def _bound(r: core.Run, verb: str, d: dict) -> dict:
     """What else the token fixes, read from the run now. Refuses a token that could not be used."""
     state, words = r.state(), d.get("words", "")
-    if verb != CLEAR and not words and not (verb == "device-result" and d.get("result") == "pass"):
+    if verb not in (CLEAR, RAISE) and not words and not (verb == "device-result" and d.get("result") == "pass"):
         raise core.Usage(f"{verb} needs the owner's words: {command(r.key, verb)}")
     if verb == "go":
         text, verdict, _ = diagnosis.read(r)
@@ -376,6 +428,11 @@ def _bound(r: core.Run, verb: str, d: dict) -> dict:
             raise core.Usage("no review round is waiting on the owner" if verb == "another-round" else
                              f"{r.key} is not waiting on the owner")
         return {"question": asked}
+    if verb == RAISE:
+        asked = question(state, verb)
+        if d.get("question", asked) != asked:
+            raise Closed(CLOSED)
+        return {"question": asked, **can_raise(r)}
     if verb == "device-result" and d.get("result") not in ("pass", "fail"):
         raise core.Usage(command(r.key, verb))
     if verb == LANE:
@@ -440,6 +497,25 @@ def use(r: core.Run, verb: str, given: dict | None = None, now: dict | None = No
         raise
 
 
+def cmd_raise(a) -> int:
+    """`owner <T> raise`: keep the cap the token says, and end the wait at the old one. The next pass puts it in the Ledger."""
+    r = core.Run(a.key).require()
+    at_once = a.question is not None
+    if not at_once:
+        can_raise(r)  # before the token is asked for: the reason says more
+    mark = a.question if at_once else question(r.state(), RAISE)
+    with use(r, RAISE, said(RAISE, a.text, a.note), {"question": mark}, at_once) as token:
+        with still_asked(r, RAISE, mark, at_once):
+            can_raise(r)
+            state, words = r.state(), token.get("words", "")
+            verification.raise_cap(r.main, r.key, state.started, token["to"])  # first, so no crash loses it
+            r.set(**core.wait_ended(state))
+            r.journal("resumed", f"token cap raised from {token['cap']:,} to {token['to']:,}" + (f". Owner: {words}" if words else ""))
+    core.ask_next(r)
+    print(f"RAISED {r.key}: token cap {token['to']:,}, was {token['cap']:,}")
+    return 0
+
+
 def _shown(name: str, details: dict) -> str:
     return f"{name} {details[name]!r}" if details.get(name) else f"no {name}"
 
@@ -453,14 +529,14 @@ def cmd_owner_token(a) -> int:
                         f"{a.verb} …` from their own terminal")
     token = mint(r, a.verb, said(a.verb, a.text, a.note, base=a.base, layer=a.layer, build=a.build), "owner")
     details = token["details"]
-    if a.verb == CLEAR or a.verb == PORT and details["question"]:
+    if a.verb in (CLEAR, RAISE) or a.verb == PORT and details["question"]:
         print(f"ASKED {approval.shown(r.state().waiting_reason)}")
     if a.verb == ANSWER:
         print(f"ASKED {approval.shown(core.question_wait(questions.find(r, details['item'])))}")
     print(f"OWNER TOKEN {r.key} {a.verb}, once, for 15 minutes:")
     for name, value in details.items():
         if name not in ("read", "question", "asked", "row", "notes"):
-            print(f"  {name}: {approval.shown(value)}")
+            print(f"  {name}: {approval.shown(f'{value:,}' if isinstance(value, int | float) else value)}")
     if a.verb == NOTES:
         print(f"  it adds to {core.APP_NOTES}:\n" + "\n".join(app_notes.shown(app_notes.proposed(r))))
     apply = APPLY.get(a.verb, "harness owner {key} {verb} {subject}").format(

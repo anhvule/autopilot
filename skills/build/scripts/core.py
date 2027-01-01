@@ -412,6 +412,7 @@ def owning_command(key: str) -> str:
 
 
 RUN_CAP = "run cap: "  # how the reason starts when Autopilot stopped a run at its run cap
+TOKEN_CAP = f"{RUN_CAP}tokens"
 
 
 def wait_ended(state: State) -> dict:

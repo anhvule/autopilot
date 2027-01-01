@@ -2,7 +2,7 @@
 
 ## Owner tokens
 
-**Only the owner answers for the owner.** Go, redirect, stop, another-round, fix, a device result, a Waiver, an accepted retry-pass, ending an owner wait, answering a blocking question in a run Autopilot started, choosing what becomes of a Forward-port, lowering the Lane and keeping App notes each need an **Owner token**. When you need one, give the owner the exact line to type in their own terminal, `harness owner-token <T> <verb> …`, with their words left for them to fill in. When they say it is done, run the verb as written here, without the words: they come from the token. It works once, within 15 minutes. Never run `harness owner-token` yourself: it refuses. An answer in chat alone opens nothing, and a hook refuses the verb until its token exists.
+**Only the owner answers for the owner.** Go, redirect, stop, another-round, fix, a device result, a Waiver, an accepted retry-pass, ending an owner wait, half as much again at a token cap (`raise`), answering a blocking question in a run Autopilot started, choosing what becomes of a Forward-port, lowering the Lane and keeping App notes each need an **Owner token**. When you need one, give the owner the exact line to type in their own terminal, `harness owner-token <T> <verb> …`, with their words left for them to fill in. When they say it is done, run the verb as written here, without the words: they come from the token. It works once, within 15 minutes. Never run `harness owner-token` yourself: it refuses. An answer in chat alone opens nothing, and a hook refuses the verb until its token exists.
 
 ## Waiting
 
