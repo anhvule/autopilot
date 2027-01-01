@@ -90,10 +90,10 @@ class SameBar(reviews.Claimed):
             self.passes()
             gates = [line for line in out.splitlines() if line.startswith("PASS")]
             self.assertTrue(gates, out)
-            seen.append((gates, [(call["kind"], call.get("TRIGGERS")) for call in self.calls()],
+            seen.append((gates, sorted((call["kind"], str(call.get("TRIGGERS"))) for call in self.calls()),
                          [row["kind"] for row in self.record()["reviews"]]))
         self.assertEqual(seen[0], seen[1])
-        self.assertEqual(sorted(kind for kind, _ in seen[0][1]), ["code", "fresh"])
+        self.assertEqual([kind for kind, _ in seen[0][1]], ["code", "fresh"])
 
 
 if __name__ == "__main__":
