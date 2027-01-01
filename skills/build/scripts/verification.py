@@ -265,19 +265,28 @@ def _raise_path(main: Path, ticket: str) -> Path:
 
 
 def raise_cap(main: Path, ticket: str, run: str, cap: int) -> None:
-    """Keep the token cap the owner raised this run's to. `run` is when it started: a later run of the ticket has its own."""
+    """Keep the token cap the owner raised the ticket's run to. `run` is when the run says it started, for a reader only."""
     _write(main, _raise_path(main, ticket), {"kind": CAP_RAISE, "ticket": ticket, "run": run, "cap": cap})
 
 
-def raised_cap(main: Path, ticket: str, run: str) -> int:
-    """The token cap the owner raised this run's to, or 0. Also 0 when the file cannot be trusted."""
+def raised_cap(main: Path, ticket: str) -> int:
+    """The token cap the owner raised the ticket's run to, or 0. Also 0 when the file cannot be trusted.
+
+    It is the run's until `end_raise`. What the run's own state says, when it started too, changes nothing: a run can
+    write that, and would have a second raise, or would lose the raised cap and go on past the old one for good.
+    """
     try:
         path = _raise_path(main, ticket)
     except ValueError:  # not a run key, so nothing was raised
         return 0
     record = _read(path) if path.exists() else None
-    about = (repo_id(main), ticket, CAP_RAISE, run)
-    return record["cap"] if record and tuple(record.get(k) for k in ("repo", "ticket", "kind", "run")) == about else 0
+    about = (repo_id(main), ticket, CAP_RAISE)
+    return record["cap"] if record and tuple(record.get(k) for k in ("repo", "ticket", "kind")) == about else 0
+
+
+def end_raise(main: Path, ticket: str) -> None:
+    """A new run of the ticket starts, so it has a raise of its own. Autopilot calls this when it claims the ticket for one."""
+    _raise_path(main, ticket).unlink(missing_ok=True)
 
 
 # ---------------------------------------------------------------- Owner tokens
