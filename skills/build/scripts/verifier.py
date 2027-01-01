@@ -13,6 +13,7 @@ import contextlib
 import fcntl
 import json
 import re
+from datetime import datetime
 from pathlib import Path
 from typing import NamedTuple
 
@@ -281,6 +282,31 @@ def only_one(store: Path, key: str):
         yield
 
 
+AT_WORK = "verifying"
+
+
+@contextlib.contextmanager
+def noted(store: Path):
+    """Say that a Verifier works on this ticket. `only_one`'s lock is no sign of it: to try that lock could make a
+    Verifier that starts just then fail, and `harness ci-fix` holds it too."""
+    note = store / AT_WORK
+    session.note_process(note)
+    try:
+        yield
+    finally:
+        note.unlink(missing_ok=True)
+
+
+def at_work(main: Path, key: str) -> str:
+    """Since when a Verifier works on this ticket, whoever started it. '' when none does."""
+    try:
+        note = verification.folder(main, key) / AT_WORK
+        since = datetime.fromtimestamp(note.stat().st_mtime).astimezone().isoformat(timespec="seconds")
+        return since if session.noted_process(note) else ""
+    except (OSError, ValueError):
+        return ""
+
+
 def claimed_checks(r: core.Run) -> str:
     """What the run says its own checks did. It is compared with the Verification, and never believed."""
     try:
@@ -451,7 +477,7 @@ def cmd_verify(a) -> int:
     if a.note and not a.dismiss:
         raise core.Usage("--note goes with --dismiss")
     store = verification.folder(r.main, r.key)
-    with only_one(store, r.key):
+    with only_one(store, r.key), noted(store):
         if a.dismiss:
             given = {"finding": a.dismiss, "words": a.note}
             with owner_token.use(r, owner_token.DISMISS, given) as said:

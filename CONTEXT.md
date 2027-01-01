@@ -280,7 +280,7 @@ What a check is when its command never got to judge the code: the shell refused 
 _Avoid_: test failure, error (for this case)
 
 **Retry cap**:
-How many times a run may retry one failure class before it waits on the owner. Until the owner answers, nothing of that class runs again.
+How many times a run may retry one failure class before it waits on the owner. Until the owner answers, nothing of that class runs again. `status --json` says what failed and how often, and gives the last line of the log apart from it, as evidence.
 
 **Checker**:
 A script that enforces a rule by exiting non-zero; the preferred form of any rule that matters.
@@ -335,7 +335,7 @@ The most tokens or hours one run may use before it waits on the owner, set per r
 _Avoid_: budget, timeout, limit; cap alone (that is how many runs go at once), Retry cap (that is one failure class)
 
 **Owner channel**:
-The one program that carries a run's questions and news to the owner and brings their answers back. It is Roci, the owner's orchestrator, which lives in its own repo and calls Autopilot (see `docs/adr/0008-roci-is-the-owner-channel.md`). Autopilot stays the one that starts, verifies and watches runs.
+The one program that carries a run's questions and news to the owner and brings their answers back. It is Roci, the owner's orchestrator, which lives in its own repo and calls Autopilot (see `docs/adr/0008-roci-is-the-owner-channel.md`). Autopilot stays the one that starts, verifies and watches runs. It shows only what `autopilot status --json` gives it: for a ticket that waits, what happened, what a tap does and the command that only the owner's terminal can run; that a Verification is going on; and whether a loop runs.
 _Avoid_: bot, front end
 
 **Tower**:
@@ -373,7 +373,7 @@ The API adapter's on-disk table (`.harness/ports.ledger`) that assigns a localho
 _Avoid_: ports file, port map
 
 **Run status**:
-A ticket's place in the ledger: claimed → dispatched → running ⇄ blocked → delivered → cleaning → cleaned. Blocked means the run is waiting on the owner (its own question, or a Run cap it reached), a step failed, or the PR watch found a delivered PR red or in conflict. That last one goes back to delivered when the PR is green, or to running when the run takes it back in a CI turn. Until then its run is over, so it holds no cap slot. A finished run can wait on the owner too, as after a CI restart that was refused: it is blocked, and nothing is sent, until they answer. A failed Verification the run can fix sends the ticket back to running; one it cannot, such as a reviewer that crashed, blocks it. Delivered means a passing Verification exists for the PR's head as it is now; a run whose `done` exited 0 has only claimed it (`claimed-done` in its own state). A run that ends without a PR has no head to verify, so the owner's answer at the Diagnosis gate closes it. Three statuses are outside that line. Failed means the dispatch went wrong and no build command was sent. Lost means the agent was gone before the run had a PR. Both wait for the owner's `reset`, and nothing retries them. Adopted means somebody else started the run, or the owner took it over: the Autopilot watches it, counts it against the caps while it is live, and never drives it. A ticket still claimed when a pass starts was left by a crash. It is released (taken out of the ledger, so the ready checks run on it again) when no run can exist, and is never dispatched a second time.
+A ticket's place in the ledger: claimed → dispatched → running ⇄ blocked → delivered → cleaning → cleaned. Blocked means the run is waiting on the owner (its own question, or a Run cap it reached), a step failed, or the PR watch found a delivered PR red or in conflict. That last one goes back to delivered when the PR is green, or to running when the run takes it back in a CI turn. Until then its run is over, so it holds no cap slot. A finished run can wait on the owner too, as after a CI restart that was refused: it is blocked, and nothing is sent, until they answer. A failed Verification the run can fix sends the ticket back to running; one it cannot, such as a reviewer that crashed, blocks it. Delivered means a passing Verification exists for the PR's head as it is now; a run whose `done` exited 0 has only claimed it (`claimed-done` in its own state). While a Verifier works on that claim the status stays as it was, and `status --json` says `verifying` beside it, also when the owner started it. A run that ends without a PR has no head to verify, so the owner's answer at the Diagnosis gate closes it. Three statuses are outside that line. Failed means the dispatch went wrong and no build command was sent. Lost means the agent was gone before the run had a PR. Both wait for the owner's `reset`, and nothing retries them. Adopted means somebody else started the run, or the owner took it over: the Autopilot watches it, counts it against the caps while it is live, and never drives it. A ticket still claimed when a pass starts was left by a crash. It is released (taken out of the ledger, so the ready checks run on it again) when no run can exist, and is never dispatched a second time.
 _Avoid_: phase, stage
 
 **Live run**:

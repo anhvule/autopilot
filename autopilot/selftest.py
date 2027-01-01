@@ -149,6 +149,8 @@ class Fake:
 
     def approve_contract(self, path, t, text): self.approved[t] = (path, text, list(self.terminal.sent))
 
+    def verifying(self, path, t): return False
+
     def verify(self, path, t):
         head = self.pr_head(path, self.states[t]["pr"])
         self.verified.append((t, head))
@@ -2444,7 +2446,7 @@ class StatusJson(unittest.TestCase):
         return {t["id"]: t for t in self.read()["tickets"]}
 
     def test_no_ledger_and_an_empty_one_have_no_tickets(self):
-        nothing = {"version": 1, "tickets": [], "refusals": []}
+        nothing = {"version": 1, "looping": False, "tickets": [], "refusals": []}
         self.assertEqual(self.read(), nothing)
         self.assertFalse(self.path.exists())
         for text in ("{}", '{"tickets": {}, "refusals": {}, "restarts": {}}'):
@@ -2467,7 +2469,9 @@ class StatusJson(unittest.TestCase):
         self.assertEqual(found, {
             "id": "IOS-1", "repo": "ios", "title": "Add a greeting", "status": "blocked",
             "detail": "IOS-1 needs you: pick a colour", "pr": "https://x/7", "usage": {"tokens": 1200, "seconds": 5400},
-            "question": {"verb": "clear", "label": "Clear the wait"}})
+            "happened": "pick a colour",
+            "question": {"verb": "clear", "label": "Clear the wait",
+                         "means": "The run goes on. The tap tells it no more than that."}})
         doc = (ap.PLUGIN / "skills" / "autopilot" / "SKILL.md").read_text()
         for name in (*found, "version", "tickets", "refusals", "reasons", "mark", "verb", "label", "tokens", "seconds",
                      "verdict"):
@@ -3226,7 +3230,7 @@ class Start(unittest.TestCase):
         (self.requests / "IOS-3").mkdir()
         for name in (".IOS-4.123", "notes.txt", "ios-5", ".DS_Store"):
             (self.requests / name).write_text("x")
-        self.assertEqual([sorted(r) for r in self.shown()["requests"]], [["id"], ["asked_at", "id"]])
+        self.assertEqual([sorted(r) for r in self.shown()["requests"]], [["id", "waits_for_loop"], ["asked_at", "id", "waits_for_loop"]])
         self.once()
         self.assertEqual(sorted(self.builds()), ["IOS-1", "IOS-2", "IOS-3"])
         self.assertNotIn("requests", self.shown())
@@ -3841,7 +3845,7 @@ class Investigate(unittest.TestCase):
         self.assertEqual(self.r.h("init", "ABC-1")[0], 0)
         self.r.h("wait", "ABC-1", "owner", "diagnosis")
         self.path.write_text(json.dumps({"tickets": {"ABC-1": {"status": "blocked", "repo": "ios", "detail": "ABC-1 needs you: diagnosis"}}}))
-        self.assertEqual(set(self.shown()), {"id", "repo", "status", "detail", "question"})
+        self.assertEqual(set(self.shown()), {"id", "repo", "status", "detail", "happened", "question"})
 
     def test_a_result_that_cannot_be_read_costs_only_itself(self):
         self.to_gate()
@@ -4070,7 +4074,7 @@ class Marked(unittest.TestCase):
                     self.assertNotIn("not picked up", said)
                     self.untouched()
                 # A reader that does not know the marker sees nothing of it, and the same version.
-                self.assertEqual(self.shown(), {"version": 1, "tickets": [], "refusals": []})
+                self.assertEqual(self.shown(), {"version": 1, "looping": False, "tickets": [], "refusals": []})
 
     def test_a_dry_run_names_it_and_says_what_it_waits_for(self):
         said = self.once("--dry-run")
